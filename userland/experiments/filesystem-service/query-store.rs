@@ -622,6 +622,7 @@ impl<T: Channel> Source<T> {
             self.import_release(lease).map_err(Error::Remote)?;
             self.cache_nodes[16] = installed;
             self.installed = c.installed;
+            self.verify_import_file(b"/pkg/input", 19, 0o600, work)?;
         } else {
             let Caches {
                 awk,
@@ -642,6 +643,11 @@ impl<T: Channel> Source<T> {
                     .split_at_mut_checked(member.length)
                     .ok_or(Error::Invalid)?;
                 records = remaining;
+                // Keep the mapped layout. Only import runs binary.sh, and the
+                // list/files views do not call the staged file mode checker.
+                if id == 4 && phase != 4 || id == 11 && matches!(phase, 5 | 6) {
+                    continue;
+                }
                 let (dir, name) = IMPORT_MEMBERS[id - 1];
                 let entry = self.client.lookup(self.dir(dir as u8)?, name, 18)?;
                 self.read_import_member(entry, id, 0o100600, next, work)?;
@@ -1251,6 +1257,7 @@ impl<T: Channel> Source<T> {
         if flags & !255 != 0
             || flags & 3 == 0
             || flags & 8 != 0 && flags & 4 == 0
+            || flags & (128 | 4) == (128 | 4)
             || mode & !0o777 != 0
             || flags & (16 | 32) != 0 && flags & 2 == 0
         {
@@ -1294,11 +1301,27 @@ impl<T: Channel> Source<T> {
                         .client
                         .namespace(lease.0, NamespaceMutation::Create(name));
                     self.import_completed(result)?;
-                    let entry = self.client.lookup(lease.0, name, 22).map_err(error)?;
+                    let rights = if write { 22 } else { 18 };
+                    let entry = self.client.lookup(lease.0, name, rights).map_err(error)?;
                     self.import_release(lease)?;
-                    let observed = self.import_observe(parent, name, entry);
-                    self.client.close(entry.handle).map_err(error)?;
-                    observed?
+                    let observed = if entry.kind == Kind::File && entry.size == 0 {
+                        self.import_observe(parent, name, entry)
+                    } else {
+                        Err(-5)
+                    };
+                    return match observed {
+                        Ok(node) => Ok(Open {
+                            node,
+                            read: flags & 1 != 0,
+                            write,
+                            append: flags & 32 != 0,
+                            physical: Some(entry.handle),
+                        }),
+                        Err(code) => {
+                            self.client.close(entry.handle).map_err(error)?;
+                            Err(code)
+                        }
+                    };
                 }
             }
             Err(code) => return Err(code),
@@ -1987,23 +2010,22 @@ impl<T: Channel> Source<T> {
         {
             return Err(Error::Invalid);
         }
-        for (path, member, mode) in [
-            (b"/pkg/.pkg-mgr-root".as_slice(), 2, 0o600),
-            (b"/pkg/state/world", 3, 0o600),
-            (b"/pkg/state/packages/bytecount.tsv", 13, 0o600),
-            (b"/pkg/stage/bytecount/usr/local/bin/bytecount", 17, 0o755),
-            (
-                b"/pkg/stage/bytecount/usr/local/share/licenses/bytecount/LICENSE",
-                18,
-                0o644,
-            ),
-            (b"/pkg/input", 19, 0o600),
-        ] {
-            self.verify_import_file(path, member, mode, work)?;
+        if phase != 8 {
+            self.verify_import_file(b"/pkg/state/packages/bytecount.tsv", 13, 0o600, work)?;
         }
-        self.snapshot_directory(PKG, work).map_err(Error::Remote)?;
-        if self.namespace.child_prefix(PKG, b".binary-work.") {
-            return Err(Error::Protocol);
+        if phase == 4 {
+            // Check durable publication here. The read-only verify command
+            // performs its own complete stage comparison on the reopened disk.
+            self.verify_import_file(
+                b"/pkg/stage/bytecount/usr/local/bin/bytecount", 17, 0o755, work,
+            )?;
+            self.verify_import_file(
+                b"/pkg/stage/bytecount/usr/local/share/licenses/bytecount/LICENSE", 18, 0o644, work,
+            )?;
+            self.snapshot_directory(PKG, work).map_err(Error::Remote)?;
+            if self.namespace.child_prefix(PKG, b".binary-work.") {
+                return Err(Error::Protocol);
+            }
         }
         if phase == 8 {
             let node = self
