@@ -357,7 +357,7 @@ class NativeApp(unittest.TestCase):
 
     def actual_source(self, omission=None):
         native = (ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
-        names = ('ordinaryAppEnabled', 'appLaunchOperation', 'appClockOperation', 'launchOperation', 'launchStack',
+        names = ('queryEnabled', 'hashLastSlot', 'ordinaryAppEnabled', 'appLaunchOperation', 'appClockOperation', 'launchOperation', 'launchStack',
                  'imagePreflight', 'byte', 'copy', 'word', 'channelBuffer', 'ownedChannel',
                  'channelOperation', 'closeChannels', 'handle', 'lookup', 'clearTid',
                  'stopContexts', 'freezeOperation')

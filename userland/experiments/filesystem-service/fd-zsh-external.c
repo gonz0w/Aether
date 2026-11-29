@@ -559,6 +559,24 @@ static _Noreturn void failed(void)
 int __wrap_main(int argc, char **argv)
 {
 #ifdef AEFD_PACKAGE_HASH
+#ifdef AEFD_PACKAGE_QUERY
+    if (!argv || !argv[0] || (strcmp(argv[0], "sh") && strcmp(argv[0], "/pm/bin/sh")) ||
+        aefd_zsh_admit() || !live() || startup.hash_role != 1)
+        failed();
+    if (startup.identity.slot == 1) {
+        if ((argc != 4 && argc != 5) || strcmp(argv[1], "/pm/mk/state.sh") ||
+            strcmp(argv[3], "/pkg") ||
+            (argc == 4 ? strcmp(argv[2], "list")
+                       : strcmp(argv[2], "files") || strcmp(argv[4], "bytecount")))
+            failed();
+    } else if (!((argc == 3 && !strcmp(argv[1], "/pm/mk/check-root.sh") &&
+                  !strcmp(argv[2], "state")) ||
+                 (argc == 4 && !strcmp(argv[1], "/pm/mk/verify-metadata.sh") &&
+                  !strcmp(argv[2], "hash-file"))))
+        failed();
+    if (ready()) failed();
+    __wrap__exit(__real_main(argc, argv));
+#else
 #ifdef AEFD_PACKAGE_MAWK
     if (argc != 2 || !argv || strcmp(argv[0], "sh") ||
         strcmp(argv[1], "/pkg/check.sh") ||
@@ -571,6 +589,7 @@ int __wrap_main(int argc, char **argv)
         startup.hash_role != 1 || ready())
         failed();
     __wrap__exit(__real_main(argc, argv));
+#endif /* package query */
 #else
     (void)argc;
     (void)argv;

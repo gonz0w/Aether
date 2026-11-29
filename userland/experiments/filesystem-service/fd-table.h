@@ -24,6 +24,11 @@ int64_t aefd_table_create_note(struct aefd_bindings *, struct aefd_client *,
 #endif
 int64_t aefd_table_open(struct aefd_bindings *, struct aefd_client *,
                         const unsigned char *name, size_t length, int cloexec);
+#ifdef AEFD_PACKAGE_QUERY
+int64_t aefd_table_query_open(struct aefd_bindings *, struct aefd_client *,
+                              unsigned directory, const unsigned char *, size_t,
+                              unsigned flags, unsigned mode);
+#endif
 int64_t aefd_table_dup(struct aefd_bindings *, struct aefd_client *, int fd,
                        int minimum, int cloexec);
 int64_t aefd_table_seek(struct aefd_bindings *, struct aefd_client *, int fd,

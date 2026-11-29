@@ -46,6 +46,10 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_package_mawk", native_package_mawk);
     if (native_package_mawk and !native_package_hash)
         @panic("package mawk requires the package filesystem and shell closure");
+    const native_package_query = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
+    options.addOption(bool, "native_package_query", native_package_query);
+    if (native_package_query and (!native_package_hash or native_package_mawk))
+        @panic("package queries require the hash shell closure and exclude the old mawk selector");
     const native_package_bytecount = b.option(bool, "native-package-bytecount", "Private 48 KiB filesystem exec intake for the pinned bytecount trial") orelse false;
     options.addOption(bool, "native_package_bytecount", native_package_bytecount);
     const native_zsh_home_redirection = b.option(bool, "native-zsh-home-redirection", "Private parent home redirection with the selected 80 KiB Rust Owner") orelse false;

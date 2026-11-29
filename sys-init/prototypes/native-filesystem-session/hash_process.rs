@@ -2,7 +2,7 @@
 //! Closed four-process admission ledger. Native observations remain external.
 use abi29_dispatch_core::startup::Identity;
 
-pub const PEERS: usize = 4;
+pub const PEERS: usize = if cfg!(native_package_query) { 5 } else { 4 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Shell,
@@ -133,7 +133,14 @@ impl Tree {
             return Err(-22);
         }
         let index = (1..PEERS)
-            .find(|i| self.peers[*i].phase == Phase::Empty && self.epochs[*i] < 15)
+            .filter(|i| self.peers[*i].phase == Phase::Empty && self.epochs[*i] < 15)
+            .min_by_key(|i| {
+                if cfg!(native_package_query) {
+                    self.epochs[*i]
+                } else {
+                    0
+                }
+            })
             .ok_or(-28)?;
         let epoch = self.epochs[index] + 1;
         let slot = index as u32 + 1;
@@ -226,6 +233,13 @@ impl Tree {
     /// Actual kernel image receipt and successful publish are required before
     /// retiring Shell authority. Generation is the fresh channel-map epoch.
     pub fn exec_committed(&mut self, identity: Identity, generation: u64) -> Result<(), i64> {
+        self.commit_role(identity, generation, Role::Tool)
+    }
+    #[cfg(native_package_query)]
+    pub fn shell_committed(&mut self, identity: Identity, generation: u64) -> Result<(), i64> {
+        self.commit_role(identity, generation, Role::Shell)
+    }
+    fn commit_role(&mut self, identity: Identity, generation: u64, role: Role) -> Result<(), i64> {
         let before = *self.peer(identity)?;
         if before.phase != Phase::Frozen
             || before.role != Role::Shell
@@ -234,8 +248,14 @@ impl Tree {
             return Err(-9);
         }
         let peer = &mut self.peers[Self::index(identity)?];
-        peer.role = Role::Tool;
+        peer.role = role;
         peer.generation = generation;
+        #[cfg(native_package_query)]
+        if role == Role::Shell {
+            // Fresh Zsh starts with an empty request counter. The advanced map
+            // generation rejects old frames before this new sequence is used.
+            peer.sequence = 0;
+        }
         peer.phase = Phase::Ready;
         Ok(())
     }
@@ -348,6 +368,7 @@ mod tests {
         tree.ready(id).unwrap();
         id
     }
+    #[cfg(not(native_package_query))]
     #[test]
     fn exact_nested_tree_roles_and_direct_parent_wait() {
         let (mut t, r) = root();

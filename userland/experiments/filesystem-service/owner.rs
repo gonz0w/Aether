@@ -62,12 +62,31 @@ compile_error!("cold hash leaf requires its closed package engine");
 compile_error!("hash leaf requires its dedicated seed or cold selection");
 #[cfg(all(fs_package_hash, not(all(fs_home_native, fs_names, fs_metadata))))]
 compile_error!("hash leaf requires the bounded name-capable metadata HOME transport");
-#[cfg(fs_package_hash)]
+#[cfg(all(fs_package_hash, not(fs_package_query)))]
 #[path = "package-hash-policy.rs"]
 mod package_hash_policy;
-#[cfg(fs_package_hash)]
+#[cfg(all(fs_package_hash, not(fs_package_query)))]
 pub use package_hash_policy::HASH_SEED_MUTATIONS;
-#[cfg(all(fs_package_hash, not(fs_package_mawk)))]
+#[cfg(fs_package_query)]
+#[path = "package-query-policy.rs"]
+mod package_query_policy;
+#[cfg(fs_package_query)]
+pub use package_query_policy::{HASH_SEED_MUTATIONS, QUERY_BYTES, QUERY_FILES};
+#[cfg(fs_package_query)]
+#[path = "query-directory-policy.rs"]
+mod query_directory_policy;
+#[cfg(fs_package_query)]
+pub use query_directory_policy::{validate_directory_entries, DIRECTORY_ENTRIES};
+#[cfg(all(
+    fs_package_query,
+    not(all(fs_package_hash, fs_metadata, fs_directory_contexts))
+))]
+compile_error!("package queries require the bounded metadata hash profile");
+#[cfg(all(fs_package_query, fs_package_mawk))]
+compile_error!("package queries and the earlier mawk leaf are separate selections");
+#[cfg(all(fs_package_query_second, not(fs_package_query)))]
+compile_error!("the second query writer requires the query selection");
+#[cfg(all(fs_package_hash, not(any(fs_package_mawk, fs_package_query))))]
 pub use package_hash_policy::{HASH_DIRNAME_BYTES, HASH_SCRIPT_BYTES, HASH_SHA256SUM_BYTES};
 #[cfg(fs_package_mawk)]
 pub use package_hash_policy::{MAWK_BYTES, MAWK_NAMES};
@@ -197,6 +216,16 @@ impl Node {
 /// Trusted synchronous provider; borrows may not escape a call. Its Drop owns
 /// context cleanup. A future C bridge must preserve the SPA borrow through Drop.
 pub trait Backend {
+    /// Complete bounded directory snapshot. The backend excludes mutation and
+    /// publishes only after observing EOF. Names and types convey no handles.
+    #[cfg(fs_package_query)]
+    fn directory_entries(
+        &mut self,
+        _directory: Node,
+        _out: &mut [u8; MAX_READ],
+    ) -> Result<usize, Error> {
+        Err(Error::Unsupported)
+    }
     #[cfg(fs_directory_contexts)]
     fn directory_context(
         &mut self,
@@ -317,8 +346,10 @@ pub struct Owner<B: Backend, C: Clock> {
     backend: Option<B>,
     #[cfg(fs_package_bytecount)]
     package_root: Option<Node>,
-    #[cfg(fs_package_hash)]
+    #[cfg(all(fs_package_hash, not(fs_package_query)))]
     hash_directories: [Option<Node>; 3],
+    #[cfg(fs_package_query)]
+    query_directories: [Option<Node>; 6],
     root: Node,
     epoch: u64,
     // Zero means permanently exhausted, never a wrapping/reusable serial.
@@ -355,8 +386,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             backend: Some(backend),
             #[cfg(fs_package_bytecount)]
             package_root: None,
-            #[cfg(fs_package_hash)]
+            #[cfg(all(fs_package_hash, not(fs_package_query)))]
             hash_directories: [None; 3],
+            #[cfg(fs_package_query)]
+            query_directories: [None; 6],
             root,
             epoch,
             next_serial: 1,

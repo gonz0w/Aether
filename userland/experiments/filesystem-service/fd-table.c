@@ -165,6 +165,26 @@ int64_t aefd_table_open(struct aefd_bindings *map, struct aefd_client *client,
     int64_t selector = aefd_file_open(client, name, length, cloexec);
     return install(map, client, logical, selector, cloexec);
 }
+#ifdef AEFD_PACKAGE_QUERY
+int64_t aefd_table_query_open(struct aefd_bindings *map, struct aefd_client *client,
+                              unsigned directory, const unsigned char *path,
+                              size_t length, unsigned flags, unsigned mode)
+{
+    if (!ready(map, client))
+        return -5;
+    int logical = free_slot(map, 0);
+    if (logical < 0)
+        return -24;
+    const uint64_t args[4] = {directory, length, flags | ((uint64_t)mode << 16), 0};
+    struct aefd_reply reply;
+    int complete = aefd_client_exchange(client, 16, args, path, length, &reply);
+    if (complete != 1)
+        return complete == 0 ? -22 : -5;
+    if (reply.status)
+        return reply.status;
+    return install(map, client, logical, (int64_t)reply.result, !!(flags & 64));
+}
+#endif
 int64_t aefd_table_dup(struct aefd_bindings *map, struct aefd_client *client,
                        int fd, int minimum, int cloexec)
 {
@@ -282,7 +302,7 @@ int64_t aefd_mixed_close(struct aefd_bindings *map, struct aefd_client *client,
         return aefd_table_close(map, client, fd);
 #ifdef AEFD_TERMINAL_DUPLEX_BINDINGS
     unsigned needed = 0;
-    for (unsigned source = 0; source < 7; ++source) {
+    for (unsigned source = 0; source < AEFD_SOURCE_COUNT; ++source) {
         if (!aefd_binding_depends(binding, source))
             continue;
         int retained = 0;
@@ -299,7 +319,7 @@ int64_t aefd_mixed_close(struct aefd_bindings *map, struct aefd_client *client,
     }
     if (needed && (!streams || !streams->close))
         return -38;
-    for (unsigned source = 0; source < 7; ++source) {
+    for (unsigned source = 0; source < AEFD_SOURCE_COUNT; ++source) {
         if (!(needed & (1U << source)))
             continue;
         unsigned kind = binding.kind == AEFD_BIND_DUPLEX_TERMINAL

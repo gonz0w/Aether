@@ -46,10 +46,11 @@ def observe(raw, transport, role, *, image_record=None):
 
 
 def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
-        ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 '):
+        ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 ',
+        prepare_media=None, create_session=None):
     session = args.session.absolute()
     require(not session.is_symlink(), 'unsafe session')
-    if args.role == 'seed':
+    if (args.role == 'seed' if create_session is None else create_session):
         session.mkdir(mode=0o700)
     require(session.is_dir() and session.stat().st_uid == os.getuid()
             and session.stat().st_mode & 0o077 == 0, 'session must be private and owned')
@@ -73,7 +74,9 @@ def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
         require(version.splitlines()[0].split()[:4] ==
                 [b'QEMU', b'emulator', b'version', boot['qemu'].encode()], 'unexpected QEMU')
         disk = session / 'native-namespace.raw'
-        if args.role == 'seed':
+        if prepare_media is not None:
+            disk, before = prepare_media(args, session, stage, record)
+        elif args.role == 'seed':
             require(args.fixture is not None, 'seed needs the exact fixture')
             before = recipe.prepare_native_fixture(session, archive=recipe.regular(args.fixture))
         else:

@@ -121,9 +121,11 @@ impl Zpl<'_> {
                         || created.generation == 0
                         || created.size != 0
                         || created.mode
-                            != if (cfg!(fs_package_mawk) && name == b"awk")
+                            != if (cfg!(fs_package_query) && matches!(name, b"awk" | b"toybox"))
+                                || (cfg!(fs_package_mawk) && name == b"awk")
                                 || (cfg!(fs_package_hash)
                                     && !cfg!(fs_package_mawk)
+                                    && !cfg!(fs_package_query)
                                     && matches!(name, b"dirname" | b"sha256sum"))
                             {
                                 0o100700
@@ -202,8 +204,12 @@ impl Zpl<'_> {
         // SAFETY: exclusive live context/SPA; exact initialized name borrow and
         // disjoint initialized node/progress outputs; synchronous, no escape.
         #[cfg(fs_package_hash)]
-        if (cfg!(fs_package_mawk) && self.writes == 3 && name == b"awk")
+        if (cfg!(fs_package_query)
+            && ((cfg!(fs_package_query_second) && self.writes == 1 && name == b"toybox")
+                || (!cfg!(fs_package_query_second) && self.writes == 7 && name == b"awk")))
+            || (cfg!(fs_package_mawk) && self.writes == 3 && name == b"awk")
             || (!cfg!(fs_package_mawk)
+                && !cfg!(fs_package_query)
                 && ((self.writes == 5 && name == b"dirname")
                     || (self.writes == 6 && name == b"sha256sum")))
         {
@@ -284,9 +290,11 @@ impl Zpl<'_> {
                 (
                     error,
                     node,
-                    if (cfg!(fs_package_mawk) && name == b"awk")
+                    if (cfg!(fs_package_query) && matches!(name, b"awk" | b"toybox"))
+                        || (cfg!(fs_package_mawk) && name == b"awk")
                         || (cfg!(fs_package_hash)
                             && !cfg!(fs_package_mawk)
+                            && !cfg!(fs_package_query)
                             && matches!(name, b"dirname" | b"sha256sum"))
                     {
                         0o100700

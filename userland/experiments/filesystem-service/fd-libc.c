@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "fd-libc.h"
 #include <errno.h>
+#ifdef AEFD_PACKAGE_QUERY
+#include "fd-query-native.h"
+#endif
 _Static_assert(O_RDONLY == 0 && FD_CLOEXEC == 1, "selected libc FD constants");
 int64_t aefd_libc_isatty(struct aefd_context *c, int fd)
 {
@@ -64,6 +67,15 @@ int64_t aefd_libc_fcntl(struct aefd_context *c, int fd, int command,
         int64_t status = aefd_context_describe(c, fd, &binding, &rights);
         if (status)
             return status;
+#ifdef AEFD_PACKAGE_QUERY
+        if (binding.kind == AEFD_BIND_FILE) {
+            int64_t flags = aefd_query_getfl(fd);
+            if (flags < 0 || command == F_GETFL)
+                return flags;
+            return !(argument & ~(O_ACCMODE | O_DIRECTORY | O_APPEND)) &&
+                   (argument & O_APPEND) == (flags & O_APPEND) ? 0 : -EOPNOTSUPP;
+        }
+#endif
         int access = rights == 1 ? O_RDONLY : O_WRONLY;
 #ifdef AEFD_TERMINAL_DUPLEX_BINDINGS
         if (rights == 3)

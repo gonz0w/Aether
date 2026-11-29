@@ -62,10 +62,10 @@ def main():
     for name in ('sdk', 'archive', 'tools-lock', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--applet', choices=('dirname', 'sha256sum'), help='build only the affected provider')
-    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf', 'state-query-fit'), default='bytecount',
+    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf', 'state-query-fit', 'state-query'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
     args = parser.parse_args()
-    if args.profile == 'state-query-fit' and args.applet is not None:
+    if args.profile in ('state-query-fit', 'state-query') and args.applet is not None:
         parser.error('state-query-fit measures the complete fixed multicall')
     work = args.work.resolve()
     if not work.is_relative_to(ROOT / 'userland/build'):
@@ -127,7 +127,11 @@ def main():
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
         report['provider_profile'] = args.profile
-        if args.profile in ('hash-leaf', 'state-query-fit'):
+        if args.profile == 'state-query':
+            bound = r1.build_query_providers('query-tool', sdk / 'musl-1.2.6', work,
+                                            sdk / 'stage/usr/lib', sdk / 'stage/usr/include')
+            provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
+        elif args.profile in ('hash-leaf', 'state-query-fit'):
             bound = r1.build_hash_providers('hash-tool', sdk / 'musl-1.2.6', work,
                                            sdk / 'stage/usr/lib', sdk / 'stage/usr/include', tool=True)
             provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
@@ -168,7 +172,7 @@ def main():
                                        'pub const launch=@import("native_launch.zig");\n')
         state_tools = ('cat', 'dirname', 'find', 'id', 'ls', 'mktemp', 'rm', 'sha256sum', 'sort')
         selected_applets = (args.applet,) if args.applet else ('dirname', 'sha256sum')
-        if args.profile == 'state-query-fit':
+        if args.profile in ('state-query-fit', 'state-query'):
             selected_applets = ('state-query',)
         for applet in selected_applets:
             case = work / applet
@@ -302,6 +306,7 @@ pub fn main() !void {
             raise ValueError('matched hash tool exceeds the approved 96 KiB intake')
         report['status'] = {
             'state-query-fit': 'linked; state query command authority and native APIs require integration',
+            'state-query': 'linked; full package query workload requires matched native qualification',
             'hash-leaf': 'linked; matched hash bindings require native qualification',
             'bytecount': 'linked; native runtime unsupported by current package bindings',
         }[args.profile]

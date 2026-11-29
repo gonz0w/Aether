@@ -30,9 +30,16 @@ int64_t aefd_table_pipe(struct aefd_bindings *map, struct aefd_client *client,
             goto invalid;
         return result.status;
     }
+#if defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY)
+    if (result.read_selector < 3 || result.read_selector >= AEFD_SOURCE_COUNT ||
+        result.read_selector % 2 != 1 ||
+        result.write_selector != result.read_selector + 1)
+        goto invalid;
+#else
     if (!((result.read_selector == 3 && result.write_selector == 4) ||
           (result.read_selector == 5 && result.write_selector == 6)))
         goto invalid;
+#endif
     for (unsigned fd = 0; fd < AEFD_BINDINGS_COUNT; ++fd)
         if (map->slots[fd].kind == AEFD_BIND_PIPE &&
             (map->slots[fd].selector == result.read_selector ||

@@ -21,12 +21,18 @@
 #if defined(AETHER_FS_PACKAGE_MAWK) && !defined(AETHER_FS_PACKAGE_HASH)
 #error "Mawk requires the closed hash engine composition"
 #endif
+#if defined(AETHER_FS_PACKAGE_QUERY) && (!defined(AETHER_FS_PACKAGE_HASH) || defined(AETHER_FS_PACKAGE_MAWK))
+#error "Package queries require their separate hash engine selection"
+#endif
+#if defined(AETHER_FS_PACKAGE_QUERY_SECOND) && !defined(AETHER_FS_PACKAGE_QUERY)
+#error "The second package writer requires the query selection"
+#endif
 #ifdef AETHER_FS_PACKAGE_HASH
 #define AETHER_FS_HOME_REQUEST_LIMIT 256
 #ifndef AETHER_PACKAGE_HASH_SEED_MUTATIONS
 #error "Hash leaf requires its frozen exact seed mutation count"
 #endif
-#ifdef AETHER_FS_PACKAGE_MAWK
+#if defined(AETHER_FS_PACKAGE_MAWK) || defined(AETHER_FS_PACKAGE_QUERY)
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 13 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80
 #error "Mawk seed exceeds its derived closed mutation bound"
 #endif
@@ -219,7 +225,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 h->flags == 48 && !close_attempted &&
                 !h->service.reader_close && !h->service.writer_close;
     }
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_HASH_COLD)
+#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND)
     valid = valid && !h->mkdir.provider && !h->mkdir.returned &&
             !h->create.provider && !h->create.returned;
 #ifdef AETHER_FS_PACKAGE_HASH_COLD
@@ -283,7 +289,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 (h->service.stop == 2 || h->service.stop == 5) &&
                 h->service.error && !h->service.txg && !h->service.bytes_staged;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND)
     if (accepted) {
         switch (h->phase) {
         case 0:

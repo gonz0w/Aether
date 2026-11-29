@@ -36,9 +36,14 @@ pub(super) fn exec_file_snapshot(
     address: u64,
     length: usize,
 ) -> i64 {
+    #[cfg(native_package_query)]
+    let valid = matches!(address, 0x910000 | 0x954000) && (1..=272 * 1024).contains(&length);
     #[cfg(native_package_mawk)]
     let valid = address == 0x910000 && (1..=272 * 1024).contains(&length);
-    #[cfg(all(native_package_hash, not(native_package_mawk)))]
+    #[cfg(all(
+        native_package_hash,
+        not(any(native_package_mawk, native_package_query))
+    ))]
     let valid = address == 0x910000 && (1..=96 * 1024).contains(&length);
     #[cfg(all(native_package_bytecount, not(native_package_hash)))]
     let valid = address == 0x904000 && (1..=48 * 1024).contains(&length);
@@ -109,6 +114,25 @@ impl Control for Native {
             image.len(),
         )
     }
+    #[cfg(native_package_query)]
+    fn exec_cached(
+        &mut self,
+        process: u64,
+        token: u64,
+        arguments: &[u8; 512],
+        address: usize,
+        length: usize,
+    ) -> i64 {
+        exec_file_snapshot(process, token, arguments, address as u64, length)
+    }
+    #[cfg(native_package_query)]
+    fn exec_shell(&mut self, process: u64, token: u64, arguments: &[u8; 512]) -> i64 {
+        call(
+            0x23007,
+            [0xa001, process, 0xc001, token, arguments.as_ptr() as u64, 0],
+        )
+        .0
+    }
     fn receipt(&mut self, process: u64) -> Status {
         call(0x23008, [0xa001, process, 0, 0, 0, 0])
     }
@@ -158,6 +182,14 @@ impl Control for Native {
 }
 
 impl AppControl for Native {
+    #[cfg(native_package_query)]
+    fn launch_query(&mut self, record: &[u8; 560], reader: u64, writer: u64) -> i64 {
+        call(
+            0x2300a,
+            [0xa001, 0xc002, 1, record.as_ptr() as u64, reader, writer],
+        )
+        .0
+    }
     /// Separately selected ordinary-app launch; negative status transfers nothing.
     fn launch_app(&mut self, record: &[u8; 320], reader: u64, writer: u64) -> i64 {
         call(

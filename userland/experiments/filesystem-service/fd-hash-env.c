@@ -3,6 +3,122 @@
 #include "fd-hash-env.h"
 #include <stdint.h>
 #include <string.h>
+#ifdef AEFD_PACKAGE_QUERY
+static unsigned short word16(const unsigned char *raw, unsigned at)
+{
+    return (unsigned short)(raw[at] | (unsigned)raw[at + 1] << 8);
+}
+static void put16(unsigned char *raw, unsigned at, unsigned value)
+{
+    raw[at] = (unsigned char)value;
+    raw[at + 1] = (unsigned char)(value >> 8);
+}
+int aefd_query_arguments_valid(const unsigned char raw[512])
+{
+    if (!raw) return 0;
+    unsigned argc = word16(raw, 0), envc = word16(raw, 2), used = word16(raw, 4);
+    if (!argc || argc > 20 || envc > 10 || used > 384 || word16(raw, 6) != 1)
+        return 0;
+    for (unsigned i = 8; i < 16; ++i) if (raw[i]) return 0;
+    for (unsigned i = 76; i < 128; ++i) if (raw[i]) return 0;
+    unsigned at = 0;
+    for (unsigned which = 0; which < 2; ++which) {
+        unsigned count = which ? envc : argc, slots = which ? 10 : 20;
+        unsigned offsets = which ? 56 : 16, bound = which ? 32 : 160;
+        for (unsigned i = 0; i < slots; ++i) {
+            unsigned offset = word16(raw, offsets + i * 2);
+            if (i >= count) { if (offset) return 0; continue; }
+            if (offset != at || at >= used) return 0;
+            unsigned start = at;
+            while (at < used && raw[128 + at]) ++at;
+            if (at == used || at - start + 1 > bound || (!which && !i && at == start))
+                return 0;
+            ++at;
+        }
+    }
+    if (at != used) return 0;
+    for (; at < 384; ++at) if (raw[128 + at]) return 0;
+    return 1;
+}
+static int query_path(const char *path, char *const argv[])
+{
+    static const char *const tools[] = {
+        "awk", "cat", "dirname", "find", "id", "ls", "mktemp", "rm", "sha256sum", "sort"
+    };
+    const char *name = NULL;
+    if (strncmp(path, "/pm/bin/", 8)) return 0;
+    for (unsigned i = 0; i < sizeof tools / sizeof *tools; ++i)
+        if (!strcmp(path + 8, tools[i])) name = tools[i];
+    if (!name && !strcmp(path + 8, "sh")) {
+        name = "sh";
+        if (!argv[1]) return 0;
+        if (!strcmp(argv[1], "/pm/mk/check-root.sh")) {
+            if (!argv[2] || strcmp(argv[2], "state") || argv[3]) return 0;
+        } else if (!strcmp(argv[1], "/pm/mk/verify-metadata.sh")) {
+            if (!argv[2] || strcmp(argv[2], "hash-file") || !argv[3] || argv[4]) return 0;
+        } else return 0;
+    }
+    return name && (!strcmp(argv[0], name) || !strcmp(argv[0], path));
+}
+int aefd_hash_arguments(unsigned char out[512], const char *path,
+                        char *const argv[], char *const envp[])
+{
+    if (!out || !path || !argv || !argv[0] || !envp || !query_path(path, argv))
+        return 0;
+    unsigned char next[512] = {0};
+    unsigned used = 0, argc = 0, envc = 0, seen = 0;
+    while (argc < 20 && argv[argc]) {
+        size_t length = strnlen(argv[argc], 160);
+        if (length == 160 || used + length + 1 > 384) return 0;
+        put16(next, 16 + argc * 2, used);
+        memcpy(next + 128 + used, argv[argc], length);
+        used += (unsigned)length + 1;
+        ++argc;
+    }
+    if (argv[argc]) return 0;
+    static const char *const names[] = {
+        "PATH=", "LC_ALL=", "HOME=", "PWD=", "ROOT=", "TMPDIR=",
+        "SHLVL=", "OLDPWD=", "_=", "LOGNAME="
+    };
+    while (envc < 10 && envp[envc]) {
+        const char *entry = envp[envc];
+        size_t length = strnlen(entry, 32);
+        if (length == 32 || used + length + 1 > 384) return 0;
+        unsigned kind;
+        for (kind = 0; kind < 10; ++kind)
+            if (!strncmp(entry, names[kind], strlen(names[kind]))) break;
+        if (kind == 10 || (seen & (1U << kind))) return 0;
+        const char *value = entry + strlen(names[kind]);
+        if ((kind == 0 && strcmp(value, "/pm/bin")) ||
+            (kind == 1 && strcmp(value, "C")) ||
+            (kind == 2 && strcmp(value, "/pm")) ||
+            (kind == 3 && strcmp(value, "/pm") && strcmp(value, "/pm/mk") && strcmp(value, "/pkg")) ||
+            (kind == 4 && strcmp(value, "/pkg")) ||
+            (kind == 5 && strcmp(value, "/tmp")) ||
+            (kind == 7 && strcmp(value, "/pm") && strcmp(value, "/pm/mk") && strcmp(value, "/pkg")))
+            return 0;
+        if (kind == 6) {
+            if (!*value) return 0;
+            for (const char *p = value; *p; ++p) if (*p < '0' || *p > '9') return 0;
+        }
+        for (const unsigned char *p = (const unsigned char *)entry; *p; ++p)
+            if (*p < 32 || *p > 126) return 0;
+        seen |= 1U << kind;
+        put16(next, 56 + envc * 2, used);
+        memcpy(next + 128 + used, entry, length);
+        used += (unsigned)length + 1;
+        ++envc;
+    }
+    if (envp[envc] || (seen & 63) != 63) return 0;
+    put16(next, 0, argc);
+    put16(next, 2, envc);
+    put16(next, 4, used);
+    put16(next, 6, 1);
+    if (!aefd_query_arguments_valid(next)) return 0;
+    memcpy(out, next, sizeof next);
+    return 1;
+}
+#else
 static int cwd(const char *s)
 {
     return !strcmp(s, "/") || !strcmp(s, "/pkg") || !strcmp(s, "/pkg/mk") ||
@@ -93,3 +209,5 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
     memcpy(out, next, sizeof next);
     return 1;
 }
+
+#endif

@@ -35,6 +35,21 @@ pub fn decodeSelected(raw: *const [record_size]u8, retained_namespace: bool) Err
     };
 }
 
+pub const query_record_size = 560;
+pub const QueryRecord = struct { args: launch.QueryArguments, engine: u64, reader: u64, writer: u64 };
+/// Selected query root retains namespace custody in its Rust Owner.
+pub fn decodeQuery(raw: *const [query_record_size]u8) Error!QueryRecord {
+    if (!std.mem.eql(u8, raw[0..8], "AENAP003") or
+        std.mem.readInt(u64, raw[8..16], .little) != query_record_size or
+        !std.mem.allEqual(u8, raw[552..560], 0)) return error.InvalidLaunch;
+    return .{
+        .args = launch.queryArguments(raw[16..528]) catch return error.InvalidLaunch,
+        .engine = std.mem.readInt(u64, raw[528..536], .little),
+        .reader = std.mem.readInt(u64, raw[536..544], .little),
+        .writer = std.mem.readInt(u64, raw[544..552], .little),
+    };
+}
+
 // Exactly one local binding per app lifetime. No global registry or retained view.
 pub const Binding = struct {
     clock: u64 = 0,

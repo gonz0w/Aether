@@ -103,3 +103,7 @@ int aether_zpl_getattr(aether_zpl_view *view, uint64_t object,
     *out = metadata;
     return 0;
 }
+
+#ifdef AETHER_FS_PACKAGE_QUERY
+#include "zpl-query.inc"
+#endif

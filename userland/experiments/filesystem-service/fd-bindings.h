@@ -45,7 +45,7 @@ static inline int aefd_binding_valid(struct aefd_binding slot)
         return slot.selector >= 1 && slot.selector <= 3;
 #endif
     case AEFD_BIND_PIPE:
-        return slot.selector >= 3 && slot.selector <= 6;
+        return slot.selector >= 3 && slot.selector < AEFD_SOURCE_COUNT;
     case AEFD_BIND_FILE:
         return aefd_file_selector(slot.selector);
     default:

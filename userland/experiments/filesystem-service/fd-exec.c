@@ -84,7 +84,7 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
     if (!f || !path)
         return -22;
     struct aefd_startup *b = &f->boot;
-    if (b->phase != 2 || b->identity.slot < 2 || b->identity.slot > 4 ||
+    if (b->phase != 2 || b->identity.slot < 2 || b->identity.slot > AEFD_PEER_COUNT ||
         b->context.state != 1 || b->context.client.live != 1 ||
         b->context.native.retired ||
         observed.input != b->context.native.input ||
@@ -103,9 +103,9 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
     unsigned char raw[AEFD_ZSH_EXEC_BYTES] = {0};
     if (
 #ifdef AEFD_PACKAGE_HASH
-        b->hash_role != 1 || !aefd_hash_arguments(raw + 400, path, argv, envp)
+        b->hash_role != 1 || !aefd_hash_arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, path, argv, envp)
 #else
-        b->identity.slot != 2 || !arguments(raw + 400, argv, envp)
+        b->identity.slot != 2 || !arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, argv, envp)
 #endif
     )
         return -7;
@@ -119,7 +119,7 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
     result = aefd_zsh_capture(b, observed, (long)pid, (long)parent, raw + 32);
     if (result ||
         !aefd_zsh_exec_encode(raw, sizeof(raw), raw + 32, observed, (long)pid,
-                              (long)parent, f->counter + 1, path, raw + 400)) {
+                              (long)parent, f->counter + 1, path, raw + AEFD_ZSH_ARGUMENT_OFFSET)) {
         if (!b->context.client.live || b->context.native.retired)
             return failed(f);
         aefd_native_leave(&b->context.native);

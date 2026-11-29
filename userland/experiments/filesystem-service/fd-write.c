@@ -25,7 +25,18 @@ int64_t aefd_routed_write(const struct aefd_bindings *map,
         return binding.selector & 2 ? (int64_t)count : -9;
 #endif
     if (binding.kind == AEFD_BIND_FILE)
+#ifdef AEFD_PACKAGE_QUERY
+    {
+        const uint64_t args[4] = {binding.selector, count, 0, 0};
+        struct aefd_reply reply;
+        int complete = aefd_client_exchange(client, 17, args, input, count, &reply);
+        if (complete != 1)
+            return complete == 0 ? -22 : -5;
+        return reply.status ? reply.status : (int64_t)reply.result;
+    }
+#else
         return -30;
+#endif
     if (!streams || !streams->write)
         return -38;
     if (count)

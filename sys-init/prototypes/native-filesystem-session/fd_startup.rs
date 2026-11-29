@@ -29,7 +29,14 @@ pub const TERMINAL_BINDINGS: bool = cfg!(any(
     ))
 ))]
 compile_error!("Zsh filesystem startup requires the matched canonical MODE/SIGINT selection");
-pub const BYTES: usize = if cfg!(native_zsh_filesystem) {
+pub const PIPE_COUNT: usize = if cfg!(native_package_query) { 4 } else { 2 };
+pub const SOURCE_COUNT: usize = 3 + PIPE_COUNT * 2;
+pub const PEER_COUNT: usize = if cfg!(native_package_query) { 5 } else { 4 };
+pub const HISTORY_OFFSET: usize = 176 + SOURCE_COUNT * 16;
+pub const FACTORY_OFFSET: usize = HISTORY_OFFSET + PIPE_COUNT * 4;
+pub const BYTES: usize = if cfg!(native_package_query) {
+    408
+} else if cfg!(native_zsh_filesystem) {
     336
 } else {
     304
@@ -93,8 +100,8 @@ pub struct Plan {
     pub parent: u32,
     pub generation: u64,
     pub bindings: [Binding; 16],
-    pub sources: [Source; 7],
-    pub history: [u32; 2],
+    pub sources: [Source; SOURCE_COUNT],
+    pub history: [u32; PIPE_COUNT],
 }
 /// Trusted owner state, not native authentication. Validation must inspect
 /// authoritative state without effects. Activation follows exact context-ready.
@@ -107,7 +114,12 @@ pub trait ForkStreams {
 /// On any error output remains unchanged. Delivery/partial failure is external.
 pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     let identity = greeting(plan.identity, plan.shell, plan.parent)?;
-    if plan.generation == 0 || plan.history.iter().any(|g| *g > 9) {
+    if plan.generation == 0
+        || plan
+            .history
+            .iter()
+            .any(|g| *g > if cfg!(native_package_query) { 15 } else { 9 })
+    {
         return Err(-22);
     }
     if cfg!(native_zsh_process) && !matches!(plan.identity.slot, 1 | 2) {
@@ -115,7 +127,7 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     }
     if DUPLEX_BINDINGS
         && !cfg!(native_zsh_process)
-        && (plan.history != [0; 2]
+        && (plan.history != [0; PIPE_COUNT]
             || plan.bindings.iter().enumerate().any(|(fd, b)| {
                 if fd < 3 {
                     b.kind != 4 || b.selector as usize != fd || b.cloexec != 0
@@ -126,7 +138,7 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     {
         return Err(-22);
     }
-    let mut seen = [false; 7];
+    let mut seen = [false; SOURCE_COUNT];
     for (i, binding) in plan.bindings.iter().enumerate() {
         if binding.cloexec > 1 {
             return Err(-22);
@@ -147,7 +159,9 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
                 }
                 seen[binding.selector as usize] = true;
             }
-            2 if (3..=6).contains(&binding.selector) => seen[binding.selector as usize] = true,
+            2 if (3..SOURCE_COUNT as u8).contains(&binding.selector) => {
+                seen[binding.selector as usize] = true
+            }
             3 if (FIRST_FILE_FD..=15).contains(&binding.selector) => {
                 if plan.bindings[..i]
                     .iter()
@@ -169,7 +183,7 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
         if DUPLEX_BINDINGS && i < 3 && source.reference != 0x7a000001 | (i as u32) << 16 {
             return Err(-22);
         }
-        let rights = if i == 0 || i == 3 || i == 5 { 1 } else { 2 };
+        let rights = if i == 0 || i >= 3 && i % 2 == 1 { 1 } else { 2 };
         if !seen[i] || source.selector != i as u32 || source.rights != rights || source.bound != 16
         {
             return Err(-22);
@@ -216,11 +230,12 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
             put(output, 176 + i * 16 + j * 4, *value);
         }
     }
-    put(output, 288, plan.history[0]);
-    put(output, 292, plan.history[1]);
+    for (i, history) in plan.history.iter().enumerate() {
+        put(output, HISTORY_OFFSET + i * 4, *history);
+    }
     put(
         output,
-        296,
+        FACTORY_OFFSET,
         if plan.identity.slot == 1 && (!cfg!(native_zsh_filesystem) || cfg!(native_zsh_process)) {
             0x76050001
         } else {
@@ -229,7 +244,7 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     );
     put(
         output,
-        300,
+        FACTORY_OFFSET + 4,
         if MODE_BINDINGS && (!cfg!(native_zsh_process) || plan.identity.slot == 1) {
             0x7d000001
         } else {
@@ -238,10 +253,15 @@ pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     );
     #[cfg(native_zsh_filesystem)]
     {
-        for offset in [304, 308, 312, 316] {
+        for offset in [
+            FACTORY_OFFSET + 8,
+            FACTORY_OFFSET + 12,
+            FACTORY_OFFSET + 16,
+            FACTORY_OFFSET + 20,
+        ] {
             put(output, offset, 1000);
         }
-        put(output, 320, 1);
+        put(output, FACTORY_OFFSET + 24, 1);
     }
     Ok(())
 }

@@ -58,7 +58,13 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         } else {
             15
         })?;
-        let root_rights = Rights::new(if cfg!(fs_package_hash) { 19 } else { 3 })?;
+        let root_rights = Rights::new(if cfg!(fs_package_query) && !cfg!(fs_package_hash_cold) {
+            31
+        } else if cfg!(fs_package_hash) {
+            19
+        } else {
+            3
+        })?;
         let connection = self
             .connections
             .iter()

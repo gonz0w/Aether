@@ -51,6 +51,15 @@ const _: () = {
 };
 
 unsafe extern "C" {
+    #[cfg(fs_package_query)]
+    fn aether_zpl_directory_entries(
+        view: *mut c_void,
+        object: u64,
+        generation: u64,
+        out: *mut u8,
+        capacity: usize,
+        length: *mut usize,
+    ) -> i32;
     fn aether_zpl_open_write(
         spa: *mut c_void,
         dataset: *const c_char,
@@ -208,6 +217,46 @@ impl policy::CreatingBackend for Zpl<'_> {
 }
 
 impl Backend for Zpl<'_> {
+    #[cfg(fs_package_query)]
+    fn directory_entries(
+        &mut self,
+        directory: Node,
+        out: &mut [u8; MAX_READ],
+    ) -> Result<usize, Error> {
+        out.fill(0);
+        if self.consumed {
+            return Err(Error::Closed);
+        }
+        let (object, generation) = directory.identity();
+        let mut length = 0;
+        // SAFETY: the policy supplies a held identity. The exclusive live view
+        // retains its SPA. C owns its cursor only until return, observes EOF,
+        // and writes into this initialized disjoint bounded buffer.
+        let code = unsafe {
+            aether_zpl_directory_entries(
+                self.pointer.as_ptr(),
+                object,
+                generation,
+                out.as_mut_ptr(),
+                out.len(),
+                &mut length,
+            )
+        };
+        if let Err(error) = status(code) {
+            out.fill(0);
+            return Err(error);
+        }
+        let result = out
+            .get(..length)
+            .ok_or(Error::InvalidMetadata)
+            .and_then(policy::validate_directory_entries);
+        if let Err(error) = result {
+            out.fill(0);
+            return Err(error);
+        }
+        out[length..].fill(0);
+        Ok(length)
+    }
     #[cfg(fs_directory_contexts)]
     fn directory_context(
         &mut self,

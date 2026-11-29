@@ -2,7 +2,13 @@
 #![no_std]
 //! Trusted owner-side mechanisms. Labels never confer native authority.
 use af07_transport::Kernel;
-pub const FILE_ARGUMENT_BYTES: usize = if cfg!(native_package_mawk) { 400 } else { 272 };
+pub const FILE_ARGUMENT_BYTES: usize = if cfg!(native_package_query) {
+    512
+} else if cfg!(native_package_mawk) {
+    400
+} else {
+    272
+};
 pub type Status = (i64, u64, u64);
 /// Delivered-interrupt ticks only; zero must never disable an armed deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +88,30 @@ pub trait Control: Kernel + Clone {
     ) -> i64 {
         -38
     }
+    #[cfg(native_package_query)]
+    fn exec_cached(
+        &mut self,
+        _process: u64,
+        _token: u64,
+        _arguments: &[u8; 512],
+        _address: usize,
+        _length: usize,
+    ) -> i64 {
+        -38
+    }
+    #[cfg(native_package_query)]
+    fn exec_shell(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> i64 {
+        -38
+    }
     fn receipt(&mut self, process: u64) -> Status;
     fn publish(&mut self, process: u64, token: u64) -> i64;
 }
 /// Additive selected one-app seam; existing Control implementors are unchanged.
 pub trait AppControl: Control {
+    #[cfg(native_package_query)]
+    fn launch_query(&mut self, _record: &[u8; 560], _reader: u64, _writer: u64) -> i64 {
+        -38
+    }
     fn launch_app(&mut self, record: &[u8; 320], reader: u64, writer: u64) -> i64;
 }
 #[cfg(all(owner_control_host_trap, any(target_os = "none", not(test))))]
@@ -210,7 +235,7 @@ mod host_trap {
             LAST.with(|last| assert_eq!(*last.borrow(), None, "NO_INVALID_SNAPSHOT_TRAP"));
         }
     }
-    #[cfg(native_package_hash)]
+    #[cfg(all(native_package_hash, not(native_package_query)))]
     #[test]
     fn actual_hash_exec_uses_only_fixed_complete_snapshot_span() {
         let args = [0; FILE_ARGUMENT_BYTES];
@@ -255,6 +280,65 @@ mod host_trap {
             );
             LAST.with(|last| assert_eq!(*last.borrow(), None));
         }
+    }
+    #[cfg(native_package_query)]
+    #[test]
+    fn actual_query_controls_bind_cache_windows_shell_source_and_packed_root() {
+        let mut native = Native;
+        let args = [0; 512];
+        for address in [0x910000, 0x954000] {
+            assert_eq!(
+                native.exec_cached(0xb0000106, 15, &args, address, 208088),
+                0
+            );
+            LAST.with(|last| {
+                assert_eq!(
+                    *last.borrow(),
+                    Some((
+                        0x2300b,
+                        [
+                            0xa001,
+                            0xb0000106,
+                            address as u64,
+                            15,
+                            args.as_ptr() as u64,
+                            208088
+                        ]
+                    ))
+                )
+            });
+        }
+        for (address, length) in [
+            (0x910001, 4096),
+            (0x954001, 4096),
+            (0x954000, 278529),
+            (0x910000, 0),
+        ] {
+            LAST.with(|last| *last.borrow_mut() = None);
+            assert_eq!(
+                native.exec_cached(0xb0000106, 15, &args, address, length),
+                -22
+            );
+            LAST.with(|last| assert_eq!(*last.borrow(), None));
+        }
+        assert_eq!(native.exec_shell(0xb0000106, 16, &args), 0);
+        LAST.with(|last| {
+            assert_eq!(
+                *last.borrow(),
+                Some((
+                    0x23007,
+                    [0xa001, 0xb0000106, 0xc001, 16, args.as_ptr() as u64, 0]
+                ))
+            )
+        });
+        let record = [0; 560];
+        assert_eq!(native.launch_query(&record, 31, 32), 0);
+        LAST.with(|last| {
+            assert_eq!(
+                *last.borrow(),
+                Some((0x2300a, [0xa001, 0xc002, 1, record.as_ptr() as u64, 31, 32]))
+            )
+        });
     }
     #[cfg(native_package_bytecount)]
     #[test]

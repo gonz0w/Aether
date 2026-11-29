@@ -1,7 +1,7 @@
 # Native bytecount package prerequisites
 
-For pkg-mgr and the Aether/userland/storage owners. The hash, record and list commands have
-run on Aether. Full local-bundle import remains open. This is the dependency inventory for the
+For pkg-mgr and the Aether/userland/storage owners. Cold Aether Zsh has run the
+hash and record checks and the full list and files queries. Full local-bundle import remains open. This is the dependency inventory for the
 existing local-bundle workload in [AETHER-RELEASE](AETHER-RELEASE.md), not a new
 shared API, base-package selection or permission to modify sibling implementations.
 Aether is the sole release target. No Apple work is required.
@@ -99,22 +99,23 @@ Cold Aether Zsh ran the package hash script with persisted dirname and
 sha256sum. It also ran the package record validator and list view with
 persisted mawk. For the bytecount fixture, the schema accepted the
 registered record and the list view returned bytecount 0.1 as a dependency.
-The full import, files and verify paths still need native qualification.
+Full bundle import and installed-payload verification still need native qualification.
 [Hash trial](../../sys-init/docs/HASH-LEAF-TRIAL.md).
 [Record and list trial](../../sys-init/docs/MAWK-LEAF-TRIAL.md).
 
-The unchanged `state.sh list ROOT` and `state.sh files ROOT bytecount`
-also check the private root, enumerate the package state, reconstruct and
-hash the manifest and build record, sort the requested view and remove
-their temporary files. With the registered bytecount fixture, each command
-launched 29 external commands on the development host, including 13 calls
-to awk. The expected list is 25 bytes. The expected files view is 218 bytes
-across the executable and license rows.
+The unchanged `state.sh list /pkg` and `state.sh files /pkg bytecount` each
+passed on a cold Aether boot from a copy of the same exported OpenZFS fixture.
+Each script checked the private root, enumerated package state, reconstructed
+and hashed the manifest and build record, and removed its temporary files.
+List printed the 25-byte row for bytecount 0.1 as a dependency. Files printed
+the complete 218-byte executable and license rows with their digests, sizes
+and modes. The records were prepared by two fixture writers. Native import of
+the bundle and execution of the imported payload remain in issue 18.
+[Cold query commands and results](../../sys-init/docs/PACKAGE-QUERY-TRIAL.md).
 
-The target build supplies nine of the required commands in one 208,088-byte
-Toybox executable. Zsh supplies sh, and mawk supplies awk. Running the full
-commands on Aether still requires nested shell execution, directory reads
-and the disposable scratch directory.
+For each query Zsh launched three child shells, thirteen mawk commands and
+thirteen commands from the nine-applet Toybox build. The persisted query
+builds of mawk and Toybox were 272,232 and 211,520 bytes respectively.
 [Target build and numeric uid check](../../userland/experiments/package-hash-fit/README.md#package-state-query-tool-fit).
 
 ## Native bytecount admission

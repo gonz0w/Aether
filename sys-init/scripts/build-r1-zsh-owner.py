@@ -12,6 +12,7 @@ import time
 
 from bounded_tools import run_tool
 import mawk_leaf_payload as mawk
+import package_query_payload as query
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -24,6 +25,7 @@ INPUTS = {
 CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'package-cold': 124 * 1024,
                'hash-seed': 124 * 1024, 'hash-cold': 124 * 1024,
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
+CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
 PHDRS { code PT_LOAD FLAGS(5); }
@@ -43,6 +45,10 @@ def digest(data):
 
 def load_inputs(args):
     result = {}
+    if args.role in query.ROLES:
+        members = query.read_inputs(args.query_inputs)
+        query.pack(args.role, members)
+        return {name: args.query_inputs / name for name in query.NAMES}
     if args.role.startswith('mawk-'):
         paths = [(args.mawk_inputs / name).resolve(strict=True) for name in mawk.INPUT_NAMES]
         if any(not path.is_file() or path.stat().st_size > limit for path, limit in
@@ -88,7 +94,9 @@ def owner_rows(role):
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
     mawk_leaf = role.startswith('mawk-')
-    hash_leaf = mawk_leaf or role.startswith('hash-')
+    query_role = role in query.ROLES
+    cold = role.endswith('-cold') or role in query.ROLES[2:]
+    hash_leaf = mawk_leaf or role.startswith('hash-') or query_role
     for row in profiles['roles']['seed' if package or hash_leaf else role]:
         name, source, edition, cfg, dependencies = shared[row] if isinstance(row, str) else row
         cfg = list(cfg)
@@ -97,16 +105,22 @@ def owner_rows(role):
             cfg.append('native_package_hash')
             if mawk_leaf:
                 cfg.append('native_package_mawk')
-            if role.endswith('-cold'):
+            if query_role:
+                cfg.append('native_package_query')
+            if cold:
                 cfg.append('native_package_hash_cold')
             if name in ('filesystem_client', 'filesystem_readonly'):
                 cfg.append('fs_package_hash')
                 if mawk_leaf:
                     cfg.append('fs_package_mawk')
-                if role.endswith('-cold'):
+                if query_role:
+                    cfg.append('fs_package_query')
+                    if name == 'filesystem_readonly':
+                        cfg.append('fs_file16')
+                if cold:
                     cfg.append('fs_package_hash_cold')
             if name == 'filesystem_readonly':
-                source = 'userland/experiments/filesystem-service/hash-readonly.rs'
+                source = 'userland/experiments/filesystem-service/' + ('query-files.rs' if query_role else 'hash-readonly.rs')
             elif name == 'native_app_runtime':
                 source = 'sys-init/prototypes/native-filesystem-session/hash_runtime.rs'
         elif package and (name in ('filesystem_readonly', 'native_app_runtime', 'owner_control') or not name):
@@ -126,7 +140,7 @@ def build(args):
     work.mkdir(mode=0o700)
     (work / 'tmp').mkdir()
     (work / 'owner.ld').write_text(LINKER)
-    if not args.role.startswith(('hash-', 'mawk-')):
+    if not args.role.startswith(('hash-', 'mawk-', 'query-')):
         for name, path in inputs.items():
             (work / name).write_bytes(path.read_bytes())
     environment = {
@@ -135,8 +149,21 @@ def build(args):
         'AETHER_ZSH_FILE_EXEC_ELF': str(work / 'probe'),
     }
     libraries = {}
-    hash_leaf = args.role.startswith(('hash-', 'mawk-'))
-    if args.role.startswith('mawk-'):
+    hash_leaf = args.role.startswith(('hash-', 'mawk-', 'query-'))
+    if args.role in query.ROLES:
+        reference, _ = query.pack(args.role, query.read_inputs(args.query_inputs))
+        environment.update(AETHER_QUERY_REFERENCE_BYTES=str(len(reference)),
+                           AETHER_QUERY_PHASE=str(query.ROLES.index(args.role) + 1))
+        # Use the pinned Zig standard library's SHA-256 in this freestanding
+        # Rust Owner. Build the scalar implementation for the existing CPU.
+        digest_object = work / 'query-sha256.o'
+        run_tool([str(args.zig.resolve(strict=True)), 'build-obj',
+                  str(ROOT / 'sys-init/prototypes/native-filesystem-session/query_digest.zig'),
+                  '-target', 'x86_64-freestanding-none', '-mcpu=baseline-sse-sse2',
+                  '-O', 'ReleaseSmall', '-fno-strip', '-fno-stack-check', '-fno-stack-protector',
+                  '--cache-dir', str(work / 'zig-cache'), '--global-cache-dir', str(work / 'global-cache'),
+                  '-femit-bin=' + str(digest_object)], environment, work / 'digest.log', timeout=60, cwd=work)
+    elif args.role.startswith('mawk-'):
         for name, path in inputs.items():
             environment['AETHER_PACKAGE_MAWK_' + name.upper() + '_BYTES'] = str(path.stat().st_size)
     elif hash_leaf:
@@ -161,6 +188,8 @@ def build(args):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
+            if args.role in query.ROLES:
+                argv.append('-Clink-arg=' + str(digest_object))
         argv.extend((str(ROOT / source), '-o', str(output)))
         run_tool(argv, environment, work / f'{name or "owner"}.log', timeout=30, cwd=work)
     elf = work / 'owner.elf'
@@ -200,8 +229,54 @@ pub static LAYOUT: [u64; 2] =
                                         sha256=digest(path.read_bytes())) for name, path in inputs.items()},
                       owner_abi=32, runtime_region_bytes=32768, workspace_address=0x909000,
                       snapshot_address=0x910000, snapshot_bytes=mawk.TOOL_BYTES_MAX if args.role.startswith('mawk-') else 98304)
+    if args.role in query.ROLES:
+        result.pop('snapshot_bytes')
+        result.pop('snapshot_address')
+        result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
+                      cache_addresses=[0x910000, 0x954000, 0x9a0000] if args.role in query.ROLES[2:] else [])
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
+
+
+def check_query_files(args):
+    """Run the real cold filesystem client and digest against a framed host fixture."""
+    work = args.work.resolve()
+    work.mkdir(mode=0o700)
+    # Size the structural ELF data at the target baseline. Actual execution
+    # admission still consumes the matched target build and its receipts.
+    members = [b'\x7fELF' + bytes(270264 - 4), b'pkg-mgr-fixture-v1\n', b'',
+               (ROOT / 'pkg-mgr/fixtures/native-bytecount-state/package.tsv').read_bytes(),
+               b'\x7fELF' + bytes(208088 - 4)]
+    members.extend((ROOT / 'pkg-mgr/mk' / name).read_bytes() for name in query.NAMES[5:])
+    (work / 'cold').write_bytes(query.pack('query-list', members)[0])
+    for index, data in enumerate(members, start=1):
+        (work / str(index)).write_bytes(data)
+    env = dict(PATH='/usr/bin:/bin', LC_ALL='C', TMPDIR=str(work), AETHER_QUERY_TEST_DATA=str(work))
+    run_tool([str(args.zig.resolve(strict=True)), 'build-obj',
+              str(ROOT / 'sys-init/prototypes/native-filesystem-session/query_digest.zig'),
+              '-O', 'ReleaseSmall', '--cache-dir', str(work / 'cache'),
+              '--global-cache-dir', str(work / 'global'), '-femit-bin=' + str(work / 'digest.o')],
+             env, work / 'digest.log', timeout=60, cwd=work)
+    for name, src, edition, flags, deps in owner_rows('query-list'):
+        argv = [str(args.rustc.resolve(strict=True)), '--edition=' + edition, '-Dwarnings',
+                '-Dunsafe_op_in_unsafe_fn', '-Ldependency=' + str(work), '--crate-name=' + name]
+        for opt in flags:
+            argv.extend(('--cfg', opt))
+        for dep in deps:
+            argv.extend(('--extern', dep + '=' + str(work / ('lib' + dep + '.rlib'))))
+        if name == 'filesystem_readonly':
+            argv += ['--test', '-Clink-arg=' + str(work / 'digest.o'), str(ROOT / src),
+                     '-o', str(work / 'query-files-test')]
+        else:
+            argv += ['--crate-type=rlib', str(ROOT / src), '-o', str(work / ('lib' + name + '.rlib'))]
+        run_tool(argv, env, work / (name + '.log'), timeout=30, cwd=work)
+        if name == 'filesystem_readonly':
+            break
+    output = run_tool([str(work / 'query-files-test'), '--nocapture'],
+                      env, work / 'result.log', timeout=30, cwd=work)
+    if b'verify_disk_bytes_actual_directory_entries_and_disposable_scratch ... ok' not in output or b'0 failed' not in output:
+        raise ValueError('cold filesystem fixture did not execute')
+    print(output.decode())
 
 
 def check_hash_runtime(args):
@@ -230,7 +305,8 @@ def check_hash_runtime(args):
         argv.extend((str(ROOT / source), '-o', str(output)))
         run(name, argv)
         libraries[name] = output
-    for name in ('native_app_runtime', 'owner_control', 'owner_region'):
+    selections = ('native_app_runtime',) if args.role in query.ROLES else ('native_app_runtime', 'owner_control', 'owner_region')
+    for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
         binary = work / (name + '-tests')
@@ -242,8 +318,15 @@ def check_hash_runtime(args):
             argv.extend(('--extern', dep + '=' + str(libraries[dep])))
         argv.extend((str(ROOT / source), '-o', str(binary)))
         run(name + '-tests-build', argv)
-        options = ['mawk_' if args.role.startswith('mawk-') else 'hash_'] if name == 'native_app_runtime' else []
+        options = []
+        if name == 'native_app_runtime':
+            options = ['query_tests::' if args.role in query.ROLES else
+                       'mawk_' if args.role.startswith('mawk-') else 'hash_']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
+        if args.role in query.ROLES:
+            required = b'query_namespace_directory_request_has_exact_transfer_and_one_request_credit ... ok'
+            if required not in result or b'0 failed' not in result:
+                raise ValueError('query namespace runtime control did not pass')
         print(result.decode('utf-8'), end='')
 
 
@@ -311,19 +394,33 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=CODE_LIMITS)
     parser.add_argument('--host-tests', action='store_true', help='run package Client/AF09 synthetic-storage controls')
+    parser.add_argument('--runtime-host-tests', action='store_true',
+                        help='run selected hash, mawk or query Runtime controls without a guest')
     parser.add_argument('--mawk-inputs', type=Path, help='directory containing the six package-state inputs')
+    parser.add_argument('--query-inputs', type=Path)
+    parser.add_argument('--zig', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
-        if args.host_tests:
-            if args.role.startswith(('hash-', 'mawk-')):
+        if args.runtime_host_tests:
+            if args.host_tests or not (args.role in query.ROLES or args.role.startswith(('hash-', 'mawk-'))):
+                parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')
+            check_hash_runtime(args)
+        elif args.host_tests:
+            if args.role in query.ROLES:
+                if args.zig is None:
+                    parser.error('--zig is required for the package query digest')
+                check_query_files(args)
+            elif args.role.startswith(('hash-', 'mawk-')):
                 check_hash_runtime(args)
             else:
                 check_package_files(args)
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
-            if args.role.startswith('mawk-'):
+            if args.role in query.ROLES:
+                required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')
+            elif args.role.startswith('mawk-'):
                 required = ('linker', 'objcopy', 'objdump', 'mawk_inputs')
             for name in required:
                 if getattr(args, name) is None:

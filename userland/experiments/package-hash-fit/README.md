@@ -223,3 +223,17 @@ and returns zero without a lookup in all three modes. The neighboring
 lookup requests. These host doubles establish the source correction's
 behavior. Actual native startup, identity and command cleanup remain part
 of the assembled query trial.
+
+### Matched query bindings
+
+The state-query profile links the same fixed multicall and source corrections
+with the query FILE, directory and scratch adapters. Select it with
+--profile state-query. The state-query-fit profile retains the earlier sizing
+bindings. The matched candidate measured 211,520 stripped bytes and 75 application
+backing pages. Its complete script behavior is qualified by the combined cold
+query trial.
+
+Run query-file-controls.py from the filesystem-service directory through Python,
+supplying --tools-lock and a fresh --evidence directory. It exercises the actual
+FILE framing, local descriptor installation, writable file dispatch and
+F_GETFL/F_SETFL source paths with controlled host observations.

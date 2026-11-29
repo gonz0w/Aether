@@ -65,6 +65,27 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
         return 0;
 #ifdef AEFD_PACKAGE_HASH
     switch (opcode) {
+#ifdef AEFD_PACKAGE_QUERY
+    case 16:
+        return args[0] <= 16 && args[1] == name_length && name_length &&
+               name_length <= 255 && !(args[2] & ~UINT64_C(0x1ff00ff));
+    case 17:
+        return aefd_file_selector(args[0]) && args[1] == name_length &&
+               name_length <= AEFD_READ_MAX && !args[2];
+    case 18:
+        return aefd_file_selector(args[0]) && args[1] <= AEFD_READ_MAX &&
+               !args[2] && !name_length;
+    case 19:
+    case 20:
+    case 21:
+    case 22:
+        return args[0] <= 16 && args[1] == name_length && name_length &&
+               name_length <= 255 &&
+               args[2] <= (opcode == 19 ? 0777U : opcode == 22 ? 7U : 1U);
+    case 23:
+    case 24:
+        return aefd_file_selector(args[0]) && !args[1] && !args[2] && !name_length;
+#endif
     case 1:
         return args[0] <= 1 && args[1] == name_length && name_length &&
                name_length <= 255 && !args[2];
@@ -196,6 +217,9 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
         return -1;
     }
     int path_call = opcode == 1;
+#ifdef AEFD_PACKAGE_QUERY
+    path_call = path_call || opcode == 16 || (opcode >= 19 && opcode <= 22);
+#endif
 #ifdef AEFD_PACKAGE_HASH
     path_call = path_call || opcode == 13;
 #endif
@@ -215,11 +239,18 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
     path_call = path_call || opcode == 8;
 #endif
     memset(client->workspace, 0, AEFD_READ_MAX);
+    int data_call = 0;
+#ifdef AEFD_PACKAGE_QUERY
+    data_call = opcode == 17;
+#endif
     if (!args || !out || !shape(opcode, args, name_length) ||
-        (!path_call && name) ||
+        (data_call && name_length && !name) ||
+        (!path_call && !data_call && name) ||
         (path_call &&
          !stage_name(client->workspace, opcode, name, name_length)))
         return 0;
+    if (data_call && name_length)
+        memcpy(client->workspace, name, name_length);
     unsigned char frame[AEFD_FRAME];
     if (!aefd_request(frame, client->generation, client->sequence, opcode,
                       args)) {
@@ -235,7 +266,11 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
     memset(client->workspace, 0, AEFD_READ_MAX);
     if (!transfer(client, frame, sizeof frame, 0, &budget) ||
         !aefd_decode(frame, sizeof frame, client->generation, client->sequence,
-                     opcode, opcode == 2 ? (size_t)args[1] : 0, &reply))
+                     opcode, opcode == 2 || data_call
+#ifdef AEFD_PACKAGE_QUERY
+                         || opcode == 18
+#endif
+                         ? (size_t)args[1] : 0, &reply))
         goto retired;
 #if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
     if (opcode == 7 && !reply.status && reply.result != args[1])

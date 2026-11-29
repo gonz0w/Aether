@@ -3,7 +3,7 @@
 //! One closed hash-leaf Owner. Kernel and channel observations supply authority.
 use abi29_dispatch_core::startup::Identity;
 use core::{mem::MaybeUninit, ptr};
-use fd_startup::{Binding, ForkStreams, Plan, Source};
+use fd_startup::{Binding, ForkStreams, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source};
 use filesystem_readonly::{Binding as FileBinding, Files, Payload, SHUTDOWN_REQUESTS};
 use filesystem_service::{
     Channel, Message,
@@ -22,12 +22,20 @@ mod stream_transport;
 #[path = "tty_mode.rs"]
 mod tty_mode;
 use hash_process::{Phase, Role, Settlement, Tree};
-const SNAPSHOT: usize = filesystem_readonly::SNAPSHOT_BYTES;
+const SNAPSHOT: usize = if cfg!(native_package_query) {
+    0
+} else {
+    filesystem_readonly::SNAPSHOT_BYTES
+};
 // Three transitions per descendant lifetime plus every permitted pipe creation.
-const TRACE_EVENTS: usize = 3 * 15 * 3 + 2 * 9;
+const TRACE_EVENTS: usize = if cfg!(native_package_query) {
+    3 * 4 * 15 + 4 * 15
+} else {
+    3 * 15 * 3 + 2 * 9
+};
 #[cfg(native_package_mawk)]
 const OUTPUT: &[u8] = b"bytecount\t0.1\tdependency\n";
-#[cfg(not(native_package_mawk))]
+#[cfg(not(any(native_package_mawk, native_package_query)))]
 const OUTPUT: &[u8] = b"bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721\n";
 fn zero(n: i64) -> Result<(), i64> {
     if n == 0 {
@@ -324,7 +332,9 @@ impl<K: Control> Channel for Namespace<K> {
         } else {
             let q = |at: usize| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
             let op = q(8);
-            if &frame[..8] != b"AFSRPC09" || !(1..=14).contains(&op) || op == 13 {
+            let query_directory =
+                op == 15 && cfg!(all(native_package_query, native_package_hash_cold));
+            if &frame[..8] != b"AFSRPC09" || !(matches!(op, 1..=12 | 14) || query_directory) {
                 return Err(-22);
             }
             // SAFETY: count is a disjoint live monotonic loan. Count attempts
@@ -385,7 +395,9 @@ impl<K: Control> Channel for Namespace<K> {
         result
     }
 }
+#[cfg(not(native_package_query))]
 struct ClearSnapshot<'a>(&'a mut [u8; SNAPSHOT]);
+#[cfg(not(native_package_query))]
 impl Drop for ClearSnapshot<'_> {
     fn drop(&mut self) {
         self.0.fill(0);
@@ -396,7 +408,7 @@ pub struct Runtime<K: AppControl> {
     budget: Budget,
     tree: Tree,
     streams: State,
-    peers: [Peer; 4],
+    peers: [Peer; PEER_COUNT],
     engine_ends: [End; 4],
     engine: u64,
     files: MaybeUninit<Files<Namespace<K>>>,
@@ -427,6 +439,23 @@ pub struct Runtime<K: AppControl> {
     failure: Option<Failure>,
 }
 impl<K: AppControl> Runtime<K> {
+    fn output(&self) -> &'static [u8] {
+        #[cfg(native_package_query)]
+        {
+            if self.payload.phase() == 4 {
+                b"usr/local/bin/bytecount\t9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7\t42904\t0755\nusr/local/share/licenses/bytecount/LICENSE\t904f4df177e4f135c1c39893a81db4c5199909a3bd9a2f5ad7c449fab7e92c1c\t1286\t0644\n"
+            } else {
+                b"bytecount\t0.1\tdependency\n"
+            }
+        }
+        #[cfg(not(native_package_query))]
+        {
+            OUTPUT
+        }
+    }
+
+    // Release the stream-construction frame before entering the dispatch loop.
+    #[cfg_attr(native_package_query, inline(never))]
     pub fn initialize_in_place<'a>(
         slot: &'a mut MaybeUninit<Self>,
         kernel: K,
@@ -434,7 +463,7 @@ impl<K: AppControl> Runtime<K> {
     ) -> Result<&'a mut Self, i64> {
         let streams = State::new(
             [None, Some(source(1)), Some(source(2))],
-            [SessionPipe::new(), SessionPipe::new()],
+            core::array::from_fn(|_| SessionPipe::new()),
         )
         .map_err(i64::from)?;
         let deadline = Deadline::after(0, 6000)?;
@@ -461,7 +490,7 @@ impl<K: AppControl> Runtime<K> {
             );
             put!(tree, Tree::new());
             put!(streams, streams);
-            put!(peers, [Peer::EMPTY; 4]);
+            put!(peers, [Peer::EMPTY; PEER_COUNT]);
             put!(engine_ends, [End::EMPTY; 4]);
             put!(engine, 0);
             put!(files, MaybeUninit::uninit());
@@ -584,7 +613,13 @@ impl<K: AppControl> Runtime<K> {
         }
         Ok(caps)
     }
-    fn provision(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+    // Mounting and verifying the disk finishes before any application is polled.
+    #[cfg_attr(native_package_query, inline(never))]
+    fn provision(
+        &mut self,
+        work: &mut [u8; 4096],
+        #[cfg(native_package_query)] caches: filesystem_readonly::Caches<'static>,
+    ) -> Result<(), i64> {
         if self.engine != 0 || self.files_live {
             return Err(-16);
         }
@@ -638,12 +673,18 @@ impl<K: AppControl> Runtime<K> {
         self.files_live = true;
         if cfg!(native_package_hash_cold) {
             self.phase = RunPhase::ColdAuth;
+            #[cfg(not(native_package_query))]
             self.files(|f| f.cold(work))?;
+            #[cfg(native_package_query)]
+            self.files(|f| f.cold(work, caches))?;
         } else {
             let effects = self.payload.seed_mutations();
             // Bootstrap /pkg is engine-local; six other creates, all payload
             // writes and six held-reference lookups precede seven shutdown RPCs.
+            #[cfg(not(native_package_query))]
             let rpc = u32::try_from(effects - 1 + 6).map_err(|_| -28)?;
+            #[cfg(native_package_query)]
+            let rpc = u32::try_from(effects + 32).map_err(|_| -28)?;
             if self
                 .requests
                 .checked_add(rpc + SHUTDOWN_REQUESTS)
@@ -685,7 +726,12 @@ impl<K: AppControl> Runtime<K> {
             return Err(-9);
         }
         if self.mutations != self.payload.seed_mutations()
-            || self.mutations > if cfg!(native_package_mawk) { 80 } else { 67 }
+            || self.mutations
+                > if cfg!(any(native_package_mawk, native_package_query)) {
+                    80
+                } else {
+                    67
+                }
         {
             return Err(-5);
         }
@@ -755,21 +801,46 @@ impl<K: AppControl> Runtime<K> {
         self.peers[0].credits = 6;
         let caps = self.pair(0xd001, Some(0))?;
         work.fill(0);
-        work[..8].copy_from_slice(b"AENAP002");
-        work[8..16].copy_from_slice(&320u64.to_le_bytes());
-        launch_arguments((&mut work[16..288]).try_into().unwrap());
-        for (at, value) in [
-            (288, self.engine),
-            (296, self.engine_ends[2].cap),
-            (304, self.engine_ends[1].cap),
-        ] {
-            work[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        #[cfg(native_package_query)]
+        {
+            work[..8].copy_from_slice(b"AENAP003");
+            work[8..16].copy_from_slice(&560u64.to_le_bytes());
+            query_launch_arguments(
+                (&mut work[16..528]).try_into().unwrap(),
+                self.payload.phase(),
+            )?;
+            for (at, value) in [
+                (528, self.engine),
+                (536, self.engine_ends[2].cap),
+                (544, self.engine_ends[1].cap),
+            ] {
+                work[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        #[cfg(not(native_package_query))]
+        {
+            work[..8].copy_from_slice(b"AENAP002");
+            work[8..16].copy_from_slice(&320u64.to_le_bytes());
+            launch_arguments((&mut work[16..288]).try_into().unwrap());
+            for (at, value) in [
+                (288, self.engine),
+                (296, self.engine_ends[2].cap),
+                (304, self.engine_ends[1].cap),
+            ] {
+                work[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            }
         }
         self.budget.before(&mut self.kernel)?;
         self.peers[0].ends[2].owned = false;
         self.peers[0].ends[1].owned = false;
+        #[cfg(not(native_package_query))]
         let record: &[u8; 320] = (&work[..320]).try_into().unwrap();
+        #[cfg(not(native_package_query))]
         let got = self.kernel.launch_app(record, caps[2], caps[1]);
+        #[cfg(native_package_query)]
+        let got = self
+            .kernel
+            .launch_query((&work[..560]).try_into().unwrap(), caps[2], caps[1]);
         work.fill(0);
         if got != 0xb0000102 {
             if got < 0 {
@@ -805,8 +876,8 @@ impl<K: AppControl> Runtime<K> {
             parent: 7,
             generation: self.next_map,
             bindings: [Binding::default(); 16],
-            sources: [Source::default(); 7],
-            history: [0; 2],
+            sources: [Source::default(); SOURCE_COUNT],
+            history: [0; PIPE_COUNT],
         };
         plan.bindings[0] = Binding {
             kind: 6,
@@ -821,7 +892,8 @@ impl<K: AppControl> Runtime<K> {
             };
             plan.sources[n] = source(n as u32);
         }
-        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        let raw: &mut [u8; hash_frames::STARTUP] =
+            (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&plan, Role::Shell, raw)?;
         self.io(0, raw, true)?;
         work.fill(0);
@@ -875,9 +947,32 @@ impl<K: AppControl> Runtime<K> {
         }
         zero(error)
     }
+    fn allocate_map(&mut self) -> Result<u64, i64> {
+        self.next_map = self
+            .next_map
+            .checked_add(1)
+            .filter(|n| *n != u64::MAX)
+            .ok_or(-28)?;
+        Ok(self.next_map)
+    }
+    #[cfg(native_package_query)]
+    fn exec_map(&mut self, current: u64) -> Result<u64, i64> {
+        let next = current
+            .checked_add(1)
+            .filter(|n| *n != u64::MAX)
+            .ok_or(-28)?;
+        // A re-entered shell may fork. Its next child must get a newer map
+        // than this image, even when exec advanced beyond the last fork.
+        self.next_map = self.next_map.max(next);
+        Ok(next)
+    }
     fn fork(&mut self, i: usize, work: &mut [u8; 4096]) -> Result<(), i64> {
         let expected = self.expected(i)?;
-        let (plan, sequence) = hash_frames::request(&work[..368], b"AEZFK001", expected)?;
+        let (plan, sequence) = hash_frames::request(
+            &work[..hash_frames::FORK],
+            hash_frames::FORK_MAGIC,
+            expected,
+        )?;
         self.tree.shell(expected.identity)?;
         self.streams
             .validate_context(caller(expected.identity), &plan)
@@ -888,14 +983,8 @@ impl<K: AppControl> Runtime<K> {
         if self.budget.left < 40 || self.requests > 256 - SHUTDOWN_REQUESTS {
             return Err(-28);
         }
-        self.next_map = self
-            .next_map
-            .checked_add(1)
-            .filter(|n| *n != u64::MAX)
-            .ok_or(-28)?;
-        let child = self
-            .tree
-            .stage(expected.identity, sequence, self.next_map)?;
+        let generation = self.allocate_map()?;
+        let child = self.tree.stage(expected.identity, sequence, generation)?;
         let c = child.slot as usize - 1;
         self.peers[c] = Peer::EMPTY;
         self.budget.spend(6)?;
@@ -948,7 +1037,8 @@ impl<K: AppControl> Runtime<K> {
         inherited.identity = child;
         inherited.parent = expected.identity.pid;
         inherited.generation = self.next_map;
-        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        let raw: &mut [u8; hash_frames::STARTUP] =
+            (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&inherited, Role::Shell, raw)?;
         self.io(c, raw, true)?;
         Ok(())
@@ -965,7 +1055,7 @@ impl<K: AppControl> Runtime<K> {
         self.streams
             .child_ready(e.identity.pid)
             .map_err(i64::from)?;
-        let parent = (0..4)
+        let parent = (0..PEER_COUNT)
             .find(|n| {
                 self.tree
                     .at(*n)
@@ -998,6 +1088,100 @@ impl<K: AppControl> Runtime<K> {
         let mut reply = hash_frames::receipt(b"AEZER001", sequence, code)?;
         self.io(i, &mut reply, true)
     }
+    #[cfg(native_package_query)]
+    fn exec(&mut self, i: usize, work: &mut [u8; 4096], _: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
+        self.saved.copy_from_slice(&work[..hash_frames::EXEC]);
+        self.arguments
+            .copy_from_slice(&self.saved[hash_frames::ARGUMENT_OFFSET..]);
+        let e = self.expected(i)?;
+        let (mut plan, sequence) = hash_frames::request(&self.saved, hash_frames::EXEC_MAGIC, e)?;
+        self.streams
+            .validate_context(caller(e.identity), &plan)
+            .map_err(i64::from)?;
+        self.validate_files(i, &plan)?;
+        let path: [u8; 32] = self.saved[hash_frames::PATH_OFFSET..hash_frames::ARGUMENT_OFFSET]
+            .try_into()
+            .unwrap();
+        let n = path.iter().position(|b| *b == 0).ok_or(-22)?;
+        if n == 0 || path[n..].iter().any(|b| *b != 0) {
+            return Err(-22);
+        }
+        let b = binding(e.identity, e.generation);
+        let arguments = self.arguments;
+        self.trace_room()?;
+        let checked = self.files(|f| f.validate_exec(b, &path[..n], &arguments));
+        let freeze = self.frozen(e.identity)?;
+        self.tree.exec_begin(e.identity, sequence)?;
+        let before = self.receipt(e.identity.handle)?;
+        if before.0 < 0 || before.2 != 0 {
+            return Err(-5);
+        }
+        let exec = match checked {
+            Ok(exec) => exec,
+            Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
+        };
+        self.budget.before(&mut self.kernel)?;
+        let (actual, role, tool_id) = match exec {
+            filesystem_readonly::Exec::Shell => (
+                self.kernel
+                    .exec_shell(e.identity.handle, freeze, &arguments),
+                Role::Shell,
+                6,
+            ),
+            filesystem_readonly::Exec::Tool { address, length } => (
+                self.kernel
+                    .exec_cached(e.identity.handle, freeze, &arguments, address, length),
+                Role::Tool,
+                if address == 0x910000 { 7 } else { 8 },
+            ),
+        };
+        if actual != 0 {
+            return self.refuse_exec(i, sequence, freeze, before, actual);
+        }
+        if self.receipt(e.identity.handle)?
+            != (
+                freeze as i64,
+                if role == Role::Shell { 0xc001 } else { 0xc004 },
+                1,
+            )
+        {
+            self.tree.poison();
+            return Err(-5);
+        }
+        self.trace_event(2, e.identity.pid, tool_id)?;
+        self.streams
+            .commit_exec(caller(e.identity), &mut plan)
+            .map_err(i64::from)?;
+        if role == Role::Tool {
+            self.streams
+                .retire_factory(caller(e.identity))
+                .map_err(i64::from)?;
+        }
+        let next = self.exec_map(e.generation)?;
+        let next_binding = self.files(|f| f.exec_committed(b, next, exec))?;
+        if role == Role::Shell {
+            self.tree.shell_committed(e.identity, next)?;
+        } else {
+            self.tree.exec_committed(e.identity, next)?;
+        }
+        let (present, _) = self.files(|f| f.file_view(next_binding))?;
+        for v in &mut plan.bindings {
+            if v.kind == 3 && present & (1 << v.selector) == 0 {
+                *v = Binding::default();
+            }
+        }
+        plan.generation = next;
+        let raw: &mut [u8; hash_frames::STARTUP] =
+            (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
+        hash_frames::encode(&plan, role, raw)?;
+        self.budget.before(&mut self.kernel)?;
+        zero(self.kernel.publish(e.identity.handle, freeze))?;
+        self.io(i, raw, true)?;
+        self.saved.fill(0);
+        self.arguments.fill(0);
+        Ok(())
+    }
+    #[cfg(not(native_package_query))]
     fn exec(
         &mut self,
         i: usize,
@@ -1102,7 +1286,8 @@ impl<K: AppControl> Runtime<K> {
             }
         }
         plan.generation = next;
-        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        let raw: &mut [u8; hash_frames::STARTUP] =
+            (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&plan, Role::Tool, raw)?;
         self.budget.before(&mut self.kernel)?;
         zero(self.kernel.publish(e.identity.handle, freeze))?;
@@ -1167,6 +1352,69 @@ impl<K: AppControl> Runtime<K> {
         }
         Ok(raw)
     }
+    #[cfg(native_package_query)]
+    fn retire_query_pipes(&mut self) {
+        let mut debt = [[false; PEER_COUNT]; PIPE_COUNT];
+        for (who, peer) in self.peers.iter().enumerate() {
+            if peer.at == 0 && !peer.pending {
+                continue;
+            }
+            // Channel slots authenticate callers. Partial or unknown frames
+            // may still refer to any object, so retain every object for them.
+            let mut objects = [true; PIPE_COUNT];
+            if peer.at == 32 {
+                let raw = &peer.frame;
+                let op = word(raw, 0);
+                if (op == 68 && word(raw, 8) & !11 == 0 && raw[12..].iter().all(|b| *b == 0))
+                    || (op == 82
+                        && word(raw, 4) == 0x76050001
+                        && word(raw, 8) == 1
+                        && raw[12..].iter().all(|b| *b == 0))
+                {
+                    // Wait and factory requests contain no old pipe reference,
+                    // including the current same-scan factory request.
+                    objects.fill(false);
+                } else if matches!(op, 1..=3) {
+                    let selector = word(raw, 8) as usize;
+                    let n = word(raw, 12) as usize;
+                    if (3..SOURCE_COUNT).contains(&selector)
+                        && n <= 16
+                        && (op != 3 || n == 0)
+                        && raw[16 + if op == 2 { n } else { 0 }..]
+                            .iter()
+                            .all(|b| *b == 0)
+                    {
+                        let object = (selector - 3) / 2;
+                        let end = (selector - 3) % 2;
+                        let reference = word(raw, 4);
+                        let generation = (reference >> 8) & 255;
+                        if (1..=15).contains(&generation)
+                            && reference
+                                == (0x79000000
+                                    | (object as u32) << 16
+                                    | generation << 8
+                                    | (end as u32 + 1))
+                            && (op != 1 || end == 0)
+                            && (op != 2 || end == 1)
+                        {
+                            objects.fill(false);
+                            objects[object] = true;
+                        }
+                    }
+                }
+            }
+            for (object, pending) in debt.iter_mut().enumerate() {
+                pending[who] = objects[object];
+            }
+        }
+        for (object, pending) in debt.into_iter().enumerate() {
+            // Existing holder, buffer and generation checks stay authoritative.
+            self.streams
+                .pipe_mut(object)
+                .unwrap()
+                .retire_if_idle(pending);
+        }
+    }
     fn stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
         let e = self.expected(i)?;
         let op = word(frame, 0);
@@ -1181,7 +1429,7 @@ impl<K: AppControl> Runtime<K> {
             let mut settling = false;
             // SIGCHLD can arrive after the dispatch scan. Refresh only this
             // caller's matching direct children before a WNOHANG zero reply.
-            for at in 1..4 {
+            for at in 1..PEER_COUNT {
                 let Some(peer) = self.tree.at(at) else {
                     continue;
                 };
@@ -1246,6 +1494,8 @@ impl<K: AppControl> Runtime<K> {
         if op == 82 {
             self.tree.shell(e.identity)?;
             self.trace_room()?;
+            #[cfg(native_package_query)]
+            self.retire_query_pipes();
         }
         if !matches!(op, 1..=3 | 82) {
             return Err(-22);
@@ -1254,7 +1504,8 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_package_mawk)]
         let output_holder = e.role == Role::Tool && self.command_pids[1] == e.identity.pid;
         #[cfg(not(native_package_mawk))]
-        let output_holder = i == 0;
+        let output_holder = cfg!(native_package_query) || i == 0;
+        let output = self.output();
         let (kernel, budget, stdout, stderr) = (
             &mut self.kernel,
             &mut self.budget,
@@ -1272,12 +1523,12 @@ impl<K: AppControl> Runtime<K> {
                     return -13;
                 }
                 if selector == 2 {
-                    #[cfg(not(native_package_mawk))]
+                    #[cfg(not(any(native_package_mawk, native_package_query)))]
                     {
                         *stderr = stderr.saturating_add(bytes.len());
                         return -5;
                     }
-                    #[cfg(native_package_mawk)]
+                    #[cfg(any(native_package_mawk, native_package_query))]
                     {
                         let raw = kernel.serial(true, bytes);
                         if raw < -4095 || raw > bytes.len() as i64 {
@@ -1292,10 +1543,10 @@ impl<K: AppControl> Runtime<K> {
                     || selector != 1
                     || stdout
                         .checked_add(bytes.len())
-                        .is_none_or(|n| n > OUTPUT.len())
-                    || bytes != &OUTPUT[*stdout..*stdout + bytes.len()]
+                        .is_none_or(|n| n > output.len())
+                    || bytes != &output[*stdout..*stdout + bytes.len()]
                 {
-                    if cfg!(native_package_mawk) {
+                    if cfg!(any(native_package_mawk, native_package_query)) {
                         unknown = true;
                     }
                     return -5;
@@ -1318,7 +1569,11 @@ impl<K: AppControl> Runtime<K> {
                 if op == 82 && word(&reply, 0) == 0 {
                     let selector = word(&reply, 16);
                     let generation = word(&reply, 4);
-                    if !matches!(selector, 3 | 5) || !(1..=9).contains(&generation) {
+                    if !(3..SOURCE_COUNT as u32).contains(&selector)
+                        || selector % 2 != 1
+                        || !(1..=if cfg!(native_package_query) { 15 } else { 9 })
+                            .contains(&generation)
+                    {
                         return Err(-5);
                     }
                     self.trace_event(3, e.identity.pid, ((selector - 3) / 2) * 16 + generation)?;
@@ -1367,8 +1622,8 @@ impl<K: AppControl> Runtime<K> {
         }
         let frame = self.peers[i].frame;
         if self.peers[i].at == 16 {
-            let large = if &frame[..8] == b"AEZFK001" {
-                368
+            let large = if &frame[..8] == hash_frames::FORK_MAGIC {
+                hash_frames::FORK
             } else if &frame[..8] == hash_frames::EXEC_MAGIC {
                 hash_frames::EXEC
             } else {
@@ -1381,7 +1636,7 @@ impl<K: AppControl> Runtime<K> {
                 work.fill(0);
                 work[..16].copy_from_slice(&frame[..16]);
                 self.io(i, &mut work[16..large], false)?;
-                let result = if large == 368 {
+                let result = if large == hash_frames::FORK {
                     self.fork(i, work)
                 } else {
                     self.exec(i, work, image)
@@ -1447,24 +1702,27 @@ impl<K: AppControl> Runtime<K> {
             self.budget.observe(&mut self.kernel)?;
             let sequence = self.budget.sequence;
             let mut progress = false;
-            for i in (0..4).rev() {
+            for i in (0..PEER_COUNT).rev() {
                 progress |= self.terminal(i)?;
             }
             if self.root_status.is_some() {
                 break;
             }
-            for i in 0..4 {
+            for i in 0..PEER_COUNT {
                 progress |= self.poll(i, work, image)?;
             }
+            #[cfg(native_package_query)]
+            self.retire_query_pipes();
+            #[cfg(not(native_package_query))]
             self.streams.retire_idle(self.peers.map(|p| p.pending));
             if !progress {
                 // Preserve the observation made before scanning. Recheck native
                 // terminal and every cached frame before registering the park;
                 // a later observation must never absorb an intervening event.
-                for i in (0..4).rev() {
+                for i in (0..PEER_COUNT).rev() {
                     progress |= self.terminal(i)?;
                 }
-                for i in 0..4 {
+                for i in 0..PEER_COUNT {
                     progress |= self.poll(i, work, image)?;
                 }
                 if !progress && self.root_status.is_none() {
@@ -1474,14 +1732,18 @@ impl<K: AppControl> Runtime<K> {
         }
         let (admitted, reclaimed) = self.tree.counts()?;
         if self.root_status != Some(0)
-            || self.stdout != OUTPUT.len()
+            || self.stdout != self.output().len()
             || self.stderr != 0
             || admitted == 0
             || admitted != reclaimed
-            || (1..4).any(|i| self.tree.at(i).is_some())
+            || (1..PEER_COUNT).any(|i| self.tree.at(i).is_some())
         {
             return Err(-5);
         }
+        #[cfg(native_package_query)]
+        self.streams
+            .finish_session(self.peers.map(|p| p.pending))
+            .map_err(i64::from)?;
         let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?.min(30000);
         self.budget.deadline = Deadline::after(0, deadline)?;
         let (terminal, refs, who, mode) = self.tty.as_mut().ok_or(-9)?;
@@ -1533,7 +1795,7 @@ impl<K: AppControl> Runtime<K> {
             || self.requests > 256
             || cold
                 && (self.root_status != Some(0)
-                    || self.stdout != OUTPUT.len()
+                    || self.stdout != self.output().len()
                     || self.stderr != 0
                     || self.mutations != 0
                     || self.tty.as_ref().and_then(|t| t.3.cleanup_result()) != Some(0))
@@ -1556,7 +1818,9 @@ impl<K: AppControl> Runtime<K> {
         append(
             work,
             &mut length,
-            if cfg!(native_package_mawk) {
+            if cfg!(native_package_query) {
+                b"AETHER QUERY OWNER v=1 role="
+            } else if cfg!(native_package_mawk) {
                 b"AETHER MAWK OWNER v=1 role="
             } else {
                 b"AETHER HASH OWNER v=1 role="
@@ -1574,13 +1838,15 @@ impl<K: AppControl> Runtime<K> {
         append(
             work,
             &mut length,
-            if cfg!(native_package_mawk) {
+            if cfg!(any(native_package_mawk, native_package_query)) {
                 b" view_verified="
             } else {
                 b" digest_verified="
             },
         )?;
         append(work, &mut length, if cold { b"1" } else { b"0" })?;
+        #[cfg(native_package_query)]
+        append(work, &mut length, b" pipe_cleanup=0")?;
         append(work, &mut length, b" mode_cleanup=0\n")?;
         self.emit(&mut work[..length])?;
         work.fill(0);
@@ -1592,7 +1858,9 @@ impl<K: AppControl> Runtime<K> {
         append(
             work,
             &mut length,
-            if cfg!(native_package_mawk) {
+            if cfg!(native_package_query) {
+                b"AETHER QUERY TRACE v=1 events="
+            } else if cfg!(native_package_mawk) {
                 b"AETHER MAWK TRACE v=1 events="
             } else {
                 b"AETHER HASH TRACE v=1 events="
@@ -1629,9 +1897,29 @@ impl<K: AppControl> Runtime<K> {
         }
         Ok(())
     }
+    #[cfg(not(native_package_query))]
     pub fn run(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
+        self.run_inner(work, image)
+    }
+    #[cfg(native_package_query)]
+    pub fn run(
+        &mut self,
+        work: &mut [u8; 4096],
+        caches: filesystem_readonly::Caches<'static>,
+    ) -> Result<(), i64> {
+        self.run_inner(work, &mut [], caches)
+    }
+    fn run_inner(
+        &mut self,
+        work: &mut [u8; 4096],
+        image: &mut [u8; SNAPSHOT],
+        #[cfg(native_package_query)] caches: filesystem_readonly::Caches<'static>,
+    ) -> Result<(), i64> {
         let result = (|| {
+            #[cfg(not(native_package_query))]
             self.provision(work)?;
+            #[cfg(native_package_query)]
+            self.provision(work, caches)?;
             if cfg!(native_package_hash_cold) {
                 self.phase = RunPhase::Root;
                 self.root(work)?;
@@ -1700,7 +1988,7 @@ impl<K: AppControl> Runtime<K> {
                 Ok(())
             });
         }
-        for i in (0..4).rev() {
+        for i in (0..PEER_COUNT).rev() {
             let _ = self.close_peer(i);
             let Some(p) = self.tree.at(i) else {
                 continue;
@@ -1779,6 +2067,7 @@ fn decimal(output: &mut [u8; 4096], at: &mut usize, mut value: u32) -> Result<()
     append(output, at, &digits[begin..])
 }
 
+#[cfg(not(native_package_query))]
 fn launch_arguments(raw: &mut [u8; 272]) {
     raw.fill(0);
     raw[..8].copy_from_slice(
@@ -1818,7 +2107,7 @@ fn launch_arguments(raw: &mut [u8; 272]) {
 }
 #[cfg(test)]
 extern crate std;
-#[cfg(all(test, not(native_package_mawk)))]
+#[cfg(all(test, not(any(native_package_mawk, native_package_query))))]
 #[path = "hash_runtime_tests.rs"]
 mod tests;
 
@@ -1847,3 +2136,45 @@ fn mawk_root_launch_and_file_exec_frames_use_distinct_layouts() {
     assert_eq!(hash_frames::EXEC_MAGIC, b"AEZEX002");
     assert_eq!(SNAPSHOT, 272 * 1024);
 }
+
+#[cfg(native_package_query)]
+fn query_launch_arguments(raw: &mut [u8; 512], phase: u8) -> Result<(), i64> {
+    if phase != 3 && phase != 4 {
+        return Err(-22);
+    }
+    raw.fill(0);
+    let args: &[&[u8]] = if phase == 3 {
+        &[b"sh", b"/pm/mk/state.sh", b"list", b"/pkg"]
+    } else {
+        &[b"sh", b"/pm/mk/state.sh", b"files", b"/pkg", b"bytecount"]
+    };
+    let env: &[&[u8]] = &[
+        b"PATH=/pm/bin",
+        b"LC_ALL=C",
+        b"HOME=/pm",
+        b"PWD=/pm",
+        b"ROOT=/pkg",
+        b"TMPDIR=/tmp",
+    ];
+    let mut used = 0usize;
+    for (which, fields) in [args, env].iter().enumerate() {
+        raw[which * 2..which * 2 + 2].copy_from_slice(&(fields.len() as u16).to_le_bytes());
+        let offsets = if which == 0 { 16 } else { 56 };
+        for (i, value) in fields.iter().enumerate() {
+            let end = used
+                .checked_add(value.len() + 1)
+                .filter(|n| *n <= 384)
+                .ok_or(-7)?;
+            raw[offsets + i * 2..offsets + i * 2 + 2].copy_from_slice(&(used as u16).to_le_bytes());
+            raw[128 + used..128 + end - 1].copy_from_slice(value);
+            used = end;
+        }
+    }
+    raw[4..6].copy_from_slice(&(used as u16).to_le_bytes());
+    raw[6..8].copy_from_slice(&1u16.to_le_bytes());
+    Ok(())
+}
+
+#[cfg(all(test, native_package_query))]
+#[path = "query_runtime_tests.rs"]
+mod query_tests;

@@ -38,4 +38,14 @@ _Static_assert(sizeof(aether_zpl_time) == 16 &&
  */
 int aether_zpl_getattr(aether_zpl_view *, uint64_t object, uint64_t generation,
                        aether_zpl_metadata *);
+#ifdef AETHER_FS_PACKAGE_QUERY
+/* Complete bounded name/type observations, little-endian query snapshot.
+ * 8-byte header (u32 count, u32 zero), then count records of u16 name length,
+ * u8 directory type, u8 zero and the exact name bytes. Maximum 16 entries and
+ * exactly 4096 output capacity. Actual EOF is required. Output/length are zero
+ * on error. Identities come only from an already authorized held directory.
+ */
+int aether_zpl_directory_entries(aether_zpl_view *, uint64_t, uint64_t,
+                                  unsigned char *, size_t, size_t *);
+#endif
 #endif

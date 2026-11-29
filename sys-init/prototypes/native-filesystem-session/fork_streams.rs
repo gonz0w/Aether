@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #![no_std]
 //! Owned candidate stream state. Actual native grants/close observations external.
-use fd_startup::{ForkStreams, Plan, Source};
+use fd_startup::{ForkStreams, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source};
 #[path = "fork_pipe.rs"]
 mod pipe;
 pub use pipe::{Caller, Outcome, SessionPipe};
@@ -9,19 +9,22 @@ pub use pipe::{Caller, Outcome, SessionPipe};
 /// another dispatcher. All mutation/access must remain inside Owner admission.
 pub struct State {
     console: [Option<Source>; 3],
-    pipes: [SessionPipe; 2],
-    console_held: [[bool; 3]; 4],
-    peers: [Option<u32>; 4],
-    ready: [bool; 4],
+    pipes: [SessionPipe; PIPE_COUNT],
+    console_held: [[bool; 3]; PEER_COUNT],
+    peers: [Option<u32>; PEER_COUNT],
+    ready: [bool; PEER_COUNT],
     #[cfg(native_package_hash)]
-    factory_held: [bool; 4],
+    factory_held: [bool; PEER_COUNT],
     #[cfg(native_package_hash)]
-    seen_history: [[u8; 2]; 4],
+    seen_history: [[u8; PIPE_COUNT]; PEER_COUNT],
 }
 impl State {
     /// Sources must come from actual owned console endpoints, never client text.
     /// Pipe cores are moved in, not copied from another live dispatcher.
-    pub fn new(console: [Option<Source>; 3], pipes: [SessionPipe; 2]) -> Result<Self, i32> {
+    pub fn new(
+        console: [Option<Source>; 3],
+        pipes: [SessionPipe; PIPE_COUNT],
+    ) -> Result<Self, i32> {
         for (i, source) in console.iter().enumerate() {
             if let Some(s) = source
                 && (s.reference == 0
@@ -40,13 +43,13 @@ impl State {
         Ok(Self {
             console,
             pipes,
-            console_held: [held, [false; 3], [false; 3], [false; 3]],
-            peers: [Some(0), None, None, None],
-            ready: [true, false, false, false],
+            console_held: core::array::from_fn(|i| if i == 0 { held } else { [false; 3] }),
+            peers: core::array::from_fn(|i| if i == 0 { Some(0) } else { None }),
+            ready: core::array::from_fn(|i| i == 0),
             #[cfg(native_package_hash)]
-            factory_held: [true, false, false, false],
+            factory_held: core::array::from_fn(|i| i == 0),
             #[cfg(native_package_hash)]
-            seen_history: [[0; 2]; 4],
+            seen_history: [[0; PIPE_COUNT]; PEER_COUNT],
         })
     }
     /// Caller first confirms actual endpoint closure; this records its result.
@@ -89,7 +92,7 @@ impl State {
     /// Caller is authenticated by the live native process/channel owner.
     pub fn validate_context(&self, caller: Caller, plan: &Plan) -> Result<(), i32> {
         let who = self.caller(caller)?;
-        let mut used = [false; 7];
+        let mut used = [false; SOURCE_COUNT];
         for b in &plan.bindings {
             // The gate also checks complete binding shape before invoking us.
             match b.kind {
@@ -98,7 +101,9 @@ impl State {
                 1 | 4 if b.selector <= 2 && (b.kind == 1 || cfg!(native_package_hash)) => {
                     used[b.selector as usize] = true
                 }
-                2 if (3..=6).contains(&b.selector) => used[b.selector as usize] = true,
+                2 if (3..SOURCE_COUNT as u8).contains(&b.selector) => {
+                    used[b.selector as usize] = true
+                }
                 _ => return Err(-22),
             }
         }
@@ -112,7 +117,7 @@ impl State {
                 return Err(-9);
             }
         }
-        for object in 0..2 {
+        for object in 0..PIPE_COUNT {
             let (history, held) = self.pipes[object].view_v1(caller)?;
             #[cfg(native_package_hash)]
             let expected_history = u32::from(self.seen_history[who][object]);
@@ -152,7 +157,9 @@ impl State {
         let (who, epoch) = match caller {
             Caller::Parent => (0, 0),
             Caller::Child(g) => (1, g),
-            Caller::Participant { slot, generation } if slot > 0 && slot < 4 => (slot, generation),
+            Caller::Participant { slot, generation } if slot > 0 && slot < PEER_COUNT => {
+                (slot, generation)
+            }
             _ => return Err(-13),
         };
         if self.peers[who] != Some(epoch) || !self.ready[who] {
@@ -195,7 +202,7 @@ impl State {
         if self.peers[who].is_some() {
             return Err(-16);
         }
-        let mut held = [false; 7];
+        let mut held = [false; SOURCE_COUNT];
         for b in &plan.bindings {
             if b.kind == 1 || b.kind == 2 || cfg!(native_package_hash) && b.kind == 4 {
                 held[b.selector as usize] = true;
@@ -227,7 +234,7 @@ impl State {
         self.peers[who] = None;
         #[cfg(native_package_hash)]
         {
-            self.seen_history[who] = [0; 2];
+            self.seen_history[who] = [0; PIPE_COUNT];
         }
         Ok(())
     }
@@ -236,7 +243,9 @@ impl State {
         let (who, epoch) = match caller {
             Caller::Parent => (0, 0),
             Caller::Child(g) => (1, g),
-            Caller::Participant { slot, generation } if slot > 0 && slot < 4 => (slot, generation),
+            Caller::Participant { slot, generation } if slot > 0 && slot < PEER_COUNT => {
+                (slot, generation)
+            }
             _ => return Err(-9),
         };
         if self.peers[who] != Some(epoch) {
@@ -262,7 +271,7 @@ impl State {
             return Err(-9);
         }
         self.peers[who] = None;
-        self.seen_history[who] = [0; 2];
+        self.seen_history[who] = [0; PIPE_COUNT];
         Ok(())
     }
     #[cfg(native_package_hash)]
@@ -274,9 +283,25 @@ impl State {
         self.factory_held[who] = false;
         Ok(())
     }
-    pub fn retire_idle(&mut self, pending: [bool; 4]) {
+    pub fn retire_idle(&mut self, pending: [bool; PEER_COUNT]) {
         for pipe in &mut self.pipes {
             pipe.retire_if_idle(pending);
+        }
+    }
+    #[cfg(native_package_query)]
+    pub fn finish_session(&mut self, pending: [bool; PEER_COUNT]) -> Result<(), i32> {
+        if pending != [false; PEER_COUNT]
+            || self.console_held != [[false; 3]; PEER_COUNT]
+            || self.ready != [false; PEER_COUNT]
+            || self.factory_held != [false; PEER_COUNT]
+        {
+            return Err(-16);
+        }
+        self.retire_idle(pending);
+        if self.pipes.iter().all(|pipe| pipe.released()) {
+            Ok(())
+        } else {
+            Err(-16)
         }
     }
     /// Actual image commit must precede this destructive holder change. Only
@@ -284,7 +309,7 @@ impl State {
     pub fn commit_exec(&mut self, caller: Caller, plan: &mut Plan) -> Result<(), i32> {
         self.validate_context(caller, plan)?;
         let who = self.caller(caller)?;
-        let mut held = [[false; 7]; 2];
+        let mut held = [[false; SOURCE_COUNT]; 2];
         for binding in &plan.bindings {
             if binding.kind == 1
                 || binding.kind == 2
@@ -347,7 +372,11 @@ impl State {
             if !self.factory_held[who] {
                 return reply(-13);
             }
-            for object in 0..2 {
+            let mut order = core::array::from_fn::<_, PIPE_COUNT, _>(|i| i);
+            if cfg!(native_package_query) {
+                order.sort_unstable_by_key(|i| self.pipes[*i].generations());
+            }
+            for object in order {
                 #[cfg(native_package_hash)]
                 let outcome = self.pipes[object].create_for(caller, frame);
                 #[cfg(not(native_package_hash))]
@@ -381,7 +410,7 @@ impl State {
             return reply(-23);
         }
         let selector = word(frame, 8) as usize;
-        if selector >= 7 {
+        if selector >= SOURCE_COUNT {
             return reply(-13);
         }
         if selector >= 3 {
@@ -452,7 +481,7 @@ impl State {
 fn target(pid: u32) -> Result<(usize, u32), i32> {
     let suffix = pid.checked_sub(1).ok_or(-9)?;
     let (slot, epoch) = (suffix % 7, suffix / 7);
-    if !(2..=4).contains(&slot) || !(1..=15).contains(&epoch) {
+    if !(2..=PEER_COUNT as u32).contains(&slot) || !(1..=15).contains(&epoch) {
         return Err(-9);
     }
     Ok(((slot - 1) as usize, epoch))
