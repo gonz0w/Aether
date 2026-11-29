@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Focused actual-source query FILE transport and status flag controls."""
+"""Focused actual-source FILE, metadata, status flag and creation controls."""
 import argparse
 import hashlib
 import json
@@ -25,19 +25,30 @@ def main():
     parser.add_argument('--tools-lock', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
     args = parser.parse_args()
-    tool = json.loads(args.tools_lock.read_text())['tools']['clang']
+    tools = json.loads(args.tools_lock.read_text())['tools']
+    tool = tools['clang']
     clang = Path(tool['path'])
     if sha(clang) != tool['sha256']:
         parser.error('compiler identity changed')
+    rustc = Path(tools['rustc']['path'])
+    if sha(rustc) != tools['rustc']['sha256']:
+        parser.error('Rust compiler identity changed')
     evidence = args.evidence.resolve()
     evidence.mkdir()
     sources = [F / name for name in ('query-file-controls.py', 'fd-query-file-tests.c',
         'fd-query-flags-tests.c', 'fd-client.c', 'fd-protocol.h', 'fd-facade.c',
         'fd-table.c', 'fd-bindings.h', 'fd-write.c', 'fd-libc.c', 'fd-query-native.h',
-        'fd-query-native.inc', 'fd-query-creation-tests.c')]
+        'fd-query-native.inc', 'fd-query-creation-tests.c', 'fd-hash-native.c',
+        'fd-query-metadata-tests.c', 'fd-import-metadata-owner.rs',
+        'import-namespace.rs', 'query-store.rs')]
     pins = {str(p): sha(p) for p in sources}
     commands = []
     deadline = time.monotonic() + 180
+    def checkpoint(status):
+        (evidence / 'result.json').write_text(json.dumps(dict(status=status,
+            sources=pins, commands=commands, compiler=tool,
+            rust_compiler=tools['rustc'], guest_executed=False), indent=2) + '\n')
+
     with tempfile.TemporaryDirectory(prefix='query-file-', dir=ROOT / 'userland/build') as folder:
         work = Path(folder)
         env = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TMPDIR': str(work)}
@@ -47,9 +58,17 @@ def main():
             if remaining <= 0:
                 raise RuntimeError('query FILE control deadline')
             argv = list(map(str, argv))
-            output = run_tool(argv, env, evidence / (label + '.log'),
-                              timeout=min(30, remaining), limit=65536, cwd=ROOT)
-            commands.append(dict(label=label, command=argv, output_sha256=hashlib.sha256(output).hexdigest()))
+            row = dict(label=label, command=argv, passed=False)
+            commands.append(row)
+            checkpoint('running')
+            try:
+                output = run_tool(argv, env, evidence / (label + '.log'),
+                                  timeout=min(30, remaining), limit=65536, cwd=ROOT)
+            except (subprocess.SubprocessError, OSError, RuntimeError):
+                checkpoint('failed')
+                raise
+            row.update(passed=True, output_sha256=hashlib.sha256(output).hexdigest())
+            checkpoint('running')
             return output
 
         sdk = run(['/usr/bin/xcrun', '--show-sdk-path'], 'host-sdk').decode().strip().splitlines()[-1]
@@ -62,6 +81,36 @@ def main():
         run([*flags, *(F / name for name in ('fd-query-file-tests.c', 'fd-client.c',
             'fd-facade.c', 'fd-table.c', 'fd-write.c')), '-o', binary], 'file-build')
         run([binary], 'file')
+        def extract(text, signature):
+            start = text.index(signature)
+            opening = text.index('{', start)
+            depth, end = 1, opening + 1
+            while depth:
+                depth += (text[end] == '{') - (text[end] == '}')
+                end += 1
+            return text[start:end] + '\n'
+
+        # Observe real import Namespace nodes and encode their metadata through
+        # the actual import_meta body. Native/backend leaves are not exercised.
+        imported = extract((F / 'query-store.rs').read_text(), '    fn import_meta(')
+        (work / 'query-import-metadata-function.inc').write_text('impl Source {\n' + imported + '}\n')
+        env['AEFD_METADATA_FUNCTION'] = str(work / 'query-import-metadata-function.inc')
+        bridge = work / 'libimport_metadata.a'
+        run([rustc, '--edition=2024', '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
+             '--crate-type=staticlib', '-Cpanic=abort', '-L', work,
+             F / 'fd-import-metadata-owner.rs', '-o', bridge], 'metadata-owner-build')
+        native = (F / 'fd-hash-native.c').read_text()
+        metadata_bodies = ''.join(extract(native, signature) for signature in
+                                  ('static int64_t exchange(', 'static int metadata('))
+        (work / 'query-metadata-functions.inc').write_text(metadata_bodies)
+        for profile in ('import', 'query', 'hash'):
+            selected = ['-DAEFD_PACKAGE_IMPORT'] if profile == 'import' else []
+            metadata_flags = [flag for flag in flags
+                              if profile != 'hash' or flag != '-DAEFD_PACKAGE_QUERY']
+            binary = work / (profile + '-metadata')
+            run([*metadata_flags, *selected, F / 'fd-query-metadata-tests.c',
+                 F / 'fd-client.c', bridge, '-o', binary], profile + '-metadata-build')
+            print(run([binary], profile + '-metadata').decode(), end='')
         text = (F / 'fd-libc.c').read_text()
         start = text.index('int64_t aefd_libc_fcntl(')
         opening = text.index('{', start)
@@ -102,13 +151,16 @@ def main():
     if any(sha(Path(p)) != pin for p, pin in pins.items()):
         raise ValueError('query FILE control source changed')
     (evidence / 'result.json').write_text(json.dumps(dict(status='passed',
-        scope='Actual FILE codec/table/write, F_GETFL and creation source controls with host leaves',
+        scope='Actual FILE codec/table/write, metadata, F_GETFL and creation source controls with host leaves',
         sources=pins, commands=commands, compiler=tool,
         fcntl_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
         creation_body_sha256=creation_pins,
+        metadata_body_sha256=hashlib.sha256(metadata_bodies.encode()).hexdigest(),
+        import_metadata_body_sha256=hashlib.sha256(imported.encode()).hexdigest(),
+        rust_compiler=tools['rustc'],
         creation_mode_width='32-bit target musl signature emulation; not a host ABI check',
         guest_executed=False), indent=2) + '\n')
-    print('query FILE and status flag controls passed')
+    print('FILE, metadata, status flag and creation controls passed')
 
 
 if __name__ == '__main__':

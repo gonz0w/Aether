@@ -1474,6 +1474,14 @@ Run python3 -B userland/experiments/filesystem-service/query-file-controls.py
 with --tools-lock .deps/source-tools.json and a fresh --evidence directory for
 the focused FILE and status flag controls. These controls use the actual
 codec/table/write code and F_GETFL/F_SETFL dispatch with host leaf observations.
+The same command checks metadata headers, padded client transport and the actual
+stat publication body for import, query and hash selections. Import metadata
+uses Owner node identities 1 through 108; query and hash retain ceilings 35 and
+8. A host Rust fixture observes actual import Namespace nodes and uses the
+production metadata encoder for records above the query ceiling. Zero and
+out-of-profile identities, wrong body lengths, malformed headers, truncated or
+nonzero-padded bodies and overflowing stat fields must not publish output.
+These controls do not qualify target ABI layout, backend metadata or a guest.
 
 
 The package shell entry validates the closed import profile's root commands and
