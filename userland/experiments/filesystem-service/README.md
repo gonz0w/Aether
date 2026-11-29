@@ -1510,3 +1510,32 @@ plain cp modes and masked outgoing arguments, and verifies refusal without
 entry or channel effects. The host fixture uses the target's 32-bit mode width
 for those extracted signatures so high unknown bits cannot truncate on the
 16-bit-mode development host; it makes no host ABI or native runtime claim.
+
+
+The import engine retains numeric failure observations from the actual namespace
+loop. A failed service emits them before Owner shutdown and channel close; a
+clean disconnect with a close error emits after cleanup. Successful service
+output is unchanged. The record distinguishes the last complete request header
+from a reply belonging to the preceding request, and distinguishes an attempted
+reply header from a delivered header. Following data-body delivery is not
+asserted by that flag. Bodies, paths and client payloads are excluded.
+
+The existing AENFS012 engine output leaf (`0x10001`, stdout 1) admits at most
+16 bytes per call into its existing 256-byte retained output. With the selected
+block profile, an exact eight-byte write prints only byte zero as a numeric
+`NATIVE observation` row. The diagnostic emits 32 such writes, each containing
+one diagnostic byte followed by seven zero bytes. This uses at most 256 existing
+output bytes. Each write has one attempt; a short or failed result stops optional
+output without waiting, retrying or changing service failure/export handling.
+No direct UART, new grant, namespace frame, result-carrier field or bound is added.
+
+Decode the observed first bytes in offset order as: marker 0xd9, version 1,
+service stop code, flags, little-endian request count u32, service error i64,
+last complete namespace opcode u64 and last attempted reply status i64. Flag
+bits 0/1 indicate opcode/reply presence; bit 2 says the reply belongs to the
+current request; bit 3 says its fixed reply header was delivered; bit 4 means observation
+followed cleanup. Stop and error codes match the existing native service report.
+A partial record is incomplete evidence. Earlier profiles emit none of these
+observations. Run the existing `import-engine-controls.py --tools-lock
+.deps/source-tools.json --evidence OUTPUT` from the system root for actual-loop,
+encoding and bounded-output controls plus all eight import compilation profiles.

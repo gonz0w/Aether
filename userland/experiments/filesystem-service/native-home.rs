@@ -102,6 +102,15 @@ struct Endpoints<'a> {
     flags: Option<&'a mut u64>,
 }
 impl Io for Endpoints<'_> {
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, record: &[u8; filesystem_service::import_diagnostic::BYTES]) {
+        filesystem_service::import_diagnostic::emit(record, |row| {
+            // SAFETY: the selected AENFS012 engine has the existing bounded
+            // stdout leaf; it copies these initialized eight bytes synchronously.
+            // No endpoint, pointer or byte is retained and no retry is performed.
+            unsafe { trap(0x10001, 1, row.as_ptr() as u64, row.len() as u64) }
+        });
+    }
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64> {
         let mutations = u16::try_from(mutations).map_err(|_| -75)?;

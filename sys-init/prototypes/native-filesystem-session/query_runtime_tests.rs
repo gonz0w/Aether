@@ -8,6 +8,10 @@ use std::{cell::RefCell, rc::Rc, vec::Vec};
 
 #[derive(Default)]
 struct Transfers {
+    #[cfg(native_package_import)]
+    fail_transfer: bool,
+    #[cfg(native_package_import)]
+    serial: Vec<u8>,
     bytes: Vec<u8>,
     chunks: Vec<(u64, usize, bool)>,
 }
@@ -16,8 +20,12 @@ struct Clock(Option<Rc<RefCell<Transfers>>>);
 impl Kernel for Clock {
     fn transfer(&mut self, cap: u64, bytes: &mut [u8], writing: bool) -> i64 {
         let trace = self.0.as_ref().expect("unexpected transfer");
-        assert!(writing);
         let mut trace = trace.borrow_mut();
+        #[cfg(native_package_import)]
+        if trace.fail_transfer {
+            return -32;
+        }
+        assert!(writing);
         trace.chunks.push((cap, bytes.len(), writing));
         let accepted = bytes.len().min(7);
         trace.bytes.extend_from_slice(&bytes[..accepted]);
@@ -52,7 +60,13 @@ impl Control for Clock {
     fn copy(&mut self, _: u64, _: u32, _: u64, _: u64, _: u64) -> i64 {
         panic!("unexpected copy")
     }
-    fn serial(&mut self, _: bool, _: &mut [u8]) -> i64 {
+    fn serial(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
+        #[cfg(native_package_import)]
+        if writing && let Some(trace) = &self.0 {
+            trace.borrow_mut().serial.extend_from_slice(bytes);
+            return bytes.len() as i64;
+        }
+        let _ = (writing, bytes);
         panic!("unexpected serial")
     }
     fn exec(&mut self, _: u64, _: u64, _: &[u8; 272]) -> i64 {
@@ -154,6 +168,8 @@ fn query_root_launch_packs_selected_command_and_six_real_environment_values() {
 
 fn namespace_budget() -> Budget {
     Budget {
+        #[cfg(native_package_import)]
+        last_namespace_op: 0,
         left: 1000,
         reserve: 12,
         deadline: Deadline::after(0, 6000).unwrap(),
@@ -683,4 +699,52 @@ fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_rese
     assert_eq!(count, 8192 - SHUTDOWN_REQUESTS);
     assert_eq!(budget.reserve, 12);
     assert!(trace.borrow().bytes.is_empty());
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_peer_epipe_retains_failed_endpoint_before_cleanup() {
+    let mut raw = vec![0; 2048];
+    raw[..8].copy_from_slice(b"AEPQ0002");
+    for (at, value) in [(8, 2u32), (12, 4), (16, 19), (20, 2048)] {
+        raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let lengths = [1u32, 19, 0, 18531, 1, 9717, 4422, 41089, 3101, 1757,
+                   519, 1, 1, 1, 1, 0, 1, 1286, 6];
+    for (i, length) in lengths.into_iter().enumerate() {
+        let id = i + 1;
+        let row = &mut raw[id * 64..][..64];
+        row[..4].copy_from_slice(&(id as u32).to_le_bytes());
+        let mode = if matches!(id, 1 | 5) { 0o700u32 } else { 0o600 };
+        row[4..8].copy_from_slice(&mode.to_le_bytes());
+        row[8..12].copy_from_slice(&length.to_le_bytes());
+    }
+    let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap();
+    let trace = Rc::new(RefCell::new(Transfers { fail_transfer: true, ..Default::default() }));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(&mut storage, Clock(Some(trace.clone())), payload).unwrap();
+    r.peers[3].frame[0] = 68;
+    r.peers[3].at = 32;
+    r.budget.last_namespace_op = 17;
+    for (writing, expected) in [(true, b"IO P4W S44  N11\n"), (false, b"IO P4R S44  N11\n")] {
+        let end = if writing { 3 } else { 0 };
+        r.peers[3].ends[end] = End { owned: true, cap: 72, ..End::EMPTY };
+        assert_eq!(r.io(3, &mut [0; 16], writing), Err(-32));
+        assert_eq!(&ImportFailureSource::row(r.failed_io, r.budget.last_namespace_op), expected);
+    }
+    assert_eq!(ImportFailureSource::row(Some(ImportFailureSource::NamespaceTransport), 3), *b"IO FS xport N03\n");
+    assert_eq!(ImportFailureSource::row(Some(ImportFailureSource::NamespaceReply), 0), *b"IO FS reply N00\n");
+    assert_eq!(r.budget.reserve, 12);
+    r.failure = Some(Failure {
+        code: -32, phase: RunPhase::Dispatch, tick: 8362, requests: 995, left: 633194,
+    });
+    for (reserve, extra) in [(8, true), (6, false)] {
+        r.budget.reserve = reserve;
+        trace.borrow_mut().serial.clear();
+        r.failure_diagnostic();
+        let calls = trace.borrow();
+        assert!(calls.serial.starts_with(b"AETHER HASH FAIL v=1 c=-32"));
+        assert_eq!(calls.serial.ends_with(b"IO P4R S44  N11\n"), extra);
+        assert!(r.budget.reserve >= 2);
+    }
 }

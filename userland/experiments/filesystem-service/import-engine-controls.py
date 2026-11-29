@@ -48,7 +48,8 @@ def main():
              'namespace-bridge.rs', 'bridge.rs', 'names-service.rs',
              'metadata-service.rs', 'query-directory-policy.rs', 'native-query.rs',
              'native-home.rs', 'home-native-result.rs', 'launch-home-owner.rs',
-             'service.rs', 'home_engine_build.py')
+             'service.rs', 'home_engine_build.py', 'import-diagnostic.rs',
+             'channel.rs', 'home-activation.rs')
     frozen = {str(SOURCE / name): sha(SOURCE / name) for name in names}
     report = dict(scope='Focused host controls and target compilation; no pool, image or guest',
                   sources=frozen, commands=[])
@@ -127,7 +128,7 @@ def main():
                             run([tools['rustc']['path'], *flags, '-Ldependency=' + str(host),
                                  *imports_flags, '--test', '--crate-name', name, SOURCE / filename,
                                  '-o', tests], f'phase{phase}-' + name + '-controls-build')
-                            case = 'package_query_policy::tests::import_' if name == 'filesystem_policy' else 'import_wire_tests::'
+                            case = 'package_query_policy::tests::import_' if name == 'filesystem_policy' else 'import_'
                             print(run([tests, case, '--nocapture'], f'phase{phase}-' + name + '-controls').decode(), end='')
                     tests = host / 'result-tests'
                     run([tools['rustc']['path'], *flags, '--test',

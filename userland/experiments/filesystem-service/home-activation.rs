@@ -23,6 +23,10 @@ impl<T: Channel, P: FnMut() -> i64> HomeActivated<T, P> {
     }
 }
 impl<T: Channel, P: FnMut() -> i64> Channel for HomeActivated<T, P> {
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, record: &[u8; filesystem_service::import_diagnostic::BYTES]) {
+        self.inner.failure_diagnostic(record);
+    }
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64> {
         if !matches!(self.stage, Stage::Ready) {

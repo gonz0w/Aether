@@ -170,6 +170,8 @@ fn retire_import_pipe(pipe: &mut SessionPipe, pending: [bool; PEER_COUNT]) {
     pipe.retire_if_idle(pending);
 }
 struct Budget {
+    #[cfg(native_package_import)]
+    last_namespace_op: u8,
     left: u32,
     reserve: u32,
     deadline: Deadline,
@@ -450,6 +452,10 @@ impl<K: Control> Channel for Namespace<K> {
                 return Err(-28);
             }
             *count += 1;
+            #[cfg(native_package_import)]
+            // SAFETY: same exclusive armed loan as before(); the header passed
+            // the opcode/role and count checks. Body frames do not change it.
+            unsafe { (*self.budget).last_namespace_op = op as u8; }
             let n = match op {
                 16 if import_mutation => {
                     if q(24) == 0 || q(32) & !0o777 != 0 || q(40) | q(48) | q(56) != 0 {
@@ -523,7 +529,54 @@ impl Drop for ClearSnapshot<'_> {
         self.0.fill(0);
     }
 }
+// Last observed EPIPE in the active import operation, before containment closes channels.
+#[cfg(native_package_import)]
+#[derive(Clone, Copy)]
+enum ImportFailureSource {
+    Peer { slot: u8, writing: bool, family: u8, opcode: u8 },
+    NamespaceTransport,
+    NamespaceReply,
+}
+#[cfg(native_package_import)]
+impl ImportFailureSource {
+    fn peer(slot: usize, writing: bool, peer: &Peer) -> Self {
+        let (family, opcode) = if peer.at < 16 {
+            (b'?', 0)
+        } else {
+            match &peer.frame[..8] {
+                magic if magic == filesystem_readonly::MAGIC => (b'F', peer.frame[8]),
+                magic if magic == hash_frames::EXEC_MAGIC => (b'X', 0),
+                magic if magic == hash_frames::FORK_MAGIC => (b'K', 0),
+                b"AEZFC001" => (b'C', 0),
+                _ => (b'S', peer.frame[0]),
+            }
+        };
+        Self::Peer { slot: slot as u8, writing, family, opcode }
+    }
+    fn row(source: Option<Self>, last_namespace_op: u8) -> [u8; 16] {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut row = match source {
+            Some(Self::NamespaceTransport) => *b"IO FS xport N00\n",
+            Some(Self::NamespaceReply) => *b"IO FS reply N00\n",
+            None => *b"IO untraced N00\n",
+            Some(Self::Peer { slot, writing, family, opcode }) => {
+                let mut row = *b"IO P0W S00  N00\n";
+                row[4] = b'0' + slot;
+                row[5] = if writing { b'W' } else { b'R' };
+                row[7] = family;
+                row[8] = HEX[usize::from(opcode >> 4)];
+                row[9] = HEX[usize::from(opcode & 15)];
+                row
+            }
+        };
+        row[13] = HEX[usize::from(last_namespace_op >> 4)];
+        row[14] = HEX[usize::from(last_namespace_op & 15)];
+        row
+    }
+}
 pub struct Runtime<K: AppControl> {
+    #[cfg(native_package_import)]
+    failed_io: Option<ImportFailureSource>,
     kernel: K,
     budget: Budget,
     tree: Tree,
@@ -621,6 +674,8 @@ impl<K: AppControl> Runtime<K> {
             put!(
                 budget,
                 Budget {
+                    #[cfg(native_package_import)]
+                    last_namespace_op: 0,
                     left: 1_000_000 - 12,
                     reserve: 12,
                     deadline,
@@ -661,6 +716,8 @@ impl<K: AppControl> Runtime<K> {
             put!(console_attempted, false);
             put!(phase, RunPhase::Ready);
             put!(failure, None);
+            #[cfg(native_package_import)]
+            put!(failed_io, None);
             put!(kernel, kernel);
             Ok(slot.assume_init_mut())
         }
@@ -702,7 +759,18 @@ impl<K: AppControl> Runtime<K> {
                 Ok(())
             })
             .map_err(fs)?;
-        let result = f(files).map_err(fs);
+        let result = f(files);
+        #[cfg(native_package_import)]
+        if self.failure.is_none() {
+            match result {
+                Err(filesystem_readonly::Error::Transport(-32)) =>
+                    self.failed_io = Some(ImportFailureSource::NamespaceTransport),
+                Err(filesystem_readonly::Error::Remote(-32)) =>
+                    self.failed_io = Some(ImportFailureSource::NamespaceReply),
+                _ => {}
+            }
+        }
+        let result = result.map_err(fs);
         let disarmed = files.configure(|io| {
             io.disarm();
             Ok(())
@@ -942,7 +1010,7 @@ impl<K: AppControl> Runtime<K> {
         if !cap.owned || cap.attempted {
             return Err(-9);
         }
-        stream_transport::transfer(
+        let result = stream_transport::transfer(
             &mut Steps {
                 k: &mut self.kernel,
                 b: &mut self.budget,
@@ -950,7 +1018,12 @@ impl<K: AppControl> Runtime<K> {
             },
             bytes,
             writing,
-        )
+        );
+        #[cfg(native_package_import)]
+        if result == Err(-32) {
+            self.failed_io = Some(ImportFailureSource::peer(i + 1, writing, &self.peers[i]));
+        }
+        result
     }
     fn root(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         if self.budget.left < 40 {
@@ -1262,6 +1335,10 @@ impl<K: AppControl> Runtime<K> {
         before: Status,
         code: i64,
     ) -> Result<(), i64> {
+        // The validation error is being returned to the application. Any
+        // supervisor failure during refusal must carry its own observation.
+        #[cfg(native_package_import)]
+        { self.failed_io = None; }
         if !(-4095..=-1).contains(&code) {
             return Err(-5);
         }
@@ -1876,6 +1953,10 @@ impl<K: AppControl> Runtime<K> {
                 return Ok(false);
             } // Terminal is rechecked before any park.
             if raw <= 0 || raw as usize > 16 - at {
+                #[cfg(native_package_import)]
+                if raw == -32 {
+                    self.failed_io = Some(ImportFailureSource::peer(i + 1, false, &self.peers[i]));
+                }
                 return Err(if raw < 0 { raw } else { -5 });
             }
             self.peers[i].at += raw as usize;
@@ -2271,8 +2352,16 @@ impl<K: AppControl> Runtime<K> {
             // Optional output is one attempt per chunk: no observation, wait,
             // retry or ordinary budget, even on short/unknown serial results.
             if self.kernel.serial(true, chunk) != chunk.len() as i64 {
-                break;
+                return;
             }
+        }
+        #[cfg(native_package_import)]
+        if failure.code == -32 && self.budget.reserve > mandatory
+            && self.reserved().is_ok()
+        {
+            // Optional one-shot observation, using one spare cleanup credit.
+            let mut row = ImportFailureSource::row(self.failed_io, self.budget.last_namespace_op);
+            let _ = self.kernel.serial(true, &mut row);
         }
     }
     pub fn contain(&mut self) -> Result<(), i64> {

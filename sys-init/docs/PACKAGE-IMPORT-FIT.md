@@ -83,3 +83,15 @@ precede the approved bounded diagnostic approach for namespace usage and timing.
 [Code and backing approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791)
 [Stack approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289)
 [Evidence approach](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662)
+
+On an import-profile dispatch failure with EPIPE, the Owner can append a
+16-byte ASCII observation after its existing failure row using one spare
+cleanup credit. The last field, N plus two hexadecimal digits, names the
+last counted namespace request header. Zero means none. Body frames keep
+the header's opcode. A peer observation gives the slot, transfer direction
+and cached request family (F for FILE, S for stream, X for exec, K for fork,
+C for child-ready, ? for an incomplete header). The next two digits hold the
+low opcode byte for FILE or stream requests. A startup write can have no
+cached request. FS xport and FS reply distinguish a filesystem transport
+error from a remote error. An untraced EPIPE has no recorded source.
+Short diagnostic output leaves the original failure and cleanup in force.
