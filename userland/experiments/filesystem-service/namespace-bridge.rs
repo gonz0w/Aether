@@ -121,7 +121,10 @@ impl Zpl<'_> {
                         || created.generation == 0
                         || created.size != 0
                         || created.mode
-                            != if cfg!(fs_package_hash) && matches!(name, b"dirname" | b"sha256sum")
+                            != if (cfg!(fs_package_mawk) && name == b"awk")
+                                || (cfg!(fs_package_hash)
+                                    && !cfg!(fs_package_mawk)
+                                    && matches!(name, b"dirname" | b"sha256sum"))
                             {
                                 0o100700
                             } else {
@@ -199,7 +202,11 @@ impl Zpl<'_> {
         // SAFETY: exclusive live context/SPA; exact initialized name borrow and
         // disjoint initialized node/progress outputs; synchronous, no escape.
         #[cfg(fs_package_hash)]
-        if (self.writes == 5 && name == b"dirname") || (self.writes == 6 && name == b"sha256sum") {
+        if (cfg!(fs_package_mawk) && self.writes == 3 && name == b"awk")
+            || (!cfg!(fs_package_mawk)
+                && ((self.writes == 5 && name == b"dirname")
+                    || (self.writes == 6 && name == b"sha256sum")))
+        {
             // SAFETY: same live synchronous disjoint borrows as ordinary create;
             // the enforcing hash Owner selected this exact seed phase first.
             let error = unsafe {
@@ -277,7 +284,11 @@ impl Zpl<'_> {
                 (
                     error,
                     node,
-                    if cfg!(fs_package_hash) && matches!(name, b"dirname" | b"sha256sum") {
+                    if (cfg!(fs_package_mawk) && name == b"awk")
+                        || (cfg!(fs_package_hash)
+                            && !cfg!(fs_package_mawk)
+                            && matches!(name, b"dirname" | b"sha256sum"))
+                    {
                         0o100700
                     } else {
                         0o100600

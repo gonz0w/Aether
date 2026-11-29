@@ -6,7 +6,15 @@
 #error "Zsh process codec requires the selected process profile"
 #endif
 #define AEFD_ZSH_FORK_BYTES 368U
-#define AEFD_ZSH_EXEC_BYTES 672U
+#ifdef AEFD_PACKAGE_MAWK
+#define AEFD_ZSH_ARG_SLOTS 8U
+#define AEFD_ZSH_EXEC_MAGIC "AEZEX002"
+#else
+#define AEFD_ZSH_ARG_SLOTS 4U
+#define AEFD_ZSH_EXEC_MAGIC "AEZEX001"
+#endif
+#define AEFD_ZSH_ARG_BYTES (16U + 32U * (AEFD_ZSH_ARG_SLOTS + 4U))
+#define AEFD_ZSH_EXEC_BYTES (400U + AEFD_ZSH_ARG_BYTES)
 /* Inert checked view. Endpoint/native identity authentication is the caller's
  * responsibility. Output publishes only after complete validation; no I/O,
  * pointer rebind, resource admission or authority follows from these bytes. */
@@ -36,7 +44,7 @@ int aefd_zsh_child_match(const unsigned char *, size_t,
                          long, struct aefd_zsh_snapshot *);
 int aefd_zsh_exec_encode(unsigned char *, size_t, const unsigned char[336],
                          struct aefd_startup_auxv, long, long, uint64_t,
-                         const char *, const unsigned char[272]);
+                         const char *, const unsigned char[AEFD_ZSH_ARG_BYTES]);
 int aefd_zsh_exec_decode(const unsigned char *, size_t,
                          struct aefd_startup_auxv, long, long, uint64_t,
                          struct aefd_zsh_snapshot *, uint64_t *);

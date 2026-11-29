@@ -15,6 +15,43 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_mawk_profile_and_matched_ledger_are_funded_before_build_effects(self):
+        for role, base in [('seed', builder['HASH_SEED_PROFILE']), ('cold', builder['HASH_COLD_PROFILE'])]:
+            profile = (*base, 'fs_package_mawk')
+            self.assertEqual(builder['validate_profile'](profile, hash_leaf=role, mawk=True), profile)
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](base, hash_leaf=role, mawk=True)
+        for sizes in ([221, 270264, 3101, 1757, 1208, 270], [512, 272*1024, 3101, 1757, 4096, 4096]):
+            with tempfile.TemporaryDirectory() as directory:
+                files = [Path(directory)/name for name in builder['MAWK_FILES']]
+                for path, n in zip(files, sizes):
+                    path.write_bytes(bytes(n))
+                paths, actual, mutations = builder['validate_mawk_inputs'](files)
+                self.assertEqual(paths, files)
+                self.assertEqual(actual, sizes)
+                ledger = builder['mawk_ledger'](actual)
+                self.assertEqual(mutations, ledger['seed_mutations'])
+                self.assertLessEqual(ledger['cold_expected_calls'], 256)
+                self.assertEqual(ledger['shutdown_calls'], 7)
+        ledger = builder['mawk_ledger']([221,270264,3101,1757,1208,270])
+        self.assertEqual((ledger['seed_mutations'], ledger['seed_calls'], ledger['cold_expected_calls']), (78,90,248))
+
+    def test_mawk_invalid_selection_and_inputs_fail_before_effects(self):
+        for kwargs in (dict(mawk_inputs=[]), dict(hash_leaf='seed', mawk_inputs=[]),
+                       dict(hash_leaf='cold', mawk_inputs=[], hash_tools=[])):
+            with self.subTest(kwargs=kwargs), tempfile.TemporaryDirectory() as directory:
+                process = mock.Mock()
+                with self.assertRaises(ValueError):
+                    builder['build'](Path(directory), process, {}, 0, {}, **kwargs)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+                process.clean_env.assert_not_called()
+                process.run.assert_not_called()
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory)/name for name in builder['MAWK_FILES']]
+            for path,n in zip(files,[221,270264,3101,1757,1208,270]): path.write_bytes(bytes(n))
+            files[2].write_bytes(bytes(3100))
+            with self.assertRaises(ValueError): builder['validate_mawk_inputs'](files)
+
     def test_hash_roles_and_final_tools_are_closed_before_effects(self):
         for role, profile in [('seed', builder['HASH_SEED_PROFILE']),
                               ('cold', builder['HASH_COLD_PROFILE'])]:

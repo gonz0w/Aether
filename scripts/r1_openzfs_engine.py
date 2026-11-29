@@ -41,10 +41,20 @@ def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
-    hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold'}.get(args.role)
+    hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
+    mawk = args.role in ('mawk-seed', 'mawk-cold')
+    mawk_folder = getattr(args, 'mawk_inputs', None)
+    need(mawk == (mawk_folder is not None), 'mawk roles require --mawk-inputs DIR')
+    mawk_files = None
+    if mawk:
+        names = ('check.sh', 'mawk.elf', 'state-schema.awk', 'state-views.awk', 'package.tsv', 'database')
+        mawk_folder = mawk_folder.resolve()
+        need(mawk_folder.is_dir() and {p.name for p in mawk_folder.iterdir()} == set(names),
+             'mawk input directory must contain only its six selected files')
+        mawk_files = tuple(mawk_folder / name for name in names)
     hash_tools = (getattr(args,'hash_dirname',None),getattr(args,'hash_sha256sum',None))
-    need((hash_role is None and hash_tools == (None,None)) or
-         (hash_role is not None and all(p is not None for p in hash_tools)),
+    need(((hash_role is None or mawk) and hash_tools == (None,None)) or
+         (hash_role is not None and not mawk and all(p is not None for p in hash_tools)),
          'hash engine roles require --hash-dirname and --hash-sha256sum')
     need((args.package_elf is None) == (package_role is None),
          'package engine roles require --package-elf')
@@ -106,7 +116,7 @@ def build(args):
     frontend(work, proc, dict(tools), started + 300, frontend_record,
              terminfo_nine=args.role == 'seed', cold_note=args.role == 'note',
              source_toolchain=(lock, pins), package=package_role, package_elf=args.package_elf,
-             hash_leaf=hash_role, hash_tools=hash_tools if hash_role else None)
+             hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -123,9 +133,11 @@ def build(args):
                 if package_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
             if hash_role is not None:
-                hash_record = frontend_record['home_engine_rust']['package_hash']
+                hash_record = frontend_record['home_engine_rust']['package_mawk' if mawk else 'package_hash']
                 package_flags.extend(('-DAETHER_FS_PACKAGE_HASH=1',
                     '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(hash_record['seed_mutations'])))
+                if mawk:
+                    package_flags.append('-DAETHER_FS_PACKAGE_MAWK=1')
                 if hash_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_HASH_COLD=1')
             argv = [tools['clang']['path'], *normal, *package_flags, *map(expand, recipe['flags'][group]),
@@ -151,15 +163,16 @@ def build(args):
     if package_role is not None:
         result['package'] = frontend_record['home_engine_rust']['package']
     if hash_role is not None:
-        result['package_hash'] = frontend_record['home_engine_rust']['package_hash']
+        result['package_mawk' if mawk else 'package_hash'] = frontend_record['home_engine_rust']['package_mawk' if mawk else 'package_hash']
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({key: value for key, value in result.items() if key != 'generated'}))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold'))
+    parser.add_argument('role', choices=('seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold'))
     parser.add_argument('--package-elf', type=Path)
+    parser.add_argument('--mawk-inputs', type=Path)
     parser.add_argument('--hash-dirname', type=Path)
     parser.add_argument('--hash-sha256sum', type=Path)
     for name in ('work', 'support', 'sdk', 'runtime', 'toolchain'):

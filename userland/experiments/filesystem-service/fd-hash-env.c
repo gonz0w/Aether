@@ -8,9 +8,29 @@ static int cwd(const char *s)
     return !strcmp(s, "/") || !strcmp(s, "/pkg") || !strcmp(s, "/pkg/mk") ||
            !strcmp(s, "/pkg/bin");
 }
-int aefd_hash_arguments(unsigned char out[272], const char *path,
+int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path,
                         char *const argv[], char *const envp[])
 {
+#ifdef AEFD_PACKAGE_MAWK
+    static const char *const record[] = {"-v", "mode=record", "-v",
+        "expected=bytecount", "-f", "/pkg/state-schema.awk", "/pkg/package.tsv"};
+    static const char *const list[] = {"-v", "mode=list", "-v", "query=",
+        "-f", "/pkg/state-views.awk", "/pkg/database"};
+    if (!out || !path || strcmp(path, "/pkg/awk") || !argv || !envp ||
+        !argv[0] || (strcmp(argv[0], "awk") && strcmp(argv[0], path)))
+        return 0;
+    int is_record = 1, is_list = 1;
+    for (unsigned i = 0; i < 7; ++i) {
+        if (!argv[i + 1])
+            return 0;
+        is_record &= !strcmp(argv[i + 1], record[i]);
+        is_list &= !strcmp(argv[i + 1], list[i]);
+    }
+    if (argv[8] || (!is_record && !is_list))
+        return 0;
+    const unsigned argc = 8;
+    const char *search = "/pkg";
+#else
     if (!out || !path || !argv || !envp || !argv[0] || !argv[1] || argv[2])
         return 0;
     int dirname = !strcmp(path, "/pkg/bin/dirname");
@@ -19,10 +39,13 @@ int aefd_hash_arguments(unsigned char out[272], const char *path,
          strcmp(argv[0], path)) ||
         strcmp(argv[1], dirname ? "mk/verify-metadata.sh" : "/pkg/input"))
         return 0;
-    unsigned char next[272] = {0};
-    next[0] = 2;
+    const unsigned argc = 2;
+    const char *search = "/pkg/bin";
+#endif
+    unsigned char next[AEFD_TOOL_ARG_BYTES] = {0};
+    next[0] = argc;
     next[8] = 4;
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < argc; ++i) {
         size_t n = strnlen(argv[i], 32);
         if (n == 32)
             return 0;
@@ -45,7 +68,7 @@ int aefd_hash_arguments(unsigned char out[272], const char *path,
             return 0;
         seen |= 1U << kind;
         const char *value = entry + strlen(names[kind]);
-        if ((kind == 0 && strcmp(value, "/pkg/bin")) ||
+        if ((kind == 0 && strcmp(value, search)) ||
             (kind == 1 && strcmp(value, "C")) ||
             (kind == 2 && strcmp(value, "/pkg")) ||
             ((kind == 3 || kind == 6) && !cwd(value)) ||
@@ -63,7 +86,7 @@ int aefd_hash_arguments(unsigned char out[272], const char *path,
                     return 0;
         }
         if (kind < 4)
-            memcpy(next + 144 + kind * 32, entry, length);
+            memcpy(next + 16 + (AEFD_TOOL_ARG_COUNT + kind) * 32, entry, length);
     }
     if (envp[count] || (seen & 15) != 15)
         return 0;

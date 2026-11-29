@@ -19,9 +19,13 @@ ROW = (rb'^AETHER HASH OWNER v=1 role=(seed|cold) requests=(\d+) mutations=(\d+)
 TRACE = rb'^AETHER HASH TRACE v=1 events=(\d+) data=([0-9a-f]*)\r?$'
 
 
-def trace_evidence(raw, role, terminals, descendants):
-    rows = list(re.finditer(TRACE, raw, re.M))
-    require(len(rows) == 1 and rows[0].start() < re.search(ROW, raw, re.M).start(),
+def trace_evidence(raw, role, terminals, descendants, *, profile='hash'):
+    require(profile in ('hash', 'mawk'), 'unknown package trace profile')
+    mawk = profile == 'mawk'
+    marker = TRACE.replace(b'HASH', b'MAWK') if mawk else TRACE
+    owner = ROW.replace(b'HASH', b'MAWK').replace(b'digest_verified', b'view_verified') if mawk else ROW
+    rows = list(re.finditer(marker, raw, re.M))
+    require(len(rows) == 1 and rows[0].start() < re.search(owner, raw, re.M).start(),
             'missing unique ordered hash trace')
     count, encoded = rows[0].groups()
     count = int(count)
@@ -30,6 +34,7 @@ def trace_evidence(raw, role, terminals, descendants):
     events = [list(data[i:i + 3]) for i in range(0, len(data), 3)]
     pipes = [0, 0]
     executions = [0, 0]
+    commits = []
     if role == 'seed':
         require(not events, 'seed admitted application or pipe activity')
     else:
@@ -46,11 +51,13 @@ def trace_evidence(raw, role, terminals, descendants):
                 live[value] = (pid, 'shell')
                 copied.add(value)
             elif kind == 2:
-                require(pid != 9 and actor_role == 'shell' and value in (2, 3)
+                tool_base = 4 if mawk else 2
+                require(pid != 9 and actor_role == 'shell' and value in (tool_base, tool_base + 1)
                         and not any(p == pid for p, _ in live.values()),
                         'invalid trace tool commit')
                 live[pid] = (parent, 'tool')
-                executions[value - 2] += 1
+                executions[value - tool_base] += 1
+                commits.append(value)
             elif kind == 3:
                 object_id, generation = divmod(value, 16)
                 require(actor_role == 'shell' and object_id < 2
@@ -66,11 +73,13 @@ def trace_evidence(raw, role, terminals, descendants):
             else:
                 raise ValueError('unknown hash trace event')
         require(copied == reaped == expected and len(copied) == descendants
-                and live == {9: (None, 'shell')} and all(executions) and sum(pipes) > 0,
+                and live == {9: (None, 'shell')} and all(executions)
+                and (commits == [4, 5] if mawk else sum(pipes) > 0),
                 'incomplete native descendant, tool or pipe trace')
     return dict(trace_events=count, process_sequence=events,
                 pipe_creations=pipes, pipe_reuses=[max(0, n - 1) for n in pipes],
-                exec_counts=dict(dirname=executions[0], sha256sum=executions[1]))
+                exec_counts=(dict(schema=executions[0], view=executions[1]) if mawk else
+                             dict(dirname=executions[0], sha256sum=executions[1])))
 
 
 def observe(raw, transport, role, *, image_record):

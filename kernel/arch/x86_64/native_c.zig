@@ -409,6 +409,7 @@ const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
 const mktemp_reader = @hasDecl(@import("build_options"), "native_mktemp_reader") and @import("build_options").native_mktemp_reader;
 const FsHash = @import("../../native_fs_package_hash.zig");
+const FsMawk = @import("../../native_fs_package_awk.zig");
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
 const FsRoles = @import("native_fs_roles.zig");
@@ -421,6 +422,8 @@ const combined_application_profile = @hasDecl(@import("build_options"), "native_
 comptime {
     if (af09_enabled and (!combined_profile or !combined_init or !combined_owner_stack or combined_application_profile or @import("build_options").native_service_lifetime))
         @compileError("native-af09-drain requires the separate guarded filesystem owner profile");
+    if (mawkEnabled() and (!hashEnabled() or !combined_application_profile or !combined_owner_stack))
+        @compileError("native-package-mawk requires the selected package hash process and filesystem application profile");
 }
 fn threadedSlot(slot: usize) bool {
     return @import("build_options").native_threads and (!combined_profile or FsRoles.threaded(slot));
@@ -539,7 +542,7 @@ var states: [if (combined_profile) FsRoles.domain_count else if (pipeline_capaci
 var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
-var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
+var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
 var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
 var small_children: if (service_workers) [if (combined_profile) 6 else 3][if (combined_profile) 0 else 2]Child else void = if (service_workers) @splat(@splat(.{})) else {};
@@ -583,7 +586,7 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
         physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
         (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
     for (&states, 0..) |*state, owner| {
-        backing_partitions[owner] = (if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
+        backing_partitions[owner] = (if (mawkEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
         bindChildren(state);
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
@@ -944,13 +947,13 @@ fn select() *const Frame {
 pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) noreturn {
     // Reject the selected complete composition before reservation or device setup.
     if (combined_application_profile) {
-        _ = (if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
+        _ = (if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
     const service_channel = @import("build_options").native_service_channel;
-    const service_magic = if (combined_profile) (if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
+    const service_magic = if (combined_profile) (if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.mawk_magic else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
     if (service_memory) require(std.mem.eql(u8, envelope[0..8], if (service_channel) service_magic else if (service_block) "AENBD002" else "AENSUP01"));
     const direct_native = std.mem.eql(u8, envelope[0..8], "AENATC01") or
         std.mem.eql(u8, envelope[0..8], "AENSUP01") or
@@ -2260,13 +2263,14 @@ fn mapBytecountSnapshot(s: *State) void {
     }
 }
 fn mapHashOwner(s: *State, reference: []const u8) void {
-    const data = FsHash.parse(reference) catch @panic("invalid hash boot data");
-    const fixed_pages = (FsHash.runtime_bytes + FsHash.workspace_bytes + FsHash.snapshot_bytes) / 4096;
+    const Contract = if (comptime mawkEnabled()) FsMawk else FsHash;
+    const data = Contract.parse(reference) catch @panic("invalid hash boot data");
+    const fixed_pages = (Contract.runtime_bytes + Contract.workspace_bytes + Contract.snapshot_bytes) / 4096;
     require(combined_application_profile and combined_owner_stack and s == &states[supervisorSlot()]);
     require(s.count + fixed_pages + data.pages() <= s.backing.len);
     const first = s.count;
-    const bases = [_]usize{ FsHash.runtime_base, FsHash.workspace_base, FsHash.snapshot_base, FsHash.reference_base };
-    const counts = [_]usize{ FsHash.runtime_bytes / 4096, 1, FsHash.snapshot_bytes / 4096, data.pages() };
+    const bases = [_]usize{ Contract.runtime_base, Contract.workspace_base, Contract.snapshot_base, Contract.reference_base };
+    const counts = [_]usize{ Contract.runtime_bytes / 4096, 1, Contract.snapshot_bytes / 4096, data.pages() };
     for (bases, counts, 0..) |base, pages, region| {
         require(byte(s, base - 4096, false) == null and byte(s, base + pages * 4096, false) == null);
         for (0..pages) |i| {
@@ -2289,7 +2293,7 @@ fn startSupervised(envelope: []const u8) noreturn {
     var supervisor_code: []const u8 = undefined;
     var hash_reference: []const u8 = &.{};
     if (combined_profile) {
-        const bundle = (if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
+        const bundle = (if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
         engine_len = bundle.engine.len;
         @memcpy(engine_bytes[0..engine_len], bundle.engine);
         engine_image = parseStartup(engine_bytes[0..engine_len]) catch @panic("invalid filesystem engine ELF");
@@ -3060,6 +3064,9 @@ fn memoryOperation(f: *const Frame) *const Frame {
     return select();
 }
 
+fn mawkEnabled() bool {
+    return @hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk;
+}
 fn hashEnabled() bool {
     return @hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash;
 }
@@ -3487,7 +3494,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     // All boot-cache consumers are denied under this selector. This scratch is
     // never published or mapped into a user domain, including on rejection.
     const package_bytecount = @hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount;
-    const scratch = third_bytes[0..if (hashEnabled()) FsHash.snapshot_bytes else if (package_bytecount) FsRoles.bytecount_snapshot_bytes else 4096];
+    const scratch = third_bytes[0..if (mawkEnabled()) FsMawk.snapshot_bytes else if (hashEnabled()) FsHash.snapshot_bytes else if (package_bytecount) FsRoles.bytecount_snapshot_bytes else 4096];
     @memset(scratch, 0);
     defer @memset(scratch, 0);
     if (active != supervisorSlot() or !caller.admitted or caller.terminal or f.rdi != 0xa001) {
@@ -3550,7 +3557,8 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         return select();
     }
     const length: usize = @intCast(f.r9);
-    var raw: [launch.record_size]u8 = undefined;
+    var raw: [if (mawkEnabled()) launch.package_record_size else launch.record_size]u8 = undefined;
+    defer @memset(&raw, 0);
     if (f.r8 > std.math.maxInt(usize) - (raw.len - 1) or f.rdx > std.math.maxInt(usize) - (length - 1)) {
         result(caller, -14);
         return select();
@@ -3562,10 +3570,11 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         };
         value.* = source.*;
     }
-    const args = launch.arguments(&raw) catch {
+    var args = (if (comptime mawkEnabled()) launch.packageArguments(&raw) else launch.arguments(&raw)) catch {
         result(caller, -22);
         return select();
     };
+    defer @memset(std.mem.asBytes(&args), 0);
     const bytes = scratch[0..length];
     for (bytes, 0..) |*value, i| {
         const source = byte(caller, @intCast(f.rdx + i), false) orelse {
@@ -3863,56 +3872,23 @@ fn launchOperation(f: *const Frame) *const Frame {
     result(caller, @intCast(handle(slot)));
     return select();
 }
-fn launchStack(s: *State, args: *const launch.Arguments, image: *const elf.Image) void {
-    const data = 0x0800e000;
-    // Preserve the entropy at data+128 populated by load; strings use data+256.
-    const strings = data + 256;
+fn launchStack(s: *State, args: anytype, image: *const elf.Image) void {
+    const package = @TypeOf(args.*) == launch.PackageArguments;
+    const strings = if (package) launch.package_launch_strings_address else launch.launch_strings_address;
     for (&args.strings, 0..) |*value, i| copy(s, strings + i * 32, value);
-    const rsp = 0x0800c000;
-    var index: usize = 0;
-    word(s, rsp, args.argc);
-    index += 1;
-    for (0..args.argc) |i| {
-        word(s, rsp + index * 8, strings + i * 32);
-        index += 1;
-    }
-    word(s, rsp + index * 8, 0);
-    index += 1;
-    for (0..args.envc) |i| {
-        word(s, rsp + index * 8, strings + (4 + i) * 32);
-        index += 1;
-    }
-    word(s, rsp + index * 8, 0);
-    index += 1;
-    const aux = [_]u64{ 3, image.phdr, 4, 56, 5, image.phnum, 6, 4096, 9, image.entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000, 23, 0, 25, data + 128, 31, strings };
-    for (aux) |value| {
-        word(s, rsp + index * 8, value);
-        index += 1;
-    }
-    if (@import("build_options").native_memory) {
-        word(s, rsp + index * 8, 0xa000);
-        word(s, rsp + (index + 1) * 8, s.memory_cap);
-        index += 2;
-    }
-    if (s.channel_cap != 0) {
-        word(s, rsp + index * 8, 0xa001);
-        word(s, rsp + (index + 1) * 8, s.channel_cap);
-        index += 2;
-    }
-    if (s.channel_reply_cap != 0) {
-        word(s, rsp + index * 8, 0xa002);
-        word(s, rsp + (index + 1) * 8, s.channel_reply_cap);
-        index += 2;
-    }
+    var auxiliary = launch.StackAuxiliary{
+        .memory = if (@import("build_options").native_memory) s.memory_cap else null,
+        .reader = if (s.channel_cap != 0) s.channel_cap else null,
+        .writer = if (s.channel_reply_cap != 0) s.channel_reply_cap else null,
+    };
     if (s.app_binding.bound() and !(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)) {
         const startup = s.app_binding.startup();
         copy(s, App.startup_address, &startup);
-        word(s, rsp + index * 8, App.startup_tag);
-        word(s, rsp + (index + 1) * 8, App.startup_address);
-        index += 2;
+        auxiliary.startup = .{ .tag = App.startup_tag, .address = App.startup_address };
     }
-    word(s, rsp + index * 8, 0);
-    word(s, rsp + (index + 1) * 8, 0);
+    var plan = (if (package) launch.packageStack(args, image, auxiliary) else launch.stack(args, image, auxiliary)) catch unreachable;
+    defer @memset(std.mem.asBytes(&plan), 0);
+    for (plan.words[0..plan.len], 0..) |value, i| word(s, launch.launch_stack_pointer + i * 8, value);
 }
 
 fn channelOperation(f: *const Frame) *const Frame {

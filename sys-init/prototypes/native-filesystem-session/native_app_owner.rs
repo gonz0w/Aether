@@ -27,14 +27,37 @@ pub extern "C" fn owner_main(
             // unique zeroed spans. No restart, second claim or escaping alias.
             let region = unsafe { owner_region::claim_hash(binding)? };
             let (slot, workspace, snapshot) = region.partition::<Runtime<Native>>()?;
-            let tools = [
-                number(env!("AETHER_PACKAGE_HASH_DIRNAME_BYTES")),
-                number(env!("AETHER_PACKAGE_HASH_SHA256SUM_BYTES")),
-            ];
-            let length = 128 + 41089 + tools[0] + tools[1] + 6;
-            if tools.iter().any(|n| !(1..=98304).contains(n)) || length > 237831 {
-                return Err(owner_region::Error::Bytes);
-            }
+            #[cfg(native_package_mawk)]
+            let (tools, length) = {
+                let files = [
+                    number(env!("AETHER_PACKAGE_MAWK_DRIVER_BYTES")),
+                    number(env!("AETHER_PACKAGE_MAWK_TOOL_BYTES")),
+                    number(env!("AETHER_PACKAGE_MAWK_SCHEMA_BYTES")),
+                    number(env!("AETHER_PACKAGE_MAWK_VIEW_BYTES")),
+                    number(env!("AETHER_PACKAGE_MAWK_RECORD_BYTES")),
+                    number(env!("AETHER_PACKAGE_MAWK_DATABASE_BYTES")),
+                ];
+                if files
+                    .iter()
+                    .zip([512, 272 * 1024, 3101, 1757, 4096, 4096])
+                    .any(|(n, cap)| !(1..=cap).contains(n))
+                {
+                    return Err(owner_region::Error::Bytes);
+                }
+                (files, 192 + files.iter().sum::<usize>())
+            };
+            #[cfg(not(native_package_mawk))]
+            let (tools, length) = {
+                let tools = [
+                    number(env!("AETHER_PACKAGE_HASH_DIRNAME_BYTES")),
+                    number(env!("AETHER_PACKAGE_HASH_SHA256SUM_BYTES")),
+                ];
+                let length = 128 + 41089 + tools[0] + tools[1] + 6;
+                if tools.iter().any(|n| !(1..=98304).contains(n)) || length > 237831 {
+                    return Err(owner_region::Error::Bytes);
+                }
+                (tools, length)
+            };
             // SAFETY: reviewed ABI32 maps the canonical immutable RO/NX payload
             // at0xa00000 for this fixed build length until termination. Runtime
             // cannot select a mapping size or treat descriptor labels as grants.

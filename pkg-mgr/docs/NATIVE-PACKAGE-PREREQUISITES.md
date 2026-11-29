@@ -1,7 +1,7 @@
 # Native bytecount package prerequisites
 
-For pkg-mgr and the Aether/userland/storage owners. Status: **source-reviewed
-requirements, no native qualification**. This is the dependency inventory for the
+For pkg-mgr and the Aether/userland/storage owners. The hash, record and list commands have
+run on Aether. Full local-bundle import remains open. This is the dependency inventory for the
 existing local-bundle workload in [AETHER-RELEASE](AETHER-RELEASE.md), not a new
 shared API, base-package selection or permission to modify sibling implementations.
 Aether is the sole release target. No Apple work is required.
@@ -92,6 +92,16 @@ read buffer is 37 bytes and decimal buffer 21 bytes; partial writes and interrup
 I/O are handled. Startup/libc/compiler-runtime closure and target ABI still belong
 to its exact target build. Preserve [its license](../recipes/bytecount/LICENSE).
 A shell-looking prompt or a read/write probe does not qualify the full tool closure.
+
+## Qualified native package commands
+
+Cold Aether Zsh ran the package hash script with persisted dirname and
+sha256sum. It also ran the package record validator and list view with
+persisted mawk. For the bytecount fixture, the schema accepted the
+registered record and the list view returned bytecount 0.1 as a dependency.
+The full import, files and verify paths still need native qualification.
+[Hash trial](../../sys-init/docs/HASH-LEAF-TRIAL.md).
+[Record and list trial](../../sys-init/docs/MAWK-LEAF-TRIAL.md).
 
 ## Native bytecount admission
 

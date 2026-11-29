@@ -24,6 +24,36 @@
         "zsh.elf": "dcfce770012c9de833955535d12efd59ee62e4a0c946fce7e5d7990c1e691dfd"
       }
     },
+    "mawk-cold": {
+      "envelope": "11fc32a20fcaf28eec11577c0e51102aeb69c3ac49a1d5c8bedbea046e2dfc4a",
+      "members": {
+        "check.sh": "8f0b0279ef21fe1b128771a5136baa69aab41f556d22417b70abab8486b2299e",
+        "database": "8eec2fc880a71e921c745e1870763c3075815446c8ffff888ecd57915dccbbcd",
+        "filesystem.elf": "9f676c46664fc2b350d88a35718d4a37c654a146bfba0006b7f692c8acd9970c",
+        "helper.elf": "7efad7b301a5d03a95febd509278da5a20c3606cbe3eb576d5e1d43218367ee6",
+        "mawk.elf": "7c6c03efde11f389024f181315055a0b1db8a3ab7c513232e23598045c6fb413",
+        "owner.bin": "eabaee83c00ac54b6600a4250e4514b97f14e044eaf5a1061655608dd570b863",
+        "package.tsv": "9c0fa56523b0805a3283d89451ffcd686b6afcca75103fa9da3e05e2c9a3b484",
+        "state-schema.awk": "2b80447369f27e91219323c5fa331a1f7de1bac1a5c87cd5173bfbe268af1540",
+        "state-views.awk": "e944052b39f1ed77aa8e10836b03bfdde047723f0eb81d8da339949eb019cf0c",
+        "zsh.elf": "7efad7b301a5d03a95febd509278da5a20c3606cbe3eb576d5e1d43218367ee6"
+      }
+    },
+    "mawk-seed": {
+      "envelope": "8b2dc06869450f16b821ef7aa88e19fb27d1d6b5fff43408516423fbe7ec2890",
+      "members": {
+        "check.sh": "8f0b0279ef21fe1b128771a5136baa69aab41f556d22417b70abab8486b2299e",
+        "database": "8eec2fc880a71e921c745e1870763c3075815446c8ffff888ecd57915dccbbcd",
+        "filesystem.elf": "7b7d252566e5c0e6856b8ec84cf4737ca7bfcc2827c5fffc705c6ca322c9088b",
+        "helper.elf": "7efad7b301a5d03a95febd509278da5a20c3606cbe3eb576d5e1d43218367ee6",
+        "mawk.elf": "7c6c03efde11f389024f181315055a0b1db8a3ab7c513232e23598045c6fb413",
+        "owner.bin": "6fb5ec558df568bcb95c313737f9905c5a8a950fb7572f9fb8657383a219aacd",
+        "package.tsv": "9c0fa56523b0805a3283d89451ffcd686b6afcca75103fa9da3e05e2c9a3b484",
+        "state-schema.awk": "2b80447369f27e91219323c5fa331a1f7de1bac1a5c87cd5173bfbe268af1540",
+        "state-views.awk": "e944052b39f1ed77aa8e10836b03bfdde047723f0eb81d8da339949eb019cf0c",
+        "zsh.elf": "7efad7b301a5d03a95febd509278da5a20c3606cbe3eb576d5e1d43218367ee6"
+      }
+    },
     "note": {
       "envelope": "ca787314377692515163d9fa01f09d8ba9ee80c4419ac6e2b2a873ab5323ce1d",
       "members": {

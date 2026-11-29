@@ -29,6 +29,11 @@ pub const Partition = struct {
         if (owners != roles.domain_count) return error.Invalid;
         return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.applicationPages(owner) catch return error.Invalid };
     }
+    pub fn filesystemPackageMawk(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_fs_roles.zig");
+        if (owners != roles.domain_count) return error.Invalid;
+        return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.mawkApplicationPages(owner) catch return error.Invalid };
+    }
     pub fn frame(p: Partition, plan: geometry.Plan, index: usize) geometry.Error!u64 {
         if (index >= p.count) return error.Invalid;
         return plan.frame(p.first + index);
@@ -156,4 +161,22 @@ test "selected application partitions cannot borrow engine owner or ungranted ta
     try std.testing.expectError(error.Invalid, Partition.filesystemApplication(0, 4));
     try std.testing.expectError(error.Invalid, Partition.service(0, 7));
     try std.testing.expectError(error.Invalid, Partition.init(0, 7, 640));
+}
+test "mawk partitions extend only slot six without enlarging the reserved pool" {
+    const plan = try geometry.Plan.init(0x123000, geometry.bytes, 0xffff800000123000);
+    var stop: usize = 0;
+    for (0..7) |owner| {
+        const old = try Partition.filesystemApplication(owner, 7);
+        const selected = try Partition.filesystemPackageMawk(owner, 7);
+        try std.testing.expectEqual(old.first, selected.first);
+        try std.testing.expectEqual(stop, selected.first);
+        try std.testing.expectEqual(@as(usize, if (owner == 6) 192 else old.count), selected.count);
+        try std.testing.expectEqual(plan.physical + stop * 4096, try selected.frame(plan, 0));
+        try std.testing.expectError(error.Invalid, selected.frame(plan, selected.count));
+        stop += selected.count;
+    }
+    try std.testing.expectEqual(@as(usize, 11584), stop);
+    try std.testing.expectEqual(@as(usize, 4800), geometry.pages - stop);
+    try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(7, 7));
+    try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(0, 4));
 }

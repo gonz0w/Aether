@@ -221,8 +221,8 @@ pub fn main()void{
 def mapping_source():
     native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
     bodies = '\n'.join(file_exec.block(native, 'fn ' + name + '(') for name in
-                        ('addPage', 'byte', 'mapOwnerStack', 'ownerDataStartup', 'mapHashOwner'))
-    return capacity.MAPPING + 'const FsHash=@import("hash");\n' + bodies + r'''
+                        ('mawkEnabled', 'addPage', 'byte', 'mapOwnerStack', 'ownerDataStartup', 'mapHashOwner'))
+    return capacity.MAPPING + 'const FsHash=@import("hash").hash;const FsMawk=@import("hash").mawk;\n' + bodies + r'''
 pub fn main()void{
  const s=&states[6];
  for(0..31)|i|addPage(s,0x400000+i*4096,5);
@@ -302,6 +302,9 @@ class HashProducer(unittest.TestCase):
             root = Path(directory)
             shutil.copytree(ROOT / 'kernel', root / 'kernel')
             (root / 'mapping.zig').write_text(mapping_source())
+            (root / 'kernel/mapping-facade.zig').write_text(
+                'pub const hash=@import("native_fs_package_hash.zig");'
+                'pub const mawk=@import("native_fs_package_awk.zig");')
             (root / 'payload.bin').write_bytes(raw)
             (root / 'options.zig').write_text(
                 'pub const stack=true;pub const native_zsh_external=true;pub const native_package_hash=true;')
@@ -309,7 +312,7 @@ class HashProducer(unittest.TestCase):
                        '--global-cache-dir', str(root / 'global'), '--dep', 'roles',
                        '--dep', 'hash', '--dep', 'build_options', f'-Mroot={root}/mapping.zig',
                        f'-Mroles={root}/kernel/arch/x86_64/native_fs_roles.zig',
-                       f'-Mhash={root}/kernel/native_fs_package_hash.zig',
+                       f'-Mhash={root}/kernel/mapping-facade.zig',
                        f'-Mbuild_options={root}/options.zig']
             result = subprocess.run(command, capture_output=True, text=True, timeout=60, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

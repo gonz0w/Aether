@@ -66,8 +66,16 @@ pub(super) fn bootstrap<
         package.handle,
         (
             0o040700,
-            if cfg!(fs_package_hash_cold) { 5 } else { 2 },
-            if cfg!(fs_package_hash_cold) { 4 } else { 2 },
+            if cfg!(fs_package_hash_cold) {
+                if cfg!(fs_package_mawk) { 8 } else { 5 }
+            } else {
+                2
+            },
+            if cfg!(fs_package_hash_cold) && !cfg!(fs_package_mawk) {
+                4
+            } else {
+                2
+            },
         ),
         Some(root_id),
     )
@@ -75,7 +83,7 @@ pub(super) fn bootstrap<
     owner
         .select_hash_root(peer, admin.session, package.handle)
         .map_err(|e| (5, e))?;
-    #[cfg(fs_package_hash_cold)]
+    #[cfg(all(fs_package_hash_cold, not(fs_package_mawk)))]
     {
         let read = Rights::new(19).map_err(|e| (7, e))?;
         let pkg_metadata = owner
@@ -184,6 +192,53 @@ pub(super) fn bootstrap<
         owner
             .close(peer, admin.session, bin.handle)
             .map_err(|e| (8, e))?;
+    }
+    #[cfg(all(fs_package_hash_cold, fs_package_mawk))]
+    {
+        let parent = owner
+            .metadata(peer, admin.session, package.handle)
+            .map_err(|e| (7, e))?
+            .node
+            .object;
+        let mut identities = [0; 6];
+        for (index, (name, bytes)) in filesystem_bridge::policy::MAWK_NAMES
+            .into_iter()
+            .zip(filesystem_bridge::policy::MAWK_BYTES)
+            .enumerate()
+        {
+            let entry = owner
+                .lookup(
+                    peer,
+                    admin.session,
+                    package.handle,
+                    name,
+                    Rights::new(18).map_err(|e| (7, e))?,
+                )
+                .map_err(|e| (7, e))?;
+            if entry.kind != filesystem_bridge::policy::Kind::File || entry.size != bytes as u64 {
+                return Err((7, Error::InvalidMetadata));
+            }
+            let object = checked(
+                owner,
+                peer,
+                admin.session,
+                entry.handle,
+                (
+                    if index == 1 { 0o100700 } else { 0o100600 },
+                    bytes as u64,
+                    1,
+                ),
+                Some(parent),
+            )
+            .map_err(|e| (7, e))?;
+            if identities[..index].contains(&object) {
+                return Err((7, Error::InvalidMetadata));
+            }
+            identities[index] = object;
+            owner
+                .close(peer, admin.session, entry.handle)
+                .map_err(|e| (8, e))?;
+        }
     }
     Ok((admin.session, package.handle))
 }

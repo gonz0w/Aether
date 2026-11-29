@@ -25,7 +25,7 @@ int aether_zpl_create(aether_zpl_view *, uint64_t directory,
                       uint64_t seconds, uint64_t nanoseconds,
                       aether_zpl_node *created, aether_zpl_write_result *);
 #ifdef AETHER_FS_PACKAGE_HASH
-/* Closed hash seed only: phases5/6 and exact tool names. One counted original
+/* Closed hash seed: phases5/6 and exact tool names; flat mawk uses phase3/awk. One counted original
  * create installs0700 and matching protected owner-EXECUTE ACL atomically. */
 int aether_zpl_create_hash_executable(aether_zpl_view *, uint64_t, uint64_t,
                       const unsigned char *, size_t, uint64_t, uint64_t,

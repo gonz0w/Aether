@@ -44,6 +44,8 @@ pub fn firstPage(slot: usize) Error!usize {
 // One selected composition, not a global ordinary-process quota change.
 pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
+pub const mawk_owner_pages = 192;
+pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {
     _ = try pages(slot);
     return if (process(slot)) application_pages else try pages(slot);
@@ -51,6 +53,9 @@ pub fn applicationPages(slot: usize) Error!usize {
 pub fn applicationFirstPage(slot: usize) Error!usize {
     _ = try applicationPages(slot);
     return if (slot == engine_slot) 0 else if (slot == owner_slot) 8192 + process_count * application_pages else 8192 + (slot - 1) * application_pages;
+}
+pub fn mawkApplicationPages(slot: usize) Error!usize {
+    return if (slot == owner_slot) mawk_owner_pages else try applicationPages(slot);
 }
 pub const ChannelRange = struct { first: usize, end: usize };
 // A format/role restriction only: the enforcing operation must also check the
@@ -99,4 +104,19 @@ test "application trial assigns exactly 45 MiB without changing roles or old geo
     try std.testing.expectError(error.InvalidComposition, applicationPages(domain_count));
     try std.testing.expectError(error.InvalidComposition, applicationFirstPage(std.math.maxInt(usize)));
     try std.testing.expect(!process(engine_slot) and !process(owner_slot) and !threaded(1));
+}
+test "mawk adds only the Owner backing from the existing reservation tail" {
+    var end: usize = 0;
+    for (0..domain_count) |slot| {
+        try std.testing.expectEqual(end, try applicationFirstPage(slot));
+        const count = try mawkApplicationPages(slot);
+        if (slot == owner_slot) {
+            try std.testing.expectEqual(@as(usize, 192), count);
+            try std.testing.expectEqual(@as(usize, 128), try applicationPages(slot));
+        } else try std.testing.expectEqual(try applicationPages(slot), count);
+        end += count;
+    }
+    try std.testing.expectEqual(@as(usize, mawk_application_backing_pages), end);
+    try std.testing.expectEqual(@as(usize, 11584), end);
+    try std.testing.expectError(error.InvalidComposition, mawkApplicationPages(domain_count));
 }

@@ -1,0 +1,24 @@
+format	pkg-state-v2
+package	bytecount	0.1
+build-record	292623504742c15c97d76e011a5a850d65fd7691c87c1d578056e2e91152e2d8
+evidence	record_type	build
+evidence	repo_origin	https://example.invalid/pkg-mgr/base
+evidence	namespace	base
+evidence	package_name	bytecount
+evidence	version	0.1
+evidence	recipe_path	recipes/bytecount/package.mk
+evidence	recipe_revision	fixture-v1
+evidence	source_hash_alg	sha256
+evidence	source_hash	257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e
+evidence	manifest_hash	sha256:a295be15b640f40f543d66b2a2f309f1b98331e8253a26148ebc88afb480be7b
+evidence	materials_ref	recipes/bytecount/source.kv
+evidence	material_path	recipes/bytecount/bytecount.c
+evidence	sbom_ref	fixtures/metadata-boundary/advisory.spdx
+evidence	builder_label	local-fixture
+evidence	phase_label	package
+evidence	command_label	make-package
+evidence	provenance_confidence	advisory
+evidence	verification_result	warn
+evidence	result_label	reproducible-build-success-not-proven
+file	9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7	42904	usr/local/bin/bytecount	0755
+file	904f4df177e4f135c1c39893a81db4c5199909a3bd9a2f5ad7c449fab7e92c1c	1286	usr/local/share/licenses/bytecount/LICENSE	0644

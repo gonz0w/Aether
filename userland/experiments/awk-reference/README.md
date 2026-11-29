@@ -1,5 +1,9 @@
 # Awk package-script comparison (UL-066)
 
+The Aether-only source producer and focused producer checks are documented in
+[Native mawk producer](NATIVE.md). Its real package binding and target fit are
+separate from the historical host and Linux reference results below.
+
 2026-09-06. Reference for contributors selecting the experimental base awk.
 Three source-pinned providers build with Clang 21.1.8 on macOS arm64 and each
 passes eleven identical package-script fixtures. These are host results, not

@@ -32,11 +32,13 @@ fn call(op: u64, args: [u64; 6]) -> Status {
 pub(super) fn exec_file_snapshot(
     process: u64,
     token: u64,
-    arguments: &[u8; 272],
+    arguments: &[u8; super::FILE_ARGUMENT_BYTES],
     address: u64,
     length: usize,
 ) -> i64 {
-    #[cfg(native_package_hash)]
+    #[cfg(native_package_mawk)]
+    let valid = address == 0x910000 && (1..=272 * 1024).contains(&length);
+    #[cfg(all(native_package_hash, not(native_package_mawk)))]
     let valid = address == 0x910000 && (1..=96 * 1024).contains(&length);
     #[cfg(all(native_package_bytecount, not(native_package_hash)))]
     let valid = address == 0x904000 && (1..=48 * 1024).contains(&length);
@@ -90,7 +92,13 @@ impl Control for Native {
         )
         .0
     }
-    fn exec_file(&mut self, process: u64, token: u64, arguments: &[u8; 272], image: &[u8]) -> i64 {
+    fn exec_file(
+        &mut self,
+        process: u64,
+        token: u64,
+        arguments: &[u8; super::FILE_ARGUMENT_BYTES],
+        image: &[u8],
+    ) -> i64 {
         // Both disjoint immutable borrows remain live synchronously until the
         // kernel copies them. No user pointer survives this returning call.
         exec_file_snapshot(

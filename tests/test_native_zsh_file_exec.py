@@ -32,7 +32,7 @@ def literal(path, name):
 FACADE = '''pub const App=@import("native_app.zig");pub const elf=@import("native_elf.zig");
 pub const memory=@import("native_memory.zig");pub const roles=@import("arch/x86_64/native_fs_roles.zig");
 pub const launch=@import("native_launch.zig");pub const Pending=@import("arch/x86_64/native_pending.zig");
-pub const Channel=@import("native_channel.zig").Channel;pub const FsHash=@import("native_fs_package_hash.zig");'''
+pub const Channel=@import("native_channel.zig").Channel;pub const FsHash=@import("native_fs_package_hash.zig");pub const FsMawk=@import("native_fs_package_awk.zig");'''
 
 
 def checker_source(native, omission=None):
@@ -60,7 +60,7 @@ def checker_source(native, omission=None):
  s.count=launch.backingPages(image) catch unreachable;s.admitted=true;
 }''')
     bodies = '\n'.join(block(native, 'fn ' + name + '(') for name in
-        ('hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
+        ('mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
     aliases = block(native, 'fn aliases(')
     bodies += '\n' + aliases[:aliases.index('    asm volatile')] + '}\n'
     changes = {
@@ -82,7 +82,7 @@ def checker_source(native, omission=None):
             assert bodies.count(old) == 1
             bodies = bodies.replace(old, 'if (false)')
     extra = '''
-const FsHash=K.FsHash;
+const FsHash=K.FsHash;const FsMawk=K.FsMawk;
 const af09_enabled=false;const af09=struct{const engine_bound=false;};
 fn af09Fail(_:usize,_:i64)void{unreachable;}
 const combined_init=true;const combined_owner_stack=true;const launch_profile=true;const connections_profile=true;
