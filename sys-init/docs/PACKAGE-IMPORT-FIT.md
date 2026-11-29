@@ -60,13 +60,19 @@ held two-byte preimage and writes exactly `6` plus LF at offset zero.
 
 Phase 4 needs at least 592 namespace requests for startup, necessary mutation
 work and shutdown. Adding the first pass of each required Find scan raises the
-current source-derived floor to 1,048 against 512. Ordinary reads, stats and
-further directory requests are additional. Verify has a partial floor of 332
-against 256 including its first state and stage scans and shutdown. Read-only
-phases reuse complete directory snapshots and load the verified installed
-record into the otherwise unused binary.sh cache while the session holds the
-disk read-only.
-[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260161481)
+current source-derived floor to 1,048. Ordinary reads, stats and further
+directory requests are additional. Verify has a partial floor of 332
+including its first state and stage scans and shutdown. Read-only phases
+reuse complete directory snapshots and load the verified installed record
+into the otherwise unused binary.sh cache while the session holds the disk
+read-only.
+
+The approved diagnostic uses 8,192 requests and 512 KiB of host stdout
+capture for import, 2,048 requests and 128 KiB for verify, and 512 requests
+for list and files. Seed and installed bytecount run stay at 256 requests.
+Remaining stages retain 64 KiB of stdout capture. The guest deadlines,
+mutation limits and six-request shutdown reserve apply to every stage.
+[Diagnostic approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340)
 
 The closed import profile allows 132 KiB of Owner RX and 208 Owner pages
 within the existing 64 MiB pool. The approved 16 KiB stack leaves 16,376

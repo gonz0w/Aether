@@ -16,7 +16,7 @@ int aether_fs_home_launch_serve(void *spa,
     h->flags = 63;
     h->mutation_attempts = 1;
     h->service.ready = 1;
-    h->service.requests = 512;
+    h->service.requests = AETHER_FS_HOME_REQUEST_LIMIT;
     h->service.state = 2;
     h->service.txg = 800;
     if (selected == 1) {
@@ -42,6 +42,11 @@ int aether_fs_home_launch_serve(void *spa,
         h->service.state = h->service.txg = 0;
         h->service.stop = 5;
         h->service.error = -13;
+    } else if (selected == 7) {
+        h->service.requests = AETHER_FS_HOME_REQUEST_LIMIT + 1;
+    } else if (selected == 8) {
+        h->service.requests = AETHER_FS_HOME_REQUEST_LIMIT - 1;
+        h->service.stop = 3;
     }
     callback_result = *h;
     return selected == 6 ? EACCES : selected >= 1 && selected <= 3 ? EIO : 0;
@@ -51,15 +56,15 @@ int main(int argc, char **argv)
 {
     if (argc != 2) return 64;
     selected = (unsigned)strtoul(argv[1], NULL, 10);
-    if (selected > 6) return 64;
+    if (selected > 8) return 64;
     struct aether_fs_home_launch_state out = {
         .version = 1, .bytes = 384, .reader = 1, .writer = 2,
         .home = {.version = 1, .bytes = 320}};
     int result = aether_fs_home_engine_run(1, &out);
     if (callback != 1 || memcmp(&out.home, &callback_result, sizeof(out.home)))
         return 1;
-    if ((selected >= 1 && selected <= 4) || selected == 6) {
-        int expected = selected == 6 ? EACCES : selected == 4 ? EPROTO : EIO;
+    if ((selected >= 1 && selected <= 4) || selected >= 6) {
+        int expected = selected == 6 ? EACCES : selected == 4 || selected >= 7 ? EPROTO : EIO;
         if (result != expected || out.engine_error != expected || closed ||
             exported || ordered || stopped || block_closed || utc_closed ||
             runtime_finished || (out.phases & (AETHER_FS_SPA_CLOSED |

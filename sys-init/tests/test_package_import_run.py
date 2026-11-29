@@ -13,8 +13,10 @@ from test_package_import_image import digest, members, payload
 
 RUN = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/run-package-import.py'))
 import openzfs_namespace as namespace
+from persistent_zsh_serial import Transfer, capture
 HOST = dict(status='complete', terminal='halt', host_stop_confirmed=True, group_absent=True,
-            stdout_eof=True, stderr_eof=True, capture_complete=True, input_bytes=0)
+            stdout_eof=True, stderr_eof=True, capture_complete=True, input_bytes=0,
+            stdout_limit_bytes=64 * 1024)
 
 
 def image(role):
@@ -59,6 +61,31 @@ class ImportRun(unittest.TestCase):
                 self.observe(changed)
         with self.assertRaisesRegex(ValueError, 'host cleanup'):
             self.observe(raw, host=dict(HOST, group_absent=False))
+
+    def test_capture_caps_are_role_bound_and_overflow_remains_a_failure(self):
+        for role, good in (('import', 512 * 1024), ('import-verify', 128 * 1024),
+                           ('import-list', 64 * 1024), ('import-run', 64 * 1024)):
+            with self.subTest(role=role):
+                record = image(role)
+                self.assertEqual(RUN['validate_image'](record, role)['stdout_limit_bytes'], good)
+                record['package_import']['stdout_limit_bytes'] = 256 * 1024
+                with self.assertRaisesRegex(ValueError, 'serial limit'):
+                    RUN['validate_image'](record, role)
+        with self.assertRaisesRegex(ValueError, 'invalid serial stdout limit'):
+            capture([], file_limit=1, stdout_limit=256 * 1024)
+        with self.assertRaisesRegex(ValueError, 'fixed noninteractive command'):
+            capture([], file_limit=1, stdout_limit=512 * 1024, inputs=(b'x\r',))
+        child = SimpleNamespace(stdout=SimpleNamespace(fileno=lambda: 3),
+                                stderr=SimpleNamespace(fileno=lambda: 4), stdin=None)
+        plain = Transfer(child, {}, False)
+        expanded = Transfer(child, {}, False, 128 * 1024)
+        with patch('persistent_zsh_serial.os.read', return_value=bytes(4096)):
+            for transfer in (plain, expanded):
+                for _ in range(17):
+                    transfer.read(3)
+        self.assertEqual(plain.overflow, {'stdout'})
+        self.assertEqual(expanded.overflow, set())
+        self.assertEqual((len(plain.uart), len(expanded.uart)), (65536, 17 * 4096))
 
     def test_reboot_continues_the_original_stopped_disk_and_checks_its_hash(self):
         recipe = RUN['trial'].recipe

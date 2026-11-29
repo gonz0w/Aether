@@ -35,7 +35,12 @@ compile_error!("AF09 drain requires the complete HOME feature closure");
 pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 16;
 #[cfg(fs_package_import)]
-pub const REQUESTS: usize = if filesystem_policy::IMPORT_PHASE == 4 { 512 } else { 256 };
+pub const REQUESTS: usize = match filesystem_policy::IMPORT_PHASE {
+    4 => 8192,
+    5 | 6 => 512,
+    7 => 2048,
+    _ => 256,
+};
 #[cfg(not(fs_package_import))]
 pub const REQUESTS: usize = if cfg!(fs_package_hash) {
     256

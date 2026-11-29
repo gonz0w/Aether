@@ -23,6 +23,7 @@ HASH_SEED_PROFILE = (*PROFILE[:-1], 'fs_package_hash')
 HASH_COLD_PROFILE = (*HASH_SEED_PROFILE, 'fs_package_hash_cold')
 IMPORT_ROLES = ('import-seed-first', 'import-seed-tools', 'import-seed-inputs',
                 'import', 'import-list', 'import-files', 'import-verify', 'import-run')
+IMPORT_REQUEST_LIMITS = (256, 256, 256, 8192, 512, 512, 2048, 256)
 DRAIN_CASES = ('file_prefix', 'exec_prefix', 'fork_prefix', 'stream', 'no_ack',
                'partial_ack', 'exit_deadline', 'pending_fragment')
 CRATES = (
@@ -336,7 +337,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         env['AETHER_PACKAGE_HASH_SEED_MUTATIONS'] = str(hash_mutations)
         item = dict(role=import_role or query_role or hash_leaf,
             expected_mutations=None if import_role in ('import', 'import-run') else 0 if (query_role or hash_leaf) == 'cold' else hash_mutations, seed_mutations=hash_mutations,
-            request_limit=512 if import_role == 'import' else 256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
+            request_limit=IMPORT_REQUEST_LIMITS[phase - 1] if import_role else 256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
                 for name,path,n in zip(names,hash_payload,sizes)})
         if mawk:
             item.update(namespace_ledger=mawk_ledger(sizes))

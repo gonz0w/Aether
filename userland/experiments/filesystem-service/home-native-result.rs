@@ -68,8 +68,24 @@ pub(crate) const fn import_phase() -> u64 {
 #[cfg(not(fs_package_import))]
 pub(crate) const fn import_phase() -> u64 { 0 }
 const fn request_limit() -> u64 {
-    if cfg!(fs_package_import) && import_phase() == 4 { 512 }
+    if cfg!(fs_package_import) {
+        match import_phase() {
+            4 => 8192,
+            5 | 6 => 512,
+            7 => 2048,
+            _ => 256,
+        }
+    }
     else if cfg!(fs_package_hash) { 256 } else { 96 }
+}
+
+#[cfg(all(test, fs_package_import))]
+mod import_request_tests {
+    #[test]
+    fn selected_import_request_ceiling_is_exact() {
+        let expected = [256, 256, 256, 8192, 512, 512, 2048, 256];
+        assert_eq!(super::request_limit(), expected[(super::import_phase() - 1) as usize]);
+    }
 }
 
 #[repr(C)]

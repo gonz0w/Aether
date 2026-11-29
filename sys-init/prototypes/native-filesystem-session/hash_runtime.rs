@@ -314,8 +314,13 @@ impl Peer {
     };
 }
 const fn namespace_request_limit(import_phase: u8) -> u32 {
-    if cfg!(native_package_import) && import_phase == 4 {
-        512
+    if cfg!(native_package_import) {
+        match import_phase {
+            4 => 8192,
+            5 | 6 => 512,
+            7 => 2048,
+            _ => 256,
+        }
     } else {
         256
     }

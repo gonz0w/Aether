@@ -17,7 +17,7 @@ pub const IMPORT_PHASE: usize = number(env!("AETHER_PACKAGE_IMPORT_PHASE"));
 pub const HASH_SEED_MUTATIONS: usize = number(env!("AETHER_PACKAGE_HASH_SEED_MUTATIONS"));
 const _: () = {
     assert!(IMPORT_PHASE >= 1 && IMPORT_PHASE <= 8);
-    assert!(HASH_SEED_MUTATIONS <= 80);
+    assert!(matches!(HASH_SEED_MUTATIONS, 0..=80));
 };
 pub const QUERY_FILES: [(usize, &[u8]); 19] = [
     (2, b"awk"),

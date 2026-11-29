@@ -394,7 +394,12 @@ mod import_wire_tests {
     }
     #[test]
     fn import_wire_actual_server_enforces_selected_complete_request_fence(){
-        let expected=if filesystem_policy::IMPORT_PHASE==4{512}else{256};
+        let expected=match filesystem_policy::IMPORT_PHASE {
+            4 => 8192,
+            5 | 6 => 512,
+            7 => 2048,
+            _ => 256,
+        };
         assert_eq!(REQUESTS,expected);
         let owner=Owner::new(Storage,Time,1).unwrap();
         let mut request=message(9,6);put(&mut request,3,1);

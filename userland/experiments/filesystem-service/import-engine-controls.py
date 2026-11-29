@@ -113,7 +113,7 @@ def main():
                     run([tools['rustc']['path'], *native_flags, *deps(imports),
                          '--crate-type=lib', '--emit=obj', SOURCE / filename,
                          '-o', folder / (filename + '.o')], f'phase{phase}-{filename}')
-                if phase in (4, 5, 8):
+                if phase in (1, 2, 3, 4, 5, 6, 7, 8):
                     host = folder / 'host'
                     host.mkdir()
                     host_crates = (CRATES[0], CRATES[1], CRATES[3])
@@ -129,6 +129,10 @@ def main():
                                  '-o', tests], f'phase{phase}-' + name + '-controls-build')
                             case = 'package_query_policy::tests::import_' if name == 'filesystem_policy' else 'import_wire_tests::'
                             print(run([tests, case, '--nocapture'], f'phase{phase}-' + name + '-controls').decode(), end='')
+                    tests = host / 'result-tests'
+                    run([tools['rustc']['path'], *flags, '--test',
+                         SOURCE / 'home-native-result.rs', '-o', tests], f'phase{phase}-result-controls-build')
+                    print(run([tests, 'import_request_tests::', '--nocapture'], f'phase{phase}-result-controls').decode(), end='')
                     # The actual changed bridge gets the project's normal
                     # warnings-as-errors Clippy pass for the mutating role.
                     if phase == 4:

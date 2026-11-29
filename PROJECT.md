@@ -378,3 +378,14 @@ export, host cleanup and same-disk lineage. This covers the evidence method.
 Any numeric resource change and selection of exact image and guest inputs
 still require a concrete reviewed disposition.
 [Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662).
+
+Cam approved 8,192 attempted namespace requests for #18 import, 512 for
+list/files and 2,048 for verify, including the reopened commands. Seed and
+run retain 256. Host stdout capture is capped at 512 KiB for import and
+128 KiB for verify, with the existing limits for other stages. Preserve the
+shutdown reserve and timing, mutation and authority limits. The approved
+same-disk cohort allows one boot per stage and stops on its first unexpected
+result. Review exact artifacts and media before execution. Focused checkpoint
+delivery follows complete success, separate review and required CI while
+full-root coverage stays open in issue141.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340).

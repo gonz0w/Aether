@@ -15,6 +15,12 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_import_request_limits_are_exact_and_keep_seed_and_run_unchanged(self):
+        self.assertEqual(builder['IMPORT_REQUEST_LIMITS'], (256, 256, 256, 8192, 512, 512, 2048, 256))
+        root = Path(__file__).resolve().parents[3]
+        payload = runpy.run_path(str(root / 'sys-init/scripts/package_import_payload.py'))
+        self.assertEqual(builder['IMPORT_REQUEST_LIMITS'], payload['REQUEST_LIMITS'])
+
     def test_import_roles_keep_seed_import_readonly_and_output_profiles_separate(self):
         for phase, role in enumerate(builder['IMPORT_ROLES'], 1):
             selected = builder['select_profile'](False, False, False, False, False, 0, import_role=role)

@@ -12,6 +12,14 @@ OWNER_CODE_CAP = 132 * 1024
 OWNER_STACK_BYTES = 16 * 1024
 ROLES = ('import-seed-first', 'import-seed-tools', 'import-seed-inputs',
          'import', 'import-list', 'import-files', 'import-verify', 'import-run')
+REQUEST_LIMITS = (256, 256, 256, 8192, 512, 512, 2048, 256)
+SERIAL_STDOUT_LIMITS = {'import': 512 * 1024, 'import-verify': 128 * 1024}
+
+
+def serial_stdout_limit(role):
+    return SERIAL_STDOUT_LIMITS.get(role, 64 * 1024)
+
+
 NAMES = (
     'mawk.elf', '.pkg-mgr-root', 'world', 'binary.sh', 'toybox.elf', 'state.sh',
     'check-root.sh', 'verify-metadata.sh', 'state-schema.awk', 'state-views.awk',
@@ -102,6 +110,7 @@ def describe(data):
                                          (17, 'usr/local/share/licenses/bytecount/LICENSE', '0644'))),
         7: 'verified\tstaged-regular-files\n',
     }.get(phase, '')
-    return dict(phase=phase, seed_mutations=effects, request_limit=512 if phase == 4 else 256,
+    return dict(phase=phase, seed_mutations=effects, request_limit=REQUEST_LIMITS[phase - 1],
+                stdout_limit_bytes=serial_stdout_limit(ROLES[phase - 1]),
                 reference_sha256=hashlib.sha256(data).hexdigest(), input_set_sha256=hashlib.sha256(common).hexdigest(),
                 bytecount_bytes=members[16][2], expected_stdout_hex=output.encode('ascii').hex())

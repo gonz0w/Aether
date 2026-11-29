@@ -85,12 +85,13 @@ def exited(child):
 
 
 class Transfer:
-    def __init__(self, child, record, manual):
+    def __init__(self, child, record, manual, stdout_limit=LIMITS['stdout']):
         self.child = child
         self.record = record
         self.manual = manual
         self.sources = {child.stdout.fileno(): 'stdout', child.stderr.fileno(): 'stderr'}
         self.data = {name: bytearray() for name in LIMITS}
+        self.stdout_limit = stdout_limit
         self.overflow = set()
         self.displayed = 0
         self.pending = b''
@@ -133,7 +134,8 @@ class Transfer:
             self.record[name + '_eof'] = True
             return
         buffer = self.data[name]
-        room = LIMITS[name] - len(buffer)
+        limit = self.stdout_limit if name == 'stdout' else LIMITS['stderr']
+        room = limit - len(buffer)
         buffer.extend(block[:room])
         if len(block) > room:
             self.overflow.add(name)
@@ -241,8 +243,13 @@ def stop(child, transfer, record, owned, deadline):
             transfer.pump(deadline)
 
 
-def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT):
+def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
+            stdout_limit=LIMITS['stdout']):
     """Run one reviewed command. Return observed UART and host transport facts."""
+    if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
+        raise ValueError('invalid serial stdout limit')
+    if stdout_limit != LIMITS['stdout'] and (manual or failure or inputs):
+        raise ValueError('expanded serial stdout requires a fixed noninteractive command')
     if (manual and failure) or ((manual or failure) and inputs):
         raise ValueError('select one serial input mode')
     if any(type(item) is not bytes or not 1 <= len(item) <= 71 or not item.endswith(b'\r')
@@ -257,7 +264,7 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
     owned = False
     record = dict(status='failed', terminal=None, group_absent=False, host_stop_confirmed=False,
                   stdout_eof=False, stderr_eof=False, stop_signal_sent=False, input_bytes=0,
-                  input_stages=[], qemu_process_file_limit=file_limit)
+                  input_stages=[], qemu_process_file_limit=file_limit, stdout_limit_bytes=stdout_limit)
     try:
         with interrupts() as pending_signal, terminal(manual):
             try:
@@ -266,7 +273,7 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                                          start_new_session=True, close_fds=True, preexec_fn=lambda: set_child_limits(file_limit),
                                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
                 record['pid'] = child.pid
-                transfer = Transfer(child, record, manual)
+                transfer = Transfer(child, record, manual, stdout_limit)
                 pgid, sid = os.getpgid(child.pid), os.getsid(child.pid)
                 record.update(pgid=pgid, sid=sid)
                 owned = pgid == sid == child.pid and child.pid != os.getpgrp()

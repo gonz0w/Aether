@@ -55,7 +55,8 @@ class ImportImage(unittest.TestCase):
                 meta = payload.describe(reference)
                 self.assertEqual(meta['phase'], phase)
                 self.assertEqual(meta['seed_mutations'], effects)
-                self.assertEqual(meta['request_limit'], 512 if phase == 4 else 256)
+                self.assertEqual(meta['request_limit'], (256, 256, 256, 8192, 512, 512, 2048, 256)[phase - 1])
+                self.assertEqual(meta['stdout_limit_bytes'], {4: 512, 7: 128}.get(phase, 64) * 1024)
                 self.assertEqual(len(reference) == payload.HEADER, phase >= 4)
                 identities.add(meta['input_set_sha256'])
                 app = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': b'o',

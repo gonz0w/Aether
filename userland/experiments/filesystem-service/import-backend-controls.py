@@ -122,6 +122,16 @@ def main():
                         ROOT / 'user/storage/openzfs-elapsed',
                         ROOT / 'userland/experiments/native-service-runtime',
                         ROOT / 'userland/experiments/native-utc')
+            limits = work / 'import-request-limits.c'
+            limits.write_text('#include "home-native.h"\n'
+                              '_Static_assert(AETHER_FS_HOME_REQUEST_LIMIT == EXPECTED_REQUESTS, "request ceiling");\n')
+            for phase, expected in enumerate((256, 256, 256, 8192, 512, 512, 2048, 256), 1):
+                run([clang, '--no-default-config', '-std=c17', '-D_DEFAULT_SOURCE',
+                     '-Wall', '-Wextra', '-Werror', '-isysroot', sdk,
+                     '-DAETHER_FS_PACKAGE_HASH', '-DAETHER_FS_PACKAGE_QUERY',
+                     '-DAETHER_FS_PACKAGE_IMPORT', '-DAETHER_PACKAGE_IMPORT_PHASE=' + str(phase),
+                     '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=80', '-DEXPECTED_REQUESTS=' + str(expected),
+                     *('-I' + str(p) for p in includes), '-fsyntax-only', limits], 'request-limit-phase-' + str(phase))
             output = work / 'import-lifecycle'
             run([clang, '--no-default-config', '-std=c17', '-D_DEFAULT_SOURCE',
                  '-Wall', '-Wextra', '-Werror', '-fsanitize=undefined',
@@ -134,7 +144,7 @@ def main():
                  *('-I' + str(p) for p in includes),
                  work / 'home-filesystem-engine.c', work / 'home-filesystem-import.c',
                  HERE / 'import-lifecycle-controls.c', '-o', output], 'lifecycle-build')
-            for case in range(7):
+            for case in range(9):
                 print(run([output, str(case)], 'lifecycle-check-' + str(case)).decode(), end='')
         if any(digest(p) != report['source_sha256'][str(p.relative_to(ROOT))] for p in sources):
             raise ValueError('sources changed during controls')

@@ -28,8 +28,10 @@ def validate_image(record, role):
     meta = record.get('package_import', {})
     phase = payload.ROLES.index(role) + 1
     require(isinstance(meta, dict) and type(meta.get('phase')) is int and meta['phase'] == phase
-            and meta.get('request_limit') == (512 if phase == 4 else 256),
+            and meta.get('request_limit') == payload.REQUEST_LIMITS[phase - 1],
             'wrong import image phase or request limit')
+    require(meta.get('stdout_limit_bytes') == payload.serial_stdout_limit(role),
+            'wrong import image serial limit')
     for field in ('reference_sha256', 'input_set_sha256'):
         require(isinstance(meta.get(field), str) and re.fullmatch('[0-9a-f]{64}', meta[field]),
                 'missing import image identity')
@@ -110,6 +112,8 @@ def observe(raw, transport, role, *, image_record, repeated):
                     'stdout_eof', 'stderr_eof', 'capture_complete'))
             and transport.get('input_bytes') == 0 and b'AETHER PANIC:' not in raw,
             'incomplete import capture or host cleanup')
+    require(transport.get('stdout_limit_bytes') == meta['stdout_limit_bytes']
+            and len(raw) <= meta['stdout_limit_bytes'], 'wrong import serial capture limit')
     rows = list(re.finditer(ROW, raw, re.M))
     require(len(rows) == 1, 'missing unique import Owner result')
     owner = rows[0]
@@ -203,7 +207,8 @@ def main():
     try:
         trial.run(args, observer=partial(observe, repeated=repeated), profile_prefix='', label='package import',
                   ready_marker=f'NATIVE MEMORY admitted slot={marker_slot} generation=1 '.encode(),
-                  prepare_media=prepare_media, create_session=first, stage_name=args.stage)
+                  prepare_media=prepare_media, create_session=first, stage_name=args.stage,
+                  stdout_limit=payload.serial_stdout_limit(args.role))
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, '[FAILED] package import: ' + ascii(str(error)) + '\n')
 

@@ -189,11 +189,27 @@ fn directory_frame(op: u64) -> Message {
     }
     frame
 }
-#[cfg(native_package_import)]
 #[test]
-fn import_namespace_request_ceiling_reserves_shutdown_for_every_role() {
-    for phase in 1..=8 {
-        let ceiling = if phase == 4 { 512 } else { 256 };
+fn namespace_request_ceiling_reserves_shutdown_for_every_role() {
+    assert_eq!(SHUTDOWN_REQUESTS, 6);
+    for (phase, import_ceiling) in [
+        (0, 256),
+        (1, 256),
+        (2, 256),
+        (3, 256),
+        (4, 8192),
+        (5, 512),
+        (6, 512),
+        (7, 2048),
+        (8, 256),
+        (9, 256),
+        (u8::MAX, 256),
+    ] {
+        let ceiling = if cfg!(native_package_import) {
+            import_ceiling
+        } else {
+            256
+        };
         let mut budget = namespace_budget();
         let mut count = ceiling - SHUTDOWN_REQUESTS - 1;
         let mut ends = [End::EMPTY; 4];
@@ -217,6 +233,30 @@ fn import_namespace_request_ceiling_reserves_shutdown_for_every_role() {
         assert_eq!(count, ceiling);
         assert_eq!(trace.borrow().bytes.len(), 64 * (1 + SHUTDOWN_REQUESTS as usize));
     }
+}
+#[test]
+fn namespace_request_counts_attempts_once_and_excludes_data_bodies() {
+    let mut budget = namespace_budget();
+    let mut count = 0;
+    let mut ends = [End::EMPTY; 4];
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+    io.import_phase = 4;
+
+    let mut request = directory_frame(1);
+    request[40..48].copy_from_slice(&4097u64.to_le_bytes());
+    assert_eq!(io.send(&request), Err(-22));
+    assert!(trace.borrow().bytes.is_empty());
+    request[40..48].copy_from_slice(&65u64.to_le_bytes());
+    assert_eq!(io.send(&request), Ok(()));
+    let body = [0xa5; 64];
+    assert_eq!(io.send(&body), Ok(()));
+    assert_eq!(io.send(&body), Ok(()));
+    assert_eq!(io.bodies, 0);
+    io.disarm();
+    assert_eq!(count, 2);
+    assert_eq!(trace.borrow().bytes.len(), 3 * 64);
+    assert_eq!(budget.reserve, 12);
 }
 #[cfg(not(native_package_import))]
 #[test]
@@ -632,7 +672,7 @@ fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_rese
     }
     let trace = Rc::new(RefCell::new(Transfers::default()));
     let mut budget = namespace_budget();
-    let mut count = 512 - SHUTDOWN_REQUESTS;
+    let mut count = 8192 - SHUTDOWN_REQUESTS;
     let mut ends = [End::EMPTY; 4];
     let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
     io.import_phase = 4;
@@ -640,7 +680,7 @@ fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_rese
     io.cleanup = true;
     assert_eq!(Channel::send(&mut io, &chmod), Err(-28));
     io.disarm();
-    assert_eq!(count, 512 - SHUTDOWN_REQUESTS);
+    assert_eq!(count, 8192 - SHUTDOWN_REQUESTS);
     assert_eq!(budget.reserve, 12);
     assert!(trace.borrow().bytes.is_empty());
 }

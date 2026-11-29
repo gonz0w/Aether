@@ -15,9 +15,9 @@ refusals on the host, and checks the mutating bridge with Clippy. Compile-only
 member lengths select branches; actual engine fits use the nineteen pinned input
 files and independently supplied descriptor/target pins. These controls retain no
 engine image and do not qualify stack peak, export, reboot or the complete import
-workload's request budget. The approved importer role alone has512 namespace
-requests; other import roles retain256. Mutation and shutdown reservations remain
-separate and unchanged.
+workload's request budget. The approved request ceilings are8,192 for import,
+512 each for list and files,2,048 for verify, and256 for the three seeds and
+installed run. Mutation and shutdown reservations remain separate and unchanged.
 
 The [native bytecount import](https://github.com/gonz0w/Aether/issues/18) engine
 keeps object/generation/parent provenance for fixed inputs and one invocation's
