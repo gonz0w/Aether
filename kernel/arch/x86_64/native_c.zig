@@ -471,6 +471,8 @@ const State = struct {
     channel_cap: u64 = 0,
     channel_reply_cap: u64 = 0,
     channel_wait: @import("../../native_channel.zig").Wait = .{},
+    // An index hint only; channel copies revalidate the current ledger/backing.
+    channel_page_hint: usize = 0,
     app_binding: App.Binding = .{},
     // Set only by actual ordinary-app admission; no copied lifecycle handle grants it.
     tty_signal_owner_generation: if (@hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe) ?u64 else void = if (@hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe) null else {},
@@ -887,17 +889,38 @@ fn readUserBytes(s: *State, address: usize, output: []u8) bool {
     }
     return true;
 }
+// This hint owns no translation or pointer. Every hit checks the current
+// authoritative entry and backing extent; a miss scans the unchanged ledger.
+// IF=0 keeps that entry/backing stable only through the current channel copy.
+fn channelByte(s: *State, address: usize, write: bool) ?*u8 {
+    if (s.count > s.pages.len) return null;
+    const hint = s.channel_page_hint;
+    if (hint < s.count and hint < s.backing.len) {
+        const page = s.pages[hint];
+        if (page.address != 0 and page.flags & 5 == 5 and address >= page.address and address - page.address < 4096) {
+            if (write and page.flags & 2 == 0) return null;
+            return &s.backing[hint][address - page.address];
+        }
+    }
+    for (s.pages[0..s.count], 0..) |p, i| if (p.address != 0 and p.flags & 5 == 5 and address >= p.address and address - p.address < 4096) {
+        if (write and p.flags & 2 == 0) return null;
+        if (i >= s.backing.len) return null;
+        s.channel_page_hint = i;
+        return &s.backing[i][address - p.address];
+    };
+    return null;
+}
 const ChannelBuffer = struct { first: []u8, second: []u8 };
 // A <=16-byte channel chunk touches at most two pages. Validate both before
 // queue effects, preserving requested-count validation even for short transfers.
 // IF=0 holds this owner's mappings stable; neither slice leaves this syscall.
 fn channelBuffer(s: *State, address: usize, count: usize, write: bool) ?ChannelBuffer {
     std.debug.assert(count > 0 and count <= 16);
-    const first: [*]u8 = @ptrCast(byte(s, address, write) orelse return null);
+    const first: [*]u8 = @ptrCast(channelByte(s, address, write) orelse return null);
     const length = @min(count, 4096 - address % 4096);
     var second: []u8 = first[0..0];
     if (length < count) {
-        const next: [*]u8 = @ptrCast(byte(s, address + length, write) orelse return null);
+        const next: [*]u8 = @ptrCast(channelByte(s, address + length, write) orelse return null);
         second = next[0 .. count - length];
     }
     return .{ .first = first[0..length], .second = second };

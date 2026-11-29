@@ -141,7 +141,8 @@ queue or user-buffer effect, including short transfers, empty/full queues and
 closure. Read destinations require writable user mappings; send sources require
 readable user mappings. Direction/holder/reserved/error precedence and zero-length
 behavior are unchanged. IF=0 spans validation and effects; no slice survives this
-syscall. There is no mapping cache, new static state, grant, ABI or resource limit.
+syscall. That initial checkpoint added no mapping cache, static state, grant, ABI
+or resource limit. The current index hint below has separate focused evidence.
 
 ```sh
 python3 -B -m unittest discover -s tests -p test_native_channel_copy.py -v
@@ -150,7 +151,32 @@ python3 -B -m unittest discover -s tests -p test_native_channel_copy.py -v
 The test executes the actual lookup, two-fragment helper and syscall tail with
 real Channel/Stream state: every chunk/page boundary, permuted backing, holes,
 flags, stale/foreign/direction/reserved/overflow, full validation before effects,
-short/empty/full/closure and exact one/two lookup counts. Four compiling omissions
-must fail for second-page write rights, backing contiguity, premature queue effects
-and redundant lookup bounds. Host lookup counts are not wall-clock performance
-or target qualification; current native results and failures remain in STATE.
+short/empty/full/closure and exact one/two lookup counts. Its original four
+compiling omissions cover second-page write rights, backing contiguity,
+premature queue effects and redundant lookup bounds. Those historical native
+results do not qualify a later change. The current focused checks are below;
+actual native results and continuation belong to the owning issue.
+
+
+## Current channel page lookup hint
+
+Only the channel copy path uses a single page-record index in the caller's State.
+The general `byte` lookup is unchanged. The hint retains no pointer, physical
+frame or permission snapshot. Every hit checks the current record count, ledger
+extent and backing extent, then the current address, readable user flags and
+required write right. It derives the returned pointer from the current backing.
+A miss scans the exact current authoritative ledger and remembers a matching
+index. A denied matching write remains a refusal.
+
+This revalidation covers unmap, changed rights/counts, record reuse and backing
+rebinding without treating a prior observation as authority. Hints belong to one
+State. Both touched pages still validate before queue or user-buffer effects,
+including a warm first-page hint. The IF=0 lifetime and ephemeral slices remain
+unchanged; no grant, ABI, queue or resource limit is added.
+
+The same focused command above now covers stale/out-of-range indices, changed
+counts/flags/addresses, permuted records, current backing rebinding/shrink,
+State isolation, warm crossing preflight and bounded ledger-probe counts.
+Eight compiling omissions must reject: the original four copy omissions and
+omitted cached flag, write-right, count or current-backing checks. Probe counts
+are host mechanism evidence, not wall-clock speed or renewed target qualification.

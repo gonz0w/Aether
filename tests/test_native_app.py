@@ -33,7 +33,7 @@ const launch=K.launch;const FsRoles=K.FsRoles;const Sustained=K.Sustained;
 const Frame=K.Frame;const Execution=K.E.Execution;const Child=K.E.Child;
 const State=struct{
  pages:[128]K.memory.Page=@splat(.{}),backing:[128][4096]u8 align(4096)=@splat(@splat(0)),
- count:usize=0,generation:u64=0,admitted:bool=false,terminal:bool=false,
+ count:usize=0,channel_page_hint:usize=0,generation:u64=0,admitted:bool=false,terminal:bool=false,
  root:[1]u64=.{0},execution:Execution=.{},children:[0]Child=.{},
  app_binding:App.Binding=.{},channel_cap:u64=0,channel_reply_cap:u64=0,channel_wait:C.Wait=.{},
  memory_cap:u64=0,entropy_grant:struct{selector:u64=0}=.{},thread_cap:u64=0,
@@ -358,7 +358,7 @@ class NativeApp(unittest.TestCase):
     def actual_source(self, omission=None):
         native = (ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         names = ('importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'ordinaryAppEnabled', 'appLaunchOperation', 'appClockOperation', 'launchOperation', 'launchStack',
-                 'imagePreflight', 'byte', 'copy', 'word', 'channelBuffer', 'ownedChannel',
+                 'imagePreflight', 'byte', 'copy', 'word', 'channelByte', 'channelBuffer', 'ownedChannel',
                  'channelOperation', 'closeChannels', 'handle', 'lookup', 'clearTid',
                  'stopContexts', 'freezeOperation')
         # This fixture selects the unchanged profile; hash execution is checked separately.
