@@ -12,7 +12,7 @@ pub struct Identity {
 impl Identity {
     /// Caller must already own the kernel-admitted instance and its channel.
     pub fn admitted(slot: u32, epoch: u32, handle: u64) -> Result<Self, i32> {
-        if !(1..=4).contains(&slot) || !(1..=15).contains(&epoch) {
+        if !(1..=if cfg!(native_package_query) { 5 } else { 4 }).contains(&slot) || !(1..=15).contains(&epoch) {
             return Err(-22);
         }
         let suffix = ((epoch as u64) << 8) | (slot as u64 + 1);

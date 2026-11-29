@@ -17,18 +17,20 @@ static uint32_t pipe_ref(unsigned object, unsigned generation, unsigned end)
 }
 static unsigned rights(unsigned i)
 {
-    return i == 0 || i == 3 || i == 5 ? 1U : 2U;
+    return i == 0 || (i >= 3 && i % 2 == 1) ? 1U : 2U;
 }
 int aefd_native_init(struct aefd_native *n, aefd_native_call call,
                      void *context, uint64_t input, uint64_t output,
-                     const struct aefd_native_source sources[7],
-                     const unsigned generations[2], uint32_t factory)
+                     const struct aefd_native_source sources[AEFD_SOURCE_COUNT],
+                     const unsigned generations[AEFD_PIPE_COUNT], uint32_t factory)
 {
     if (!n || n->initialized || !call || !input || !output || input == output ||
-        !sources || !generations || generations[0] > 9 || generations[1] > 9 ||
+        !sources || !generations ||
         (factory && factory != UINT32_C(0x76050001)))
         return 0;
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < AEFD_PIPE_COUNT; ++i)
+        if (generations[i] > AEFD_PIPE_GENERATIONS) return 0;
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i) {
         struct aefd_native_source s = sources[i];
         if (!s.reference) {
             if (s.selector || s.rights || s.bound)
@@ -222,7 +224,7 @@ int64_t aefd_native_control(struct aefd_native *n,
 #endif
 static int source_ok(struct aefd_native *n, unsigned kind, unsigned selector)
 {
-    return ready(n) && selector < 7 && n->sources[selector].reference &&
+    return ready(n) && selector < AEFD_SOURCE_COUNT && n->sources[selector].reference &&
            (kind == (selector < 3 ? AEFD_BIND_CONSOLE : AEFD_BIND_PIPE)
 #ifdef AEFD_TERMINAL_BINDINGS
             || (selector < 3 && kind == AEFD_BIND_TERMINAL)
@@ -325,9 +327,9 @@ static struct aefd_pipe_result create_pipe(void *context)
             return (struct aefd_pipe_result){1, -23, 0, 0};
     }
     unsigned gen = word(bytes, 4), rsel = word(bytes, 16);
-    if (!word(bytes, 0) && (rsel == 3 || rsel == 5)) {
+    if (!word(bytes, 0) && (rsel >= 3 && rsel < AEFD_SOURCE_COUNT && rsel % 2 == 1)) {
         unsigned object = (rsel - 3) / 2;
-        if (gen >= 1 && gen <= 9 &&
+        if (gen >= 1 && gen <= AEFD_PIPE_GENERATIONS &&
 #ifdef AEFD_PACKAGE_HASH
             /* Other admitted participants may use generations not held here. */
             gen > n->generations[object] &&

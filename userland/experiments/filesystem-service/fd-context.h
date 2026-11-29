@@ -46,8 +46,8 @@ struct aefd_context {
 int64_t aefd_context_init(struct aefd_context *, aefd_native_call, void *,
                           uint64_t input, uint64_t output,
                           const unsigned char *, size_t, uint64_t generation,
-                          const struct aefd_native_source[7],
-                          const unsigned generations[2], uint32_t factory);
+                          const struct aefd_native_source[AEFD_SOURCE_COUNT],
+                          const unsigned generations[AEFD_PIPE_COUNT], uint32_t factory);
 /* Each call owns its complete native mask guard, including compound redirect.
  * Serialized, single-threaded, nonreentrant. -16 on nested entry leaves the
  * running operation alone. Mask failure terminally aborts transport. Private

@@ -38,7 +38,7 @@ typedef int (*aefd_fork_rebind)(void *, struct aefd_startup_auxv parent,
  * Validation failure clears the local snapshot; precondition failure leaves it
  * untouched. Storage may be the boot scratch body. */
 int64_t aefd_zsh_capture(struct aefd_startup *, struct aefd_startup_auxv, long,
-                         long, unsigned char[336]);
+                         long, unsigned char[AEFD_STARTUP_BYTES]);
 #endif
 int64_t aefd_fork_arm(struct aefd_fork *, struct aefd_startup_auxv);
 /* Actual positive native child result or raw thaw-11; consumes one correlated

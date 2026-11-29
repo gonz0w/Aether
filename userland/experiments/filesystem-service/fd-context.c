@@ -8,8 +8,8 @@ int64_t aefd_context_init(struct aefd_context *c, aefd_native_call call,
                           void *owner, uint64_t input, uint64_t output,
                           const unsigned char *raw, size_t length,
                           uint64_t generation,
-                          const struct aefd_native_source sources[7],
-                          const unsigned generations[2], uint32_t factory)
+                          const struct aefd_native_source sources[AEFD_SOURCE_COUNT],
+                          const unsigned generations[AEFD_PIPE_COUNT], uint32_t factory)
 {
     if (!c)
         return -22;
@@ -61,7 +61,7 @@ int64_t aefd_context_init(struct aefd_context *c, aefd_native_call call,
             seen |= 1U << slot.selector;
         }
     }
-    for (unsigned i = 0; i < 7; ++i)
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i)
         if (!!(seen & (1U << i)) != !!native.sources[i].reference)
             return -22;
     c->native = native;
@@ -381,7 +381,7 @@ int64_t aefd_context_close(struct aefd_context *c, int fd)
         return end(c, -5);
     }
     /* Validate every component before the first possible physical close. */
-    for (unsigned source = 0; source < 7; ++source)
+    for (unsigned source = 0; source < AEFD_SOURCE_COUNT; ++source)
         if (aefd_binding_depends(binding, source) &&
             (!c->native.sources[source].reference ||
              c->native.sources[source].selector != source)) {

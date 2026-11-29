@@ -18,6 +18,7 @@ import sys
 from bounded_tools import run_tool
 import hash_leaf_payload
 import mawk_leaf_payload
+import package_query_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'aether-persistent-zsh-image-v1'
@@ -44,6 +45,8 @@ for package_role in ("package-seed", "package-cold"):
     PROFILES[package_role] = dict(magic=b"AENFS008", owner_limit=124 * 1024)
 for hash_role in ('hash-seed', 'hash-cold'):
     PROFILES[hash_role] = dict(magic=b'AENFS009', owner_limit=124 * 1024)
+for query_role in package_query_payload.ROLES:
+    PROFILES[query_role] = dict(magic=b'AENFS011', owner_limit=124 * 1024)
 for mawk_role in ('mawk-seed', 'mawk-cold'):
     PROFILES[mawk_role] = dict(magic=b'AENFS010', owner_limit=124 * 1024)
 
@@ -78,7 +81,7 @@ KERNEL_SOURCES = (
     'user/smp_supervisor/main.rs', 'sys-init/scripts/bounded_tools.py',
     'sys-init/scripts/build-persistent-zsh.py',
     'sys-init/scripts/hash_leaf_payload.py', 'pkg-mgr/mk/verify-metadata.sh',
-    'sys-init/scripts/mawk_leaf_payload.py', 'pkg-mgr/mk/state-schema.awk',
+    'sys-init/scripts/package_query_payload.py', 'sys-init/scripts/mawk_leaf_payload.py', 'pkg-mgr/mk/state-schema.awk',
     'pkg-mgr/mk/state-views.awk', 'pkg-mgr/fixtures/native-bytecount-state/check.sh',
     'pkg-mgr/fixtures/native-bytecount-state/package.tsv',
     'pkg-mgr/fixtures/native-bytecount-state/database.tsv',
@@ -100,12 +103,12 @@ def identity(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def read_member(root, name, maximum=MAX_MEMBER):
+def read_member(root, name, maximum=MAX_MEMBER, minimum=1):
     path = root / name
     if path.resolve(strict=True) != path:
         raise ValueError(f'input has a symlink component: {path}')
     before = path.stat()
-    if not stat.S_ISREG(before.st_mode) or not 0 < before.st_size <= maximum:
+    if not stat.S_ISREG(before.st_mode) or not minimum <= before.st_size <= maximum:
         raise ValueError(f'input is not a bounded regular file: {path}')
     with path.open('rb') as stream:
         opened = os.fstat(stream.fileno())
@@ -153,8 +156,11 @@ def envelope(role, app_root, engine_root):
     return pack_envelope(role, engine, app, profile['envelope'])
 
 
-def source_envelope(role, inputs):
-    lock_bytes = read_member(SOURCE_ARTIFACT_LOCK.parent, SOURCE_ARTIFACT_LOCK.name, 65536)
+def source_envelope(role, inputs, *, lock_sha256=None):
+    lock_path = inputs / 'artifacts.json' if role.startswith('query-') else SOURCE_ARTIFACT_LOCK
+    lock_bytes = read_member(lock_path.parent, lock_path.name, 65536)
+    if role.startswith('query-') and (not re.fullmatch('[0-9a-f]{64}', lock_sha256 or '') or digest(lock_bytes) != lock_sha256):
+        raise ValueError('query source artifact lock differs from its reviewed pin')
     lock = json.loads(lock_bytes)
     if lock.get('schema') != 'aether-r1-source-zsh-v1':
         raise ValueError('invalid R1 source artifact lock')
@@ -165,11 +171,13 @@ def source_envelope(role, inputs):
     if role.startswith('mawk-'):
         names.update(('check.sh', 'mawk.elf', 'state-schema.awk', 'state-views.awk',
                       'package.tsv', 'database'))
+    if role.startswith('query-'):
+        names.update(package_query_payload.NAMES)
     if set(role_lock['members']) != names:
         raise ValueError('incomplete R1 source artifact lock')
     payloads = {}
     for name in sorted(names):
-        raw = read_member(inputs, name)
+        raw = read_member(inputs, name, minimum=0 if role.startswith('query-') and name == 'world' else 1)
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
@@ -192,6 +200,9 @@ def source_envelope(role, inputs):
         payloads['boot-data.bin'] = mawk_leaf_payload.pack(
             *(payloads.pop(name) for name in ('check.sh', 'mawk.elf', 'state-schema.awk',
                                              'state-views.awk', 'package.tsv', 'database')))
+    if role.startswith('query-'):
+        payloads['boot-data.bin'], _ = package_query_payload.pack(
+            role, tuple(payloads.pop(name) for name in package_query_payload.NAMES))
     return pack_envelope(role, engine, payloads, role_lock['envelope']), digest(lock_bytes)
 
 
@@ -200,16 +211,21 @@ def pack_envelope(role, engine, app, expected):
     shell, helper, owner = (app[name] for name in ('zsh.elf', 'helper.elf', 'owner.bin'))
     if (not 0 < len(engine) <= 8388608 or not 0 < len(shell) <= 1572864
             or not 0 < len(helper) <= 1572864 or not 0 < len(owner) <= profile['owner_limit']
-            or (shell == helper) != role.startswith(('hash-', 'mawk-'))):
+            or (shell == helper) != role.startswith(('hash-', 'mawk-', 'query-'))):
         raise ValueError(f'payload sizes or roles do not match {role}')
     nested = (struct.pack('<8sIIIIQ', b'AENMX011', len(shell), len(shell), len(helper),
                           len(owner), 0)
               + bytes(range(80)) + shell + shell + helper + owner)
-    if role.startswith(('hash-', 'mawk-')):
+    if role.startswith(('hash-', 'mawk-', 'query-')):
         data = app['boot-data.bin']
         header, maximum = ((mawk_leaf_payload.HEADER_BYTES, mawk_leaf_payload.PAYLOAD_BYTES_MAX)
                            if role.startswith('mawk-') else (128, 237831))
-        if (not header < len(data) <= maximum
+        if role.startswith('query-'):
+            header, maximum = package_query_payload.HEADER, 72 * 4096
+        minimum = header if role.startswith('query-') else header + 1
+        if (not minimum <= len(data) <= maximum
+                or role.startswith('query-') and (data[:8] != b'AEPQ0001'
+                    or struct.unpack_from('<I', data, 12)[0] != package_query_payload.ROLES.index(role) + 1)
                 or role.startswith('mawk-') and data[:8] != b'AEPA0001'):
             raise ValueError('boot reference shape exceeds its selected closed bound')
         raw = struct.pack('<8sIIII32sQ', profile['magic'], len(engine), len(nested),
@@ -256,7 +272,7 @@ def tool_pins(args):
 def check_source_geometry(role, work, zig, environment):
     view = work / 'kernel-view'
     view.mkdir()
-    for name in ('native_fs_session.zig', 'native_fs_package_hash.zig', 'native_fs_package_awk.zig',
+    for name in ('native_fs_session.zig', 'native_fs_package_hash.zig', 'native_fs_package_awk.zig', 'native_fs_package_query.zig',
                  'native_elf.zig', 'native_launch.zig', 'arch'):
         (view / name).symlink_to(ROOT / 'kernel' / name)
     (view / 'facade.zig').write_text(
@@ -264,8 +280,10 @@ def check_source_geometry(role, work, zig, environment):
         'pub const elf=@import("native_elf.zig");\n'
         'pub const launch=@import("native_launch.zig");\n'
         + ('pub const hash=@import("native_fs_package_hash.zig");\n' if role.startswith('hash-') else '')
-        + ('pub const mawk=@import("native_fs_package_awk.zig");\n' if role.startswith('mawk-') else ''))
-    parser = ('parseMawkApplication' if role.startswith('mawk-') else
+        + ('pub const mawk=@import("native_fs_package_awk.zig");\n' if role.startswith('mawk-') else '')
+        + ('pub const query=@import("native_fs_package_query.zig");\n' if role.startswith('query-') else ''))
+    parser = ('parseQueryApplication' if role.startswith('query-') else
+              'parseMawkApplication' if role.startswith('mawk-') else
               'parseHashApplication' if role.startswith('hash-') else
               'parseBytecountApplication' if role.startswith('package-') else
               'parseOperatorNoteApplication' if role == 'note' else 'parseHomeRedirectionApplication')
@@ -288,7 +306,25 @@ pub fn main() !void {
     std.debug.print("engine_pages={d} app_pages={any} owner_bytes={d}\\n",
         .{ engine_pages, pages, bundle.session.supervisor.len });
 }
-'''.replace('PARSER', parser).replace('    std.debug.print(', '''    const reference = try kernel.mawk.parse(bundle.boot_reference);
+'''.replace('PARSER', parser).replace('    std.debug.print(', '''    const reference = try kernel.query.parse(bundle.boot_reference);
+    var cached_pages: usize = 0;
+    var file_bytes: usize = 0;
+    for (reference.members, 0..) |member, index| {
+        if (index == 0 or index == 4) {
+            if (reference.cold()) cached_pages += (member.length + 4095) / 4096;
+            if (member.offset != 0) {
+                const tool = try kernel.elf.parseApplication(reference.raw[member.offset..][0..member.length]);
+                try kernel.launch.layout(&tool);
+                if (try kernel.launch.backingPages(&tool) > 640) return error.QueryToolBacking;
+            }
+        } else file_bytes += member.length;
+    }
+    if (file_bytes > 16 * 4096) return error.QueryFileBacking;
+    const owner_pages = (bundle.session.supervisor.len + 4095) / 4096;
+    if (owner_pages + 8 + 1 + 3 + reference.pages() + cached_pages +
+        (if (reference.cold()) (file_bytes + 4095) / 4096 else 0) > 192)
+        return error.QueryOwnerBacking;
+    std.debug.print(''' if role.startswith('query-') else '''    const reference = try kernel.mawk.parse(bundle.boot_reference);
     const image = try kernel.elf.parseApplication(reference.objects[1]);
     try kernel.launch.layout(&image);
     if (try kernel.launch.backingPages(&image) > 640) return error.ToolBacking;
@@ -323,7 +359,8 @@ def build(args, work, report):
         report.update(app_seal_sha256=PROFILES[args.role]['app'],
                       engine_seal_sha256=PROFILES[args.role]['engine'])
     else:
-        raw, lock_sha = source_envelope(args.role, args.source_inputs.resolve(strict=True))
+        raw, lock_sha = source_envelope(args.role, args.source_inputs.resolve(strict=True),
+                                       lock_sha256=getattr(args, 'source_artifact_lock_sha256', None))
         report['source_artifact_lock_sha256'] = lock_sha
     packed.write_bytes(raw)
     if args.role.startswith('hash-'):
@@ -341,6 +378,22 @@ def build(args, work, report):
         tool_bytes = struct.unpack_from('<I', data, 64)[0]
         report['mawk_leaf'] = dict(reference_sha256=digest(data), tool_bytes=tool_bytes,
                                   seed_mutations=mawk_leaf_payload.seed_mutations(tool_bytes))
+    if args.role.startswith('query-'):
+        engine_bytes, session_bytes = struct.unpack_from('<II', raw, 8)
+        data = raw[64 + engine_bytes + session_bytes:]
+        canonical = bytearray(data[:package_query_payload.HEADER])
+        struct.pack_into('<I', canonical, 12, 0)
+        struct.pack_into('<I', canonical, 20, 0)
+        for index in range(10):
+            struct.pack_into('<I', canonical, 64 + index * 64 + 12, 0)
+        phase = package_query_payload.ROLES.index(args.role) + 1
+        effects = (6 if phase == 1 else 0) + sum(
+            1 + (struct.unpack_from('<I', data, 64 + index * 64 + 8)[0] + 4095) // 4096
+            for index in range(10) if phase == (1 if index < 4 else 2))
+        report['package_query'] = dict(reference_sha256=digest(data), input_set_sha256=digest(canonical),
+                                       phase=phase, seed_mutations=effects,
+                                       tool_bytes=[struct.unpack_from('<I', data, 64 + index * 64 + 8)[0]
+                                                   for index in (0, 4)])
     report.update(
         envelope_sha256=identity(packed),
         boot_inputs=boot_pins(),
@@ -385,10 +438,12 @@ def build(args, work, report):
         command.append('-Dnative-zsh-operator-note=true')
     if args.role.startswith('package-'):
         command.append('-Dnative-package-bytecount=true')
-    if args.role.startswith(('hash-', 'mawk-')):
+    if args.role.startswith(('hash-', 'mawk-', 'query-')):
         command.append('-Dnative-package-hash=true')
     if args.role.startswith('mawk-'):
         command.append('-Dnative-package-mawk=true')
+    if args.role.startswith('query-'):
+        command.append('-Dnative-package-query=true')
     report['command'] = command
     run_tool(command, environment, work / 'build.log', timeout=180, cwd=ROOT)
     report['build_child_reaped'] = True
@@ -396,7 +451,9 @@ def build(args, work, report):
     if (kernel_sources() != report['kernel_sources'] or boot_pins() != report['boot_inputs']
             or tool_pins(args) != tools or identity(packed) != report['envelope_sha256']):
         raise ValueError('kernel sources or build inputs changed during image preparation')
-    if args.source_inputs is not None and identity(SOURCE_ARTIFACT_LOCK) != report['source_artifact_lock_sha256']:
+    artifact_lock = (args.source_inputs.resolve(strict=True) / 'artifacts.json'
+                     if args.role.startswith('query-') else SOURCE_ARTIFACT_LOCK)
+    if args.source_inputs is not None and identity(artifact_lock) != report['source_artifact_lock_sha256']:
         raise ValueError('source artifact lock changed during image preparation')
     iso, kernel = work / 'image/aether.iso', work / 'image/bin/aether'
     if not iso.is_file() or not kernel.is_file():
@@ -416,8 +473,11 @@ def main():
         parser.add_argument(f'--{name}', required=True, type=Path)
     for name in ('app-seal', 'engine-seal', 'source-inputs'):
         parser.add_argument(f'--{name}', type=Path)
+    parser.add_argument('--source-artifact-lock-sha256')
     args = parser.parse_args()
-    if args.role.startswith(('package-', 'hash-', 'mawk-')) and args.source_inputs is None:
+    if args.role.startswith('query-') and not re.fullmatch('[0-9a-f]{64}', args.source_artifact_lock_sha256 or ''):
+        parser.error('query roles require the reviewed --source-artifact-lock-sha256')
+    if args.role.startswith(('package-', 'hash-', 'mawk-', 'query-')) and args.source_inputs is None:
         parser.error('package/hash/mawk roles require --source-inputs')
     if args.source_inputs is None:
         if args.app_seal is None or args.engine_seal is None:

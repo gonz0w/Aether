@@ -32,7 +32,7 @@ def literal(path, name):
 FACADE = '''pub const App=@import("native_app.zig");pub const elf=@import("native_elf.zig");
 pub const memory=@import("native_memory.zig");pub const roles=@import("arch/x86_64/native_fs_roles.zig");
 pub const launch=@import("native_launch.zig");pub const Pending=@import("arch/x86_64/native_pending.zig");
-pub const Channel=@import("native_channel.zig").Channel;pub const FsHash=@import("native_fs_package_hash.zig");pub const FsMawk=@import("native_fs_package_awk.zig");'''
+pub const Channel=@import("native_channel.zig").Channel;pub const FsHash=@import("native_fs_package_hash.zig");pub const FsMawk=@import("native_fs_package_awk.zig");pub const FsQuery=@import("native_fs_package_query.zig");'''
 
 
 def checker_source(native, omission=None):
@@ -60,15 +60,15 @@ def checker_source(native, omission=None):
  s.count=launch.backingPages(image) catch unreachable;s.admitted=true;
 }''')
     bodies = '\n'.join(block(native, 'fn ' + name + '(') for name in
-        ('mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
+        ('queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
     aliases = block(native, 'fn aliases(')
     bodies += '\n' + aliases[:aliases.index('    asm volatile')] + '}\n'
     changes = {
         'authority': ('active != supervisorSlot() or !caller.admitted or caller.terminal or f.rdi != 0xa001', 'false'),
         'epoch': ('engine.channel_cap != parent.app_binding.epoch', 'false'),
-        'one-shot': (' or s.image_commit.sequence != 0', ''),
+        'one-shot': (' or (s.image_commit.sequence != 0 and !queryEnabled())', ''),
         'scratch-clear': ('defer @memset(scratch, 0);', ''),
-        'exec-fallback': ('and f.rax == 0x23007)', 'and false)'),
+        'exec-fallback': ('and f.rax == 0x23007 and !queryEnabled())', 'and false)'),
         'app-fallback': ('if (@hasDecl(@import("build_options"), "native_zsh_file_exec") and @import("build_options").native_zsh_file_exec and f.rsi == 0xc003)', 'if (false)'),
         'generic-fallback': ('if (@hasDecl(@import("build_options"), "native_zsh_file_exec") and @import("build_options").native_zsh_file_exec) {', 'if (false) {'),
     }
@@ -82,7 +82,7 @@ def checker_source(native, omission=None):
             assert bodies.count(old) == 1
             bodies = bodies.replace(old, 'if (false)')
     extra = '''
-const FsHash=K.FsHash;const FsMawk=K.FsMawk;
+const FsHash=K.FsHash;const FsMawk=K.FsMawk;const FsQuery=K.FsQuery;var query_cache_lengths:[2]usize=.{0,0};
 const af09_enabled=false;const af09=struct{const engine_bound=false;};
 fn af09Fail(_:usize,_:i64)void{unreachable;}
 const combined_init=true;const combined_owner_stack=true;const launch_profile=true;const connections_profile=true;

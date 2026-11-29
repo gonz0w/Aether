@@ -35,8 +35,8 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     b->phase = 1;
     b->status = -22;
     struct aefd_native guard = {0};
-    struct aefd_native_source sources[7] = {0};
-    unsigned history[2] = {0};
+    struct aefd_native_source sources[AEFD_SOURCE_COUNT] = {0};
+    unsigned history[AEFD_PIPE_COUNT] = {0};
     if (!aefd_native_init(&guard, call, owner, observed.input, observed.output,
                           sources, history, 0))
         goto done;
@@ -63,7 +63,7 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     b->status = -22;
     if (!aether_fs_session_decode(raw + 16, 32, observed.memory, (long)pid,
                                   (long)parent, &identity) ||
-        aether_fs_session_u32(raw + 300) !=
+        aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
 #ifdef AEFD_PACKAGE_HASH
             0
 #elif defined(AEFD_ZSH_PROCESS_BINDINGS)
@@ -75,15 +75,15 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
 #endif
     )
         goto cleanup;
-    uint32_t factory = aether_fs_session_u32(raw + 296);
+    uint32_t factory = aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET);
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
     if (
 #ifdef AEFD_PACKAGE_HASH
-        (identity.slot < 1 || identity.slot > 4) ||
-        (aether_fs_session_u32(raw + 320) != 1 &&
-         aether_fs_session_u32(raw + 320) != 2) ||
-        (identity.slot == 1 && aether_fs_session_u32(raw + 320) != 1) ||
-        factory != (aether_fs_session_u32(raw + 320) == 1 ? UINT32_C(0x76050001)
+        (identity.slot < 1 || identity.slot > AEFD_PEER_COUNT) ||
+        (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1 &&
+         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 2) ||
+        (identity.slot == 1 && aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1) ||
+        factory != (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) == 1 ? UINT32_C(0x76050001)
                                                           : 0) ||
 #elif defined(AEFD_ZSH_PROCESS_BINDINGS)
         (identity.slot != 1 && identity.slot != 2) ||
@@ -92,40 +92,40 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
         identity.slot != 1 || factory ||
 #endif
 #ifndef AEFD_PACKAGE_HASH
-        aether_fs_session_u32(raw + 320) != 1 ||
+        aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1 ||
 #endif
-        aether_fs_session_u32(raw + 324) || aefd_word(raw + 328, 0))
+        aether_fs_session_u32(raw + AEFD_ROLE_OFFSET + 4) || aefd_word(raw + AEFD_ROLE_OFFSET + 8, 0))
         goto cleanup;
     for (unsigned i = 0; i < 4; ++i)
-        if (aether_fs_session_u32(raw + 304 + i * 4) != 1000)
+        if (aether_fs_session_u32(raw + AEFD_CREDENTIAL_OFFSET + i * 4) != 1000)
             goto cleanup;
 #else
     if (factory != (identity.slot == 1 ? UINT32_C(0x76050001) : 0))
         goto cleanup;
 #endif
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i) {
         const unsigned char *s = raw + 176 + i * 16;
         sources[i] = (struct aefd_native_source){
             aether_fs_session_u32(s), aether_fs_session_u32(s + 4),
             aether_fs_session_u32(s + 8), aether_fs_session_u32(s + 12)};
     }
-    history[0] = aether_fs_session_u32(raw + 288);
-    history[1] = aether_fs_session_u32(raw + 292);
+    for (unsigned i = 0; i < AEFD_PIPE_COUNT; ++i)
+        history[i] = aether_fs_session_u32(raw + AEFD_HISTORY_OFFSET + i * 4);
     b->status = aefd_context_init(
         &b->context, call, owner, observed.input, observed.output, raw + 48,
         128, aefd_word(raw + 48, 1), sources, history, factory);
     if (b->status)
         goto cleanup;
 #ifdef AEFD_TERMINAL_MODE_BINDINGS
-    b->context.mode_control = aether_fs_session_u32(raw + 300);
+    b->context.mode_control = aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4);
 #endif
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
     for (unsigned i = 0; i < 4; ++i)
-        b->credentials[i] = aether_fs_session_u32(raw + 304 + i * 4);
+        b->credentials[i] = aether_fs_session_u32(raw + AEFD_CREDENTIAL_OFFSET + i * 4);
 #endif
     b->identity = identity;
 #ifdef AEFD_PACKAGE_HASH
-    b->hash_role = aether_fs_session_u32(raw + 320);
+    b->hash_role = aether_fs_session_u32(raw + AEFD_ROLE_OFFSET);
 #endif
     b->phase = 2;
     /* The temporary guard relinquishes its channel borrow. Only the context

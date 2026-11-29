@@ -306,7 +306,13 @@ int aether_zpl_create_hash_executable(aether_zpl_view *view, uint64_t directory,
     if (created) memset(created, 0, sizeof(*created));
     if (out) memset(out, 0, sizeof(*out));
     if (!name || !created || !out || uid != 1000 || gid != 1000 ||
-#ifdef AETHER_FS_PACKAGE_MAWK
+#ifdef AETHER_FS_PACKAGE_QUERY
+#ifdef AETHER_FS_PACKAGE_QUERY_SECOND
+        !(phase == 1 && length == 6 && !memcmp(name, "toybox", 6)))
+#else
+        !(phase == 7 && length == 3 && !memcmp(name, "awk", 3)))
+#endif
+#elif defined(AETHER_FS_PACKAGE_MAWK)
         !(phase == 3 && length == 3 && !memcmp(name, "awk", 3)))
 #else
         !((phase == 5 && length == 7 && !memcmp(name, "dirname", 7)) ||

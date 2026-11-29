@@ -1393,3 +1393,46 @@ from userland for builder-selection controls. The dedicated policy tests are
 in `package-bytecount-policy.rs` and run through the actual Owner under
 `fs_package_bytecount` and `fs_package_bytecount_cold`. Set
 `AETHER_PACKAGE_BYTECOUNT_BYTES` to the exact selected ELF byte length.
+
+## Package state query storage
+
+The closed fs_package_query engine stages /pm tools and package scripts
+alongside /pkg records in two writer boots. The second writer selects
+fs_package_query_second. Cold queries also select fs_package_hash_cold.
+Each seed has an exact mutation order and at most 80 effects. Records remain
+read-only during queries. The shell Owner supplies disposable volatile scratch.
+
+Query-only engine operation 15 reads a complete snapshot of a held /pkg/state
+or /pkg/state/packages directory. Its request carries the existing token in
+word 3 and zero words 4 through 7. The normal bulk reply carries its body
+length in word 5. The body begins with a little-endian u32 entry count and
+u32 zero. Each record contains a u16 name length, u8 actual OpenZFS directory
+type, u8 zero and the exact name bytes. At most 16 entries and 4096 bytes
+are admitted. The backend must observe end of directory before publishing
+output. Unexpected and hidden names are included. Errors, overflow,
+duplicates and malformed names discard the entire snapshot. Names and types
+grant no handle or executable authority.
+
+From the system root, run python3 -B
+userland/experiments/filesystem-service/mawk-controls.py with
+--tools-lock .deps/source-tools.json, --evidence OUTPUT and --group query.
+The controls check seed/cold policy, directory framing and the actual C
+cursor and executable-create bodies with controlled backend leaves.
+
+The source engine builder accepts query-seed-first, query-seed-second,
+query-list and query-files with --query-inputs containing the fixed members
+listed in sys-init/scripts/package_query_payload.py. Target linking, storage
+export, native scheduling and both complete package command trials have
+their own acceptance.
+
+The matched source Zsh build selects --query-only in r1-zsh-source.py. The tool
+builds select --query in awk-reference/build-native.py and --profile state-query
+in package-hash-fit/build.py. All consume the same guarded SDK and query FILE
+transport. Query operations 16 through 24 cover directory-relative opens,
+scratch writes, getdents, directory create/remove, metadata/access, fchdir and
+actual description flags. Existing close, alias and seek transactions apply.
+
+Run python3 -B userland/experiments/filesystem-service/query-file-controls.py
+with --tools-lock .deps/source-tools.json and a fresh --evidence directory for
+the focused FILE and status flag controls. These controls use the actual
+codec/table/write code and F_GETFL/F_SETFL dispatch with host leaf observations.

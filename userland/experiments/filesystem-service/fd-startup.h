@@ -7,7 +7,9 @@
 #else
 #include "startup-identity-vendor.h"
 #endif
-#ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
+#ifdef AEFD_PACKAGE_QUERY
+#define AEFD_STARTUP_BYTES 408U
+#elif defined(AEFD_ZSH_FILESYSTEM_BINDINGS)
 #define AEFD_STARTUP_BYTES 336U
 #else
 #define AEFD_STARTUP_BYTES 304U
@@ -26,7 +28,7 @@ struct aefd_startup {
     struct aether_fs_session_identity identity;
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
     unsigned char
-        scratch[368]; /* Selected fork prefix plus complete startup. */
+        scratch[32U + AEFD_STARTUP_BYTES]; /* Selected fork prefix plus complete startup. */
 #else
     unsigned char scratch[AEFD_STARTUP_BYTES];
 #endif

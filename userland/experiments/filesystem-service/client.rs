@@ -66,6 +66,28 @@ pub struct Client<T: Channel> {
     next: u64,
     cleanup: Option<[i64; 2]>,
 }
+#[cfg(fs_package_query)]
+fn valid_query_listing(raw: &[u8]) -> bool {
+    if raw.len() < 8 || raw[4..8] != [0; 4] { return false; }
+    let count = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
+    if count > 16 { return false; }
+    let mut used = [&[][..]; 16];
+    let mut entries = &raw[8..];
+    for i in 0..count {
+        if entries.len() < 4 { return false; }
+        let length = u16::from_le_bytes(entries[..2].try_into().unwrap()) as usize;
+        if !(1..=255).contains(&length) || entries.len() < 4 + length
+            || !matches!(entries[2], 1 | 2 | 4 | 6 | 8 | 10 | 12) || entries[3] != 0
+        { return false; }
+        let name = &entries[4..4 + length];
+        if name == b"." || name == b".." || name.iter().any(|b| *b == 0 || *b == b'/')
+            || used[..i].contains(&name) { return false; }
+        used[i] = name;
+        entries = &entries[4 + length..];
+    }
+    entries.is_empty()
+}
+
 impl<T: Channel> Client<T> {
     pub fn connect(
         channel: T,
@@ -361,6 +383,40 @@ impl<T: Channel> Client<T> {
         }
         Ok(out)
     }
+    /// Copy the complete listing of a held package directory after the engine
+    /// observed EOF. A partial reply never becomes a usable directory listing.
+    #[cfg(fs_package_query)]
+    pub fn query_directory(&mut self, handle: Handle, out: &mut [u8; MAX_READ]) -> Result<usize> {
+        out.fill(0);
+        let (_, binding) = self.binding(handle)?;
+        if binding.entry.kind != Kind::Directory || binding.rights & 1 == 0 {
+            return Err(Error::Invalid);
+        }
+        let reply = self.exchange(&self.request(15, handle.token))?;
+        let count = word(&reply, 5);
+        if !(8..=MAX_READ as u64).contains(&count)
+            || reply[24..40].iter().chain(&reply[48..]).any(|b| *b != 0)
+        {
+            return self.fatal(Error::Protocol);
+        }
+        let count = count as usize;
+        let received = (|| {
+            for part in out[..count].chunks_mut(FRAME) {
+                let frame = self.receive()?;
+                if frame[part.len()..].iter().any(|b| *b != 0) {
+                    return self.fatal(Error::Protocol);
+                }
+                part.copy_from_slice(&frame[..part.len()]);
+            }
+            if !valid_query_listing(&out[..count]) {
+                return self.fatal(Error::Protocol);
+            }
+            Ok(count)
+        })();
+        if received.is_err() { out.fill(0); }
+        received
+    }
+
     pub fn stat(&mut self, handle: Handle) -> Result<Entry> {
         let (index, binding) = self.binding(handle)?;
         let reply = self.exchange(&self.request(6, handle.token))?;

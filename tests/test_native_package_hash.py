@@ -221,7 +221,7 @@ pub fn main()void{
 def mapping_source():
     native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
     bodies = '\n'.join(file_exec.block(native, 'fn ' + name + '(') for name in
-                        ('mawkEnabled', 'addPage', 'byte', 'mapOwnerStack', 'ownerDataStartup', 'mapHashOwner'))
+                        ('queryEnabled', 'mawkEnabled', 'addPage', 'byte', 'mapOwnerStack', 'ownerDataStartup', 'mapHashOwner'))
     return capacity.MAPPING + 'const FsHash=@import("hash").hash;const FsMawk=@import("hash").mawk;\n' + bodies + r'''
 pub fn main()void{
  const s=&states[6];

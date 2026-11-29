@@ -312,3 +312,15 @@ target tools, argument vector, storage requests, process lifetime and cleanup
 before selecting images. Durable package installation remains in issue18.
 [Design and workload](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257727069).
 [Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257743967).
+
+## Package state query shell execution
+
+For the two full registered-bytecount queries, Cam approved child Zsh re-entry
+for the pinned root-check and metadata-verification scripts, the already
+reserved fifth application slot, and four pipes with up to fifteen generations
+per object. The approved qualification stages the fixture in two stopped
+offline writer boots and runs one direct cold Zsh session per query. The
+192-page Owner ceiling, per-boot request and timing limits, separate review,
+and scoped delivery gates are recorded with the decision.
+[Runtime design](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257951388).
+[Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7258023483).

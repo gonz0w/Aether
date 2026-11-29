@@ -2,11 +2,38 @@
 //! Hash-only010 snapshots. Actual process/channel/role authentication is external.
 use crate::hash_process::Role;
 use abi29_dispatch_core::startup::Identity;
-use fd_startup::{Binding, Plan, Source};
-pub const STARTUP: usize = 336;
-pub const FORK: usize = 368;
-pub const EXEC: usize = if cfg!(native_package_mawk) { 800 } else { 672 };
-pub const EXEC_MAGIC: &[u8; 8] = if cfg!(native_package_mawk) {
+use fd_startup::{
+    Binding, FACTORY_OFFSET, HISTORY_OFFSET, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source,
+};
+pub const STARTUP: usize = if cfg!(native_package_query) { 408 } else { 336 };
+pub const FORK: usize = STARTUP + 32;
+pub const PATH_OFFSET: usize = FORK;
+pub const ARGUMENT_OFFSET: usize = PATH_OFFSET + 32;
+pub const FORK_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+    b"AEZFK002"
+} else {
+    b"AEZFK001"
+};
+const STARTUP_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+    b"AEFDB011"
+} else {
+    b"AEFDB010"
+};
+const MAP_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+    b"AEFDT011"
+} else {
+    b"AEFDT010"
+};
+pub const EXEC: usize = if cfg!(native_package_query) {
+    984
+} else if cfg!(native_package_mawk) {
+    800
+} else {
+    672
+};
+pub const EXEC_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+    b"AEZEX003"
+} else if cfg!(native_package_mawk) {
     b"AEZEX002"
 } else {
     b"AEZEX001"
@@ -32,16 +59,16 @@ fn valid_parent(pid: u32) -> bool {
         return true;
     }
     let suffix = pid.saturating_sub(1);
-    (2..=4).contains(&(suffix % 7)) && (1..=15).contains(&(suffix / 7))
+    (2..=PEER_COUNT as u32).contains(&(suffix % 7)) && (1..=15).contains(&(suffix / 7))
 }
 pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
     let id = expected.identity;
     if raw.len() != STARTUP
         || Identity::admitted(id.slot, id.epoch, id.handle).map_err(i64::from)? != id
         || expected.generation == 0
-        || &raw[..8] != b"AEFDB010"
+        || &raw[..8] != STARTUP_MAGIC
         || w(raw, 8) != 1
-        || w(raw, 12) != 336
+        || w(raw, 12) != STARTUP as u32
         || &raw[16..24] != b"AEFSH002"
         || w(raw, 24) != 29
         || w(raw, 28) != 7
@@ -49,20 +76,27 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         || w(raw, 36) != id.epoch
         || w(raw, 40) != expected.parent
         || w(raw, 44) != 1
-        || &raw[48..56] != b"AEFDT010"
+        || &raw[48..56] != MAP_MAGIC
         || q(raw, 56) != expected.generation
         || q(raw, 64) != 16
         || raw[72..112].iter().any(|b| *b != 0)
-        || w(raw, 296)
+        || w(raw, FACTORY_OFFSET)
             != if expected.role == Role::Shell {
                 0x76050001
             } else {
                 0
             }
-        || w(raw, 300) != 0
-        || [304, 308, 312, 316].iter().any(|at| w(raw, *at) != 1000)
-        || w(raw, 320) != if expected.role == Role::Shell { 1 } else { 2 }
-        || raw[324..].iter().any(|b| *b != 0)
+        || w(raw, FACTORY_OFFSET + 4) != 0
+        || [
+            FACTORY_OFFSET + 8,
+            FACTORY_OFFSET + 12,
+            FACTORY_OFFSET + 16,
+            FACTORY_OFFSET + 20,
+        ]
+        .iter()
+        .any(|at| w(raw, *at) != 1000)
+        || w(raw, FACTORY_OFFSET + 24) != if expected.role == Role::Shell { 1 } else { 2 }
+        || raw[FACTORY_OFFSET + 28..].iter().any(|b| *b != 0)
         || if id.slot == 1 {
             expected.parent != 7 || id.epoch != 1 || expected.role != Role::Shell
         } else {
@@ -72,8 +106,8 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         return Err(-22);
     }
     let mut bindings = [Binding::default(); 16];
-    let mut sources = [Source::default(); 7];
-    let mut used = [false; 7];
+    let mut sources = [Source::default(); SOURCE_COUNT];
+    let mut used = [false; SOURCE_COUNT];
     let mut files = 0u16;
     for (index, b) in raw[112..176].chunks_exact(4).enumerate() {
         if b[2] > 1 || b[3] != 0 {
@@ -81,8 +115,8 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         }
         match b[0] {
             0 if b[1..] == [0; 3] => (),
-            2 if (3..=6).contains(&b[1]) => used[b[1] as usize] = true,
-            3 if (3..=15).contains(&b[1]) => {
+            2 if (3..SOURCE_COUNT as u8).contains(&b[1]) => used[b[1] as usize] = true,
+            3 if (if cfg!(native_package_query) { 0 } else { 3 }..=15).contains(&b[1]) => {
                 let bit = 1 << b[1];
                 if files & bit != 0 {
                     return Err(-9);
@@ -99,11 +133,14 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
             cloexec: b[2],
         };
     }
-    let history = [w(raw, 288), w(raw, 292)];
-    if history.iter().any(|v| *v > 9) {
+    let history: [u32; PIPE_COUNT] = core::array::from_fn(|i| w(raw, HISTORY_OFFSET + i * 4));
+    if history
+        .iter()
+        .any(|v| *v > if cfg!(native_package_query) { 15 } else { 9 })
+    {
         return Err(-22);
     }
-    for index in 0..7 {
+    for index in 0..SOURCE_COUNT {
         let at = 176 + index * 16;
         let s = Source {
             reference: w(raw, at),
@@ -128,7 +165,12 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         };
         if s.reference != reference
             || s.selector != index as u32
-            || s.rights != if matches!(index, 0 | 3 | 5) { 1 } else { 2 }
+            || s.rights
+                != if index == 0 || index >= 3 && index % 2 == 1 {
+                    1
+                } else {
+                    2
+                }
             || s.bound != 16
         {
             return Err(-9);
@@ -145,11 +187,11 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         history,
     })
 }
-pub fn rebind(raw: &mut [u8; 336], expected: Expected) {
+pub fn rebind(raw: &mut [u8; STARTUP], expected: Expected) {
     raw[..16].fill(0);
-    raw[..8].copy_from_slice(b"AEFDB010");
+    raw[..8].copy_from_slice(STARTUP_MAGIC);
     p(raw, 8, 1);
-    p(raw, 12, 336);
+    p(raw, 12, STARTUP as u32);
     raw[16..48].fill(0);
     raw[16..24].copy_from_slice(b"AEFSH002");
     p(raw, 24, 29);
@@ -158,26 +200,35 @@ pub fn rebind(raw: &mut [u8; 336], expected: Expected) {
     p(raw, 36, expected.identity.epoch);
     p(raw, 40, expected.parent);
     p(raw, 44, 1);
-    raw[48..56].copy_from_slice(b"AEFDT010");
+    raw[48..56].copy_from_slice(MAP_MAGIC);
     raw[56..64].copy_from_slice(&expected.generation.to_le_bytes());
     raw[64..72].copy_from_slice(&16u64.to_le_bytes());
     p(
         raw,
-        296,
+        FACTORY_OFFSET,
         if expected.role == Role::Shell {
             0x76050001
         } else {
             0
         },
     );
-    p(raw, 300, 0);
-    for at in [304, 308, 312, 316] {
+    p(raw, FACTORY_OFFSET + 4, 0);
+    for at in [
+        FACTORY_OFFSET + 8,
+        FACTORY_OFFSET + 12,
+        FACTORY_OFFSET + 16,
+        FACTORY_OFFSET + 20,
+    ] {
         p(raw, at, 1000);
     }
-    p(raw, 320, if expected.role == Role::Shell { 1 } else { 2 });
-    raw[324..].fill(0);
+    p(
+        raw,
+        FACTORY_OFFSET + 24,
+        if expected.role == Role::Shell { 1 } else { 2 },
+    );
+    raw[FACTORY_OFFSET + 28..].fill(0);
 }
-pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; 336]) -> Result<(), i64> {
+pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; STARTUP]) -> Result<(), i64> {
     raw.fill(0);
     rebind(
         raw,
@@ -199,8 +250,9 @@ pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; 336]) -> Result<(), i64> {
             p(raw, 176 + index * 16 + field * 4, *value);
         }
     }
-    p(raw, 288, plan.history[0]);
-    p(raw, 292, plan.history[1]);
+    for (i, history) in plan.history.iter().enumerate() {
+        p(raw, HISTORY_OFFSET + i * 4, *history);
+    }
     snapshot(
         raw,
         Expected {
@@ -213,7 +265,7 @@ pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; 336]) -> Result<(), i64> {
     Ok(())
 }
 pub fn request(raw: &[u8], magic: &[u8; 8], expected: Expected) -> Result<(Plan, u64), i64> {
-    let length = if magic == b"AEZFK001" {
+    let length = if magic == FORK_MAGIC {
         FORK
     } else if magic == EXEC_MAGIC {
         EXEC
@@ -234,7 +286,7 @@ pub fn request(raw: &[u8], magic: &[u8; 8], expected: Expected) -> Result<(Plan,
     if length == EXEC && expected.identity.slot == 1 {
         return Err(-13);
     }
-    Ok((snapshot(&raw[32..368], expected)?, q(raw, 16)))
+    Ok((snapshot(&raw[32..FORK], expected)?, q(raw, 16)))
 }
 pub fn receipt(magic: &[u8; 8], sequence: u64, value: i64) -> Result<[u8; 32], i64> {
     if !matches!(magic, b"AEZFR001" | b"AEZFC001" | b"AEZER001")
@@ -269,8 +321,8 @@ fn valid_receipt(magic: &[u8; 8], value: i64) -> bool {
     let pid = value as u32;
     let suffix = pid.saturating_sub(1);
     let child = value > 0
-        && value <= 110
-        && (2..=4).contains(&(suffix % 7))
+        && value <= if cfg!(native_package_query) { 111 } else { 110 }
+        && (2..=PEER_COUNT as u32).contains(&(suffix % 7))
         && (1..=15).contains(&(suffix / 7));
     let error = (-4095..=-1).contains(&value);
     match magic {

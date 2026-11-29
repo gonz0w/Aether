@@ -38,7 +38,8 @@ enum Child {
 }
 
 /// Owner-selected SESSION profile; never selected by an application request.
-pub type SessionPipe = SharedPipe<4, true>;
+pub const SESSION_PEERS: usize = if cfg!(native_package_query) { 5 } else { 4 };
+pub type SessionPipe = SharedPipe<SESSION_PEERS, true>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedPipe<const PEERS: usize, const SESSION: bool = false> {
@@ -68,7 +69,11 @@ fn reply(result: i32) -> Outcome {
 
 impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
     pub(crate) const fn creation_limit() -> u32 {
-        if SESSION { 9 } else { 3 }
+        if SESSION {
+            if cfg!(native_package_query) { 15 } else { 9 }
+        } else {
+            3
+        }
     }
 
     const fn participant_limit() -> u32 {
@@ -76,8 +81,8 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
     }
 
     pub const fn new() -> Self {
-        assert!(PEERS == 2 || PEERS == 4);
-        assert!(!SESSION || PEERS == 4);
+        assert!(PEERS == 2 || PEERS == 4 || cfg!(native_package_query) && PEERS == 5);
+        assert!(!SESSION || PEERS == SESSION_PEERS);
         let mut peers = [Child::Absent; PEERS];
         peers[0] = Child::Ready(0);
         Self {
@@ -90,6 +95,10 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
             peers,
             last_generation: [0; PEERS],
         }
+    }
+
+    pub(crate) fn generations(&self) -> u32 {
+        self.generation
     }
 
     fn identity(caller: Caller) -> Option<(usize, u32)> {
@@ -256,6 +265,16 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
         self.len = 0;
         self.active = false;
         true
+    }
+
+    #[cfg(native_package_query)]
+    pub(crate) fn released(&self) -> bool {
+        !self.active
+            && self.head == 0
+            && self.len == 0
+            && self.holders == [[false; 2]; PEERS]
+            && self.peers == [Child::Absent; PEERS]
+            && self.bytes.iter().all(|b| *b == 0)
     }
 
     fn has_holder(&self, end: usize) -> bool {

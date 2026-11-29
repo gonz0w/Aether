@@ -34,6 +34,45 @@ pub fn packageArguments(raw: *const [package_record_size]u8) Error!PackageArgume
     }
     return result;
 }
+pub const query_record_size = 512;
+pub const QueryArguments = struct {
+    argc: usize,
+    envc: usize,
+    used: usize,
+    offsets: [30]u16,
+    strings: [384]u8,
+};
+/// Closed package queries use a canonical packed vector. Offsets must describe
+/// every active string exactly once, with no aliases or unvalidated gaps.
+pub fn queryArguments(raw: *const [query_record_size]u8) Error!QueryArguments {
+    const argc = std.mem.readInt(u16, raw[0..2], .little);
+    const envc = std.mem.readInt(u16, raw[2..4], .little);
+    const used = std.mem.readInt(u16, raw[4..6], .little);
+    if (argc == 0 or argc > 20 or envc > 10 or used > 384 or
+        std.mem.readInt(u16, raw[6..8], .little) != 1 or
+        !std.mem.allEqual(u8, raw[8..16], 0) or
+        !std.mem.allEqual(u8, raw[76..128], 0) or
+        !std.mem.allEqual(u8, raw[128 + @as(usize, used) ..], 0))
+        return error.InvalidLaunch;
+    var result = QueryArguments{ .argc = argc, .envc = envc, .used = used, .offsets = undefined, .strings = undefined };
+    @memcpy(&result.strings, raw[128..512]);
+    var next: usize = 0;
+    for (&result.offsets, 0..) |*offset, i| {
+        offset.* = std.mem.readInt(u16, raw[16 + i * 2 ..][0..2], .little);
+        const active = i < argc or (i >= 20 and i - 20 < envc);
+        if (!active) {
+            if (offset.* != 0) return error.InvalidLaunch;
+            continue;
+        }
+        if (offset.* != next or next >= used) return error.InvalidLaunch;
+        const length = std.mem.indexOfScalar(u8, result.strings[next..used], 0) orelse return error.InvalidLaunch;
+        if ((i == 0 and length == 0) or length + 1 > (if (i < 20) @as(usize, 160) else 32))
+            return error.InvalidLaunch;
+        next += length + 1;
+    }
+    if (next != used) return error.InvalidLaunch;
+    return result;
+}
 pub const launch_stack_pointer = 0x0800c000;
 pub const launch_data_address = 0x0800e000;
 pub const launch_strings_address = launch_data_address + 256;
@@ -46,7 +85,7 @@ pub const StackAuxiliary = struct {
     startup: ?struct { tag: u64, address: u64 } = null,
 };
 pub const StackWords = struct {
-    words: [49]u64 = @splat(0),
+    words: [72]u64 = @splat(0),
     len: usize = 0,
     fn append(self: *StackWords, value: u64) void {
         self.words[self.len] = value;
@@ -63,6 +102,26 @@ pub fn stack(args: *const Arguments, image: *const elf.Image, auxiliary: StackAu
 pub fn packageStack(args: *const PackageArguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
     return stackWords(8, package_launch_strings_address, args.argc, args.envc, image, auxiliary);
 }
+pub fn queryStack(args: *const QueryArguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
+    if (args.argc == 0 or args.argc > 20 or args.envc > 10) return error.InvalidLaunch;
+    var result = StackWords{};
+    result.append(args.argc);
+    for (0..args.argc) |i| result.append(package_launch_strings_address + @as(usize, args.offsets[i]));
+    result.append(0);
+    for (0..args.envc) |i| result.append(package_launch_strings_address + @as(usize, args.offsets[20 + i]));
+    result.append(0);
+    appendAuxiliary(&result, image, auxiliary, package_launch_strings_address);
+    return result;
+}
+fn appendAuxiliary(result: *StackWords, image: *const elf.Image, auxiliary: StackAuxiliary, strings: usize) void {
+    const aux = [_]u64{ 3, image.phdr, 4, 56, 5, image.phnum, 6, 4096, 9, image.entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000, 23, 0, 25, launch_data_address + 128, 31, strings };
+    for (aux) |value| result.append(value);
+    if (auxiliary.memory) |cap| result.pair(0xa000, cap);
+    if (auxiliary.reader) |cap| result.pair(0xa001, cap);
+    if (auxiliary.writer) |cap| result.pair(0xa002, cap);
+    if (auxiliary.startup) |startup| result.pair(startup.tag, startup.address);
+    result.pair(0, 0);
+}
 fn stackWords(comptime argv_slots: usize, comptime strings: usize, argc: usize, envc: usize, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
     if (argc == 0 or argc > argv_slots or envc > 4) return error.InvalidLaunch;
     var result = StackWords{};
@@ -71,13 +130,7 @@ fn stackWords(comptime argv_slots: usize, comptime strings: usize, argc: usize, 
     result.append(0);
     for (0..envc) |i| result.append(strings + (argv_slots + i) * 32);
     result.append(0);
-    const aux = [_]u64{ 3, image.phdr, 4, 56, 5, image.phnum, 6, 4096, 9, image.entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000, 23, 0, 25, launch_data_address + 128, 31, strings };
-    for (aux) |value| result.append(value);
-    if (auxiliary.memory) |cap| result.pair(0xa000, cap);
-    if (auxiliary.reader) |cap| result.pair(0xa001, cap);
-    if (auxiliary.writer) |cap| result.pair(0xa002, cap);
-    if (auxiliary.startup) |startup| result.pair(startup.tag, startup.address);
-    result.pair(0, 0);
+    appendAuxiliary(&result, image, auxiliary, strings);
     return result;
 }
 pub const Bundle = struct { images: [3][]const u8, supervisor: []const u8, entropy: []const u8 };
@@ -558,4 +611,46 @@ test "selected application envelope is explicit and caps each image independentl
     @memset(raw, 0);
     @memcpy(raw[0..8], "AENMX010");
     try std.testing.expectError(error.InvalidLaunch, applicationBundle(raw));
+}
+
+test "query packed arguments preserve long argv and reject noncanonical records" {
+    var raw = [_]u8{0} ** query_record_size;
+    std.mem.writeInt(u16, raw[0..2], 2, .little);
+    std.mem.writeInt(u16, raw[2..4], 1, .little);
+    std.mem.writeInt(u16, raw[4..6], 166, .little);
+    std.mem.writeInt(u16, raw[6..8], 1, .little);
+    std.mem.writeInt(u16, raw[18..20], 4, .little);
+    std.mem.writeInt(u16, raw[56..58], 156, .little);
+    @memcpy(raw[128..132], "awk\x00");
+    @memset(raw[132..283], 'a');
+    @memcpy(raw[284..294], "ROOT=/pkg\x00");
+    const args = try queryArguments(&raw);
+    try std.testing.expectEqual(@as(usize, 2), args.argc);
+    try std.testing.expectEqual(@as(u16, 156), args.offsets[20]);
+    var image = std.mem.zeroes(elf.Image);
+    image.entry = 0x200000;
+    const plan = try queryStack(&args, &image, .{ .memory = 1, .reader = 2, .writer = 3, .startup = .{ .tag = 4, .address = 5 } });
+    try std.testing.expectEqual(@as(u64, package_launch_strings_address + 4), plan.words[2]);
+    try std.testing.expectEqual(@as(u64, package_launch_strings_address + 156), plan.words[4]);
+    for ([_]usize{ 0, 2, 4, 6, 8, 18, 20, 56, 76, 511 }) |at| {
+        var bad = raw;
+        bad[at] ^= 0xff;
+        try std.testing.expectError(error.InvalidLaunch, queryArguments(&bad));
+    }
+    var maximum = [_]u8{0} ** query_record_size;
+    std.mem.writeInt(u16, maximum[0..2], 20, .little);
+    std.mem.writeInt(u16, maximum[2..4], 10, .little);
+    std.mem.writeInt(u16, maximum[4..6], 60, .little);
+    std.mem.writeInt(u16, maximum[6..8], 1, .little);
+    for (0..30) |i| {
+        std.mem.writeInt(u16, maximum[16 + i * 2 ..][0..2], @intCast(i * 2), .little);
+        maximum[128 + i * 2] = 'x';
+    }
+    const maximum_args = try queryArguments(&maximum);
+    const maximum_plan = try queryStack(&maximum_args, &image, .{ .memory = 1, .reader = 2, .writer = 3, .startup = .{ .tag = 4, .address = 5 } });
+    try std.testing.expectEqual(@as(usize, 67), maximum_plan.len);
+    try std.testing.expect(maximum_plan.len <= maximum_plan.words.len);
+    // Removing the last terminator cannot read the unused zero tail.
+    raw[293] = 'x';
+    try std.testing.expectError(error.InvalidLaunch, queryArguments(&raw));
 }

@@ -2872,6 +2872,16 @@
       "gaps": "Full package scripts, native tool closure and import remain open in issues17/18."
     },
     {
+      "id": "native-package-state-queries",
+      "reference": "sys-init/docs/PACKAGE-QUERY-TRIAL.md",
+      "owner": "sys-init, userland and pkg-mgr, issue17",
+      "budget_seconds": 360,
+      "command": "Run the native-package-query kernel checks and sys-init package_query payload, image and run tests. Run filesystem-service/query-process-controls.py and query-file-controls.py with --tools-lock and --evidence, mawk-controls.py --group query, and build-r1-zsh-owner.py query-list --host-tests and the seed/cold --runtime-host-tests with the matched tools. Fit the two tools, shell, engine and Owner before the four run-package-query.py stages.",
+      "invariants": "Two stopped-disk seed phases with at most 80 mutations each. Each cold query reads the same persisted inputs and uses its own disposable scratch, at most five application processes, four pipes and 256 storage calls.",
+      "oracle": "Exact list or files stdout, clean stderr, 29 executable commits, zero cold mutations, complete descendant and pipe cleanup, confirmed export and stopped host.",
+      "gaps": "Native import and verification across reboot remain in issue18. Broader full-root coverage remains in issue141."
+    },
+    {
       "id": "native-package-mawk-leaf",
       "reference": "sys-init/docs/MAWK-LEAF-TRIAL.md",
       "owner": "sys-init, userland and pkg-mgr, issue17",

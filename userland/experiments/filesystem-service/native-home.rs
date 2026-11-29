@@ -36,16 +36,17 @@ use filesystem_bridge::policy::Kind;
     fs_home_cold_reopen,
     fs_home_cold_note,
     fs_package_bytecount_cold,
-    fs_package_hash_cold
+    fs_package_hash_cold,
+    fs_package_query_second
 )))]
 use filesystem_bridge::policy::{Completion, Mutation, NamespaceObservation};
 use filesystem_bridge::{
-    Spa,
     policy::{Error, Handle, Identity, Owner, Rights, Session},
+    Spa,
 };
 use filesystem_service::{
-    Stop,
     channel::{Framed, Io},
+    Stop,
 };
 
 #[cfg(not(any(fs_home_probe_three, fs_home_terminfo_six)))]
@@ -231,7 +232,8 @@ fn fail(out: &mut HomeResult, phase: u64, error: Error) {
     fs_home_cold_reopen,
     fs_home_cold_note,
     fs_package_bytecount_cold,
-    fs_package_hash_cold
+    fs_package_hash_cold,
+    fs_package_query_second
 )))]
 fn retain(
     receipt: &mut BootstrapReceipt,
@@ -403,11 +405,16 @@ fn bootstrap<B: filesystem_bridge::policy::Backend, C: filesystem_bridge::policy
     }
     Ok((admin.session, package.handle))
 }
-#[cfg(fs_package_hash)]
+#[cfg(all(fs_package_hash, not(fs_package_query)))]
 #[path = "native-hash.rs"]
 mod native_hash;
-#[cfg(fs_package_hash)]
+#[cfg(all(fs_package_hash, not(fs_package_query)))]
 use native_hash::bootstrap;
+#[cfg(fs_package_query)]
+#[path = "native-query.rs"]
+mod native_query;
+#[cfg(fs_package_query)]
+use native_query::bootstrap;
 /// Trusted synchronous importer only; this is never a client RPC.
 /// # Safety
 /// SPA is an exclusive live writable/accounted import satisfying Spa::from_raw;
@@ -565,7 +572,11 @@ pub unsafe extern "C" fn aether_fs_home_run(
     if clean && output.cold_final_zero() {
         output.flags &= !ORDERED;
     }
-    if clean { 0 } else { 5 }
+    if clean {
+        0
+    } else {
+        5
+    }
 }
 #[cfg(test)]
 extern crate std;

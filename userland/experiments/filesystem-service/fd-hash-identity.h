@@ -2,6 +2,16 @@
 #ifndef AETHER_FD_HASH_IDENTITY_H
 #define AETHER_FD_HASH_IDENTITY_H
 #include "startup-identity-vendor.h"
+#ifdef AEFD_PACKAGE_QUERY
+static inline int aether_fs_query_child_pid(long pid)
+{
+    if (pid < 10 || pid > 111) return 0;
+    unsigned suffix = (unsigned)pid - 1;
+    return suffix % 7 >= 2 && suffix % 7 <= 5 &&
+           suffix / 7 >= 1 && suffix / 7 <= 15;
+}
+#define aether_fs_session_child_pid aether_fs_query_child_pid
+#endif
 /* Hash-only nested parent labels. Kernel observations and the Rust tree supply
  * authentication; this decoder neither creates authority nor rewrites identity.
  */
@@ -17,7 +27,7 @@ static inline int aether_fs_hash_decode(const unsigned char *raw, size_t length,
     unsigned slot = aether_fs_session_u32(raw + 16);
     unsigned generation = aether_fs_session_u32(raw + 20);
     unsigned parent = aether_fs_session_u32(raw + 24);
-    if (slot < 1 || slot > 4 || generation < 1 || generation > 15 ||
+    if (slot < 1 || slot > AEFD_PEER_COUNT || generation < 1 || generation > 15 ||
         aether_fs_session_u32(raw + 28) != 1 ||
         memory !=
             (UINT64_C(0x40000000) | (uint64_t)generation << 8 | (slot + 1)) ||

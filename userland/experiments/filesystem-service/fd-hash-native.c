@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef AEFD_PACKAGE_QUERY
+#include "fd-query-native.h"
+#endif
 #ifndef AEFD_PACKAGE_HASH
 #error "hash native bindings require the closed hash profile"
 #endif
@@ -48,6 +51,10 @@ static int64_t exchange(struct aefd_startup *boot, unsigned operation,
 }
 int aefd_hash_open(const char *path, int flags, mode_t mode)
 {
+#ifdef AEFD_PACKAGE_QUERY
+    if (path && strcmp(path, "/dev/null"))
+        return aefd_query_openat(AT_FDCWD, path, flags, mode);
+#endif
     (void)mode;
     int saved = errno;
     if (!path)
@@ -90,6 +97,9 @@ int aefd_hash_open(const char *path, int flags, mode_t mode)
 }
 int aefd_hash_access(const char *path, int mode)
 {
+#ifdef AEFD_PACKAGE_QUERY
+    return aefd_query_accessat(AT_FDCWD, path, mode, 0);
+#else
     int saved = errno;
     if (!path || mode & ~7)
         return result(-EINVAL, saved);
@@ -106,6 +116,7 @@ int aefd_hash_access(const char *path, int mode)
     }
     aefd_native_leave(&boot->context.native);
     return result(status, saved);
+#endif
 }
 int aefd_hash_chdir(const char *path)
 {
@@ -119,7 +130,10 @@ int aefd_hash_chdir(const char *path)
     struct aefd_reply reply;
     const uint64_t args[4] = {0, strnlen(path, 256), 0, 0};
     status =
-        boot->hash_role != 1 ? -EACCES : exchange(boot, 13, args, path, &reply);
+#ifndef AEFD_PACKAGE_QUERY
+        boot->hash_role != 1 ? -EACCES :
+#endif
+        exchange(boot, 13, args, path, &reply);
     aefd_native_leave(&boot->context.native);
     return result(status, saved);
 }
@@ -166,8 +180,12 @@ char *aefd_hash_getcwd(char *buffer, size_t size)
     errno = saved;
     return out;
 }
-static int metadata(const char *path, int fd, struct stat *out)
+static int metadata(const char *path, int fd, struct stat *out, int directory, int nofollow)
 {
+#ifndef AEFD_PACKAGE_QUERY
+    (void)directory;
+    (void)nofollow;
+#endif
     int saved = errno;
     if (!out)
         return result(-EFAULT, saved);
@@ -219,14 +237,45 @@ static int metadata(const char *path, int fd, struct stat *out)
         value.st_nlink = 1;
     } else {
         struct aefd_reply reply;
-        const uint64_t args[4] = {path ? 0 : (uint64_t)binding.selector,
+        uint64_t selector = 0;
+#ifdef AEFD_PACKAGE_QUERY
+        if (path) {
+            if (directory == AT_FDCWD || path[0] == '/')
+                selector = 16;
+            else {
+                status = aefd_session_binding(&boot->context.session, directory, &binding);
+                if (!status && binding.kind != AEFD_BIND_FILE)
+                    status = -ENOTDIR;
+                if (!status)
+                    selector = binding.selector;
+            }
+        }
+#endif
+        const uint64_t args[4] = {path ? selector : (uint64_t)binding.selector,
                                   path ? strnlen(path, 256) : 0, 0, 0};
-        status = exchange(boot, path ? 10 : 14, args, path, &reply);
+        uint64_t selected[4];
+        memcpy(selected, args, sizeof selected);
+#ifdef AEFD_PACKAGE_QUERY
+        selected[2] = path ? (unsigned)nofollow : 0;
+#endif
+        if (!status)
+            status = exchange(boot, path ?
+#ifdef AEFD_PACKAGE_QUERY
+                21
+#else
+                10
+#endif
+                : 14, selected, path, &reply);
         if (!status) {
             const unsigned char *raw = boot->context.workspace;
             uint64_t mode = aefd_word(raw, 1), uid = aefd_word(raw, 3),
                      gid = aefd_word(raw, 4);
-            if (reply.body != 112 || reply.result < 1 || reply.result > 8 ||
+            if (reply.body != 112 || reply.result < 1 || reply.result >
+#ifdef AEFD_PACKAGE_QUERY
+                35 ||
+#else
+                8 ||
+#endif
                 aefd_word(raw, 0) > INT64_MAX || mode > UINT_MAX ||
                 uid > UINT_MAX || gid > UINT_MAX)
                 status = -EIO;
@@ -257,15 +306,22 @@ static int metadata(const char *path, int fd, struct stat *out)
 }
 int stat(const char *path, struct stat *out)
 {
-    return path ? metadata(path, -1, out) : result(-EFAULT, errno);
+    return path ? metadata(path, -1, out, AT_FDCWD, 0) : result(-EFAULT, errno);
 }
-int lstat(const char *path, struct stat *out) { return stat(path, out); }
-int fstat(int fd, struct stat *out) { return metadata(NULL, fd, out); }
+int lstat(const char *path, struct stat *out) { return path ? metadata(path, -1, out, AT_FDCWD, 1) : result(-EFAULT, errno); }
+int fstat(int fd, struct stat *out) { return metadata(NULL, fd, out, AT_FDCWD, 0); }
 int fstatat(int fd, const char *path, struct stat *out, int flags)
 {
     if (!path)
         return result(-EFAULT, errno);
-    if ((flags & ~AT_SYMLINK_NOFOLLOW) || (fd != AT_FDCWD && path[0] != '/'))
+    if ((flags & ~AT_SYMLINK_NOFOLLOW)
+#ifndef AEFD_PACKAGE_QUERY
+        || (fd != AT_FDCWD && path[0] != '/')
+#endif
+    )
         return result(-EOPNOTSUPP, errno);
-    return stat(path, out);
+    return metadata(path, -1, out, fd, !!(flags & AT_SYMLINK_NOFOLLOW));
 }
+#ifdef AEFD_PACKAGE_QUERY
+#include "fd-query-native.inc"
+#endif

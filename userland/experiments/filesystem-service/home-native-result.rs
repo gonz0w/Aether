@@ -46,7 +46,7 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
         value = value * 10 + (bytes[at] - b'0') as u64;
         at += 1;
     }
-    assert!(if cfg!(fs_package_mawk) {
+    assert!(if cfg!(fs_package_mawk) || cfg!(fs_package_query) {
         value >= 13 && value <= 80
     } else {
         value >= 20 && value <= 67
@@ -356,7 +356,8 @@ impl HomeResult {
             fs_home_cold_reopen,
             fs_home_cold_note,
             fs_package_bytecount_cold,
-            fs_package_hash_cold
+            fs_package_hash_cold,
+            fs_package_query_second
         )) && (!self.mkdir.is_zero() || !self.create.is_zero())
         {
             return false;
@@ -398,7 +399,8 @@ impl HomeResult {
             fs_home_cold_reopen,
             fs_home_cold_note,
             fs_package_bytecount_cold,
-            fs_package_hash_cold
+            fs_package_hash_cold,
+            fs_package_query_second
         )) {
             match self.phase {
                 0 => active && self.service.stop != 4,
@@ -441,7 +443,8 @@ impl HomeResult {
                 fs_home_cold_reopen,
                 fs_home_cold_note,
                 fs_package_bytecount_cold,
-                fs_package_hash_cold
+                fs_package_hash_cold,
+                fs_package_query_second
             )) && (self.mkdir.returned != 1
                 || (!cfg!(any(fs_package_bytecount, fs_package_hash))
                     && self.create.returned != 1)))

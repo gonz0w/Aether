@@ -52,6 +52,22 @@ pub fn validate_hash(entry: [u64; 8]) -> Result<HashBinding, Error> {
     }
     Ok(HashBinding { _private: () })
 }
+/// # Safety
+/// Claim exactly once at the selected query ABI entry. The validated kernel
+/// supplies disjoint zero-filled runtime and workspace frames until shutdown.
+#[cfg(native_package_query)]
+pub unsafe fn claim_query<T>(_: HashBinding) -> Result<(&'static mut MaybeUninit<T>, &'static mut [u8; WORKSPACE]), Error> {
+    if size_of::<T>() == 0 || size_of::<T>() > HASH_BYTES || align_of::<T>() > 4096 {
+        return Err(Error::Layout);
+    }
+    // SAFETY: these exclusive mapped addresses and lengths are ABI invariants.
+    unsafe {
+        let runtime = core::slice::from_raw_parts(BASE as *const u8, HASH_BYTES);
+        let workspace = &mut *(HASH_WORKSPACE as *mut [u8; WORKSPACE]);
+        if runtime.iter().chain(workspace.iter()).any(|b| *b != 0) {return Err(Error::Dirty);}
+        Ok((&mut *(BASE as *mut MaybeUninit<T>),workspace))
+    }
+}
 pub struct HashRegion<'a> {
     runtime: &'a mut [MaybeUninit<u8>],
     workspace: &'a mut [u8; WORKSPACE],

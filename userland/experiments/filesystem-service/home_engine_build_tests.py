@@ -15,6 +15,29 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_query_roles_preserve_two_bounded_stages_and_reject_mixed_selections(self):
+        for role in ('seed1', 'seed2', 'cold'):
+            profile = builder['select_profile'](False, False, False, False, False, 0, query_role=role)
+            self.assertEqual(builder['validate_profile'](profile, query_role=role), profile)
+            for extra in (dict(hash_leaf='seed'), dict(mawk=True), dict(package='cold'), dict(cold_note=True)):
+                with self.assertRaises(ValueError):
+                    builder['validate_profile'](profile, query_role=role, **extra)
+        root = Path(__file__).resolve().parents[3]
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / name for name in builder['QUERY_NAMES']]
+            contents = [b'\x7fELF' + bytes(270260), b'pkg-mgr-fixture-v1\n', b'',
+                (root / 'pkg-mgr/fixtures/native-bytecount-state/package.tsv').read_bytes(),
+                b'\x7fELF' + bytes(208084)]
+            contents.extend((root / 'pkg-mgr/mk' / name).read_bytes() for name in
+                ('state.sh', 'check-root.sh', 'verify-metadata.sh', 'state-schema.awk', 'state-views.awk'))
+            for path, data in zip(files, contents):
+                path.write_bytes(data)
+            for role, effects in [('seed1', 78), ('seed2', 75), ('cold', 75)]:
+                self.assertEqual(builder['validate_query_inputs'](files, role)[2], effects)
+            files[1].write_bytes(b'wrong-marker-bytes\n')
+            with self.assertRaises(ValueError):
+                builder['validate_query_inputs'](files, 'seed1')
+
     def test_mawk_profile_and_matched_ledger_are_funded_before_build_effects(self):
         for role, base in [('seed', builder['HASH_SEED_PROFILE']), ('cold', builder['HASH_COLD_PROFILE'])]:
             profile = (*base, 'fs_package_mawk')

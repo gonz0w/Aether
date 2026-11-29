@@ -143,3 +143,9 @@ This completes the mawk musl reference slice of UL-066. Source authentication,
 security/resource review, native file/process/pipe interfaces and packaging remain
 open; GNU/BusyBox tr/stty build comparison is the next selection task. Mawk stays
 a provisional candidate, not an accepted native system awk.
+
+For the full state queries, add --query to build-native.py. This selects the
+query FILE transport, actual directory adapter and writable scratch descriptions
+through build_query_providers. The source remains the pinned mawk release.
+The matched query candidate measured 272,232 stripped bytes. Use its own
+build receipt and the final query input manifest when composing a native image.

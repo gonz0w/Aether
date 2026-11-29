@@ -7,6 +7,9 @@ mod directory_context_service;
 #[cfg(fs_metadata)]
 #[path = "metadata-service.rs"]
 mod metadata_service;
+#[cfg(fs_package_query)]
+#[path = "query-directory-service.rs"]
+mod query_directory_service;
 
 pub(super) fn lengths(binding: &Binding, raw: &Message) -> Result<(usize, usize), Error> {
     if raw[..8] != MAGIC[..] || raw[48..].iter().any(|byte| *byte != 0) {
@@ -147,6 +150,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_directories) && matches!(opcode, 10 | 11))
                 || (cfg!(fs_metadata) && opcode == 12)
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
+                || (cfg!(fs_package_query) && opcode == 15)
             {
                 0
             } else {
@@ -188,7 +192,17 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 None => return Stop::Limit,
             };
             let before = owner.mutation_attempts();
-            let reply = if cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14) {
+            let reply = if cfg!(fs_package_query) && opcode == 15 {
+                #[cfg(fs_package_query)]
+                {
+                    query_directory_service::request(&binding, &mut owner, &raw, &mut body)
+                        .unwrap_or_else(|error| failure(epoch, error))
+                }
+                #[cfg(not(fs_package_query))]
+                {
+                    failure(epoch, Error::Invalid)
+                }
+            } else if cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14) {
                 #[cfg(fs_directory_contexts)]
                 {
                     directory_context_service::request(&mut binding, &mut owner, &raw, &mut body)
@@ -246,7 +260,8 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             if (opcode == 2
                 || (cfg!(fs_metadata) && opcode == 12)
                 || (cfg!(fs_directory_contexts) && opcode == 14))
-                && word(&reply, 1) == 0
+                || (cfg!(fs_package_query) && opcode == 15 && word(&reply, 1) == 0)
+                    && word(&reply, 1) == 0
             {
                 if let Err(code) = send_body(&mut channel, &body[..word(&reply, 5) as usize]) {
                     return Stop::ReplyLost(code);

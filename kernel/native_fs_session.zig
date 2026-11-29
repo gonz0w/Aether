@@ -5,6 +5,7 @@ const elf = @import("native_elf.zig");
 const launch = @import("native_launch.zig");
 const hash = @import("native_fs_package_hash.zig");
 const mawk = @import("native_fs_package_awk.zig");
+const query = @import("native_fs_package_query.zig");
 const roles = @import("arch/x86_64/native_fs_roles.zig");
 pub const magic = "AENFS002";
 pub const init_magic = "AENFS003";
@@ -15,6 +16,8 @@ pub const operator_note_magic = "AENFS007";
 pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
 pub const mawk_magic = "AENFS010";
+pub const query_magic = "AENFS011";
+pub const query_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + query.maximum_bytes;
 pub const hash_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + hash.maximum_bytes;
 pub const mawk_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + mawk.maximum_bytes;
 // Outer/header + existing engine + three selected apps + existing ABI31 Owner.
@@ -66,14 +69,26 @@ pub fn parseBytecountApplication(raw: []const u8) Error!Bundle {
     return parseSelected(raw, .bytecount_application);
 }
 pub fn parseHashApplication(raw: []const u8) Error!Bundle {
-    return parseReferenceApplication(raw, false);
+    return parseReferenceApplication(raw, .hash);
 }
 pub fn parseMawkApplication(raw: []const u8) Error!Bundle {
-    return parseReferenceApplication(raw, true);
+    return parseReferenceApplication(raw, .mawk);
 }
-fn parseReferenceApplication(raw: []const u8, comptime package_mawk: bool) Error!Bundle {
-    const reference_contract = if (package_mawk) mawk else hash;
-    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], if (package_mawk) mawk_magic else hash_magic) or
+pub fn parseQueryApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .query);
+}
+const Reference = enum { hash, mawk, query };
+fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error!Bundle {
+    const reference_contract = switch (profile) {
+        .hash => hash,
+        .mawk => mawk,
+        .query => query,
+    };
+    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], switch (profile) {
+        .hash => hash_magic,
+        .mawk => mawk_magic,
+        .query => query_magic,
+    }) or
         std.mem.readInt(u32, raw[20..24], .little) != 0 or
         std.mem.readInt(u64, raw[56..64], .little) != 0)
         return error.InvalidComposition;
@@ -299,5 +314,29 @@ test "selected outer and nested application admission parses all three image rol
         awk[at] ^= 1;
         try std.testing.expectError(error.InvalidComposition, parseMawkApplication(&awk));
         awk[at] ^= 1;
+    }
+    var queries = [_]u8{0} ** (64 + 4096 + 112 + 3 * 4096 + 1 + query.descriptor_bytes);
+    @memcpy(queries[0..prefix], leaf[0..prefix]);
+    @memcpy(queries[0..8], query_magic);
+    std.mem.writeInt(u32, queries[16..20], query.descriptor_bytes, .little);
+    const manifest = queries[prefix..];
+    @memcpy(manifest[0..8], query.magic);
+    for ([_]u32{ 1, 3, 10, query.descriptor_bytes }, 0..) |value, i|
+        std.mem.writeInt(u32, manifest[8 + i * 4 ..][0..4], value, .little);
+    for (query.fixed_lengths, 0..) |fixed, i| {
+        const row = manifest[64 + i * 64 ..][0..64];
+        std.mem.writeInt(u32, row[0..4], @intCast(i + 1), .little);
+        std.mem.writeInt(u32, row[4..8], if (i == 0 or i == 4) 0o700 else 0o600, .little);
+        std.mem.writeInt(u32, row[8..12], @intCast(fixed orelse 1), .little);
+    }
+    const queries_bundle = try parseQueryApplication(&queries);
+    try std.testing.expectEqual(@as(usize, 1024), queries_bundle.boot_reference.len);
+    try std.testing.expectError(error.InvalidComposition, parseMawkApplication(&queries));
+    try std.testing.expectError(error.InvalidComposition, parseHashApplication(&queries));
+    try std.testing.expectError(error.InvalidComposition, parseBytecountApplication(&queries));
+    for ([_]usize{ 20, 56, 63, prefix + 12, prefix + 704, prefix + 1023 }) |at| {
+        queries[at] ^= 1;
+        try std.testing.expectError(error.InvalidComposition, parseQueryApplication(&queries));
+        queries[at] ^= 1;
     }
 }

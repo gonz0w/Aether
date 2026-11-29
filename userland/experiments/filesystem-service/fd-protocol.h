@@ -5,6 +5,22 @@
 #include <stdint.h>
 #include <string.h>
 
+#ifdef AEFD_PACKAGE_QUERY
+#define AEFD_SOURCE_COUNT 11U
+#define AEFD_PIPE_COUNT 4U
+#define AEFD_PEER_COUNT 5U
+#define AEFD_PIPE_GENERATIONS 15U
+#else
+#define AEFD_SOURCE_COUNT 7U
+#define AEFD_PIPE_COUNT 2U
+#define AEFD_PEER_COUNT 4U
+#define AEFD_PIPE_GENERATIONS 9U
+#endif
+#define AEFD_HISTORY_OFFSET (176U + 16U * AEFD_SOURCE_COUNT)
+#define AEFD_FACTORY_OFFSET (AEFD_HISTORY_OFFSET + 4U * AEFD_PIPE_COUNT)
+#define AEFD_CREDENTIAL_OFFSET (AEFD_FACTORY_OFFSET + 8U)
+#define AEFD_ROLE_OFFSET (AEFD_FACTORY_OFFSET + 24U)
+
 #if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) &&                                \
     !defined(AEFD_ZSH_HOME_CWD_EXEC_BINDINGS)
 #error "operator note requires the closed home CWD execution provider"
@@ -219,7 +235,11 @@
 #undef AEFD_MAGIC
 #undef AEFD_MAP_MAGIC
 #undef AEFD_STARTUP_MAGIC
+#ifdef AEFD_PACKAGE_QUERY
+#define AEFD_MAGIC "AEFP0009"
+#else
 #define AEFD_MAGIC "AEFP0008"
+#endif
 #define AEFD_MAP_MAGIC "AEFDT010"
 #define AEFD_STARTUP_MAGIC "AEFDB010"
 #define AEFD_IDENTITY_MAGIC "AEFSH002"
@@ -238,7 +258,11 @@
 
 static inline int aefd_file_selector(uint64_t value)
 {
+#ifdef AEFD_PACKAGE_QUERY
+    return value < 16;
+#else
     return value - (uint64_t)AEFD_FIRST_FILE < (uint64_t)(16 - AEFD_FIRST_FILE);
+#endif
 }
 struct aefd_reply {
     int64_t status;
@@ -371,6 +395,35 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
             return 0;
     } else {
         switch (opcode) {
+#ifdef AEFD_PACKAGE_QUERY
+        case 16:
+            if (!aefd_file_selector(result) || body)
+                return 0;
+            break;
+        case 17:
+            if (requested > AEFD_READ_MAX || result > requested || body)
+                return 0;
+            break;
+        case 18:
+            if (requested > AEFD_READ_MAX || result > requested || body != result)
+                return 0;
+            break;
+        case 21:
+            if (result < 1 || result > 35 || body != 112)
+                return 0;
+            break;
+        case 19:
+        case 20:
+        case 22:
+        case 23:
+            if (result || body)
+                return 0;
+            break;
+        case 24:
+            if (result & ~UINT64_C(163) || body)
+                return 0;
+            break;
+#endif
         case 1:
 #ifdef AEFD_ZSH_HOME_WRITE_BINDINGS
         case 12:
@@ -420,7 +473,11 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
         case 10:
 #ifdef AEFD_PACKAGE_HASH
         case 14:
+#ifdef AEFD_PACKAGE_QUERY
+            if (result < 1 || result > 35 || body != 112)
+#else
             if (result < 1 || result > 8 || body != 112)
+#endif
 #else
             if (result || body != 32)
 #endif
@@ -472,4 +529,19 @@ static inline int aefd_body(unsigned char out[AEFD_READ_MAX],
     memset(out + count, 0, AEFD_READ_MAX - count);
     return 1;
 }
+
+#ifdef AEFD_PACKAGE_QUERY
+#ifndef AEFD_PACKAGE_HASH
+#error "query bindings require the package hash transport"
+#endif
+#ifdef AEFD_PACKAGE_MAWK
+#error "query bindings exclude the earlier mawk checkpoint"
+#endif
+#undef AEFD_MAP_MAGIC
+#undef AEFD_STARTUP_MAGIC
+#undef AEFD_MAGIC
+#define AEFD_MAGIC "AEFP0009"
+#define AEFD_MAP_MAGIC "AEFDT011"
+#define AEFD_STARTUP_MAGIC "AEFDB011"
+#endif
 #endif

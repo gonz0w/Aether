@@ -18,7 +18,36 @@ pub extern "C" fn owner_main(
     bytes: u64,
 ) -> ! {
     let result: Result<(), owner_region::Error> = (|| {
-        #[cfg(native_package_hash)]
+        #[cfg(native_package_query)]
+        {
+            let binding = owner_region::validate_hash([
+                abi, factory, block, image, channels, cleanup, base, bytes,
+            ])?;
+            let n = number(env!("AETHER_QUERY_REFERENCE_BYTES"));
+            if !(1024..=72 * 4096).contains(&n) {
+                return Err(owner_region::Error::Bytes);
+            }
+            let phase = number(env!("AETHER_QUERY_PHASE"));
+            // SAFETY: the selected kernel validated the envelope and mapped the
+            // bound immutable reference at 0xa00000 for the life of this Owner.
+            let raw = unsafe { core::slice::from_raw_parts(0xa00000 as *const u8, n) };
+            let payload = filesystem_readonly::Payload::parse(raw, phase as u8)
+                .map_err(|_| owner_region::Error::Binding)?;
+            // SAFETY: this is the only entry and the domains are exclusive.
+            // Seed phases have no cache mapping. Cold lengths come from the
+            // same manifest checked by the kernel before granting these pages.
+            let (slot, workspace) =
+                unsafe { owner_region::claim_query::<Runtime<Native>>(binding)? };
+            let caches = unsafe { filesystem_readonly::Caches::claim(payload) }
+                .map_err(|_| owner_region::Error::Bytes)?;
+            let runtime = Runtime::initialize_in_place(slot, Native, payload)
+                .map_err(|_| owner_region::Error::Binding)?;
+            if runtime.run(workspace, caches).is_err() {
+                let _ = runtime.contain();
+            }
+            return Err(owner_region::Error::Binding);
+        }
+        #[cfg(all(native_package_hash, not(native_package_query)))]
         {
             let binding = owner_region::validate_hash([
                 abi, factory, block, image, channels, cleanup, base, bytes,

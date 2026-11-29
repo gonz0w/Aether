@@ -22,7 +22,13 @@ int main(void)
 {
     aether_zpl_node node;
     aether_zpl_write_result out;
-#ifdef AETHER_FS_PACKAGE_MAWK
+#ifdef AETHER_FS_PACKAGE_QUERY
+#ifdef AETHER_FS_PACKAGE_QUERY_SECOND
+    const char *name = "toybox"; uint64_t phase = 1;
+#else
+    const char *name = "awk"; uint64_t phase = 7;
+#endif
+#elif defined(AETHER_FS_PACKAGE_MAWK)
     const char *name = "awk"; uint64_t phase = 3;
 #else
     const char *name = "dirname"; uint64_t phase = 5;

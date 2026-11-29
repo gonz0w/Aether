@@ -4,7 +4,7 @@
 #include "fd-zsh-process.h"
 int64_t aefd_zsh_capture(struct aefd_startup *boot,
                          struct aefd_startup_auxv observed, long pid,
-                         long parent, unsigned char out[336])
+                         long parent, unsigned char out[AEFD_STARTUP_BYTES])
 {
     if (!boot || !out || boot->phase != 2 || boot->context.state != 1 ||
         !boot->context.native.active || boot->context.native.busy ||
@@ -15,9 +15,9 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
     if (boot->context.note_writers)
         return -16;
 #endif
-    memset(out, 0, 336);
+    memset(out, 0, AEFD_STARTUP_BYTES);
     memcpy(out, AEFD_STARTUP_MAGIC, 8);
-    aefd_put(out, 1, 1 | UINT64_C(336) << 32);
+    aefd_put(out, 1, 1 | (uint64_t)AEFD_STARTUP_BYTES << 32);
     memcpy(out + 16, AEFD_IDENTITY_MAGIC, 8);
     aefd_put(out + 24, 0, 29 | UINT64_C(7) << 32);
     aefd_put(out + 32, 0,
@@ -27,24 +27,26 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
                                     << 32);
     int64_t result =
         aefd_session_snapshot(&boot->context.session, out + 48, 128, 0);
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i) {
         struct aefd_native_source source = boot->context.native.sources[i];
         aefd_put(out + 176 + i * 16, 0,
                  source.reference | (uint64_t)source.selector << 32);
         aefd_put(out + 176 + i * 16, 1,
                  source.rights | (uint64_t)source.bound << 32);
     }
-    aefd_put(out + 288, 0,
-             boot->context.native.generations[0] |
-                 (uint64_t)boot->context.native.generations[1] << 32);
-    aefd_put(out + 296, 0,
+    for (unsigned i = 0; i < AEFD_PIPE_COUNT; ++i) {
+        unsigned value = boot->context.native.generations[i];
+        for (unsigned j = 0; j < 4; ++j)
+            out[AEFD_HISTORY_OFFSET + i * 4 + j] = (unsigned char)(value >> (j * 8));
+    }
+    aefd_put(out + AEFD_FACTORY_OFFSET, 0,
              boot->context.native.factory | (uint64_t)boot->context.mode_control
                                                 << 32);
     for (unsigned i = 0; i < 2; ++i)
-        aefd_put(out + 304, i,
+        aefd_put(out + AEFD_CREDENTIAL_OFFSET, i,
                  boot->credentials[i * 2] |
                      (uint64_t)boot->credentials[i * 2 + 1] << 32);
-    aefd_put(out + 320, 0,
+    aefd_put(out + AEFD_ROLE_OFFSET, 0,
 #ifdef AEFD_PACKAGE_HASH
              boot->hash_role
 #else
@@ -53,8 +55,8 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
     );
     struct aefd_zsh_snapshot checked;
     if (result ||
-        !aefd_zsh_snapshot_decode(out, 336, observed, pid, parent, &checked)) {
-        memset(out, 0, 336);
+        !aefd_zsh_snapshot_decode(out, AEFD_STARTUP_BYTES, observed, pid, parent, &checked)) {
+        memset(out, 0, AEFD_STARTUP_BYTES);
         return result ? result : -22;
     }
     return 0;
@@ -116,7 +118,7 @@ int64_t aefd_fork_arm(struct aefd_fork *f, struct aefd_startup_auxv observed)
         return -16;
     if (b->phase != 2 || b->context.state != 1 ||
 #ifdef AEFD_PACKAGE_HASH
-        b->hash_role != 1 || b->identity.slot < 1 || b->identity.slot > 4 ||
+        b->hash_role != 1 || b->identity.slot < 1 || b->identity.slot > AEFD_PEER_COUNT ||
 #else
         b->identity.slot != 1 ||
 #endif
@@ -163,7 +165,7 @@ int64_t aefd_fork_arm(struct aefd_fork *f, struct aefd_startup_auxv observed)
     put32(raw, 40, 7);
     put32(raw, 44, b->identity.shell_generation);
     result = aefd_session_snapshot(&b->context.session, raw + 48, 128, 0);
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i) {
         struct aefd_native_source source = b->context.native.sources[i];
         put32(raw, 176 + i * 16, source.reference);
         put32(raw, 180 + i * 16, source.selector);
@@ -204,7 +206,11 @@ int64_t aefd_fork_parent(struct aefd_fork *f, int64_t native_result)
     if (!f || f->phase != AEFD_FORK_ARMED)
         return -16;
     if (native_result != -11 &&
+#if defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY)
+        (native_result <= 0 || native_result > 111 ||
+#else
         (native_result <= 0 || native_result > 110 ||
+#endif
          !aether_fs_session_child_pid((long)native_result)))
         return parent_failure(f);
     f->phase = AEFD_FORK_PARENT;
@@ -257,8 +263,8 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
     b->context.state = 4;
     f->status = -5;
     struct aefd_native guard = {0};
-    struct aefd_native_source sources[7] = {0};
-    unsigned history[2] = {0};
+    struct aefd_native_source sources[AEFD_SOURCE_COUNT] = {0};
+    unsigned history[AEFD_PIPE_COUNT] = {0};
     int borrowed = 0, reset = 0, constructed = 0;
 #ifdef AEFD_ZSH_HOME_REDIRECTION_BINDINGS
     if (b->context.note_writers)
@@ -313,14 +319,14 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
                                (long)pid, &identity))
         goto failed;
 #endif
-    for (unsigned i = 0; i < 7; ++i) {
+    for (unsigned i = 0; i < AEFD_SOURCE_COUNT; ++i) {
         const unsigned char *raw = b->scratch + 176 + i * 16;
         sources[i] = (struct aefd_native_source){
             aether_fs_session_u32(raw), aether_fs_session_u32(raw + 4),
             aether_fs_session_u32(raw + 8), aether_fs_session_u32(raw + 12)};
     }
-    history[0] = aether_fs_session_u32(b->scratch + 288);
-    history[1] = aether_fs_session_u32(b->scratch + 292);
+    for (unsigned i = 0; i < AEFD_PIPE_COUNT; ++i)
+        history[i] = aether_fs_session_u32(b->scratch + AEFD_HISTORY_OFFSET + i * 4);
     /* Native ownership and exact correspondence now justify rebuilding only
      * this child's private metadata. Never execute inherited borrow cleanup. */
     memset(&b->context, 0, sizeof b->context);
@@ -329,7 +335,7 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
                           grants.output, b->scratch + 48, 128,
                           aefd_word(b->scratch + 48, 1), sources, history,
 #ifdef AEFD_PACKAGE_HASH
-                          aether_fs_session_u32(b->scratch + 296)
+                          aether_fs_session_u32(b->scratch + AEFD_FACTORY_OFFSET)
 #else
                           0
 #endif
@@ -344,12 +350,12 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
     guard.initialized = 0;
     b->identity = identity;
 #ifdef AEFD_PACKAGE_HASH
-    b->hash_role = aether_fs_session_u32(b->scratch + 320);
+    b->hash_role = aether_fs_session_u32(b->scratch + AEFD_ROLE_OFFSET);
 #endif
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
-    b->context.mode_control = aether_fs_session_u32(b->scratch + 300);
+    b->context.mode_control = aether_fs_session_u32(b->scratch + AEFD_FACTORY_OFFSET + 4);
     for (unsigned i = 0; i < 4; ++i)
-        b->credentials[i] = aether_fs_session_u32(b->scratch + 304 + i * 4);
+        b->credentials[i] = aether_fs_session_u32(b->scratch + AEFD_CREDENTIAL_OFFSET + i * 4);
     if (!aefd_zsh_receipt_encode(b->scratch, "AEZFC001", f->sequence,
                                  (long)pid) ||
 #else
