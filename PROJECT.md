@@ -7,11 +7,31 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Stage-specific guidance
+
+Keep [policy.toml](policy.toml) as the sole declaration of selected
+modules and dependencies. Directory presence does not select a module. Read the owning work record
+and the [method entry](.agent-temper/METHOD.md#start-here). Follow the
+[reading paths](.agent-temper/docs/reference/workflow.md#find-the-guidance-for-your-next-step)
+and applicable local requirements before each action. Read any governing
+prerequisites and current exceptions before relying on their scope.
+Use the sections of the local rules that govern the action.
+
+| Before this action | Local policy |
+| --- | --- |
+| Select onboarding or resumed public work | [Public onboarding cutover](#public-onboarding-cutover) and [one work authority](#one-work-authority) |
+| Establish development and test scope | [Proportionate milestone work](#proportionate-milestone-work-2026-11-01) |
+| Generate or retain output | [Artifact retention](#artifact-retention) |
+| Choose an executor or run a check | [execution](docs/policy/execution.md) |
+| Plan or run verification | [verification](docs/policy/verification.md) |
+| Review, integrate, or prepare a release | [integration and release](docs/policy/integration.md) |
+| Choose or apply an optional role | [optional role selection](docs/policy/routing.md) |
+
 ## Selected policy modules
 
 The root [policy.toml](policy.toml) is the sole declaration of selected modules and
-their dependencies. Read PROJECT first, then every selected module and the owning
-work record before affected work. Directory presence does not select a module.
+their dependencies. Use the [stage-specific guidance](#stage-specific-guidance) before work.
+Linked local contracts retain their existing applicability. Directory presence does not select a module.
 The selected local sections below keep their original requirements and heading
 routes; canonical text now lives in `docs/policy/`. Apply compatible rules together.
 An unresolved required conflict stops dependent work for the existing owner process;
