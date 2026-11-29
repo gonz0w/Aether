@@ -8,6 +8,8 @@ import struct
 HEADER = 2048
 CHUNK = 4096
 TOOL_CAP = 272 * 1024
+OWNER_CODE_CAP = 132 * 1024
+OWNER_STACK_BYTES = 16 * 1024
 ROLES = ('import-seed-first', 'import-seed-tools', 'import-seed-inputs',
          'import', 'import-list', 'import-files', 'import-verify', 'import-run')
 NAMES = (

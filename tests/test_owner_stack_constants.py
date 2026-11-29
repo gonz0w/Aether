@@ -30,7 +30,11 @@ class ConstantEdges(unittest.TestCase):
         for bad in ('[rax + 0xf00]', '[rsp + rax]', '[rsp - 0xf00]', '[rsp + 0x4000]'):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'unknown stack adjustment'):
                 owner_stack.inspect(released_with_lea.replace('[rsp + 0xf00]', bad), stack_bytes=8192)
-        for size in (0,4088,6000,16384,True,8192.0):
+        wide = assembly.replace('0xf00', '0x2f80')
+        with self.assertRaises(owner_stack.StackLimit):
+            owner_stack.inspect(wide, stack_bytes=12288)
+        self.assertEqual(owner_stack.inspect(wide, stack_bytes=16384)['usable_stack_bytes'], 16376)
+        for size in (0,4088,6000,20480,True,8192.0):
             with self.assertRaisesRegex(ValueError,'unknown owner stack profile'):
                 owner_stack.inspect(assembly,stack_bytes=size)
 

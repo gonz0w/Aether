@@ -241,7 +241,7 @@ pub fn bytecountApplicationBundle(raw: []const u8) Error!Bundle {
 /// Kernel-selected import composition reserves entropy for all ten non-engine domains.
 pub fn importApplicationBundle(raw: []const u8) Error!Bundle {
     if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX012")) return error.InvalidLaunch;
-    return threeImageBundleLimit(raw, 192, @import("arch/x86_64/native_fs_roles.zig").bytecount_owner_code_limit, elf.application_limits.file_bytes);
+    return threeImageBundleLimit(raw, 192, @import("arch/x86_64/native_import_roles.zig").owner_code_limit, elf.application_limits.file_bytes);
 }
 fn threeImageBundleLimit(raw: []const u8, header: usize, limit: usize, image_limit: usize) Error!Bundle {
     if (raw.len < header) return error.InvalidLaunch;
@@ -749,4 +749,24 @@ test "import envelope reserves ten entropy blocks and rejects old framing" {
     try std.testing.expectError(error.InvalidLaunch, bytecountApplicationBundle(&raw));
     @memcpy(raw[0..8], "AENMX011");
     try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(&raw));
+}
+
+test "import Owner code limit applies only to its selected bundle" {
+    const limit = @import("arch/x86_64/native_import_roles.zig").owner_code_limit;
+    const raw = try std.testing.allocator.alloc(u8, 192 + 3 + limit + 1);
+    defer std.testing.allocator.free(raw);
+    @memset(raw, 0);
+    @memcpy(raw[0..8], "AENMX012");
+    for ([_]usize{ 8, 12, 16 }) |offset| std.mem.writeInt(u32, raw[offset..][0..4], 1, .little);
+    std.mem.writeInt(u32, raw[20..24], limit, .little);
+    const exact = raw[0 .. raw.len - 1];
+    try std.testing.expectEqual(@as(usize, 132 * 1024), (try importApplicationBundle(exact)).supervisor.len);
+    std.mem.writeInt(u32, raw[20..24], limit + 1, .little);
+    try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(raw));
+
+    @memcpy(raw[0..8], "AENMX011");
+    std.mem.writeInt(u32, raw[20..24], 124 * 1024, .little);
+    _ = try bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024]);
+    std.mem.writeInt(u32, raw[20..24], 124 * 1024 + 1, .little);
+    try std.testing.expectError(error.InvalidLaunch, bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024 + 1]));
 }

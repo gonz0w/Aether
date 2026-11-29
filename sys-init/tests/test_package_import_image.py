@@ -26,13 +26,24 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def envelope(reference):
-    nested = struct.pack('<8sIIIIQ', b'AENMX012', 1, 1, 1, 1, 0) + bytes(range(160)) + b'zzzo'
+def envelope(reference, owner=b'o'):
+    nested = struct.pack('<8sIIIIQ', b'AENMX012', 1, 1, 1, len(owner), 0) + bytes(range(160)) + b'zzz' + owner
     return (struct.pack('<8sIIII32sQ', b'AENFS012', 1, len(nested), len(reference), 0,
                         bytes(range(32)), 0) + b'e' + nested + reference)
 
 
 class ImportImage(unittest.TestCase):
+    def test_owner_code_increase_only_applies_to_import(self):
+        inputs = members()
+        reference, _ = payload.pack('import', inputs, pins=(digest(inputs[11]), digest(inputs[13])))
+        owner = b'o' * (132 * 1024)
+        expected = envelope(reference, owner)
+        app = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': owner, 'boot-data.bin': reference}
+        self.assertEqual(IMAGE.pack_envelope('import', b'e', app, digest(expected)), expected)
+        for role, blob in (('import', owner + b'o'), ('query-list', owner)):
+            with self.subTest(role=role), self.assertRaisesRegex(ValueError, 'payload sizes'):
+                IMAGE.pack_envelope(role, b'e', dict(app, **{'owner.bin': blob}), digest(expected))
+
     def test_all_roles_share_input_identity_but_enforce_phase(self):
         inputs = members()
         pins = (digest(inputs[11]), digest(inputs[13]))

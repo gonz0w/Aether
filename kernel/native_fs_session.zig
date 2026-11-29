@@ -8,6 +8,7 @@ const mawk = @import("native_fs_package_awk.zig");
 const query = @import("native_fs_package_query.zig");
 const import_reference = @import("native_fs_package_import.zig");
 const roles = @import("arch/x86_64/native_fs_roles.zig");
+const import_roles = @import("arch/x86_64/native_import_roles.zig");
 pub const magic = "AENFS002";
 pub const init_magic = "AENFS003";
 pub const owner_data_magic = "AENFS004";
@@ -18,7 +19,7 @@ pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
 pub const mawk_magic = "AENFS010";
 pub const import_magic = "AENFS012";
-pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + import_reference.maximum_bytes;
+pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + import_roles.owner_code_limit + import_reference.maximum_bytes;
 pub const query_magic = "AENFS011";
 pub const query_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + query.maximum_bytes;
 pub const hash_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + hash.maximum_bytes;
@@ -104,8 +105,9 @@ fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error
     const session: usize = std.mem.readInt(u32, raw[12..16], .little);
     const data: usize = std.mem.readInt(u32, raw[16..20], .little);
     const nested_header: usize = if (profile == .package_import) 192 else 112;
+    const owner_limit = if (profile == .package_import) import_roles.owner_code_limit else roles.bytecount_owner_code_limit;
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < nested_header or
-        session > nested_header + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit or
+        session > nested_header + 3 * elf.application_limits.file_bytes + owner_limit or
         data > reference_contract.maximum_bytes or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];

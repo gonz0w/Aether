@@ -58,16 +58,21 @@ input identity, confirmed export and host stop, and the previous whole-disk
 hash. The first run creates and writes `/pkg/output`. The repeated run checks the
 held two-byte preimage and writes exactly `6` plus LF at offset zero.
 
-With the measured target inputs, initial verification takes 216 namespace
-requests before the replacement-path absence check. The current Owner must
-make at least 586 requests for cold startup, creation and the other required
-mutations. That excludes ordinary reads, directory scans, extra lease opens,
-final byte checks and export. Phase 4 may use up to 512 attempted requests
-including the existing shutdown reserve. Other roles retain 256.
+Phase 4 needs at least 592 namespace requests for startup, necessary mutation
+work and shutdown. Adding the first pass of each required Find scan raises the
+current source-derived floor to 1,048 against 512. Ordinary reads, stats and
+further directory requests are additional. Verify has a partial floor of 332
+against 256 including its first state and stage scans and shutdown. Read-only
+phases reuse complete directory snapshots and load the verified installed
+record into the otherwise unused binary.sh cache while the session holds the
+disk read-only.
 [Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260161481)
 
-The integrated import Owner source linked with a 130,896-byte RX segment
-against the 126,976-byte limit. With the matched caches it needs 200 Owner
-pages against 192. The integrated stack remains open after smaller fixed
-frames were reworked. The reader phases also need complete request fits.
-Complete the matching checks before selecting a guest run.
+The closed import profile allows 132 KiB of Owner RX and 208 Owner pages
+within the existing 64 MiB pool. The approved 16 KiB stack leaves 16,376
+usable bytes at the existing stack top. The matched importer and verify Owners
+link at 129,968 RX bytes and 30,776 Runtime bytes, and both pass the linked
+14,472-byte stack audit. Full namespace usage and timing remain open before
+guest selection.
+[Code and backing approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791)
+[Stack approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289)

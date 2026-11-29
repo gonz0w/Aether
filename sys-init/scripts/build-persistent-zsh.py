@@ -49,7 +49,7 @@ for hash_role in ('hash-seed', 'hash-cold'):
 for query_role in package_query_payload.ROLES:
     PROFILES[query_role] = dict(magic=b'AENFS011', owner_limit=124 * 1024)
 for import_role in package_import_payload.ROLES:
-    PROFILES[import_role] = dict(magic=b'AENFS012', owner_limit=124 * 1024)
+    PROFILES[import_role] = dict(magic=b'AENFS012', owner_limit=package_import_payload.OWNER_CODE_CAP)
 for mawk_role in ('mawk-seed', 'mawk-cold'):
     PROFILES[mawk_role] = dict(magic=b'AENFS010', owner_limit=124 * 1024)
 
@@ -308,7 +308,8 @@ def check_source_geometry(role, work, zig, environment):
         + ('pub const hash=@import("native_fs_package_hash.zig");\n' if role.startswith('hash-') else '')
         + ('pub const mawk=@import("native_fs_package_awk.zig");\n' if role.startswith('mawk-') else '')
         + ('pub const query=@import("native_fs_package_query.zig");\n' if role.startswith('query-') else '')
-        + ('pub const package=@import("native_fs_package_import.zig");\n' if imports else ''))
+        + ('pub const package=@import("native_fs_package_import.zig");\n'
+           'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
     parser = ('parseImportApplication' if imports else
               'parseQueryApplication' if role.startswith('query-') else
               'parseMawkApplication' if role.startswith('mawk-') else
@@ -353,7 +354,7 @@ pub fn main() !void {
     }
     if (file_bytes > 24 * 4096) return error.ImportFileBacking;
     const owner_pages = (bundle.session.supervisor.len + 4095) / 4096;
-    if (owner_pages + 8 + 1 + 3 + reference.pages() + cached_pages + (file_bytes + 4095) / 4096 > 192)
+    if (owner_pages + 8 + 1 + kernel.import_roles.owner_stack_pages + reference.pages() + cached_pages + (file_bytes + 4095) / 4096 > kernel.import_roles.owner_pages)
         return error.ImportOwnerBacking;
     std.debug.print(''' if imports else '''    const reference = try kernel.query.parse(bundle.boot_reference);
     var cached_pages: usize = 0;

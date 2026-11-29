@@ -26,7 +26,8 @@ INPUTS = {
 CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'package-cold': 124 * 1024,
                'hash-seed': 124 * 1024, 'hash-cold': 124 * 1024,
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
-CODE_LIMITS.update(dict.fromkeys((*query.ROLES, *package_import.ROLES), 124 * 1024))
+CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
+CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
@@ -217,7 +218,8 @@ def build(args):
     disassembly = run_tool([str(args.objdump.resolve(strict=True)), '-d', '--no-show-raw-insn',
                             '--x86-asm-syntax=intel', str(elf)], environment,
                            work / 'stack.log', timeout=30, cwd=work)
-    stack = inspect(disassembly.decode('ascii'), elf=elf, stack_bytes=12288)
+    stack_bytes = package_import.OWNER_STACK_BYTES if args.role in package_import.ROLES else 12288
+    stack = inspect(disassembly.decode('ascii'), elf=elf, stack_bytes=stack_bytes)
     layout = work / 'runtime-layout.rs'
     layout.write_text('''#![no_std]
 type Runtime = native_app_runtime::Runtime<af07_transport::native::Native>;
@@ -258,6 +260,7 @@ pub static LAYOUT: [u64; 2] =
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
     if args.role in package_import.ROLES:
         result['package_import'] = package_import.describe(reference)
+        result['owner_stack_mapping_bytes'] = stack_bytes
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
 

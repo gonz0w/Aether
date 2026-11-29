@@ -402,6 +402,9 @@ impl Namespace {
         self.nodes[usize::from(id)].flags |= COMPLETE;
         Ok(())
     }
+    pub fn has_complete_snapshot(&self, id: u8) -> Result<bool, i64> {
+        Ok(self.directory(id)?.flags & COMPLETE != 0)
+    }
     pub fn path(&self, id: u8, out: &mut [u8]) -> Result<usize, i64> {
         let mut reverse = [0u8; 256];
         let mut at = reverse.len();

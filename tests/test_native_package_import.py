@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def source():
     raw = query.process_source().rsplit('pub fn main()void{', 1)[0]
-    raw = raw.replace('const FsRoles=K.roles;', 'const FsRoles=@import("roles");')
+    raw = raw.replace('const FsRoles=K.roles;', 'const FsRoles=K.import_roles;')
     raw = raw.replace('[7]', '[11]')
     raw = raw.replace('var channels:[12]Channel', 'var channels:[20]Channel')
     raw = raw.replace('return 6;', 'return 10;')
@@ -76,6 +76,111 @@ pub fn main()void{
 
 
 class ImportKernel(unittest.TestCase):
+    def test_outer_and_nested_owner_limits_are_import_only(self):
+        image = query.capacity.small_elf()
+        reference = bytearray(2048)
+        reference[:8] = b'AEPQ0002'
+        struct.pack_into('<IIII', reference, 8, 2, 4, 19, len(reference))
+        lengths = [278528, 19, 0, 18531, 278528, 9717, 4422, 41089, 3101, 1757,
+                   519, 512, 1208, 256, 100, 0, 27648, 1286, 6]
+        for i, length in enumerate(lengths):
+            struct.pack_into('<IIII', reference, 64 + i * 64, i + 1,
+                             0o700 if i in (0, 4) else 0o600, length, 0)
+        program = r'''const std=@import("std");const Fs=@import("session");
+fn check(ok:bool,comptime label:[]const u8)void{if(!ok){std.debug.print("{s}\n",.{label});std.process.exit(91);}}
+pub fn main()void{
+ const inputs=[_] []const u8{@embedFile("old-cap.bin"),@embedFile("expanded.bin"),@embedFile("exact.bin"),@embedFile("excess.bin")};
+ const sizes=[_]usize{124*1024,124*1024+1,132*1024,132*1024+1};
+ for(inputs,sizes)|raw,size|{
+  if(Fs.parseImportApplication(raw))|good|check(size<=132*1024 and good.session.supervisor.len==size,"IMPORT_OWNER_EXACT_BOUND")
+  else |_|check(size>132*1024,"IMPORT_OWNER_REJECTED_IN_BOUND");
+  if(Fs.parseQueryApplication(raw))|_|check(false,"IMPORT_WIRE_IN_QUERY")else |_|{}
+ }
+ check(Fs.import_application_envelope_limit-Fs.query_application_envelope_limit==8192+80,"IMPORT_OUTER_LIMIT_ROUTING");
+ std.debug.print("IMPORT_OWNER_LIMIT_PASS\n",.{});
+}'''
+        with tempfile.TemporaryDirectory(prefix='aether-import-limits-') as directory:
+            root = Path(directory)
+            for name, size in (('old-cap', 124 * 1024), ('expanded', 124 * 1024 + 1),
+                               ('exact', 132 * 1024), ('excess', 132 * 1024 + 1)):
+                nested = struct.pack('<8sIIIIQ', b'AENMX012', len(image), len(image), len(image), size, 0)
+                nested += bytes(160) + image * 3 + bytes(size)
+                outer = struct.pack('<8sIIII32sQ', b'AENFS012', len(image), len(nested), len(reference),
+                                    0, bytes(32), 0) + image + nested + reference
+                (root / (name + '.bin')).write_bytes(outer)
+            (root / 'limits.zig').write_text(program)
+            result = subprocess.run(['zig', 'run', '--cache-dir', str(root / 'cache'),
+                '--global-cache-dir', str(root / 'global'), '--dep', 'session',
+                f'-Mroot={root}/limits.zig', f'-Msession={ROOT}/kernel/native_fs_session.zig'],
+                capture_output=True, text=True, timeout=60, cwd=ROOT)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('IMPORT_OWNER_LIMIT_PASS', result.stderr)
+
+    def test_import_maximum_cache_mapping_fits_selected_owner_backing(self):
+        raw = bytearray(2048)
+        raw[:8] = b'AEPQ0002'
+        struct.pack_into('<IIII', raw, 8, 2, 4, 19, len(raw))
+        lengths = [278528, 19, 0, 18531, 278528, 9717, 4422, 41089, 3101, 1757,
+                   519, 512, 1208, 256, 100, 0, 27648, 1286, 6]
+        for i, length in enumerate(lengths):
+            struct.pack_into('<IIII', raw, 64 + i * 64, i + 1,
+                             0o700 if i in (0, 4) else 0o600, length, 0)
+        scaffold = query.mapping_source().rsplit('pub fn main()void{', 1)[0]
+        scaffold = scaffold.replace('[7]', '[11]').replace('[192]', '[208]')
+        scaffold = scaffold.replace('*192+', '*208+').replace('return 6;', 'return 10;')
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        scaffold += file_exec.block(native, 'fn ownerDataStartup(')
+        start = file_exec.block(native, 'fn startSupervised(')
+        audit_start = start.index('        const code_pages = ', start.index('    ownerDataStartup('))
+        audit_end = start.index('        if (queryEnabled()) mapQueryOwner', audit_start)
+        scaffold += 'fn initialStackAudit(s:*State,supervisor_code:[]const u8)void{\n' + start[audit_start:audit_end] + '}\n'
+        scaffold = scaffold.replace('fn require(ok:bool)void{check(ok,"PRODUCTION_INVARIANT");}',
+            'var negative_audit=false;var audit_failures:usize=0;fn require(ok:bool)void{if(negative_audit){if(!ok)audit_failures+=1;}else check(ok,"PRODUCTION_INVARIANT");}')
+        program = scaffold + r'''pub fn main()void{
+ const s=&states[10];for(0..33)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
+ ownerDataStartup(&s.context().frame);initialStackAudit(s,&([_]u8{0}**(132*1024)));
+ negative_audit=true;
+ for(0..5)|case|{
+  const saved=s.pages[33];const count=s.count;const rsp=s.context().frame.rsp;
+  switch(case){0=>s.pages[33].flags=7,1=>s.backing[33][0]=1,2=>s.pages[33].address=0x7ff000,3=>s.count-=1,4=>s.context().frame.rsp-=4096,else=>unreachable,}
+  audit_failures=0;initialStackAudit(s,&([_]u8{0}**(132*1024)));
+  check(audit_failures!=0,"IMPORT_STACK_AUDIT_REJECTS_STALE_OR_UNSAFE_LAYOUT");
+  s.pages[33]=saved;s.backing[33][0]=0;s.count=count;s.context().frame.rsp=rsp;
+ }
+ negative_audit=false;
+ check(FsRoles.owner_stack_pages==4 and s.context().frame.rsp==0x802000-8,"IMPORT_STACK_SIZE_AND_TOP");
+ for(0..4)|i|{
+  check(pte(s,0x7fe000+i*4096)==backingFrame(s,33+i)|7|nx,"IMPORT_STACK_RW_NX");
+  for(s.backing[33+i])|value|check(value==0,"IMPORT_STACK_ZERO");
+  for(states[0..10])|*peer|check(pte(peer,0x7fe000+i*4096)==0,"IMPORT_STACK_OWNER_ONLY");
+ }
+ check(byte(s,0x7fd000,false)==null and byte(s,0x802000,false)==null,"IMPORT_STACK_GUARDS");
+ mapQueryOwner(s,@embedFile("reference.bin"));
+ check(query_cache_lengths[0]==278528 and query_cache_lengths[1]==278528,"IMPORT_MAX_TOOL_INTAKE");
+ check(s.count==203 and s.count<=FsRoles.owner_pages,"IMPORT_PAGE_LEDGER");
+ check(s.backing.len==208 and s.pages.len==208,"IMPORT_RECORD_AND_BACKING_BOUND");
+ check(byte(s,0x421000,false)==null,"OWNER_RX_GUARD");
+ for(0..68)|i|{
+  check(byte(s,0x910000+i*4096,true)!=null,"FIRST_TOOL_MAPPED");
+  check(byte(s,0x954000+i*4096,true)!=null,"SECOND_TOOL_MAPPED");
+ }
+ for(states[0..10])|*peer|check(pte(peer,0x910000)==0 and pte(peer,0x954000)==0,"OWNER_CACHE_ISOLATION");
+ std.debug.print("IMPORT_MAX_MAPPING_PASS\n",.{});
+}'''
+        with tempfile.TemporaryDirectory(prefix='aether-import-memory-') as directory:
+            root = Path(directory)
+            (root / 'mapping.zig').write_text(program)
+            (root / 'reference.bin').write_bytes(raw)
+            (root / 'options.zig').write_text('pub const stack=true;pub const native_zsh_external=true;pub const native_package_import=true;pub const native_package_query=true;pub const native_package_hash=true;')
+            result = subprocess.run(['zig', 'run', '--cache-dir', str(root / 'cache'),
+                '--global-cache-dir', str(root / 'global'), '--dep', 'query', '--dep', 'roles',
+                '--dep', 'build_options', f'-Mroot={root}/mapping.zig',
+                f'-Mroles={ROOT}/kernel/arch/x86_64/native_import_roles.zig',
+                f'-Mquery={ROOT}/kernel/native_fs_package_import.zig', f'-Mbuild_options={root}/options.zig'],
+                capture_output=True, text=True, timeout=60, cwd=ROOT)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('IMPORT_MAX_MAPPING_PASS', result.stderr)
+
     def test_run_mapping_has_only_the_verified_installed_cache(self):
         raw = bytearray(2048)
         raw[:8] = b'AEPQ0002'
@@ -86,7 +191,8 @@ class ImportKernel(unittest.TestCase):
             struct.pack_into('<IIII', raw, 64 + i * 64, i + 1,
                              0o700 if i in (0, 4) else 0o600, length, 0)
         scaffold = query.mapping_source().rsplit('pub fn main()void{', 1)[0]
-        scaffold = scaffold.replace('[7]', '[11]').replace('return 6;', 'return 10;')
+        scaffold = scaffold.replace('[7]', '[11]').replace('[192]', '[208]')
+        scaffold = scaffold.replace('*192+', '*208+').replace('return 6;', 'return 10;')
         program = scaffold + r'''pub fn main()void{
  const s=&states[10];for(0..22)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
  mapQueryOwner(s,@embedFile("reference.bin"));
@@ -100,7 +206,7 @@ class ImportKernel(unittest.TestCase):
   for(0..4096)|j|check(byte(s,address+j,false).?.*==0,"INSTALLED_CACHE_ZERO");
  }
  check(byte(s,0x9bf000,false)==null and byte(s,0x9c7000,false)==null,"INSTALLED_CACHE_GUARDS");
- check(s.count==42 and s.count<=192,"RUN_PAGE_LEDGER");
+ check(s.count==43 and s.count<=FsRoles.owner_pages,"RUN_PAGE_LEDGER");
  std.debug.print("IMPORT_MAPPING_PASS\n",.{});
 }'''
         with tempfile.TemporaryDirectory(prefix='aether-import-mapping-') as directory:
@@ -122,7 +228,8 @@ class ImportKernel(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='aether-import-kernel-') as directory:
             root = Path(directory)
             shutil.copytree(ROOT / 'kernel', root / 'kernel')
-            (root / 'kernel/facade.zig').write_text(file_exec.FACADE)
+            (root / 'kernel/facade.zig').write_text(file_exec.FACADE +
+                'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");')
             (root / 'process.zig').write_text(source())
             options = {**external.OPTIONS, **file_exec.OPTIONS,
                        'native_zsh_file_exec': True, 'native_package_hash': True,
@@ -132,8 +239,8 @@ class ImportKernel(unittest.TestCase):
                 f'pub const {key}={str(value).lower()};\n' for key, value in options.items()))
             result = subprocess.run(
                 ['zig', 'run', '--cache-dir', str(root / 'cache'), '--global-cache-dir', str(root / 'global'),
-                 '--dep', 'kernel', '--dep', 'roles', '--dep', 'build_options', f'-Mroot={root}/process.zig',
-                 f'-Mkernel={root}/kernel/facade.zig', f'-Mroles={root}/kernel/arch/x86_64/native_import_roles.zig',
+                 '--dep', 'kernel', '--dep', 'build_options', f'-Mroot={root}/process.zig',
+                 f'-Mkernel={root}/kernel/facade.zig',
                  f'-Mbuild_options={root}/options.zig'], capture_output=True, text=True, timeout=60, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('IMPORT_PROCESS_PASS', result.stderr)

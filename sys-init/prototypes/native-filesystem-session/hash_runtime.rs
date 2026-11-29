@@ -1140,6 +1140,9 @@ impl<K: AppControl> Runtime<K> {
         self.next_map = self.next_map.max(next);
         Ok(next)
     }
+    // The fork transaction's snapshot and copy locals are independent of the
+    // exec branch. Release them before the poll loop dispatches another frame.
+    #[cfg_attr(native_package_import, inline(never))]
     fn fork(&mut self, i: usize, work: &mut [u8; 4096]) -> Result<(), i64> {
         let expected = self.expected(i)?;
         let (plan, sequence) = hash_frames::request(
@@ -1268,6 +1271,17 @@ impl<K: AppControl> Runtime<K> {
         let mut reply = hash_frames::receipt(b"AEZER001", sequence, code)?;
         self.io(i, &mut reply, true)
     }
+    #[cfg(native_package_import)]
+    #[inline(never)]
+    fn validate_import_exec(
+        &mut self,
+        binding: FileBinding,
+        path: &[u8],
+        arguments: &[u8; owner_control::FILE_ARGUMENT_BYTES],
+    ) -> Result<filesystem_readonly::Exec, i64> {
+        self.files(|f| f.validate_exec(binding, path, arguments))
+    }
+
     #[cfg(native_package_query)]
     fn exec(&mut self, i: usize, work: &mut [u8; 4096], _: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
         self.saved.copy_from_slice(&work[..hash_frames::EXEC]);
@@ -1296,6 +1310,11 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(not(native_package_import))]
         let arguments = self.arguments;
         self.trace_room()?;
+        // Validation owns argument views and path scratch only until it returns.
+        // Its frame must not overlap the later irreversible commit/close path.
+        #[cfg(native_package_import)]
+        let checked = self.validate_import_exec(b, &path[..n], arguments);
+        #[cfg(not(native_package_import))]
         let checked = self.files(|f| f.validate_exec(b, &path[..n], &arguments));
         let freeze = self.frozen(e.identity)?;
         self.tree.exec_begin(e.identity, sequence)?;
@@ -1644,6 +1663,7 @@ impl<K: AppControl> Runtime<K> {
             pipe.retire_if_idle(pending);
         }
     }
+    #[cfg_attr(native_package_import, inline(never))]
     fn stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
         let e = self.expected(i)?;
         let op = word(frame, 0);

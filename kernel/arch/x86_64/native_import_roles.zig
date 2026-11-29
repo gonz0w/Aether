@@ -14,7 +14,10 @@ pub const owner_data_base = 0x900000;
 pub const owner_data_bytes = 8192;
 pub const bytecount_snapshot_base = 0x904000;
 pub const bytecount_snapshot_bytes = 48 * 1024;
-pub const bytecount_owner_code_limit = 124 * 1024;
+pub const owner_code_limit = 132 * 1024;
+pub const owner_stack_pages = 4;
+pub const owner_stack_base = 0x7fe000;
+pub const owner_stack_top = 0x802000;
 // Complete ABI31 owner measured at39,376 bytes; twelve RX pages give about25% headroom.
 // Old profile limits remain in their exact selectors.
 pub const owner_stack_code_limit = 49152;
@@ -44,7 +47,8 @@ pub fn firstPage(slot: usize) Error!usize {
 // One selected composition, not a global ordinary-process quota change.
 pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
-pub const mawk_owner_pages = 192;
+pub const owner_pages = 208;
+pub const mawk_owner_pages = owner_pages;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {
     _ = try pages(slot);
@@ -73,10 +77,21 @@ test "import partitions and channel ranges fit the fixed pool" {
         try std.testing.expectEqual(stop, try applicationFirstPage(slot));
         stop += try mawkApplicationPages(slot);
     }
-    try std.testing.expectEqual(@as(usize, 14144), stop);
+    try std.testing.expectEqual(@as(usize, 14160), stop);
     try std.testing.expect(stop <= 16384);
     try std.testing.expectEqual(@as(usize, 18), channelRange(0xd001).?.end);
     try std.testing.expectEqual(@as(usize, 18), channelRange(0xd002).?.first);
     try std.testing.expectEqual(@as(usize, 20), channelRange(0xd002).?.end);
     try std.testing.expectError(error.InvalidComposition, applicationPages(domain_count));
+}
+test "import guarded stack fits the unchanged Owner backing" {
+    try std.testing.expectEqual(@as(usize, 4), owner_stack_pages);
+    try std.testing.expectEqual(@as(usize, 0x7fe000), owner_stack_base);
+    try std.testing.expectEqual(@as(usize, 0x802000), owner_stack_top);
+    try std.testing.expectEqual(owner_stack_top, owner_stack_base + owner_stack_pages * 4096);
+    const maximum_mapped = owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 1 + 2 * 68 + 24;
+    try std.testing.expectEqual(@as(usize, 207), maximum_mapped);
+    try std.testing.expect(maximum_mapped <= owner_pages);
+    try std.testing.expectEqual(@as(usize, 3), zsh_external_owner_stack_pages);
+    try std.testing.expectEqual(@as(usize, 0x7ff000), zsh_external_owner_stack_base);
 }

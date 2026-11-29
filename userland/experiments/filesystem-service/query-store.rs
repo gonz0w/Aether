@@ -53,6 +53,8 @@ const MEMBERS: [(u8, &[u8]); 10] = [
 #[cfg(fs_package_import)]
 const IMPORT_CACHE_MEMBERS: [usize; 9] = [2, 3, 4, 6, 7, 8, 9, 10, 11];
 #[cfg(fs_package_import)]
+const INSTALLED_RECORD: usize = 13;
+#[cfg(fs_package_import)]
 const IMPORT_MEMBERS: [(usize, &[u8]); assets::COUNT] = [
     (3, b"awk"),
     (1, b".pkg-mgr-root"),
@@ -233,7 +235,7 @@ pub struct Source<T: Channel> {
     #[cfg(fs_package_import)]
     cache_nodes: [u8; assets::COUNT],
     #[cfg(fs_package_import)]
-    cache_meta: [[u8; 112]; 11],
+    cache_meta: [[u8; 112]; INSTALLED_RECORD],
     #[cfg(not(fs_package_import))]
     listing: [[u8; 128]; 2],
     #[cfg(not(fs_package_import))]
@@ -535,8 +537,14 @@ impl<T: Channel> Source<T> {
         if &digest != member.digest {
             return Err(Error::Protocol);
         }
-        if id <= 11 {
-            let (parent, name) = IMPORT_MEMBERS[id - 1];
+        let cache_location = match id {
+            1..=11 => Some(IMPORT_MEMBERS[id - 1]),
+            INSTALLED_RECORD if matches!(self.payload.phase(), 5..=7) => {
+                Some((usize::from(PACKAGES), b"bytecount.tsv".as_slice()))
+            }
+            _ => None,
+        };
+        if let Some((parent, name)) = cache_location {
             self.cache_nodes[id - 1] = self
                 .namespace
                 .observe(
@@ -643,9 +651,17 @@ impl<T: Channel> Source<T> {
                     .split_at_mut_checked(member.length)
                     .ok_or(Error::Invalid)?;
                 records = remaining;
-                // Keep the mapped layout. Only import runs binary.sh, and the
-                // list/files views do not call the staged file mode checker.
-                if id == 4 && phase != 4 || id == 11 && matches!(phase, 5 | 6) {
+                if id == 4 && phase != 4 {
+                    // Read-only commands use this otherwise idle binary.sh
+                    // backing for their verified, immutable installed record.
+                    let record = self.payload.member(INSTALLED_RECORD).map_err(|_| Error::Invalid)?;
+                    let out = next.get_mut(..record.length).ok_or(Error::Invalid)?;
+                    let entry = self.client.lookup(self.dir(PACKAGES)?, b"bytecount.tsv", 18)?;
+                    self.read_import_member(entry, INSTALLED_RECORD, 0o100600, out, work)?;
+                    self.contents[INSTALLED_RECORD - 1] = out;
+                    continue;
+                }
+                if id == 11 && matches!(phase, 5 | 6) {
                     continue;
                 }
                 let (dir, name) = IMPORT_MEMBERS[id - 1];
@@ -1382,7 +1398,7 @@ impl<T: Channel> Source<T> {
         if expected.volatile {
             return Ok(self.import_meta(node));
         }
-        if let Some(index) = self.cache_nodes[..11].iter().position(|id| *id == node) {
+        if let Some(index) = self.cache_nodes[..INSTALLED_RECORD].iter().position(|id| *id == node) {
             return Ok(self.cache_meta[index]);
         }
         let lease = match held {
@@ -1821,6 +1837,11 @@ impl<T: Channel> Source<T> {
         if meta.volatile {
             return self.namespace.snapshot_complete(dir);
         }
+        // These phases hold the only session and the engine forbids persistent
+        // mutation. Reuse the directory identities from the complete snapshot.
+        if matches!(self.payload.phase(), 5..=7) && self.namespace.has_complete_snapshot(dir)? {
+            return Ok(());
+        }
         let lease = self.import_acquire(dir, 19)?;
         let result = self.client.query_directory(lease.0, work).map_err(error);
         let n = result?;
@@ -2010,10 +2031,10 @@ impl<T: Channel> Source<T> {
         {
             return Err(Error::Invalid);
         }
-        if phase != 8 {
-            self.verify_import_file(b"/pkg/state/packages/bytecount.tsv", 13, 0o600, work)?;
-        }
         if phase == 4 {
+            self.verify_import_file(
+                b"/pkg/state/packages/bytecount.tsv", INSTALLED_RECORD, 0o600, work,
+            )?;
             // Check durable publication here. The read-only verify command
             // performs its own complete stage comparison on the reopened disk.
             self.verify_import_file(
@@ -2072,13 +2093,13 @@ mod import_tests {
             [0; 2]
         }
     }
-    fn source() -> Box<Source<Wire>> {
+    fn source_for_phase(phase: u8) -> Box<Source<Wire>> {
         let lengths = [
             4u32, 19, 0, 18531, 4, 9717, 4422, 41089, 3101, 1757, 519, 1, 1, 1, 1, 0, 4, 1286, 6,
         ];
         let mut raw = vec![0; assets::HEADER];
         raw[..8].copy_from_slice(b"AEPQ0002");
-        for (at, value) in [(8, 2u32), (12, 4), (16, 19), (20, 2048)] {
+        for (at, value) in [(8, 2u32), (12, u32::from(phase)), (16, 19), (20, 2048)] {
             raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
         }
         for (i, length) in lengths.into_iter().enumerate() {
@@ -2092,7 +2113,7 @@ mod import_tests {
                 raw[at + offset..at + offset + 4].copy_from_slice(&value.to_le_bytes());
             }
         }
-        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap();
+        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), phase).unwrap();
         let mut slot = Box::<Source<Wire>>::new_uninit();
         // SAFETY: initialize every field in final aligned storage before publication.
         unsafe {
@@ -2105,6 +2126,54 @@ mod import_tests {
         source.import_volatile(ROOT, b"tmp", true).unwrap();
         source.ready = true;
         source
+    }
+    fn source() -> Box<Source<Wire>> {
+        source_for_phase(4)
+    }
+    #[test]
+    fn import_only_readers_reuse_a_complete_persistent_directory_snapshot() {
+        for phase in 4..=8 {
+            let mut source = source_for_phase(phase);
+            let dir = source.namespace.observe(ROOT, b"persisted", import_namespace::Metadata {
+                object: 42,
+                generation: 7,
+                size: 0,
+                mode: 0o700,
+                directory: true,
+                volatile: false,
+            }).unwrap();
+            let mut work = [0; 4096];
+            // The fixture has no backend directory handles. A first snapshot
+            // must ask the backend instead of claiming completeness.
+            assert!(source.snapshot_directory(dir, &mut work).is_err());
+            source.namespace.snapshot_observed(dir, &[]).unwrap();
+            for _ in 0..2 {
+                assert_eq!(source.snapshot_directory(dir, &mut work).is_ok(), matches!(phase, 5..=7));
+            }
+        }
+    }
+    #[test]
+    fn import_reader_record_opens_use_verified_bytes_without_a_backend_lease() {
+        let mut source = source_for_phase(5);
+        let node = source.namespace.observe(ROOT, b"record", import_namespace::Metadata {
+            object: 42,
+            generation: 7,
+            size: 3,
+            mode: 0o600,
+            directory: false,
+            volatile: false,
+        }).unwrap();
+        source.cache_nodes[INSTALLED_RECORD - 1] = node;
+        source.contents[INSTALLED_RECORD - 1] = b"row";
+        put(&mut source.cache_meta[INSTALLED_RECORD - 1], 0, 3);
+        let handle = source.open(ROOT, b"record", 1, 0).unwrap();
+        assert!(handle.physical.is_none());
+        let mut work = [0; 4096];
+        assert_eq!(source.read(handle, 0, 3, &mut work), Ok(3));
+        assert_eq!(&work[..3], b"row");
+        assert_eq!(word(&source.raw_metadata(node, None).unwrap(), 0), 3);
+        assert!(matches!(source.open(ROOT, b"record", 2, 0), Err(-30)));
+        source.close(handle).unwrap();
     }
     fn private(source: &mut Source<Wire>) -> u8 {
         source

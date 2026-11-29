@@ -549,7 +549,7 @@ var states: [if (combined_profile) FsRoles.domain_count else if (pipeline_capaci
 var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
-var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
+var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
 var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
 var small_children: if (service_workers) [if (combined_profile) 6 else 3][if (combined_profile) 0 else 2]Child else void = if (service_workers) @splat(@splat(.{})) else {};
@@ -2207,14 +2207,17 @@ fn supervisedEnvelopeValid(envelope: []const u8) bool {
 }
 fn mapOwnerStack(s: *State) void {
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
+    const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
     if (external) require(combined_application_profile and combined_owner_stack);
-    const pages: usize = if (external) FsRoles.zsh_external_owner_stack_pages else if (combined_owner_stack) 2 else 1;
+    const pages: usize = if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else if (combined_owner_stack) 2 else 1;
     for (0..pages) |i| {
         if (combined_owner_stack) {
             require(combined_owner_data and s == &states[supervisorSlot()] and s.count < s.backing.len);
             @memset(&s.backing[s.count], 0);
         }
-        if (external) {
+        if (import_profile) {
+            addPage(s, FsRoles.owner_stack_base + i * 4096, 7 | nx);
+        } else if (external) {
             addPage(s, FsRoles.zsh_external_owner_stack_base + i * 4096, 7 | nx);
         } else {
             addPage(s, 0x800000 + i * 4096, 7 | nx);
@@ -2245,8 +2248,9 @@ fn ownerDataStartup(frame: *Frame) void {
 fn auditOwnerStack(s: *State, code_pages: usize) void {
     if (!combined_owner_stack) return;
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
-    const pages: usize = if (external) FsRoles.zsh_external_owner_stack_pages else 2;
-    const base: usize = if (external) FsRoles.zsh_external_owner_stack_base else 0x800000;
+    const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
+    const pages: usize = if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else 2;
+    const base: usize = if (import_profile) FsRoles.owner_stack_base else if (external) FsRoles.zsh_external_owner_stack_base else 0x800000;
     require(s == &states[supervisorSlot()] and s.count == code_pages + pages + 2);
     for (0..pages) |i| {
         const page = s.pages[code_pages + i];
@@ -2414,8 +2418,18 @@ fn startSupervised(envelope: []const u8) noreturn {
     ownerDataStartup(&s.context().frame);
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
         const code_pages = (supervisor_code.len + 4095) / 4096;
-        require(s.count == code_pages + FsRoles.zsh_external_owner_stack_pages);
+        const stack_pages: usize = if (importEnabled()) FsRoles.owner_stack_pages else FsRoles.zsh_external_owner_stack_pages;
+        require(s.count == code_pages + stack_pages);
         require(s.context().frame.rdi == 32 and s.context().frame.rsp == 0x802000 - 8);
+        if (importEnabled()) {
+            require(FsRoles.owner_stack_base + stack_pages * 4096 == FsRoles.owner_stack_top);
+            require(byte(s, FsRoles.owner_stack_base - 4096, false) == null and byte(s, FsRoles.owner_stack_top, false) == null);
+            for (0..stack_pages) |i| {
+                const page = s.pages[code_pages + i];
+                require(page.address == FsRoles.owner_stack_base + i * 4096 and page.flags == 7 | nx);
+                for (s.backing[code_pages + i]) |value| require(value == 0);
+            }
+        }
         if (queryEnabled()) mapQueryOwner(s, hash_reference) else mapHashOwner(s, hash_reference);
     } else auditOwnerStack(s, (supervisor_code.len + 4095) / 4096);
     if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount)
@@ -2436,7 +2450,8 @@ fn startSupervised(envelope: []const u8) noreturn {
             require(page.address == 0x400000 + i * 4096 and page.flags == 5);
             for (&states) |*mapping| require(backingAliasEntry(mapping, s, i) == backingFrame(s, i) | 1 | nx);
         }
-        const stack_base: usize = if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsRoles.zsh_external_owner_stack_base else 0x800000;
+        const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
+        const stack_base: usize = if (import_profile) FsRoles.owner_stack_base else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsRoles.zsh_external_owner_stack_base else 0x800000;
         require(s.pages[code_pages].address == stack_base and s.pages[code_pages].flags == 7 | nx);
         for (supervisor_code.len..code_pages * 4096) |i| if (s.backing[i / 4096][i % 4096] != 0) {
             @panic("native init code tail not zeroed");

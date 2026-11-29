@@ -358,3 +358,15 @@ This authorizes focused implementation and fit. Measure the complete selected
 workload before choosing a guest run.
 [Measured request floor](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260142494).
 [Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260161481).
+
+Cam approved 132 KiB of Owner RX and 208 Owner pages for the closed #18
+profile inside the existing 64 MiB pool. The other profiles, runtime, stack,
+process, namespace, mutation, timing and authority contracts retain their
+limits. Establish the complete linked and workload fits before guest selection.
+[Measured memory proposal](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260544701).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791).
+
+Cam approved a 16 KiB guarded Owner stack only for the closed import
+profile within the existing 208 pages. Preserve the approved stack top and
+all other limits. Require fresh linked fit and focused mapping controls.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289).

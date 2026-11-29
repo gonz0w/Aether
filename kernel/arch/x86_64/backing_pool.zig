@@ -185,3 +185,21 @@ test "mawk partitions extend only slot six without enlarging the reserved pool" 
     try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(7, 7));
     try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(0, 4));
 }
+
+test "import Owner backing ends at 208 pages inside the existing pool" {
+    const plan = try geometry.Plan.init(0x123000, geometry.bytes, 0xffff800000123000);
+    var stop: usize = 0;
+    for (0..11) |owner| {
+        const selected = try Partition.filesystemPackageImport(owner, 11);
+        try std.testing.expectEqual(stop, selected.first);
+        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 10) 208 else 640), selected.count);
+        try std.testing.expectEqual(plan.physical + stop * 4096, try selected.frame(plan, 0));
+        try std.testing.expectError(error.Invalid, selected.frame(plan, selected.count));
+        stop += selected.count;
+    }
+    try std.testing.expectEqual(@as(usize, 14160), stop);
+    try std.testing.expectEqual(@as(usize, 2224), geometry.pages - stop);
+    try std.testing.expectError(error.Invalid, Partition.filesystemPackageImport(11, 11));
+    try std.testing.expectError(error.Invalid, Partition.filesystemPackageImport(0, 7));
+    try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(0, 11));
+}
