@@ -236,7 +236,7 @@ class ApplicationProfile(unittest.TestCase):
     def test_actual_selected_record_binding_reset_and_full_partition_reclaim(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         declarations='\n'.join(line for line in native.splitlines() if line.startswith(('var service_records:', 'var small_records:', 'var application_records:')))
-        binding='\n'.join(block(native,'fn '+name+'(') for name in ('bindRecords','bindPayload','resetState'))
+        binding='\n'.join(block(native,'fn '+name+'(') for name in ('importEnabled','bindRecords','bindPayload','resetState'))
         reclaim=block(native,'        0x20002 => {')
         wrapper='fn reclaim()*const Frame{const slot:usize=1;const s=&states[slot];const caller=&states[6];switch(@as(u64,0x20002)){'+reclaim+',else=>unreachable,}return select();}\n'
         for mode in ('actual','omit-reset-binding','omit-last-page-clear'):

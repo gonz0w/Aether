@@ -37,7 +37,7 @@ def binding_source():
     declarations = '\n'.join(line for line in native.splitlines() if line.startswith(
         ('var service_records:', 'var small_records:', 'var application_records:')))
     binding = '\n'.join(file_exec.block(native, 'fn ' + name + '(')
-                        for name in ('bindRecords', 'bindPayload', 'resetState'))
+                        for name in ('importEnabled', 'bindRecords', 'bindPayload', 'resetState'))
     scaffold = application.BINDING_SCAFFOLD.replace('[11520]', '[11584]')
     scaffold = scaffold.replace('@import("memory")', '@import("kernel").memory')
     scaffold = scaffold.replace('@import("roles")', '@import("kernel").roles')
