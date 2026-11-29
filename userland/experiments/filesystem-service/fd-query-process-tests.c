@@ -83,8 +83,25 @@ int main(void)
     assert(!aefd_hash_arguments(arguments,"/pm/bin/awk",over_args,wide_env));
     assert(!memcmp(arguments,before,sizeof before));
     char installed[] = "/pkg/stage/bytecount/usr/local/bin/bytecount";
-    char *bytecount[] = {installed,NULL};
+    char *bytecount[] = {installed,"--decimal",NULL};
     assert(aefd_hash_arguments(arguments,installed,bytecount,env));
+    assert(aefd_query_arguments_valid(arguments) && arguments[0] == 2 && !arguments[1]);
+    unsigned first = arguments[16] | (unsigned)arguments[17] << 8;
+    unsigned second = arguments[18] | (unsigned)arguments[19] << 8;
+    assert(!strcmp((char *)arguments + 128 + first, installed));
+    assert(!strcmp((char *)arguments + 128 + second, "--decimal"));
+    memcpy(before, arguments, sizeof before);
+    char *omitted[] = {installed,NULL};
+    char *wrong[] = {installed,"--hex",NULL};
+    char *extra[] = {installed,"--decimal","extra",NULL};
+    char *substituted[] = {"bytecount","--decimal",NULL};
+    char **denied[] = {omitted,wrong,extra,substituted};
+    for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i) {
+        assert(!aefd_hash_arguments(arguments,installed,denied[i],env));
+        assert(!memcmp(arguments,before,sizeof before));
+    }
+    assert(!aefd_hash_arguments(arguments,"/pkg/stage/other/usr/local/bin/bytecount",bytecount,env));
+    assert(!memcmp(arguments,before,sizeof before));
     startup(raw);
     assert(aefd_zsh_exec_encode(request,sizeof request,raw,observed,pid,parent,43,installed,arguments));
     assert(aefd_zsh_exec_decode(request,sizeof request,observed,pid,parent,55,&decoded,&sequence));

@@ -36,7 +36,8 @@ def main():
               'commands': [], 'native_run': False,
               'entry_sources': {str(FILES / name): hashlib.sha256((FILES / name).read_bytes()).hexdigest()
                                 for name in ('fd-zsh-external.c', 'fd-package-entry-tests.c',
-                                             'query-process-controls.py')}}
+                                             'query-process-controls.py', 'fd-hash-env.c',
+                                             'fd-query-process-tests.c')}}
     deadline = time.monotonic() + 180
 
     def save():
@@ -91,9 +92,12 @@ def main():
                            '-DAEFD_ZSH_FILESYSTEM_BINDINGS', '-ffunction-sections', '-fdata-sections',
                            '-Wl,-dead_strip']
                 units = ('fd-query-process-tests', 'fd-zsh-process', 'fd-native', 'fd-hash-env')
-                run([*command, *(FILES / (unit + '.c') for unit in units), '-o', work / 'c-check'],
-                    'query-c-build')
-                print(run([work / 'c-check'], 'query-c-tests').decode(), end='')
+                for profile in ('query', 'import'):
+                    flags = ['-DAEFD_PACKAGE_IMPORT'] if profile == 'import' else []
+                    binary = work / (profile + '-c-check')
+                    run([*command, *flags, *(FILES / (unit + '.c') for unit in units), '-o', binary],
+                        profile + '-c-build')
+                    print(run([binary], profile + '-c-tests').decode(), end='')
             bridge = work / 'libquery_lifetime_owner.a'
             run([tools['rustc']['path'], '--edition=2024', '-Dwarnings',
                  '-Dunsafe_op_in_unsafe_fn', '--crate-type=staticlib',

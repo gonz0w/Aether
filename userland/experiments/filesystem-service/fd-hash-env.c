@@ -52,7 +52,8 @@ static int query_path(const char *path, char *const argv[])
 #ifdef AEFD_PACKAGE_IMPORT
     static const char installed[] = "/pkg/stage/bytecount/usr/local/bin/bytecount";
     if (!strcmp(path, installed))
-        return !strcmp(argv[0], path) && !argv[1];
+        return !strcmp(argv[0], path) && argv[1] &&
+               !strcmp(argv[1], "--decimal") && !argv[2];
 #endif
     if (strncmp(path, "/pm/bin/", 8)) return 0;
     for (unsigned i = 0; i < sizeof tools / sizeof *tools; ++i)

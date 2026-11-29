@@ -1489,4 +1489,8 @@ directory. In addition to process and pipe controls, this compiles the actual
 package `__wrap_main` for hash, mawk, query and import. Controlled startup and
 readiness leaves check admitted root and callback forms, malformed arguments,
 substituted paths/tokens, identity/role rejection and failure before real main.
+The C process codec is also built with the import selection. Its installed
+bytecount contract requires exactly the installed path and `--decimal`, matching
+the Rust Owner. Omitted, changed or extra arguments and substituted paths reject
+without modifying the outgoing record.
 These are host controls; target fit and same-disk execution remain separate.
