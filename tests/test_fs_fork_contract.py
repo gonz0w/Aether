@@ -123,10 +123,11 @@ class TaggedForkNativeContract(unittest.TestCase):
         publication = '''fn publication(f:*const Frame)*const Frame{
 const caller=&states[active];const from:usize=1;const slot:usize=2;
 const source=&states[from];const child=&states[slot];const prior_generation=child.generation;
+const external=false;const child_binding=source.app_binding;
 const reader=&channels[0];const writer=&channels[1];
 ''' + tail
         freeze = block(native, 'fn freezeOperation(')
-        actual = publication + '\n' + freeze
+        actual = 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n' + publication + '\n' + freeze
         mutations = (
             ('parent-left-frozen', 'source.frozen = false;', 'source.frozen = true;'),
             ('wrong-child-grant', 'child.execution.frame.rdi = child.memory_cap;', 'child.execution.frame.rdi = source.memory_cap;'),

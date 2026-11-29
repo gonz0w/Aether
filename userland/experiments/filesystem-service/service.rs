@@ -34,14 +34,16 @@ compile_error!("AF09 drain requires the complete HOME feature closure");
 
 pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 16;
-pub const REQUESTS: usize = if cfg!(fs_home_native) {
+pub const REQUESTS: usize = if cfg!(fs_package_hash) {
+    256
+} else if cfg!(fs_home_native) {
     96
 } else if cfg!(fs_runtime) {
     usize::MAX
 } else {
     64
 };
-#[cfg(all(fs_home_native, not(fs_package_bytecount)))]
+#[cfg(all(fs_home_native, not(any(fs_package_bytecount, fs_package_hash))))]
 const _: () = assert!(filesystem_policy::MUTATION_LIMIT == 9);
 #[cfg(not(fs_namespace))]
 pub const MAGIC: &[u8; 8] = b"AFSRPC01";

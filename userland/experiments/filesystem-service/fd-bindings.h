@@ -11,6 +11,9 @@
 #define AEFD_BIND_FILE 3
 #define AEFD_BIND_TERMINAL 4U
 #define AEFD_BIND_DUPLEX_TERMINAL 5U
+#ifdef AEFD_PACKAGE_HASH
+#define AEFD_BIND_NULL 6U
+#endif
 
 struct aefd_binding {
     unsigned char kind, selector, cloexec, reserved;
@@ -37,6 +40,10 @@ static inline int aefd_binding_valid(struct aefd_binding slot)
     case AEFD_BIND_TERMINAL:
 #endif
         return slot.selector <= 2;
+#ifdef AEFD_PACKAGE_HASH
+    case AEFD_BIND_NULL:
+        return slot.selector >= 1 && slot.selector <= 3;
+#endif
     case AEFD_BIND_PIPE:
         return slot.selector >= 3 && slot.selector <= 6;
     case AEFD_BIND_FILE:

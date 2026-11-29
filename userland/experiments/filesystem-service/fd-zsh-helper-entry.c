@@ -2,6 +2,9 @@
 #include "fd-zsh-external.h"
 #include "fd-libc.h"
 #include "fd-exec.h"
+#ifdef AEFD_PACKAGE_HASH
+#include "fd-hash-native.h"
+#endif
 #if !defined(AEFD_ZSH_PROCESS_BINDINGS) || !defined(AEFD_ZSH_HELPER_ENTRY) ||  \
     defined(AEFD_ZSH_DIAGNOSTIC)
 #error                                                                         \
@@ -14,7 +17,13 @@ extern int64_t aefd_shell_bytecount_stdio(void);
 #endif
 int __wrap_main(int argc, char **argv)
 {
-    if (aefd_shell_start() || aefd_shell_role() != 2 ||
+    if (aefd_shell_start() ||
+#ifdef AEFD_PACKAGE_HASH
+        aefd_shell_role() < 2 || aefd_shell_role() > 4 ||
+        aefd_shell_hash_role() != 2 ||
+#else
+        aefd_shell_role() != 2 ||
+#endif
 #ifdef AEFD_PACKAGE_BYTECOUNT
         aefd_shell_bytecount_stdio() ||
 #endif

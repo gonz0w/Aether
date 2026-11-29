@@ -1,0 +1,143 @@
+{
+  "schema": "aether-native-fs-package-hash-v1",
+  "status": "approved-profile-contract-requires-matching-artifact-fit",
+  "owning_issues": [17, 18],
+  "selection": {
+    "kernel_flag": "native-package-hash",
+    "default": false,
+    "requires": ["native-zsh-operator", "native-zsh-file-exec", "native-zsh-external", "native-fs-application-profile"],
+    "excludes": ["native-package-bytecount", "release-artifact", "smp"],
+    "seed_and_cold_kernel_authority": "identical"
+  },
+  "outer": {
+    "magic_ascii": "AENFS009",
+    "header_bytes": 64,
+    "endianness": "little",
+    "fields": [
+      ["magic", 0, 8],
+      ["engine_bytes_u32", 8, 4],
+      ["session_bytes_u32", 12, 4],
+      ["boot_payload_bytes_u32", 16, 4],
+      ["reserved_zero_u32", 20, 4],
+      ["engine_entropy", 24, 32],
+      ["reserved_zero_u64", 56, 8]
+    ],
+    "sections_in_order": ["engine", "AENMX011-session", "boot-payload"],
+    "session_images": "all three entries byte-identical noninteractive Zsh; C002 admits root1; descendants copy their actual parent; third cache is private exec scratch only",
+    "padding_bytes": 0,
+    "trailing_bytes": 0,
+    "owner_rx_bytes_max": 126976
+  },
+  "boot_payload": {
+    "magic_ascii": "AEPH0001",
+    "descriptor_bytes": 128,
+    "header_fields": [
+      ["magic", 0, 8],
+      ["version_u32_equals_1", 8, 4],
+      ["entry_count_u32_equals_4", 12, 4],
+      ["total_payload_bytes_u32", 16, 4],
+      ["reserved_zero", 20, 12]
+    ],
+    "entries_offset": 32,
+    "entry_bytes": 24,
+    "entry_fields": [
+      ["fixed_id_u32", 0, 4],
+      ["offset_u32", 4, 4],
+      ["length_u32", 8, 4],
+      ["reserved_zero", 12, 12]
+    ],
+    "objects": [
+      {"id": 1, "path": "/pkg/mk/verify-metadata.sh", "bytes_exact": 41089},
+      {"id": 2, "path": "/pkg/bin/dirname", "bytes_min": 1, "bytes_max": 98304},
+      {"id": 3, "path": "/pkg/bin/sha256sum", "bytes_min": 1, "bytes_max": 98304},
+      {"id": 4, "path": "/pkg/input", "bytes_exact": 6, "content_ascii": "abcdef"}
+    ],
+    "canonical_layout": "entry ids exactly 1,2,3,4; first offset128; every subsequent offset equals previous offset+length; final end equals descriptor total and section length",
+    "bytes_max": 237831,
+    "mapped_pages_max": 59,
+    "trust": "reviewed immutable complete boot envelope; individual artifact identities and full section hash bound by image receipt; descriptor identity is not independent authentication"
+  },
+  "owner": {
+    "abi": 32,
+    "entry_registers": {
+      "rdi": 32,
+      "rsi": 40961,
+      "rdx": 61697,
+      "rcx": 49154,
+      "r8": 53249,
+      "r9": 49155,
+      "r10": 9437184,
+      "r11": 32768,
+      "rsp": 8396792
+    },
+    "runtime": {"base_hex": "0x900000", "bytes": 32768, "pages": 8, "permissions": "RW-user-NX", "zero_at_entry": true},
+    "workspace": {"base_hex": "0x909000", "bytes": 4096, "pages": 1, "permissions": "RW-user-NX", "zero_at_entry": true},
+    "snapshot": {"base_hex": "0x910000", "bytes": 98304, "pages": 24, "permissions": "RW-user-NX", "zero_at_entry": true},
+    "boot_reference": {"base_hex": "0xa00000", "bytes_max": 237831, "pages": "ceil(actual section bytes/4096)", "permissions": "RO-user-NX", "tail_bytes": "zero"},
+    "guards_unmapped_hex": ["0x8ff000", "0x908000", "0x90a000", "0x90f000", "0x928000", "0x9ff000"],
+    "boot_reference_end_guard": "0xa00000 + mapped_pages*4096",
+    "stack": {"base_hex": "0x7ff000", "bytes": 12288},
+    "backing_pages": 128,
+    "maximum_fixed_pages": 126,
+    "fit_gate": "actual Runtime <=32768, RX <=126976, stack <=12280 usable, workspace4096 and actual total pages <=128; measured fits required before image"
+  },
+  "processes": {
+    "engine_slot": 0,
+    "root_admission": {
+      "operation_hex": "0x2300a",
+      "record": "existing320-byte AENAP002;272-byte arguments, actual live engine handle and held Owner namespace reader/writer",
+      "arguments": [
+        "0xa001",
+        "0xc002",
+        "1",
+        "record_pointer",
+        "fresh_process_reader",
+        "fresh_process_writer"
+      ],
+      "namespace": "hash-selected retained Owner endpoints may have prior I/O history only when both queues are drained; exact live engine counterparts, Owner holders, generations, directions, distinct open/unsealed objects remain mandatory",
+      "process_channels": "fresh pristine Owner-held pair; only these endpoints transfer to root1",
+      "custody": "namespace references remain in Rust Owner; retained record does not map them into the app",
+      "generic_launch": "existing0x23002 file-exec denial stays unchanged; no fallback to unbound launch"
+    },
+    "root_slot": 1,
+    "descendant_slots": [2, 3, 4],
+    "unused_application_slot": 5,
+    "owner_slot": 6,
+    "live_applications_max": 4,
+    "handle": "0xb0000000 | (generation << 8) | (slot + 1), lookup requires actual admitted generation",
+    "pid": "generation * 7 + slot + 1",
+    "shell_role": "root admitted by Owner; descendants created by Owner copying exact frozen live shell parent; no committed tool image",
+    "tool_role": "actual filesystem exec C004 commit; no subsequent cooperative freeze, copy source, exec or pipe factory authority",
+    "parent": "actual kernel parent_pid from copy; generation-bound live chain terminates at authenticated root1; no pathname, numeric slot or copied factory label grants authority",
+    "copy": {"operation_hex": "0x23006", "arguments": ["0xa001", "parent_handle", "child_slot", "parent_freeze_sequence", "fresh_child_reader", "fresh_child_writer"]},
+    "exec": {"operation_hex": "0x2300b", "arguments": ["0xa001", "descendant_handle", "0x910000", "freeze_sequence", "arguments_272_pointer", "image_bytes_1_to_98304"]},
+    "freeze_query_cancel": "existing0x23003/4/5 with exact scalar/token contracts; self-freeze only authenticated live shell; query/cancel Owner only",
+    "receipt_publish": "existing0x23008/9; exact generation, pending image and freeze token required",
+    "wait_cleanup": "Owner mediates only actual direct parent-child; source-parent snapshots, checked child endpoint bindings and terminal/close/reclaim precede reuse; unknown cleanup contains tree",
+    "launch_arguments": {"record_bytes": 272, "argc_max": 4, "envc_max": 4, "each_string_bytes_max_including_nul": 32},
+    "root_argv": ["sh", "mk/verify-metadata.sh", "hash-file", "/pkg/input"],
+    "root_env": ["PATH=/pkg/bin", "LC_ALL=C", "HOME=/pkg", "PWD=/pkg"]
+  },
+  "forbidden_outcomes": [
+    "payload-selected resource cap or authority",
+    "noncanonical descriptor, overlap, truncation, duplicate ids or trailing data",
+    "mutable or executable boot reference mapping",
+    "application visibility of Owner boot reference, Runtime, workspace or snapshot",
+    "tool creation of descendants or new pipe objects",
+    "stale generation or foreign-parent copy, exec, wait or publication",
+    "destructive loader change before complete image, argument and resource preflight",
+    "old profile geometry or admission widening"
+  ],
+  "focused_commands": [
+    "zig test kernel/native_fs_package_hash.zig",
+    "zig test kernel/native_fs_session.zig",
+    "python3 -m unittest discover -s tests -p test_native_package_hash.py",
+    "python3 -m unittest discover -s tests -p test_native_zsh_operator.py"
+  ],
+  "focused_checks": [
+    "actual parser boundaries, reserved bytes, ids, offsets, lengths, input content and trailing data",
+    "actual Owner mapping guards, zero tails, permissions, peer isolation and backing accounting",
+    "actual process authority helpers and copy/exec gates for stale/wrong parent or slot and tools",
+    "legacy profile controls and selected kernel compile"
+  ]
+}

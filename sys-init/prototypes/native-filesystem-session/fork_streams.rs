@@ -13,6 +13,10 @@ pub struct State {
     console_held: [[bool; 3]; 4],
     peers: [Option<u32>; 4],
     ready: [bool; 4],
+    #[cfg(native_package_hash)]
+    factory_held: [bool; 4],
+    #[cfg(native_package_hash)]
+    seen_history: [[u8; 2]; 4],
 }
 impl State {
     /// Sources must come from actual owned console endpoints, never client text.
@@ -39,6 +43,10 @@ impl State {
             console_held: [held, [false; 3], [false; 3], [false; 3]],
             peers: [Some(0), None, None, None],
             ready: [true, false, false, false],
+            #[cfg(native_package_hash)]
+            factory_held: [true, false, false, false],
+            #[cfg(native_package_hash)]
+            seen_history: [[0; 2]; 4],
         })
     }
     /// Caller first confirms actual endpoint closure; this records its result.
@@ -70,6 +78,10 @@ impl ForkStreams for State {
         self.change_pipes(|pipe| pipe.finish_participant_copy(who, epoch, true))?;
         self.peers[who] = Some(epoch);
         self.ready[who] = true;
+        #[cfg(native_package_hash)]
+        {
+            self.factory_held[who] = true;
+        }
         Ok(())
     }
 }
@@ -82,7 +94,10 @@ impl State {
             // The gate also checks complete binding shape before invoking us.
             match b.kind {
                 0 | 3 => {}
-                1 if b.selector <= 2 => used[b.selector as usize] = true,
+                6 if cfg!(native_package_hash) && (1..=3).contains(&b.selector) => {}
+                1 | 4 if b.selector <= 2 && (b.kind == 1 || cfg!(native_package_hash)) => {
+                    used[b.selector as usize] = true
+                }
                 2 if (3..=6).contains(&b.selector) => used[b.selector as usize] = true,
                 _ => return Err(-22),
             }
@@ -99,7 +114,13 @@ impl State {
         }
         for object in 0..2 {
             let (history, held) = self.pipes[object].view_v1(caller)?;
-            if plan.history[object] != history {
+            #[cfg(native_package_hash)]
+            let expected_history = u32::from(self.seen_history[who][object]);
+            #[cfg(not(native_package_hash))]
+            let expected_history = history;
+            if plan.history[object] != expected_history
+                || held.iter().any(|owns| *owns) && expected_history != history
+            {
                 return Err(-9);
             }
             for (end, owns) in held.iter().enumerate() {
@@ -153,14 +174,30 @@ impl State {
     }
     /// Stage only after full decoded FILE/stream preflight under Owner capture.
     pub fn stage_child(&mut self, pid: u32, plan: &Plan) -> Result<(), i32> {
-        self.validate_context(Caller::Parent, plan)?;
+        self.stage_from(Caller::Parent, pid, plan)
+    }
+    /// Hash-profile callers supply the authenticated actual copying parent.
+    pub fn stage_from(&mut self, parent: Caller, pid: u32, plan: &Plan) -> Result<(), i32> {
+        self.validate_context(parent, plan)?;
+        #[cfg(native_package_hash)]
+        let inherited_history = {
+            let parent = self.caller(parent)?;
+            if !self.factory_held[parent] {
+                return Err(-13);
+            }
+            self.seen_history[parent]
+        };
+        #[cfg(not(native_package_hash))]
+        if parent != Caller::Parent {
+            return Err(-13);
+        }
         let (who, epoch) = target(pid)?;
         if self.peers[who].is_some() {
             return Err(-16);
         }
         let mut held = [false; 7];
         for b in &plan.bindings {
-            if b.kind == 1 || b.kind == 2 {
+            if b.kind == 1 || b.kind == 2 || cfg!(native_package_hash) && b.kind == 4 {
                 held[b.selector as usize] = true;
             }
         }
@@ -168,11 +205,15 @@ impl State {
         self.change_pipes(|pipe| {
             let i = object;
             object += 1;
-            pipe.stage_participant(who, epoch, [held[3 + i * 2], held[4 + i * 2]])
+            pipe.stage_participant_from(parent, who, epoch, [held[3 + i * 2], held[4 + i * 2]])
         })?;
         self.console_held[who].copy_from_slice(&held[..3]);
         self.peers[who] = Some(epoch);
         self.ready[who] = false;
+        #[cfg(native_package_hash)]
+        {
+            self.seen_history[who] = inherited_history;
+        }
         Ok(())
     }
     /// Only after confirmed no child; never use for an unknown copy outcome.
@@ -184,6 +225,10 @@ impl State {
         self.change_pipes(|pipe| pipe.finish_participant_copy(who, epoch, false))?;
         self.console_held[who] = [false; 3];
         self.peers[who] = None;
+        #[cfg(native_package_hash)]
+        {
+            self.seen_history[who] = [0; 2];
+        }
         Ok(())
     }
     /// A matched native terminal is required, not merely a stop acknowledgment.
@@ -199,8 +244,34 @@ impl State {
         }
         self.change_pipes(|pipe| pipe.confirmed_terminal(caller))?;
         self.console_held[who] = [false; 3];
-        self.peers[who] = None;
+        #[cfg(not(native_package_hash))]
+        {
+            self.peers[who] = None;
+        }
+        #[cfg(native_package_hash)]
+        {
+            self.factory_held[who] = false;
+        }
         self.ready[who] = false;
+        Ok(())
+    }
+    #[cfg(native_package_hash)]
+    pub fn release_reclaimed(&mut self, pid: u32) -> Result<(), i32> {
+        let (who, epoch) = target(pid)?;
+        if self.peers[who] != Some(epoch) || self.ready[who] || self.factory_held[who] {
+            return Err(-9);
+        }
+        self.peers[who] = None;
+        self.seen_history[who] = [0; 2];
+        Ok(())
+    }
+    #[cfg(native_package_hash)]
+    pub fn retire_factory(&mut self, caller: Caller) -> Result<(), i32> {
+        let who = self.caller(caller)?;
+        if !self.factory_held[who] {
+            return Err(-13);
+        }
+        self.factory_held[who] = false;
         Ok(())
     }
     pub fn retire_idle(&mut self, pending: [bool; 4]) {
@@ -215,7 +286,10 @@ impl State {
         let who = self.caller(caller)?;
         let mut held = [[false; 7]; 2];
         for binding in &plan.bindings {
-            if binding.kind == 1 || binding.kind == 2 {
+            if binding.kind == 1
+                || binding.kind == 2
+                || (cfg!(native_package_hash) && binding.kind == 4)
+            {
                 let selector = binding.selector as usize;
                 held[0][selector] = true;
                 if binding.cloexec == 0 {
@@ -265,14 +339,28 @@ impl State {
         };
         let op = word(frame, 0);
         if op == 82 {
+            #[cfg(not(native_package_hash))]
             if who != 0 {
                 return reply(-13);
             }
+            #[cfg(native_package_hash)]
+            if !self.factory_held[who] {
+                return reply(-13);
+            }
             for object in 0..2 {
+                #[cfg(native_package_hash)]
+                let outcome = self.pipes[object].create_for(caller, frame);
+                #[cfg(not(native_package_hash))]
                 let outcome = self.pipes[object].request(caller, frame);
                 match outcome {
                     Outcome::Reply(mut raw) if word(&raw, 0) == 0 => {
                         let generation = word(&raw, 4);
+                        #[cfg(native_package_hash)]
+                        {
+                            // The fixed pipe core caps generations at nine.
+                            // Only this successful create reply was observed.
+                            self.seen_history[who][object] = generation as u8;
+                        }
                         for end in 0..2 {
                             put(
                                 &mut raw,

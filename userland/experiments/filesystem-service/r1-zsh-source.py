@@ -36,6 +36,15 @@ MUSL_ARCHIVE_SHA256 = "d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82
 EXEC_EXTERNAL_PATCH_SHA256 = "22067734f21b907c9c59c9865e5ee3585dd3ed06e7b65295f3afbef7ad78b31f"
 EXEC_SOURCE_SHA256 = "989efb3a21ed259f16c24f773d964fafe614994abf516a1f6f49f51072296184"
 EXEC_EXTERNAL_SOURCE_SHA256 = "54d9b786e74650f50d7d74fc715989c692a57ed1c96f62f379b0a9c724cceac2"
+EXEC_HASH_STACK_PATCH_SHA256 = "5bc6e7e785d95c47b7d3aa10b65340c9d7cadc50bb00c982a34ce078f6a4d7cc"
+EXEC_HASH_STACK_SOURCE_SHA256 = "1110f3a97a9e0db98f3fb5cc287f7a1cc266569496555565b2313778778a21c9"
+JOBS_SOURCE_SHA256 = "1c44ee368bc0d9755dd98c27ee5ed0d86e98b35ab94919c9e895cd4e0d1d425b"
+JOBS_HASH_WAIT_PATCH_SHA256 = "1c6335407ccfb7f44cb5b8243b3b966d73ae9b645e3969e85a936fd7f3275257"
+JOBS_HASH_WAIT_SOURCE_SHA256 = "8e3308d2991f9fbb168a264ceea54f6a1310598d2c3d9c2787dd555906e429c7"
+EXEC_HASH_WAIT_PATCH_SHA256 = "196e9365c371713206375da66588bb484a58a0b71072d867691a21bfe2fc4fbb"
+EXEC_HASH_WAIT_SOURCE_SHA256 = "363af6df897e9e50847adfac672a15a5495a26f9f1d1e53d30178031fe1c2525"
+EXEC_HASH_COMMAND_PATCH_SHA256 = "d67e830b939e4d62c00230f369bca479036e11ec6b66539837d1def1f0994c88"
+EXEC_HASH_COMMAND_SOURCE_SHA256 = "f491a0887bf777b0503347b53a898b4f8362cb3c6053f22c54192cb74cff1f1b"
 SOURCE_DATE_EPOCH = "1767225600"
 
 UNITS = ("fd-client", "fd-facade", "fd-routing", "fd-table", "fd-write", "fd-pipe",
@@ -66,15 +75,22 @@ def run(argv, cwd, env):
                             limit=4 * 1024 * 1024, cwd=cwd)
 
 
-def zsh_exec_frames(zsh):
+def zsh_exec_frames(zsh, *, hash_leaf=False):
     rows = [row.split("\t") for row in (zsh / "Src/exec.su").read_text().splitlines()]
     frames = {row[0].rsplit(":", 1)[-1]: {"bytes": int(row[1]), "kind": row[2]} for row in rows}
     names = ("execute", "execute_path", "execute_dash", "zexecve")
+    if hash_leaf:
+        names += ("execcmd_exec", "hashcmd", "findcmd", "aether_hashcmd", "aether_findcmd", "cancd")
     selected = {name: frames[name] for name in names}
     if (any(row["kind"] != "static" for row in selected.values())
             or selected["execute"]["bytes"] >= 1024
             or any(row["bytes"] >= 49152 for row in selected.values())):
         raise SystemExit("actual Zsh exec local frames exceed the approved scoped bounds")
+    if hash_leaf and selected["execcmd_exec"]["bytes"] >= 16384:
+        raise SystemExit("Zsh command execution still reserves the AUTOCD scratch buffer")
+    if hash_leaf and any(selected[name]["bytes"] >= 16384 for name in
+                         ("hashcmd", "findcmd", "aether_hashcmd", "aether_findcmd", "execute_path")):
+        raise SystemExit("Zsh command lookup or search still reserves pathname scratch on stack")
     return selected
 
 
@@ -111,6 +127,9 @@ def provider_flags(base, profile, helper=False):
         flags += ["-DAEFD_ZSH_HOME_CWD_EXEC_BINDINGS"]
     if profile["operator_note"]:
         flags += ["-DAEFD_ZSH_OPERATOR_NOTE_BINDINGS"]
+    if profile.get("hash_leaf"):
+        flags = [x for x in flags if x != "-DAEFD_ZSH_DIAGNOSTIC"]
+        flags += ["-DAEFD_PACKAGE_HASH"]
     if helper:
         flags = [x for x in flags if x not in ("-DAEFD_ZSH_DIAGNOSTIC", "-DAEFD_ZSH_OPERATOR_NOTE_BINDINGS")]
         flags += ["-DAEFD_ZSH_HELPER_ENTRY"]
@@ -190,7 +209,8 @@ def compile_staged_fork(musl, provider, internal):
     return obj
 
 
-def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_lib, sdk_inc, exec_derived):
+def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_lib, sdk_inc,
+                      exec_derived, jobs_derived=None):
     zsh = work / ("zsh-" + label)
     provider = work / ("providers-" + label)
     zsh.mkdir()
@@ -201,7 +221,10 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
             "-fstack-usage", "-nostdinc", "-isystem", str(sdk_inc), "-DAEFD_TERMINAL_CANONICAL_BINDINGS", "-I" + str(F)]
     common = provider_flags(base, profile)
     entries = []
-    for name in (*UNITS, "fd-zsh-external", "fd-tinfo-directory", *PROCESS_UNITS):
+    selected_providers = (*UNITS, "fd-zsh-external", "fd-tinfo-directory", *PROCESS_UNITS)
+    if profile.get("hash_leaf"):
+        selected_providers += ("fd-hash-env", "fd-hash-native")
+    for name in selected_providers:
         src = F / (name + ".c")
         out = provider / (name + ".o")
         compile_provider(name, src, out, common)
@@ -245,6 +268,10 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
     build_cflags = ("-Oz -ffunction-sections -fdata-sections -std=gnu17 -fstack-protector-strong -fstack-usage "
                     f"-ffile-prefix-map={ROOT}=/src/aether -ffile-prefix-map={BUILD}=/build/aether")
     zsh_cc = zsh / "target-cc"
+    jobs_override = ""
+    if jobs_derived is not None:
+        jobs_override = ("  elif [ \"$arg\" = " + str(roots["zsh"] / "Src/jobs.c") +
+                         " ]; then\n    selected+=(" + str(jobs_derived) + ")\n")
     zsh_cc.write_text("""#!/bin/sh
 link=yes
 source=no
@@ -257,7 +284,7 @@ selected=()
 for arg do
   if [ "$arg" = """ + str(roots["zsh"] / "Src/exec.c") + """ ]; then
     selected+=(""" + str(exec_derived) + """)
-  else
+""" + jobs_override + """  else
     selected+=("$arg")
   fi
 done
@@ -278,7 +305,8 @@ if [ "$link" = yes ]; then
                CPPFLAGS=" ".join(["-I" + str(nc / "include"), "-I" + str(F), *provider_flags([], profile)]),
                LDFLAGS="-L" + str(nc / "lib"), LIBS=" ".join([*(str(x) for x in configure_objects), str(nc / "lib/libtinfo.a")]),
                CONFIG_SITE="/dev/null", PKG_CONFIG="/usr/bin/false",
-               zsh_cv_ignore_ncurses="yes", zsh_cv_sys_fifo="no", zsh_cv_sys_lseek="no", zsh_cv_sys_link="no",
+               zsh_cv_ignore_ncurses="yes", zsh_cv_sys_fifo="no",
+               zsh_cv_sys_lseek="yes" if profile.get("hash_leaf") else "no", zsh_cv_sys_link="no",
                ac_cv_func_wait3="no", ac_cv_func_waitpid="yes")
     zflags = ["--disable-dynamic", "--enable-multibyte", "--with-term-lib=tinfo", "--disable-pcre",
               "--disable-gdbm", "--disable-cap", "--enable-etcdir=no", "--enable-libc-musl",
@@ -299,9 +327,11 @@ if [ "$link" = yes ]; then
     tail = [path for path in entries if path not in core]
     wraps = ["--wrap=getuid", "--wrap=geteuid", "--wrap=getgid", "--wrap=getegid", "--wrap=access",
              "--wrap=getcwd"]
-    if profile["home_cwd"]:
+    if profile["home_cwd"] or profile.get("hash_leaf"):
         wraps.append("--wrap=chdir")
-    link = [LLD, *wraps, "--wrap=tgetent", "-static", "--no-undefined", "--gc-sections",
+    if not profile.get("hash_leaf"):
+        wraps.append("--wrap=tgetent")
+    link = [LLD, *wraps, "-static", "--no-undefined", "--gc-sections",
             "-z", "noexecstack", "--wrap=main", "--wrap=_exit", "--wrap=_Exit", "-Map=" + str(zsh / "zsh.map"),
             sdk_lib / "crt1.o", sdk_lib / "crti.o", *core[-1:], *zsh_objects, *core[:-1], *tail,
             nc / "lib/libtinfo.a", sdk_lib / "libc.a", sdk_lib / "crtn.o", "-o", zsh / "zsh.elf"]
@@ -314,10 +344,58 @@ if [ "$link" = yes ]; then
                      {"PATH": f"{LLVM}:/usr/bin:/bin", "LC_ALL": "C"}).decode().strip()
     if unresolved:
         raise SystemExit(f"{label} Zsh has unresolved symbols: {unresolved[:500]}")
-    frames = zsh_exec_frames(zsh)
+    frames = zsh_exec_frames(zsh, hash_leaf=profile.get("hash_leaf", False))
     print(f"LINKED {label} path={binary} bytes={len(raw)} sha256={digest(binary)}")
     print(f"STACK {label} exec_frames={json.dumps(frames, sort_keys=True)}")
     return binary, frames
+
+
+
+def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
+    """Real closed hash bindings, without an application or bytecount rebinding.
+
+    The caller links its actual payload beside objects exactly once; wraps are
+    complete ld arguments. Existing helper/interactive selections are unchanged.
+    """
+    directory = work / ("hash-" + label)
+    provider = directory / "providers"
+    provider.mkdir(parents=True)
+    profile = dict(filesystem=True, external=True, home_redirection=False, login_startup=False,
+                   home_cwd=False, home_cwd_exec=False, operator_note=False, hash_leaf=True)
+    base = ["--no-default-config", "--target=x86_64-unknown-none", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror",
+            "-ffreestanding", "-fno-builtin", "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
+            "-ffile-prefix-map=" + str(ROOT) + "=/src/aether", "-ffile-prefix-map=" + str(BUILD) + "=/build/aether",
+            "-fstack-usage", "-nostdinc", "-isystem", str(sdk_inc), "-DAEFD_TERMINAL_CANONICAL_BINDINGS", "-I" + str(F)]
+    common = provider_flags(base, profile, helper=tool)
+    objects = []
+    names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
+    if tool:
+        names += ("fd-zsh-helper-entry",)
+    for name in names:
+        output = provider / (name + ".o")
+        compile_provider(name, F / (name + ".c"), output, common)
+        objects.append(output)
+    memory = provider / "memory.o"
+    compile_provider("memory", ROOT / "user/native-memory/adapter.c", memory,
+                     [*common, "-D__aether_io=aether_zsh_unused_memory_io"])
+    objects.append(memory)
+    internal = ["--no-default-config", "--target=x86_64-unknown-none", "-std=c17", "-O2", "-Wall", "-Wextra",
+                "-Werror", "-ffreestanding", "-fno-builtin", "-fstack-protector-strong", "-ffunction-sections",
+                "-fdata-sections", "-ffile-prefix-map=" + str(ROOT) + "=/src/aether",
+                "-ffile-prefix-map=" + str(BUILD) + "=/build/aether", "-fstack-usage", "-nostdinc",
+                "-I" + str(musl / "arch/x86_64"), "-isystem", str(musl / "src/include"), "-isystem", str(sdk_inc),
+                "-I" + str(F), "-isystem", str(musl / "src/internal"), "-isystem", str(musl / "arch/x86_64"),
+                "-D_GNU_SOURCE", "-Wno-sign-compare", *common[len(base):]]
+    for name, source in musl_stdio_sources(musl, provider).items():
+        output = provider / (name + ".o")
+        compile_provider(name, source, output, internal)
+        objects.append(output)
+    rebind = provider / "rebind.o"
+    compile_provider("rebind", ROOT / "user/native-connections/rebind.c", rebind,
+                     [*internal, "-I" + str(musl / "src/internal"), "-DREBIND_LIBC_REPAIR"])
+    objects.extend((rebind, compile_staged_fork(musl, provider, internal)))
+    wraps = ["--wrap=" + name for name in ("main", "_exit", "_Exit", "getuid", "geteuid", "getgid", "getegid", "access", "getcwd", "chdir")]
+    return dict(directory=directory, objects=objects, wraps=wraps, flags=common)
 
 
 def build_helper_profile(label, profile, musl, work, sdk_lib, sdk_inc, *, bytecount=False, package_parent=False):
@@ -415,7 +493,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main():
+def _main(*, hash_leaf=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -521,6 +599,39 @@ fi
     run([PATCH, "--batch", "--fuzz=0", "-o", exec_derived, exec_fs, ext_patch], work, env)
     if digest(exec_derived) != EXEC_EXTERNAL_SOURCE_SHA256:
         raise SystemExit("selected Zsh external execute result changed")
+    jobs_derived = None
+    if hash_leaf:
+        # Keep AUTOCD scratch in its own frame on recursive script paths.
+        hash_patch = F / "zsh-execute-hash-stack.patch"
+        if digest(hash_patch) != EXEC_HASH_STACK_PATCH_SHA256:
+            raise SystemExit("selected Zsh hash stack patch changed")
+        exec_hash = work / "exec-hash.c"
+        run([PATCH, "--batch", "--fuzz=0", "-o", exec_hash, exec_derived, hash_patch], work, env)
+        if digest(exec_hash) != EXEC_HASH_STACK_SOURCE_SHA256:
+            raise SystemExit("selected Zsh hash stack result changed")
+        exec_derived = exec_hash
+        wait_exec_patch = F / "zsh-execute-hash-wait.patch"
+        wait_jobs_patch = F / "zsh-jobs-hash-wait.patch"
+        jobs_source = roots["zsh"] / "Src/jobs.c"
+        if (digest(jobs_source) != JOBS_SOURCE_SHA256
+                or digest(wait_jobs_patch) != JOBS_HASH_WAIT_PATCH_SHA256
+                or digest(wait_exec_patch) != EXEC_HASH_WAIT_PATCH_SHA256):
+            raise SystemExit("selected Zsh hash substitution wait input changed")
+        exec_wait = work / "exec-hash-wait.c"
+        run([PATCH, "--batch", "--fuzz=0", "-o", exec_wait, exec_derived, wait_exec_patch], work, env)
+        jobs_derived = work / "jobs-hash-wait.c"
+        run([PATCH, "--batch", "--fuzz=0", "-o", jobs_derived, jobs_source, wait_jobs_patch], work, env)
+        if (digest(exec_wait) != EXEC_HASH_WAIT_SOURCE_SHA256
+                or digest(jobs_derived) != JOBS_HASH_WAIT_SOURCE_SHA256):
+            raise SystemExit("selected Zsh hash substitution wait result changed")
+        command_patch = F / "zsh-execute-hash-command.patch"
+        if digest(command_patch) != EXEC_HASH_COMMAND_PATCH_SHA256:
+            raise SystemExit("selected Zsh hash command scratch patch changed")
+        exec_command = work / "exec-hash-command.c"
+        run([PATCH, "--batch", "--fuzz=0", "-o", exec_command, exec_wait, command_patch], work, env)
+        if digest(exec_command) != EXEC_HASH_COMMAND_SOURCE_SHA256:
+            raise SystemExit("selected Zsh hash command scratch result changed")
+        exec_derived = exec_command
 
     profiles = {
         "seed": dict(filesystem=True, external=True, home_redirection=True, login_startup=True,
@@ -528,7 +639,11 @@ fi
         "note": dict(filesystem=True, external=True, home_redirection=True, login_startup=True,
                      home_cwd=True, home_cwd_exec=True, operator_note=True),
     }
-    # Same selected C ABI and static module set as the #160 seed / #170 note app fits.
+    if hash_leaf:
+        profiles = {"hash": dict(filesystem=True, external=True, home_redirection=False,
+                                 login_startup=False, home_cwd=False, home_cwd_exec=False,
+                                 operator_note=False, hash_leaf=True)}
+    # Same static module set; hash uses its separate closed noninteractive entry.
     lddummy = work / "configure-io-stub.c"
     lddummy.write_text("long __aether_io(unsigned long a,unsigned long b,unsigned long c,unsigned long d) { (void)a;(void)b;(void)c;(void)d; return -1; }\n")
     sdk_lib, sdk_inc = SDK / "stage/usr/lib", SDK / "stage/usr/include"
@@ -546,9 +661,11 @@ fi
     frames = {}
     for label, profile in profiles.items():
         shell, frames[label] = build_zsh_profile(label, profile, roots, roots["musl"], nc, work,
-                                                work / "configure-io-stub.o", sdk_lib, sdk_inc, exec_derived)
+                                                work / "configure-io-stub.o", sdk_lib, sdk_inc,
+                                                exec_derived, jobs_derived)
         outputs[label + "-zsh.elf"] = shell
-        outputs[label + "-helper.elf"] = build_helper_profile(label, profile, roots["musl"], work, sdk_lib, sdk_inc)
+        if not hash_leaf:
+            outputs[label + "-helper.elf"] = build_helper_profile(label, profile, roots["musl"], work, sdk_lib, sdk_inc)
     members = {}
     for name, source in outputs.items():
         target = BUILD / name
@@ -559,7 +676,7 @@ fi
                                               indent=2, sort_keys=True) + "\n")
     shutil.rmtree(src)
     shutil.rmtree(work)
-    print(f"Retained four linked ELF inputs under {BUILD}; no runtime claim.")
+    print(f"Retained {len(outputs)} linked ELF inputs under {BUILD}; no runtime claim.")
 
 
 def build_bytecount():
@@ -599,10 +716,12 @@ def main():
     parser.add_argument("--tools-lock", required=True, type=Path,
                         help="current hash-pinned host tool manifest")
     parser.add_argument("--out-dir", type=Path, help="retain intermediate source trees and named ELF outputs here")
-    parser.add_argument("--bytecount-only", action="store_true")
+    selected = parser.add_mutually_exclusive_group()
+    selected.add_argument("--bytecount-only", action="store_true")
+    selected.add_argument("--hash-leaf-only", action="store_true")
     args = parser.parse_args()
-    if args.bytecount_only and args.out_dir is None:
-        parser.error("--bytecount-only requires --out-dir")
+    if (args.bytecount_only or args.hash_leaf_only) and args.out_dir is None:
+        parser.error("selected package build requires --out-dir")
     SDK = args.sdk.resolve()
     SOURCE_ARCHIVES = args.sources.resolve()
     if not SOURCE_ARCHIVES.is_dir():
@@ -619,7 +738,7 @@ def main():
         TOOLS[name] = path
     LLVM = TOOLS["clang"].parent
     LLD = TOOLS["lld"]
-    if digest(PATCH) != "095358520e36285ea9f57b2bd24219cb8ee9e80f9dc58bcd6074b8c5e9ba1c7d":
+    if digest(PATCH) != "66cbc7f30b7bd9469e1b7297c8423e78d3e2af7ca81e6a9bfc1bd65e4cbd9ce7":
         raise SystemExit("pinned patch utility has changed")
     if not SDK.is_dir():
         raise SystemExit(f"SDK directory missing: {SDK}")
@@ -632,7 +751,7 @@ def main():
         if args.bytecount_only:
             build_bytecount()
         else:
-            _main()
+            _main(hash_leaf=args.hash_leaf_only)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

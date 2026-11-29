@@ -20,7 +20,7 @@ SPEC.loader.exec_module(recipe)
 require = recipe.require
 
 
-def observe(raw, transport, role):
+def observe(raw, transport, role, *, image_record=None):
     require(transport.get('status') == 'complete'
             and transport.get('terminal') == 'halt'
             and transport.get('host_stop_confirmed')
@@ -45,7 +45,8 @@ def observe(raw, transport, role):
                 export='confirmed', reclaims=3, namespace_requests=int(owner[0]))
 
 
-def run(args):
+def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
+        ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 '):
     session = args.session.absolute()
     require(not session.is_symlink(), 'unsafe session')
     if args.role == 'seed':
@@ -58,8 +59,8 @@ def run(args):
         stage.mkdir(mode=0o700)
         report = recipe.checked(args.image / 'image.json', args.image_report_sha256)
         record = recipe.read_json(report)
-        require(record['status'] == 'prepared' and record['role'] == 'package-' + args.role,
-                'wrong bytecount image role')
+        require(record['status'] == 'prepared' and record['role'] == profile_prefix + args.role,
+                'wrong ' + label + ' image role')
         image = recipe.checked(args.image / 'image/aether.iso', record['iso_sha256'])
         boot = recipe.read_json(recipe.ROOT / 'boot/dependencies.json')
         code = recipe.checked(args.firmware / 'code.fd', boot['firmware']['code']['unpacked_sha256'])
@@ -79,6 +80,10 @@ def run(args):
             previous = recipe.read_json(session / 'seed/result.json')
             require(previous['status'] == 'passed' and previous['disk_identity'] == recipe.identity(disk),
                     'cold requires the stopped successful seed')
+            if profile_prefix == 'hash-':
+                require(previous.get('observed', {}).get('reference_sha256') ==
+                        record.get('hash_leaf', {}).get('reference_sha256') is not None,
+                        'cold hash reference differs from the successful seed')
             before = recipe.written_native_media_snapshot(disk, expected_sha256=previous['disk_after']['sha256'])
         disk_id = recipe.identity(disk)
         argv = recipe.command(qemu, image, code, variables, disk)
@@ -86,12 +91,12 @@ def run(args):
                        image_report_sha256=args.image_report_sha256, qemu_sha256=recipe.digest(qemu))
         recipe.write_json(stage / 'attempt.json', planned)
         raw, transport = capture(argv, file_limit=recipe.FIXTURE_BYTES + 8192,
-                                 ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 ')
+                                 ready_marker=ready_marker)
         (stage / 'uart.bin').write_bytes(raw)
         result = dict(**planned, transport=transport, status='failed',
                       uart_sha256=hashlib.sha256(raw).hexdigest())
         try:
-            result['observed'] = observe(raw, transport, args.role)
+            result['observed'] = observer(raw, transport, args.role, image_record=record)
             require(recipe.identity(disk) == disk_id, 'disk identity changed')
             result['disk_after'] = recipe.written_native_media_snapshot(disk)
             result['status'] = 'passed'
@@ -99,7 +104,7 @@ def run(args):
             result['error'] = str(error)
         recipe.write_json(stage / 'result.json', result)
         require(result['status'] == 'passed', result.get('error', 'bytecount failed'))
-        print(args.role + ' bytecount passed')
+        print(args.role + ' ' + label + ' passed')
 
 
 def main():

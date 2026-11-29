@@ -174,11 +174,12 @@ static int mutation_parent(aether_zpl_view *view, struct mutation_node *parent,
     return sa_bulk_update(parent->handle, attrs, n, tx);
 }
 
-int aether_zpl_create(aether_zpl_view *view, uint64_t directory,
+static int hash_create_mode(aether_zpl_view *view, uint64_t directory,
                       uint64_t directory_generation, const unsigned char *name,
                       size_t length, uint64_t uid, uint64_t gid,
                       uint64_t seconds, uint64_t nanos,
-                      aether_zpl_node *created, aether_zpl_write_result *out)
+                      aether_zpl_node *created, aether_zpl_write_result *out,
+                      uint64_t permissions)
 {
     if (out)
         memset(out, 0, sizeof(*out));
@@ -220,7 +221,7 @@ int aether_zpl_create(aether_zpl_view *view, uint64_t directory,
         uint64_t object =
             dmu_object_alloc(view->os, DMU_OT_PLAIN_FILE_CONTENTS, 0, DMU_OT_SA,
                              DN_BONUS_SIZE(DNODE_MIN_SIZE), tx);
-        *created = (aether_zpl_node){object, out->txg, 0, S_IFREG | 0600};
+        *created = (aether_zpl_node){object, out->txg, 0, S_IFREG | permissions};
         if (!object || object >= (UINT64_C(1) << 48))
             error = EIO;
         if (!error)
@@ -228,7 +229,7 @@ int aether_zpl_create(aether_zpl_view *view, uint64_t directory,
                 sa_handle_get(view->os, object, NULL, SA_HDL_PRIVATE, &handle);
     }
     if (!error) {
-        uint64_t mode = S_IFREG | 0600, size = 0, links = 1, count = 3,
+        uint64_t mode = S_IFREG | permissions, size = 0, links = 1, count = 3,
                  project = 0;
         uint64_t flags = ZFS_ARCHIVE | ZFS_AV_MODIFIED | ZFS_ACL_TRIVIAL |
                          ZFS_ACL_PROTECTED | ZFS_PROJID;
@@ -239,7 +240,7 @@ int aether_zpl_create(aether_zpl_view *view, uint64_t directory,
             {ACE_ACCESS_ALLOWED_ACE_TYPE, ACE_OWNER,
              common | ACE_READ_DATA | ACE_WRITE_DATA | ACE_APPEND_DATA |
                  ACE_WRITE_ATTRIBUTES | ACE_WRITE_NAMED_ATTRS | ACE_WRITE_ACL |
-                 ACE_WRITE_OWNER},
+                 ACE_WRITE_OWNER | (permissions == 0700 ? ACE_EXECUTE : 0)},
             {ACE_ACCESS_ALLOWED_ACE_TYPE, ACE_GROUP | ACE_IDENTIFIER_GROUP,
              common},
             {ACE_ACCESS_ALLOWED_ACE_TYPE, ACE_EVERYONE, common}};
@@ -286,6 +287,37 @@ done:
     mutation_release(&parent);
     return error;
 }
+
+int aether_zpl_create(aether_zpl_view *view, uint64_t directory,
+                      uint64_t generation, const unsigned char *name, size_t length,
+                      uint64_t uid, uint64_t gid, uint64_t seconds, uint64_t nanos,
+                      aether_zpl_node *created, aether_zpl_write_result *out)
+{
+    return hash_create_mode(view, directory, generation, name, length, uid, gid,
+                            seconds, nanos, created, out, 0600);
+}
+#ifdef AETHER_FS_PACKAGE_HASH
+int aether_zpl_create_hash_executable(aether_zpl_view *view, uint64_t directory,
+                      uint64_t generation, const unsigned char *name, size_t length,
+                      uint64_t uid, uint64_t gid, uint64_t seconds, uint64_t nanos,
+                      uint64_t phase, aether_zpl_node *created,
+                      aether_zpl_write_result *out)
+{
+    if (created) memset(created, 0, sizeof(*created));
+    if (out) memset(out, 0, sizeof(*out));
+    if (!name || !created || !out || uid != 1000 || gid != 1000 ||
+        !((phase == 5 && length == 7 && !memcmp(name, "dirname", 7)) ||
+          (phase == 6 && length == 9 && !memcmp(name, "sha256sum", 9))))
+        return EINVAL;
+#ifdef AETHER_FS_PACKAGE_HASH_COLD
+    (void)view; (void)directory; (void)generation; (void)seconds; (void)nanos;
+    return EROFS;
+#else
+    return hash_create_mode(view, directory, generation, name, length, uid, gid,
+                            seconds, nanos, created, out, 0700);
+#endif
+}
+#endif
 
 int aether_zpl_rename(aether_zpl_view *view, uint64_t directory,
                       uint64_t directory_generation, const unsigned char *from,

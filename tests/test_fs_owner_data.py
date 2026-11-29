@@ -124,7 +124,7 @@ class OwnerData(unittest.TestCase):
         maps = start[start.index('    for (0..(supervisor_code.len + 4095)'):start.index('    copy(s, 0x400000, supervisor_code);')]
         binding = '    ownerDataStartup(&s.context().frame);'
         self.assertEqual(start.count(binding), 1)
-        actual = '\n'.join(block(native, name) for name in (
+        actual = 'const combined_application_profile=false;\n' + '\n'.join(block(native, name) for name in (
             'fn addPage(', 'fn byte(', 'fn mapOwnerStack(', 'fn mapOwnerData(', 'fn ownerDataStartup('))
         actual += '\nfn setup(s:*State)void{const supervisor_code=struct{len:usize}{.len=16384};\n'+maps+binding+'\n}\n'
         omissions = (

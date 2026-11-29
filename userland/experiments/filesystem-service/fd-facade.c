@@ -63,7 +63,7 @@ int64_t aefd_file_set_cloexec(struct aefd_client *client, int fd, int cloexec)
     return invoke(client, 6, args, NULL, 0);
 }
 
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
 int64_t aefd_file_replace(struct aefd_client *client, int source, int target)
 {
     const uint64_t args[4] = {(uint64_t)source, (uint64_t)target, 0, 0};

@@ -90,6 +90,17 @@ fn open(c: *const Channel) bool {
 // Caller resolves the exact retained engine handle first. Validate the actual
 // engine counterparts too; token equality alone cannot establish their holder.
 pub fn preflight(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64) ?Plan {
+    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, false);
+}
+
+// Closed hash admission only: authenticated Owner has already consumed storage
+// greetings/validation. Namespace custody stays with Owner and both queues must
+// be drained; a fresh, never-used process pair remains mandatory.
+pub fn preflightHashRetained(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64) ?Plan {
+    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, true);
+}
+
+fn preflightSelected(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64, hash_retained: bool) ?Plan {
     if (owner != 6 or engine.slot != 0 or !engine.admitted or engine.terminal) return null;
     const pr = endpoint(channels, 0, 10, owner, reader, 0) orelse return null;
     const pw = endpoint(channels, 0, 10, owner, writer, 1) orelse return null;
@@ -102,9 +113,12 @@ pub fn preflight(channels: []Channel, owner: usize, engine: Engine, reader: u64,
     }
     for ([_]*Channel{ pr, pw }) |c| {
         if (c.owners[0] != owner or c.owners[1] != owner or c.stream.count != 0) return null;
+        if (hash_retained and (c.read_started or c.write_started)) return null;
     }
     if (nr.lookup(engine.slot, engine.reply) != 1 or nw.lookup(engine.slot, engine.request) != 0) return null;
-    if (nr.read_started or nw.write_started) return null;
+    if (hash_retained) {
+        if (nr.stream.count != 0 or nw.stream.count != 0) return null;
+    } else if (nr.read_started or nw.write_started) return null;
     return .{ .process_reader = pr, .process_writer = pw, .namespace_reader = nr, .namespace_writer = nw, .epoch = engine.request };
 }
 

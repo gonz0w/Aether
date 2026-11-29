@@ -31,7 +31,7 @@ def apply_hash_patch(tree, run):
     if sha(source) != expected['before_sha256'] or sha(patch) != expected['patch_sha256']:
         raise ValueError('selected SHA read-error patch input changed')
     patch_tool = Path('/usr/bin/patch')
-    if sha(patch_tool) != '095358520e36285ea9f57b2bd24219cb8ee9e80f9dc58bcd6074b8c5e9ba1c7d':
+    if sha(patch_tool) != '66cbc7f30b7bd9469e1b7297c8423e78d3e2af7ca81e6a9bfc1bd65e4cbd9ce7':
         raise ValueError('existing pinned patch utility changed')
     run([patch_tool, '-p1', '--batch', '--forward', '-i', patch], tree,
         {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
@@ -45,6 +45,8 @@ def main():
     for name in ('sdk', 'archive', 'tools-lock', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--applet', choices=('dirname', 'sha256sum'), help='build only the affected provider')
+    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf'), default='bytecount',
+                        help='closed provider binding; hash-leaf needs its matched startup/FD sources')
     args = parser.parse_args()
     work = args.work.resolve()
     if not work.is_relative_to(ROOT / 'userland/build'):
@@ -105,16 +107,23 @@ def main():
         spec.loader.exec_module(r1)
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
-        profile = dict(filesystem=True, external=True, home_redirection=True, login_startup=True,
-                       home_cwd=True, home_cwd_exec=True, operator_note=True)
-        baseline = r1.build_helper_profile('provider-baseline', profile, sdk / 'musl-1.2.6', work,
-                                          sdk / 'stage/usr/lib', sdk / 'stage/usr/include', bytecount=True)
-        report['baseline'] = dict(bytes=baseline.stat().st_size, sha256=sha(baseline))
-        provider = baseline.parent / 'providers'
-        providers = sorted(provider.glob('*.o'))
-        # The exact helper link lists _Fork separately; glob includes it once.
-        wraps = ['--wrap=' + name for name in ('main', '_exit', '_Exit', 'getuid', 'geteuid',
-                                               'getgid', 'getegid', 'access', 'getcwd', 'chdir')]
+        report['provider_profile'] = args.profile
+        if args.profile == 'hash-leaf':
+            bound = r1.build_hash_providers('hash-tool', sdk / 'musl-1.2.6', work,
+                                           sdk / 'stage/usr/lib', sdk / 'stage/usr/include', tool=True)
+            provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
+            report['provider_flags'] = bound['flags']
+        else:
+            profile = dict(filesystem=True, external=True, home_redirection=True, login_startup=True,
+                           home_cwd=True, home_cwd_exec=True, operator_note=True)
+            baseline = r1.build_helper_profile('provider-baseline', profile, sdk / 'musl-1.2.6', work,
+                                              sdk / 'stage/usr/lib', sdk / 'stage/usr/include', bytecount=True)
+            report['baseline'] = dict(bytes=baseline.stat().st_size, sha256=sha(baseline))
+            provider = baseline.parent / 'providers'
+            providers = sorted(provider.glob('*.o'))
+            # The exact helper link lists _Fork separately; glob includes it once.
+            wraps = ['--wrap=' + name for name in ('main', '_exit', '_Exit', 'getuid', 'geteuid',
+                                                   'getgid', 'getegid', 'access', 'getcwd', 'chdir')]
         lib = sdk / 'stage/usr/lib'
         common = [str(tools['clang']), '--no-default-config', '--target=x86_64-linux-musl',
                   '-nostdinc', '-isystem', str(sdk / 'stage/usr/include'), '-Oz',
@@ -245,11 +254,17 @@ pub fn main() !void {
                 raise ValueError('strip changed actual parser geometry')
             row['stripped'] = dict(bytes=stripped.stat().st_size, sha256=sha(stripped),
                                    intake_48k_fits=stripped.stat().st_size <= 49152,
+                                   intake_96k_fits=stripped.stat().st_size <= 98304,
                                    program_headers_identical=True, tls_bytes_identical=True,
                                    load_byte_changes_only_section_metadata_at=changed)
             report['candidates'][applet] = row
             save()
-        report['status'] = 'linked; native runtime unsupported by current package bindings'
+        if args.profile == 'hash-leaf' and any(
+                not row['stripped']['intake_96k_fits'] for row in report['candidates'].values()):
+            raise ValueError('matched hash tool exceeds the approved 96 KiB intake')
+        report['status'] = ('linked; matched hash bindings require native qualification'
+                            if args.profile == 'hash-leaf' else
+                            'linked; native runtime unsupported by current package bindings')
         save()
     except Exception as error:
         report['status'] = 'failed'

@@ -333,6 +333,34 @@ impl<T: Channel> Client<T> {
         self.next = next;
         Ok(entry)
     }
+    /// Closed hash profile: actual AF09 metadata protected by the held grant.
+    /// No bytes publish before the complete112-byte body and padding validate.
+    #[cfg(fs_package_hash)]
+    pub fn hash_metadata(&mut self, handle: Handle) -> Result<[u8; 112]> {
+        let (_, binding) = self.binding(handle)?;
+        if binding.rights & 16 == 0 {
+            return Err(Error::Invalid);
+        }
+        let reply = self.exchange(&self.request(12, handle.token))?;
+        if word(&reply, 5) != 112
+            || reply[24..40]
+                .iter()
+                .chain(reply[48..].iter())
+                .any(|b| *b != 0)
+        {
+            return self.fatal(Error::Protocol);
+        }
+        let mut out = [0; 112];
+        for at in [0, 64] {
+            let frame = self.receive()?;
+            let n = (112 - at).min(64);
+            if frame[n..].iter().any(|b| *b != 0) {
+                return self.fatal(Error::Protocol);
+            }
+            out[at..at + n].copy_from_slice(&frame[..n]);
+        }
+        Ok(out)
+    }
     pub fn stat(&mut self, handle: Handle) -> Result<Entry> {
         let (index, binding) = self.binding(handle)?;
         let reply = self.exchange(&self.request(6, handle.token))?;

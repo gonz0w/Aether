@@ -185,7 +185,7 @@ mode_t umask(mode_t requested) { return aether_zsh_umask(requested); }
 #endif
 int open(const char *path, int flags, ...)
 {
-#ifdef AEFD_ZSH_HOME_REDIRECTION_BINDINGS
+#if defined(AEFD_ZSH_HOME_REDIRECTION_BINDINGS) || defined(AEFD_PACKAGE_HASH)
     mode_t mode = 0;
     if (flags & O_CREAT) {
         va_list ap;
@@ -202,7 +202,7 @@ int open(const char *path, int flags, ...)
 int open64(const char *path, int flags, ...);
 int open64(const char *path, int flags, ...)
 {
-#ifdef AEFD_ZSH_HOME_REDIRECTION_BINDINGS
+#if defined(AEFD_ZSH_HOME_REDIRECTION_BINDINGS) || defined(AEFD_PACKAGE_HASH)
     mode_t mode = 0;
     if (flags & O_CREAT) {
         va_list ap;
@@ -235,7 +235,8 @@ int dup(int fd)
 }
 int dup2(int from, int to)
 {
-#if defined(AEFD_DUP2_WIRE) || defined(AEFD_ZSH_HOME_REDIRECTION_BINDINGS)
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_ZSH_HOME_REDIRECTION_BINDINGS) || \
+    (defined(AEFD_PACKAGE_HASH) && !defined(AEFD_ZSH_HELPER_ENTRY))
     int saved = errno;
 #ifdef AEFD_ZSH_HOME_REDIRECTION_BINDINGS
     int64_t result = aefd_context_note_replace(&shell.context, from, to);
@@ -306,8 +307,16 @@ long __aether_waitpid(int pid, int *status, int options)
     int saved = errno;
     long result = -EINVAL;
     if (shell.phase != 2 || shell.context.state != 1 ||
-        shell.identity.slot != 1 || (pid != -1 && pid <= 0) ||
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#ifdef AEFD_PACKAGE_HASH
+        shell.hash_role != 1 || shell.identity.slot < 1 ||
+        shell.identity.slot > 4 ||
+#else
+        shell.identity.slot != 1 ||
+#endif
+        (pid != -1 && pid <= 0) ||
+#ifdef AEFD_PACKAGE_HASH
+        (options & ~11) || (pid != -1 && !aether_fs_session_child_pid(pid)))
+#elif defined(AEFD_ZSH_PROCESS_BINDINGS)
         (options & ~11) ||
         (pid != -1 && (pid < 10 || pid > 108 || (pid - 3) % 7 != 0)))
 #else
@@ -340,8 +349,10 @@ long __aether_waitpid(int pid, int *status, int options)
                     (value == 0 && (options & WNOHANG)) || value == -ECHILD;
         if (value > 0) {
             uint32_t packed = aether_fs_session_u32(frame + 4);
-            valid = valid && value >= 10 && value <= 108 &&
-                    (value - 3) % 7 == 0 &&
+            valid = valid &&
+#ifndef AEFD_PACKAGE_HASH
+                    value >= 10 && value <= 108 && (value - 3) % 7 == 0 &&
+#endif
                     ((packed <= 0xff00 && !(packed & 0xff)) ||
                      (packed > 0 && packed < 127));
         }

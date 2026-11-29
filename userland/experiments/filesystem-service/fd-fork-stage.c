@@ -16,9 +16,9 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
         return -16;
 #endif
     memset(out, 0, 336);
-    memcpy(out, "AEFDB009", 8);
+    memcpy(out, AEFD_STARTUP_MAGIC, 8);
     aefd_put(out, 1, 1 | UINT64_C(336) << 32);
-    memcpy(out + 16, "AEFSH001", 8);
+    memcpy(out + 16, AEFD_IDENTITY_MAGIC, 8);
     aefd_put(out + 24, 0, 29 | UINT64_C(7) << 32);
     aefd_put(out + 32, 0,
              boot->identity.slot | (uint64_t)boot->identity.epoch << 32);
@@ -44,7 +44,13 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
         aefd_put(out + 304, i,
                  boot->credentials[i * 2] |
                      (uint64_t)boot->credentials[i * 2 + 1] << 32);
-    aefd_put(out + 320, 0, 1);
+    aefd_put(out + 320, 0,
+#ifdef AEFD_PACKAGE_HASH
+             boot->hash_role
+#else
+             1
+#endif
+    );
     struct aefd_zsh_snapshot checked;
     if (result ||
         !aefd_zsh_snapshot_decode(out, 336, observed, pid, parent, &checked)) {
@@ -101,10 +107,19 @@ int64_t aefd_fork_arm(struct aefd_fork *f, struct aefd_startup_auxv observed)
     if (!f)
         return -22;
     struct aefd_startup *b = &f->boot;
-    if (f->phase != AEFD_FORK_IDLE || b->context.native.active ||
-        b->context.native.busy)
+    if ((f->phase != AEFD_FORK_IDLE
+#ifdef AEFD_PACKAGE_HASH
+         && f->phase != AEFD_FORK_READY
+#endif
+         ) ||
+        b->context.native.active || b->context.native.busy)
         return -16;
-    if (b->phase != 2 || b->context.state != 1 || b->identity.slot != 1 ||
+    if (b->phase != 2 || b->context.state != 1 ||
+#ifdef AEFD_PACKAGE_HASH
+        b->hash_role != 1 || b->identity.slot < 1 || b->identity.slot > 4 ||
+#else
+        b->identity.slot != 1 ||
+#endif
         b->context.client.live != 1 || b->context.native.retired ||
         observed.input != b->context.native.input ||
         observed.output != b->context.native.output)
@@ -140,7 +155,7 @@ int64_t aefd_fork_arm(struct aefd_fork *f, struct aefd_startup_auxv observed)
     memcpy(raw, AEFD_STARTUP_MAGIC, 8);
     put32(raw, 8, 1);
     put32(raw, 12, AEFD_STARTUP_BYTES);
-    memcpy(raw + 16, "AEFSH001", 8);
+    memcpy(raw + 16, AEFD_IDENTITY_MAGIC, 8);
     put32(raw, 24, 29);
     put32(raw, 28, 7);
     put32(raw, 32, b->identity.slot);
@@ -217,7 +232,7 @@ static int child_grants(struct aefd_fork *f, struct aefd_startup_auxv grants,
                         long pid, long parent)
 {
     if (!aether_fs_session_child_pid(pid) ||
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#if defined(AEFD_ZSH_PROCESS_BINDINGS) && !defined(AEFD_PACKAGE_HASH)
         (pid - 3) % 7 != 0 ||
 #endif
         parent != f->parent_pid || grants.memory == f->parent.memory ||
@@ -312,7 +327,13 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
     reset = 1;
     if (aefd_context_init(&b->context, f->call, f->owner, grants.input,
                           grants.output, b->scratch + 48, 128,
-                          aefd_word(b->scratch + 48, 1), sources, history, 0))
+                          aefd_word(b->scratch + 48, 1), sources, history,
+#ifdef AEFD_PACKAGE_HASH
+                          aether_fs_session_u32(b->scratch + 296)
+#else
+                          0
+#endif
+                              ))
         goto failed;
     constructed = 1;
     b->context.native.active = 1;
@@ -322,6 +343,9 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
     guard.active = 0;
     guard.initialized = 0;
     b->identity = identity;
+#ifdef AEFD_PACKAGE_HASH
+    b->hash_role = aether_fs_session_u32(b->scratch + 320);
+#endif
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
     b->context.mode_control = aether_fs_session_u32(b->scratch + 300);
     for (unsigned i = 0; i < 4; ++i)

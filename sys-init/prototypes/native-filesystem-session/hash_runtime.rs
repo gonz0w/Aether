@@ -1,0 +1,1728 @@
+// SPDX-License-Identifier: BSD-2-Clause
+#![no_std]
+//! One closed hash-leaf Owner. Kernel and channel observations supply authority.
+use abi29_dispatch_core::startup::Identity;
+use core::{mem::MaybeUninit, ptr};
+use fd_startup::{Binding, ForkStreams, Plan, Source};
+use filesystem_readonly::{Binding as FileBinding, Files, Payload, SHUTDOWN_REQUESTS};
+use filesystem_service::{
+    Channel, Message,
+    channel::{Framed, Io},
+};
+use fork_streams::{Caller, Outcome, SessionPipe, State};
+use owner_control::{AppControl, Control, Deadline, Observation, Status};
+#[path = "hash_frames.rs"]
+pub mod hash_frames;
+#[path = "hash_process.rs"]
+pub mod hash_process;
+#[path = "stream_transport.rs"]
+mod stream_transport;
+// Only private baseline restoration is selected; public MODE remains unsupported.
+#[allow(dead_code)]
+#[path = "tty_mode.rs"]
+mod tty_mode;
+use hash_process::{Phase, Role, Settlement, Tree};
+const SNAPSHOT: usize = 98304;
+// Three transitions per descendant lifetime plus every permitted pipe creation.
+const TRACE_EVENTS: usize = 3 * 15 * 3 + 2 * 9;
+const DIGEST: &[u8; 65] = b"bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721\n";
+fn zero(n: i64) -> Result<(), i64> {
+    if n == 0 {
+        Ok(())
+    } else {
+        Err(if n < 0 { n } else { -5 })
+    }
+}
+fn fs(e: filesystem_readonly::Error) -> i64 {
+    match e {
+        filesystem_readonly::Error::Remote(n) | filesystem_readonly::Error::Transport(n) => n,
+        filesystem_readonly::Error::Invalid => -22,
+        filesystem_readonly::Error::Full => -28,
+        _ => -5,
+    }
+}
+fn tty_errno(_: serial_tty::Error) -> i64 {
+    -5
+}
+fn word(raw: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(raw[at..at + 4].try_into().unwrap())
+}
+fn source(selector: u32) -> Source {
+    Source {
+        reference: 0x7a000001 | selector << 16,
+        selector,
+        rights: if selector == 0 { 1 } else { 2 },
+        bound: 16,
+    }
+}
+fn caller(id: Identity) -> Caller {
+    if id.slot == 1 {
+        Caller::Parent
+    } else {
+        Caller::Participant {
+            slot: id.slot as usize - 1,
+            generation: id.epoch,
+        }
+    }
+}
+fn binding(id: Identity, generation: u64) -> FileBinding {
+    FileBinding {
+        slot: id.slot as u8,
+        process_generation: id.epoch as u8,
+        handle: id.handle,
+        map_generation: generation,
+    }
+}
+struct Budget {
+    left: u32,
+    reserve: u32,
+    deadline: Deadline,
+    sequence: u64,
+    tick: u64,
+    failed: i64,
+}
+impl Budget {
+    fn spend(&mut self, count: u32) -> Result<(), i64> {
+        if self.failed != 0 {
+            return Err(self.failed);
+        }
+        self.left = self.left.checked_sub(count).ok_or(-110)?;
+        Ok(())
+    }
+    fn observe(&mut self, k: &mut impl Control) -> Result<(), i64> {
+        self.spend(1)?;
+        let raw = k.observe_events();
+        let seen = Observation::checked(raw)?;
+        if seen.tick < self.tick || seen.sequence < self.sequence {
+            return Err(-5);
+        }
+        self.tick = seen.tick;
+        self.sequence = self.deadline.check(raw)?;
+        Ok(())
+    }
+    fn before(&mut self, k: &mut impl Control) -> Result<(), i64> {
+        self.observe(k)?;
+        self.spend(1)
+    }
+    fn park(&mut self, k: &mut impl Control, sequence: u64) -> Result<(), i64> {
+        self.before(k)?;
+        let raw = k.park_events(sequence, Some(self.deadline));
+        let seen = Observation::checked(raw)?;
+        if seen.tick < self.tick || seen.sequence < self.sequence || seen.sequence < sequence {
+            return Err(-5);
+        }
+        self.tick = seen.tick;
+        self.sequence = self.deadline.check(raw)?;
+        Ok(())
+    }
+}
+#[derive(Clone, Copy)]
+struct End {
+    cap: u64,
+    owned: bool,
+    attempted: bool,
+    status: i64,
+}
+impl End {
+    const EMPTY: Self = Self {
+        cap: 0,
+        owned: false,
+        attempted: false,
+        status: -5,
+    };
+}
+#[derive(Clone, Copy)]
+struct Peer {
+    ends: [End; 4],
+    frame: [u8; 32],
+    at: usize,
+    pending: bool,
+    credits: u8,
+}
+#[derive(Clone, Copy)]
+enum RunPhase {
+    Ready,
+    Greeting,
+    Seed,
+    ColdAuth,
+    Root,
+    Dispatch,
+    Finish,
+}
+#[derive(Clone, Copy)]
+struct Failure {
+    code: i64,
+    phase: RunPhase,
+    tick: u64,
+    requests: u32,
+    left: u32,
+}
+impl Failure {
+    fn row(&self, out: &mut [u8; 96]) -> Option<usize> {
+        fn text(out: &mut [u8; 96], at: &mut usize, value: &[u8]) -> Option<()> {
+            let end = at.checked_add(value.len()).filter(|n| *n <= out.len())?;
+            out[*at..end].copy_from_slice(value);
+            *at = end;
+            Some(())
+        }
+        fn number(out: &mut [u8; 96], at: &mut usize, mut value: u64) -> Option<()> {
+            let mut digits = [0; 20];
+            let mut begin = digits.len();
+            loop {
+                begin -= 1;
+                digits[begin] = b'0' + (value % 10) as u8;
+                value /= 10;
+                if value == 0 {
+                    break;
+                }
+            }
+            text(out, at, &digits[begin..])
+        }
+        let mut at = 0;
+        text(out, &mut at, b"AETHER HASH FAIL v=1 c=")?;
+        if self.code < 0 {
+            text(out, &mut at, b"-")?;
+        }
+        number(out, &mut at, self.code.unsigned_abs())?;
+        text(out, &mut at, b" p=")?;
+        text(
+            out,
+            &mut at,
+            match self.phase {
+                RunPhase::Ready => b"ready",
+                RunPhase::Greeting => b"greeting",
+                RunPhase::Seed => b"seed",
+                RunPhase::ColdAuth => b"cold-auth",
+                RunPhase::Root => b"root",
+                RunPhase::Dispatch => b"dispatch",
+                RunPhase::Finish => b"finish",
+            },
+        )?;
+        text(out, &mut at, b" t=")?;
+        number(out, &mut at, self.tick)?;
+        text(out, &mut at, b" n=")?;
+        number(out, &mut at, u64::from(self.requests))?;
+        text(out, &mut at, b" b=")?;
+        number(out, &mut at, u64::from(self.left))?;
+        text(out, &mut at, b"\n")?;
+        Some(at)
+    }
+}
+impl Peer {
+    const EMPTY: Self = Self {
+        ends: [End::EMPTY; 4],
+        frame: [0; 32],
+        at: 0,
+        pending: false,
+        credits: 0,
+    };
+}
+/// Armed only across one exclusive Files call; pointers loan disjoint fixed-slot
+/// fields. No pointer to Runtime, workspace, request or application is retained.
+pub struct Namespace<K: Control> {
+    kernel: K,
+    reader: u64,
+    writer: u64,
+    budget: *mut Budget,
+    count: *mut u32,
+    ends: *mut [End; 4],
+    bodies: usize,
+    cleanup: bool,
+    closed: Option<[i64; 2]>,
+}
+impl<K: Control> Namespace<K> {
+    fn disarm(&mut self) {
+        self.budget = ptr::null_mut();
+        self.count = ptr::null_mut();
+        self.ends = ptr::null_mut();
+    }
+    fn before(&mut self) -> Result<(), i64> {
+        if self.budget.is_null() || self.closed.is_some() {
+            return Err(-9);
+        }
+        // SAFETY: caller arms exclusive disjoint final-slot loans through this call.
+        unsafe { (&mut *self.budget).before(&mut self.kernel) }
+    }
+    fn verify(&mut self, engine: u64) -> Result<(), filesystem_readonly::Error> {
+        loop {
+            self.before()
+                .map_err(filesystem_readonly::Error::Transport)?;
+            // SAFETY: same live exclusive loan, no Runtime access until disarm.
+            let sequence = unsafe { (*self.budget).sequence };
+            let raw = self.kernel.ctl(0x20001, engine, 0);
+            if raw.0 > 0 {
+                if raw.0 != 1 || raw.2 != 1 {
+                    return Err(filesystem_readonly::Error::Protocol);
+                }
+                break;
+            }
+            if raw.0 < 0 {
+                return Err(filesystem_readonly::Error::Transport(raw.0));
+            }
+            // Recheck terminal after preserving the sequence and before parking.
+            self.before()
+                .map_err(filesystem_readonly::Error::Transport)?;
+            let again = self.kernel.ctl(0x20001, engine, 0);
+            if again.0 > 0 {
+                if again.0 != 1 || again.2 != 1 {
+                    return Err(filesystem_readonly::Error::Protocol);
+                }
+                break;
+            }
+            if again.0 < 0 {
+                return Err(filesystem_readonly::Error::Transport(again.0));
+            }
+            // SAFETY: same loan; original observation survives both queries.
+            unsafe { (&mut *self.budget).park(&mut self.kernel, sequence) }
+                .map_err(filesystem_readonly::Error::Transport)?;
+        }
+        let mut byte = [0];
+        self.before()
+            .map_err(filesystem_readonly::Error::Transport)?;
+        if self.kernel.transfer(self.reader, &mut byte, false) != 0 {
+            return Err(filesystem_readonly::Error::Protocol);
+        }
+        self.before()
+            .map_err(filesystem_readonly::Error::Transport)?;
+        if self.kernel.transfer(self.writer, &mut byte, true) != -32 {
+            return Err(filesystem_readonly::Error::Protocol);
+        }
+        Ok(())
+    }
+}
+impl<K: Control> Io for &mut Namespace<K> {
+    fn transfer(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
+        if let Err(e) = self.before() {
+            return e;
+        }
+        self.kernel.transfer(
+            if writing { self.writer } else { self.reader },
+            bytes,
+            writing,
+        )
+    }
+    fn wait(&mut self, _: bool) -> i64 {
+        match self.before() {
+            Err(e) => e,
+            Ok(()) => self.kernel.ctl(0x1fffe, 0, 0).0,
+        }
+    }
+    fn close(&mut self) -> [i64; 2] {
+        Channel::close(*self)
+    }
+}
+impl<K: Control> Channel for Namespace<K> {
+    fn send(&mut self, frame: &Message) -> Result<(), i64> {
+        if self.budget.is_null() || self.closed.is_some() {
+            return Err(-9);
+        }
+        if self.bodies != 0 {
+            self.bodies -= 1;
+        } else {
+            let q = |at: usize| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
+            let op = q(8);
+            if &frame[..8] != b"AFSRPC09" || !(1..=14).contains(&op) || op == 13 {
+                return Err(-22);
+            }
+            // SAFETY: count is a disjoint live monotonic loan. Count attempts
+            // before transport effects; data-body frames never mint more credit.
+            let count = unsafe { &mut *self.count };
+            let limit = if self.cleanup {
+                256
+            } else {
+                256 - SHUTDOWN_REQUESTS
+            };
+            if *count >= limit || self.cleanup && !matches!(op, 3 | 4) {
+                return Err(-28);
+            }
+            *count += 1;
+            let n = match op {
+                1 | 5 => q(40),
+                7..=11 => (q(40) & 0xffffffff) + (q(40) >> 32),
+                _ => 0,
+            };
+            if n > 4096 {
+                return Err(-22);
+            }
+            self.bodies = (n as usize).div_ceil(64);
+        }
+        let mut copy = *frame;
+        Framed(self).send(&mut copy)
+    }
+    fn receive(&mut self, frame: &mut Message) -> Result<(), i64> {
+        Framed(self).receive(frame)
+    }
+    fn close(&mut self) -> [i64; 2] {
+        if let Some(value) = self.closed {
+            return value;
+        }
+        if self.ends.is_null() {
+            return [-9; 2];
+        }
+        // SAFETY: exclusive journal loan; each prepaid physical close is marked
+        // before its one leaf call. No ordinary deadline or retry is introduced.
+        let result = unsafe {
+            [self.reader, self.writer].map(|cap| {
+                let Some(end) = (&mut *self.ends)
+                    .iter_mut()
+                    .find(|e| e.cap == cap && e.owned)
+                else {
+                    return -9;
+                };
+                if end.attempted {
+                    return end.status;
+                }
+                end.attempted = true;
+                end.status = self.kernel.close(cap);
+                end.status
+            })
+        };
+        self.closed = Some(result);
+        self.disarm();
+        result
+    }
+}
+struct ClearSnapshot<'a>(&'a mut [u8; SNAPSHOT]);
+impl Drop for ClearSnapshot<'_> {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+pub struct Runtime<K: AppControl> {
+    kernel: K,
+    budget: Budget,
+    tree: Tree,
+    streams: State,
+    peers: [Peer; 4],
+    engine_ends: [End; 4],
+    engine: u64,
+    files: MaybeUninit<Files<Namespace<K>>>,
+    files_live: bool,
+    requests: u32,
+    payload: Payload<'static>,
+    next_map: u64,
+    saved: [u8; 672],
+    arguments: [u8; 272],
+    stdout: usize,
+    stderr: usize,
+    root_status: Option<i32>,
+    mutations: usize,
+    trace: [u8; TRACE_EVENTS * 3],
+    trace_events: u8,
+    tty: Option<(
+        serial_tty::Terminal,
+        serial_tty::Bindings,
+        serial_tty::Caller,
+        tty_mode::State,
+    )>,
+    contained: bool,
+    halt_attempted: bool,
+    console_attempted: bool,
+    phase: RunPhase,
+    failure: Option<Failure>,
+}
+impl<K: AppControl> Runtime<K> {
+    pub fn initialize_in_place<'a>(
+        slot: &'a mut MaybeUninit<Self>,
+        kernel: K,
+        payload: Payload<'static>,
+    ) -> Result<&'a mut Self, i64> {
+        let streams = State::new(
+            [None, Some(source(1)), Some(source(2))],
+            [SessionPipe::new(), SessionPipe::new()],
+        )
+        .map_err(i64::from)?;
+        let deadline = Deadline::after(0, 6000)?;
+        let p = slot.as_mut_ptr();
+        // SAFETY: exclusive aligned final slot; project disjoint raw fields only.
+        // No whole Runtime or Files temporary, and no reference before all fields
+        // are initialized. The owning kernel is moved last after fallible work.
+        unsafe {
+            macro_rules! put {
+                ($field:ident, $value:expr) => {
+                    ptr::addr_of_mut!((*p).$field).write($value)
+                };
+            }
+            put!(
+                budget,
+                Budget {
+                    left: 1_000_000 - 12,
+                    reserve: 12,
+                    deadline,
+                    sequence: 0,
+                    tick: 0,
+                    failed: 0
+                }
+            );
+            put!(tree, Tree::new());
+            put!(streams, streams);
+            put!(peers, [Peer::EMPTY; 4]);
+            put!(engine_ends, [End::EMPTY; 4]);
+            put!(engine, 0);
+            put!(files, MaybeUninit::uninit());
+            put!(files_live, false);
+            put!(requests, 0);
+            put!(payload, payload);
+            put!(next_map, 1);
+            put!(saved, [0; 672]);
+            put!(arguments, [0; 272]);
+            put!(stdout, 0);
+            put!(stderr, 0);
+            put!(root_status, None);
+            put!(mutations, 0);
+            put!(trace, [0; TRACE_EVENTS * 3]);
+            put!(trace_events, 0);
+            put!(tty, None);
+            put!(contained, false);
+            put!(halt_attempted, false);
+            put!(console_attempted, false);
+            put!(phase, RunPhase::Ready);
+            put!(failure, None);
+            put!(kernel, kernel);
+            Ok(slot.assume_init_mut())
+        }
+    }
+    fn ctl(&mut self, op: u64, handle: u64, value: u64) -> Result<Status, i64> {
+        self.budget.before(&mut self.kernel)?;
+        Ok(self.kernel.ctl(op, handle, value))
+    }
+    fn receipt(&mut self, process: u64) -> Result<Status, i64> {
+        self.budget.before(&mut self.kernel)?;
+        Ok(self.kernel.receipt(process))
+    }
+    fn trace_room(&self) -> Result<(), i64> {
+        if usize::from(self.trace_events) < TRACE_EVENTS {
+            Ok(())
+        } else {
+            Err(-28)
+        }
+    }
+    fn trace_event(&mut self, kind: u8, pid: u32, value: u32) -> Result<(), i64> {
+        self.trace_room()?;
+        let pid = u8::try_from(pid).map_err(|_| -5)?;
+        let value = u8::try_from(value).map_err(|_| -5)?;
+        let at = usize::from(self.trace_events) * 3;
+        self.trace[at..at + 3].copy_from_slice(&[kind, pid, value]);
+        self.trace_events += 1;
+        Ok(())
+    }
+    fn files<R>(
+        &mut self,
+        f: impl FnOnce(&mut Files<Namespace<K>>) -> Result<R, filesystem_readonly::Error>,
+    ) -> Result<R, i64> {
+        if !self.files_live {
+            return Err(-9);
+        }
+        // SAFETY: successful in-place construction set files_live. The mutable
+        // Files borrow and three disjoint loans cannot escape this synchronous call.
+        let files = unsafe { self.files.assume_init_mut() };
+        let (budget, count, ends) = (&mut self.budget, &mut self.requests, &mut self.engine_ends);
+        files
+            .configure(|io| {
+                io.budget = budget;
+                io.count = count;
+                io.ends = ends;
+                Ok(())
+            })
+            .map_err(fs)?;
+        let result = f(files).map_err(fs);
+        let disarmed = files.configure(|io| {
+            io.disarm();
+            Ok(())
+        });
+        // A closed client can reject configure after recording both closes.
+        if result.is_ok() && disarmed.is_err() && files.cleanup().is_none() {
+            return Err(-5);
+        }
+        result
+    }
+    fn pair(&mut self, factory: u64, peer: Option<usize>) -> Result<[u64; 4], i64> {
+        for pair in 0..2 {
+            let got = self.ctl(0x24000, factory, 0)?;
+            if got.0 <= 0 {
+                return Err(if got.0 < 0 { got.0 } else { -5 });
+            }
+            for (side, cap) in [got.0 as u64, got.1].into_iter().enumerate() {
+                let end = End {
+                    cap,
+                    owned: true,
+                    ..End::EMPTY
+                };
+                if let Some(i) = peer {
+                    self.peers[i].ends[2 * pair + side] = end;
+                } else {
+                    self.engine_ends[2 * pair + side] = end;
+                }
+                if cap >> 24 != 0xd1
+                    || cap & 255 != side as u64 + 1
+                    || (cap >> 8) & 255 == 0
+                    || (cap >> 8) & 255 > if peer.is_some() { 15 } else { 3 }
+                    || if peer.is_some() {
+                        (cap >> 16) & 255 >= 10
+                    } else {
+                        !matches!((cap >> 16) & 255, 10 | 11)
+                    }
+                {
+                    return Err(-5);
+                }
+            }
+        }
+        let caps = if let Some(i) = peer {
+            self.peers[i].ends.map(|e| e.cap)
+        } else {
+            self.engine_ends.map(|e| e.cap)
+        };
+        if (0..4).any(|i| caps[..i].contains(&caps[i])) {
+            return Err(-5);
+        }
+        Ok(caps)
+    }
+    fn provision(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        if self.engine != 0 || self.files_live {
+            return Err(-16);
+        }
+        self.budget.spend(4)?; // Prepay all acquired endpoints, including a known launch refusal.
+        let caps = self.pair(0xd002, None)?;
+        self.budget.before(&mut self.kernel)?;
+        // Unknown launch may have transferred these exact endpoints: never retry.
+        self.engine_ends[0].owned = false;
+        self.engine_ends[3].owned = false;
+        let got = self.kernel.engine(caps[0], caps[3]);
+        if got != 0xb0000101 {
+            if got < 0 {
+                self.engine_ends[0].owned = true;
+                self.engine_ends[3].owned = true;
+            }
+            return Err(if got < 0 { got } else { -5 });
+        }
+        self.engine = got as u64;
+        self.budget.before(&mut self.kernel)?;
+        zero(self.kernel.delegate(self.engine, &[8, 2097152, 7]))?;
+        loop {
+            let s = self.ctl(0x20001, self.engine, 0)?;
+            if s.0 != 0 || s.1 > 1 || s.2 != 0 {
+                return Err(-5);
+            }
+            if s.1 == 1 {
+                break;
+            }
+            self.ctl(0x1fffe, 0, 0)?;
+        }
+        let io = Namespace {
+            kernel: self.kernel.clone(),
+            reader: caps[2],
+            writer: caps[1],
+            budget: &mut self.budget,
+            count: &mut self.requests,
+            ends: &mut self.engine_ends,
+            bodies: 0,
+            cleanup: false,
+            closed: None,
+        };
+        self.phase = RunPhase::Greeting;
+        let files = Files::connect_in_place(&mut self.files, io, caps[0], self.payload)
+            .map_err(|e| fs(e.error))?;
+        files
+            .configure(|io| {
+                io.disarm();
+                Ok(())
+            })
+            .map_err(fs)?;
+        self.files_live = true;
+        if cfg!(native_package_hash_cold) {
+            self.phase = RunPhase::ColdAuth;
+            self.files(|f| f.cold(work))?;
+        } else {
+            let effects = self.payload.seed_mutations();
+            // Bootstrap /pkg is engine-local; six other creates, all payload
+            // writes and six held-reference lookups precede seven shutdown RPCs.
+            let rpc = u32::try_from(effects - 1 + 6).map_err(|_| -28)?;
+            if self
+                .requests
+                .checked_add(rpc + SHUTDOWN_REQUESTS)
+                .is_none_or(|n| n > 256)
+            {
+                return Err(-28);
+            }
+            self.start_seed()?;
+            self.mutations = self.files(|f| f.seed(work))?;
+            self.finish_seed()?;
+        }
+        work.fill(0);
+        Ok(())
+    }
+    fn start_seed(&mut self) -> Result<(), i64> {
+        if cfg!(native_package_hash_cold)
+            || !matches!(self.phase, RunPhase::Greeting)
+            || self.budget.deadline.get() != 6000
+            || !self.files_live
+            || self.engine == 0
+            || self.mutations != 0
+        {
+            return Err(-9);
+        }
+        // Both greetings are already published. A fresh successful check under
+        // startup's outgoing bound must precede the absolute workload deadline.
+        self.budget.observe(&mut self.kernel)?;
+        self.budget.deadline = Deadline::after(0, 24000)?;
+        self.phase = RunPhase::Seed;
+        Ok(())
+    }
+    fn finish_seed(&mut self) -> Result<(), i64> {
+        if cfg!(native_package_hash_cold)
+            || !matches!(self.phase, RunPhase::Seed)
+            || self.budget.deadline.get() != 24000
+            || !self.files_live
+            || self.engine == 0
+        {
+            return Err(-9);
+        }
+        if self.mutations != self.payload.seed_mutations() || self.mutations > 67 {
+            return Err(-5);
+        }
+        // Never reuse a cached tick or extend an already expired seed phase.
+        self.budget.observe(&mut self.kernel)?;
+        let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?.min(30000);
+        self.budget.deadline = Deadline::after(0, deadline)?;
+        self.phase = RunPhase::Finish;
+        Ok(())
+    }
+    fn id(&self, i: usize) -> Result<Identity, i64> {
+        self.tree.at(i).and_then(|p| p.identity).ok_or(-9)
+    }
+    fn expected(&self, i: usize) -> Result<hash_frames::Expected, i64> {
+        let id = self.id(i)?;
+        let p = self.tree.peer(id)?;
+        Ok(hash_frames::Expected {
+            identity: id,
+            parent: p.parent,
+            generation: p.generation,
+            role: p.role,
+        })
+    }
+    fn file_binding(&self, i: usize) -> Result<FileBinding, i64> {
+        let e = self.expected(i)?;
+        Ok(binding(e.identity, e.generation))
+    }
+    fn io(&mut self, i: usize, bytes: &mut [u8], writing: bool) -> Result<(), i64> {
+        struct Steps<'a, K: Control> {
+            k: &'a mut K,
+            b: &'a mut Budget,
+            cap: u64,
+        }
+        impl<K: Control> stream_transport::Steps for Steps<'_, K> {
+            fn transfer(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
+                if let Err(e) = self.b.before(self.k) {
+                    return e;
+                }
+                self.k.transfer(self.cap, bytes, writing)
+            }
+            fn wait(&mut self, _: bool) -> i64 {
+                match self.b.before(self.k) {
+                    Err(e) => e,
+                    Ok(()) => self.k.ctl(0x1fffe, 0, 0).0,
+                }
+            }
+        }
+        let cap = self.peers[i].ends[if writing { 3 } else { 0 }];
+        if !cap.owned || cap.attempted {
+            return Err(-9);
+        }
+        stream_transport::transfer(
+            &mut Steps {
+                k: &mut self.kernel,
+                b: &mut self.budget,
+                cap: cap.cap,
+            },
+            bytes,
+            writing,
+        )
+    }
+    fn root(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        if self.budget.left < 40 {
+            return Err(-28);
+        }
+        self.budget.spend(6)?;
+        self.peers[0].credits = 6;
+        let caps = self.pair(0xd001, Some(0))?;
+        launch_arguments(&mut self.arguments);
+        work.fill(0);
+        work[..8].copy_from_slice(b"AENAP002");
+        work[8..16].copy_from_slice(&320u64.to_le_bytes());
+        work[16..288].copy_from_slice(&self.arguments);
+        for (at, value) in [
+            (288, self.engine),
+            (296, self.engine_ends[2].cap),
+            (304, self.engine_ends[1].cap),
+        ] {
+            work[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        self.budget.before(&mut self.kernel)?;
+        self.peers[0].ends[2].owned = false;
+        self.peers[0].ends[1].owned = false;
+        let record: &[u8; 320] = (&work[..320]).try_into().unwrap();
+        let got = self.kernel.launch_app(record, caps[2], caps[1]);
+        work.fill(0);
+        if got != 0xb0000102 {
+            if got < 0 {
+                self.peers[0].ends[2].owned = true;
+                self.peers[0].ends[1].owned = true;
+            }
+            return Err(if got < 0 { got } else { -5 });
+        }
+        let id = Identity::admitted(1, 1, got as u64).map_err(i64::from)?;
+        self.tree.root(id, self.next_map)?;
+        let generation = self.next_map;
+        self.files(|f| f.admit_root(binding(id, generation)))?;
+        let who = serial_tty::Caller {
+            identity: id.handle,
+            generation: 1,
+        };
+        let (mut terminal, refs) = serial_tty::Terminal::admit(
+            id.handle,
+            who,
+            [
+                serial_tty::Rights::READ.union(serial_tty::Rights::MODE),
+                serial_tty::Rights::WRITE,
+                serial_tty::Rights::WRITE,
+            ],
+            serial_tty::Mode::IMMEDIATE,
+        )
+        .map_err(tty_errno)?;
+        let mode = tty_mode::State::admit(&mut terminal, &refs, who)?;
+        self.tty = Some((terminal, refs, who, mode));
+        let mut plan = Plan {
+            identity: id,
+            shell: 1,
+            parent: 7,
+            generation: self.next_map,
+            bindings: [Binding::default(); 16],
+            sources: [Source::default(); 7],
+            history: [0; 2],
+        };
+        plan.bindings[0] = Binding {
+            kind: 6,
+            selector: 1,
+            cloexec: 0,
+        };
+        for n in 1..3 {
+            plan.bindings[n] = Binding {
+                kind: 4,
+                selector: n as u8,
+                cloexec: 0,
+            };
+            plan.sources[n] = source(n as u32);
+        }
+        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        hash_frames::encode(&plan, Role::Shell, raw)?;
+        self.io(0, raw, true)?;
+        work.fill(0);
+        Ok(())
+    }
+    fn validate_files(&mut self, i: usize, plan: &Plan) -> Result<(), i64> {
+        let b = self.file_binding(i)?;
+        let actual = self.files(|f| f.file_view(b))?;
+        let mut present = 0;
+        let mut cloexec = 0;
+        for v in &plan.bindings {
+            if v.kind == 3 {
+                present |= 1 << v.selector;
+                if v.cloexec != 0 {
+                    cloexec |= 1 << v.selector;
+                }
+            }
+        }
+        if actual != (present, cloexec) {
+            return Err(-9);
+        }
+        Ok(())
+    }
+    fn frozen(&mut self, id: Identity) -> Result<u64, i64> {
+        loop {
+            let s = self.ctl(0x23004, id.handle, 0)?;
+            if s.0 > 0 {
+                return Ok(s.0 as u64);
+            }
+            if s.0 < 0 {
+                return Err(s.0);
+            }
+            self.ctl(0x1fffe, 0, 0)?;
+        }
+    }
+    fn close_peer(&mut self, i: usize) -> Result<(), i64> {
+        let mut error = 0;
+        for end in &mut self.peers[i].ends {
+            if !end.owned || end.attempted {
+                continue;
+            }
+            if self.peers[i].credits == 0 {
+                return Err(-5);
+            }
+            self.peers[i].credits -= 1;
+            end.attempted = true;
+            end.status = self.kernel.close(end.cap);
+            if end.status != 0 {
+                error = end.status;
+            }
+        }
+        zero(error)
+    }
+    fn fork(&mut self, i: usize, work: &mut [u8; 4096]) -> Result<(), i64> {
+        let expected = self.expected(i)?;
+        let (plan, sequence) = hash_frames::request(&work[..368], b"AEZFK001", expected)?;
+        self.tree.shell(expected.identity)?;
+        self.streams
+            .validate_context(caller(expected.identity), &plan)
+            .map_err(i64::from)?;
+        self.validate_files(i, &plan)?;
+        self.trace_room()?;
+        let freeze = self.frozen(expected.identity)?;
+        if self.budget.left < 40 || self.requests > 256 - SHUTDOWN_REQUESTS {
+            return Err(-28);
+        }
+        self.next_map = self
+            .next_map
+            .checked_add(1)
+            .filter(|n| *n != u64::MAX)
+            .ok_or(-28)?;
+        let child = self
+            .tree
+            .stage(expected.identity, sequence, self.next_map)?;
+        let c = child.slot as usize - 1;
+        self.peers[c] = Peer::EMPTY;
+        self.budget.spend(6)?;
+        self.peers[c].credits = 6;
+        let caps = match self.pair(0xd001, Some(c)) {
+            Ok(v) => v,
+            Err(e) => {
+                self.close_peer(c)?;
+                self.tree.cancelled(child, e)?;
+                zero(self.ctl(0x23005, expected.identity.handle, freeze)?.0)?;
+                let mut reply = hash_frames::receipt(b"AEZFR001", sequence, e)?;
+                self.io(i, &mut reply, true)?;
+                return Ok(());
+            }
+        };
+        self.streams
+            .stage_from(caller(expected.identity), child.pid, &plan)
+            .map_err(i64::from)?;
+        self.budget.before(&mut self.kernel)?;
+        self.peers[c].ends[2].owned = false;
+        self.peers[c].ends[1].owned = false;
+        let result = self.kernel.copy(
+            expected.identity.handle,
+            child.slot,
+            freeze,
+            caps[2],
+            caps[1],
+        );
+        if result != child.handle as i64 {
+            if !(-4095..=-1).contains(&result) {
+                self.tree.poison();
+                return Err(-5);
+            }
+            self.peers[c].ends[2].owned = true;
+            self.peers[c].ends[1].owned = true;
+            self.streams.cancel_stage(child.pid).map_err(i64::from)?;
+            self.close_peer(c)?;
+            zero(self.ctl(0x23005, expected.identity.handle, freeze)?.0)?;
+            self.tree.cancelled(child, result)?;
+            let mut reply = hash_frames::receipt(b"AEZFR001", sequence, result)?;
+            self.io(i, &mut reply, true)?;
+            return Ok(());
+        }
+        self.tree.copied(child, result)?;
+        self.trace_event(1, expected.identity.pid, child.pid)?;
+        let parent = binding(expected.identity, expected.generation);
+        let child_binding = binding(child, self.next_map);
+        self.files(|f| f.inherit(parent, child_binding))?;
+        let mut inherited = plan;
+        inherited.identity = child;
+        inherited.parent = expected.identity.pid;
+        inherited.generation = self.next_map;
+        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        hash_frames::encode(&inherited, Role::Shell, raw)?;
+        self.io(c, raw, true)?;
+        Ok(())
+    }
+    fn child_ready(&mut self, i: usize, raw: &[u8; 32]) -> Result<(), i64> {
+        let e = self.expected(i)?;
+        let p = *self.tree.peer(e.identity)?;
+        if i == 0
+            || p.phase != Phase::Starting
+            || hash_frames::decode_receipt(raw, b"AEZFC001", p.sequence)? != e.identity.pid as i64
+        {
+            return Err(-9);
+        }
+        self.streams
+            .child_ready(e.identity.pid)
+            .map_err(i64::from)?;
+        let parent = (0..4)
+            .find(|n| {
+                self.tree
+                    .at(*n)
+                    .is_some_and(|p| p.identity.is_some_and(|id| id.pid == e.parent))
+            })
+            .ok_or(-9)?;
+        let mut reply = hash_frames::receipt(b"AEZFR001", p.sequence, e.identity.pid as i64)?;
+        self.io(parent, &mut reply, true)?;
+        self.tree.ready(e.identity)
+    }
+    fn refuse_exec(
+        &mut self,
+        i: usize,
+        sequence: u64,
+        freeze: u64,
+        before: Status,
+        code: i64,
+    ) -> Result<(), i64> {
+        if !(-4095..=-1).contains(&code) {
+            return Err(-5);
+        }
+        let id = self.id(i)?;
+        if self.receipt(id.handle)? != before {
+            return Err(-5);
+        }
+        let b = self.file_binding(i)?;
+        self.files(|f| f.exec_refused(b))?;
+        zero(self.ctl(0x23005, id.handle, freeze)?.0)?;
+        self.tree.exec_refused(id, code)?;
+        let mut reply = hash_frames::receipt(b"AEZER001", sequence, code)?;
+        self.io(i, &mut reply, true)
+    }
+    fn exec(
+        &mut self,
+        i: usize,
+        work: &mut [u8; 4096],
+        image: &mut [u8; SNAPSHOT],
+    ) -> Result<(), i64> {
+        self.saved.copy_from_slice(&work[..672]);
+        self.arguments.copy_from_slice(&self.saved[400..672]);
+        let e = self.expected(i)?;
+        let (mut plan, sequence) = hash_frames::request(&self.saved, b"AEZEX001", e)?;
+        self.streams
+            .validate_context(caller(e.identity), &plan)
+            .map_err(i64::from)?;
+        self.validate_files(i, &plan)?;
+        let path: [u8; 32] = self.saved[368..400].try_into().unwrap();
+        let n = path.iter().position(|b| *b == 0).ok_or(-22)?;
+        if path[n..].iter().any(|b| *b != 0) {
+            return Err(-22);
+        }
+        let b = binding(e.identity, e.generation);
+        let arguments = self.arguments;
+        self.trace_room()?;
+        // Validation is pure and precedes tree, snapshot and native image effects.
+        let checked = self.files(|f| f.validate_exec(b, &path[..n], &arguments));
+        let freeze = self.frozen(e.identity)?;
+        self.tree.exec_begin(e.identity, sequence)?;
+        let before = self.receipt(e.identity.handle)?;
+        if before.0 < 0 || before.2 != 0 {
+            return Err(-5);
+        }
+        if let Err(code) = checked {
+            return self.refuse_exec(i, sequence, freeze, before, code);
+        }
+        let clear = ClearSnapshot(image);
+        let remaining = 256u32.checked_sub(self.requests).ok_or(-28)?;
+        let size = match self.files(|f| f.snapshot_tool(b, &path[..n], clear.0, work, remaining)) {
+            Ok(n) => n,
+            Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
+        };
+        self.budget.before(&mut self.kernel)?;
+        let actual =
+            self.kernel
+                .exec_file(e.identity.handle, freeze, &self.arguments, &clear.0[..size]);
+        drop(clear); // Clear the complete96KiB on success, refusal and every error.
+        if actual != 0 {
+            return self.refuse_exec(i, sequence, freeze, before, actual);
+        }
+        if self.receipt(e.identity.handle)? != (freeze as i64, 0xc004, 1) {
+            self.tree.poison();
+            return Err(-5);
+        }
+        self.trace_event(
+            2,
+            e.identity.pid,
+            if &path[..n] == b"/pkg/bin/dirname" {
+                2
+            } else {
+                3
+            },
+        )?;
+        // Actual commit irreversibly retires all Shell authority before any
+        // subsequent publication or transport can fail. No committed replay.
+        self.streams
+            .commit_exec(caller(e.identity), &mut plan)
+            .map_err(i64::from)?;
+        self.streams
+            .retire_factory(caller(e.identity))
+            .map_err(i64::from)?;
+        let next = e
+            .generation
+            .checked_add(1)
+            .filter(|v| *v != u64::MAX)
+            .ok_or(-28)?;
+        let next_binding = self.files(|f| f.exec_committed(b, next))?;
+        self.tree.exec_committed(e.identity, next)?;
+        let (present, _) = self.files(|f| f.file_view(next_binding))?;
+        for v in &mut plan.bindings {
+            if v.kind == 3 && present & (1 << v.selector) == 0 {
+                *v = Binding::default();
+            }
+        }
+        plan.generation = next;
+        let raw: &mut [u8; 336] = (&mut work[..336]).try_into().unwrap();
+        hash_frames::encode(&plan, Role::Tool, raw)?;
+        self.budget.before(&mut self.kernel)?;
+        zero(self.kernel.publish(e.identity.handle, freeze))?;
+        self.io(i, raw, true)?;
+        self.saved.fill(0);
+        self.arguments.fill(0);
+        Ok(())
+    }
+    fn terminal(&mut self, i: usize) -> Result<bool, i64> {
+        let Some(p) = self.tree.at(i) else {
+            return Ok(false);
+        };
+        let id = p.identity.ok_or(-9)?;
+        if matches!(p.phase, Phase::Terminal | Phase::Settled) {
+            return Ok(false);
+        }
+        let actual = self.ctl(0x20001, id.handle, 0)?;
+        if actual.0 < 0 {
+            return Err(actual.0);
+        }
+        if actual.0 == 0 {
+            if actual.1 > 1 || actual.2 != 0 {
+                return Err(-5);
+            }
+            return Ok(false);
+        }
+        if self.peers[i].at != 0 && !self.peers[i].pending {
+            return Err(-5);
+        }
+        self.tree.terminal(id, actual)?;
+        self.peers[i].at = 0;
+        self.peers[i].pending = false;
+        self.streams
+            .confirmed_terminal(caller(id))
+            .map_err(i64::from)?;
+        self.tree.settled(id, Settlement::Streams, 0)?;
+        let b = binding(id, p.generation);
+        self.files(|f| f.settle(b))?;
+        self.tree.settled(id, Settlement::Files, 0)?;
+        self.close_peer(i)?;
+        self.tree.settled(id, Settlement::Endpoints, 0)?;
+        self.peer_leaf(i, 0x20002, id.handle)?;
+        if self.peer_leaf(i, 0x20001, id.handle)?.0 != -9 {
+            return Err(-5);
+        }
+        self.tree.settled(id, Settlement::NativeReclaim, 0)?;
+        if i == 0 {
+            self.root_status = Some(((actual.0 - 1) as i32) << 8);
+        } else {
+            self.streams.release_reclaimed(id.pid).map_err(i64::from)?;
+        }
+        Ok(true)
+    }
+    fn peer_leaf(&mut self, i: usize, op: u64, handle: u64) -> Result<Status, i64> {
+        if self.peers[i].credits == 0 {
+            return Err(-5);
+        }
+        self.peers[i].credits -= 1;
+        let raw = self.kernel.ctl(op, handle, 0);
+        if op == 0x20002 {
+            zero(raw.0)?;
+        }
+        Ok(raw)
+    }
+    fn stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
+        let e = self.expected(i)?;
+        let op = word(frame, 0);
+        if op == 68 {
+            let flags = word(frame, 8);
+            // Match the existing child-wait contract. Only terminal status is
+            // available; stop/continue flags do not create such events.
+            if frame[12..].iter().any(|b| *b != 0) || flags & !11 != 0 {
+                return Err(-22);
+            }
+            let pid = word(frame, 4) as i32;
+            let mut settling = false;
+            // SIGCHLD can arrive after the dispatch scan. Refresh only this
+            // caller's matching direct children before a WNOHANG zero reply.
+            for at in 1..4 {
+                let Some(peer) = self.tree.at(at) else {
+                    continue;
+                };
+                let child = peer.identity.ok_or(-9)?;
+                if peer.parent != e.identity.pid || pid != -1 && child.pid as i32 != pid {
+                    continue;
+                }
+                match peer.phase {
+                    Phase::Settled => {}
+                    Phase::Terminal => settling = true,
+                    _ => {
+                        let actual = self.ctl(0x20001, child.handle, 0)?;
+                        if actual.0 < 0 {
+                            return Err(actual.0);
+                        }
+                        if actual.0 == 0 {
+                            if actual.1 > 1 || actual.2 != 0 {
+                                return Err(-5);
+                            }
+                        } else if (1..=256).contains(&actual.0) && actual.2 == 1 {
+                            settling = true;
+                        } else {
+                            return Err(-5);
+                        }
+                    }
+                }
+            }
+            let mut reply = [0; 32];
+            let mut reaped = None;
+            match self.tree.child(e.identity, pid) {
+                Err(code) => reply[..4].copy_from_slice(&(code as i32).to_le_bytes()),
+                Ok(child) => match self.tree.status(e.identity, child)? {
+                    // Keep the frame cached until the next dispatch scan
+                    // completes the existing settlement path. No WNOHANG zero
+                    // can consume the sole notification for a known exit.
+                    None if settling || flags & 1 == 0 => return Ok(false),
+                    None => {}
+                    Some(status) => {
+                        reply[..4].copy_from_slice(&child.pid.to_le_bytes());
+                        reply[4..8].copy_from_slice(&status.to_le_bytes());
+                        reaped = Some(child);
+                    }
+                },
+            }
+            if reaped.is_some() {
+                self.trace_room()?;
+            }
+            self.io(i, &mut reply, true)?;
+            if let Some(child) = reaped {
+                self.tree.reaped(e.identity, child)?;
+                self.trace_event(4, e.identity.pid, child.pid)?;
+                self.peers[child.slot as usize - 1] = Peer::EMPTY;
+            }
+            return Ok(true);
+        }
+        if matches!(op, 0x10..=0x1f) || word(frame, 4) == 0x7d000001 {
+            let mut reply = [0; 32];
+            reply[..4].copy_from_slice(&(-95i32).to_le_bytes());
+            self.io(i, &mut reply, true)?;
+            return Ok(true);
+        }
+        if op == 82 {
+            self.tree.shell(e.identity)?;
+            self.trace_room()?;
+        }
+        if !matches!(op, 1..=3 | 82) {
+            return Err(-22);
+        }
+        let selector = word(frame, 8);
+        let (kernel, budget, stdout, stderr) = (
+            &mut self.kernel,
+            &mut self.budget,
+            &mut self.stdout,
+            &mut self.stderr,
+        );
+        let mut unknown = false;
+        let outcome = self
+            .streams
+            .request(caller(e.identity), frame, |writing, bytes| {
+                if let Err(code) = budget.before(kernel) {
+                    return code;
+                }
+                if !writing {
+                    return -13;
+                }
+                if selector == 2 {
+                    *stderr = stderr.saturating_add(bytes.len());
+                    return -5;
+                }
+                if i != 0
+                    || selector != 1
+                    || stdout
+                        .checked_add(bytes.len())
+                        .is_none_or(|n| n > DIGEST.len())
+                    || bytes != &DIGEST[*stdout..*stdout + bytes.len()]
+                {
+                    return -5;
+                }
+                let raw = kernel.serial(true, bytes);
+                if raw < -4095 || raw > bytes.len() as i64 {
+                    unknown = true;
+                }
+                if raw > 0 && raw as usize <= bytes.len() {
+                    *stdout += raw as usize;
+                }
+                raw
+            });
+        if unknown {
+            return Err(-5);
+        }
+        match outcome {
+            Outcome::Pending => Ok(false),
+            Outcome::Reply(mut reply) => {
+                if op == 82 && word(&reply, 0) == 0 {
+                    let selector = word(&reply, 16);
+                    let generation = word(&reply, 4);
+                    if !matches!(selector, 3 | 5) || !(1..=9).contains(&generation) {
+                        return Err(-5);
+                    }
+                    self.trace_event(3, e.identity.pid, ((selector - 3) / 2) * 16 + generation)?;
+                }
+                self.io(i, &mut reply, true)?;
+                Ok(true)
+            }
+        }
+    }
+    fn poll(
+        &mut self,
+        i: usize,
+        work: &mut [u8; 4096],
+        image: &mut [u8; SNAPSHOT],
+    ) -> Result<bool, i64> {
+        let Some(p) = self.tree.at(i) else {
+            return Ok(false);
+        };
+        if matches!(
+            p.phase,
+            Phase::Terminal | Phase::Settled | Phase::Staged | Phase::Frozen
+        ) {
+            return Ok(false);
+        }
+        let at = self.peers[i].at;
+        if at < 16 {
+            self.budget.before(&mut self.kernel)?;
+            let raw = self.kernel.transfer(
+                self.peers[i].ends[0].cap,
+                &mut self.peers[i].frame[at..16],
+                false,
+            );
+            if raw == -11 {
+                return Ok(false);
+            }
+            if raw == 0 && at == 0 {
+                return Ok(false);
+            } // Terminal is rechecked before any park.
+            if raw <= 0 || raw as usize > 16 - at {
+                return Err(if raw < 0 { raw } else { -5 });
+            }
+            self.peers[i].at += raw as usize;
+            if self.peers[i].at < 16 {
+                return Ok(true);
+            }
+        }
+        let frame = self.peers[i].frame;
+        if self.peers[i].at == 16 {
+            let large = if &frame[..8] == b"AEZFK001" {
+                368
+            } else if &frame[..8] == b"AEZEX001" {
+                672
+            } else {
+                0
+            };
+            if large != 0 {
+                if p.role != Role::Shell || p.phase != Phase::Ready {
+                    return Err(-13);
+                }
+                work.fill(0);
+                work[..16].copy_from_slice(&frame[..16]);
+                self.io(i, &mut work[16..large], false)?;
+                let result = if large == 368 {
+                    self.fork(i, work)
+                } else {
+                    self.exec(i, work, image)
+                };
+                work.fill(0);
+                self.peers[i].at = 0;
+                result?;
+                return Ok(true);
+            }
+            if &frame[..8] == filesystem_readonly::MAGIC {
+                if p.phase != Phase::Ready {
+                    return Err(-13);
+                }
+                let mut raw = [0; 64];
+                raw[..16].copy_from_slice(&frame[..16]);
+                self.io(i, &mut raw[16..], false)?;
+                let b = self.file_binding(i)?;
+                let n = self.files(|f| f.body_length(b, &raw))?;
+                work.fill(0);
+                self.io(i, &mut work[..n], false)?;
+                if n != 0 {
+                    let length = u64::from_le_bytes(raw[40..48].try_into().unwrap()) as usize;
+                    if length > n || work[length..n].iter().any(|v| *v != 0) {
+                        return Err(-22);
+                    }
+                }
+                let (mut reply, n) = self.files(|f| f.prepare(b, &raw, work))?;
+                let padded = n.div_ceil(64) * 64;
+                work[n..padded].fill(0);
+                self.io(i, &mut reply, true)?;
+                self.io(i, &mut work[..padded], true)?;
+                self.files(|f| f.delivered(b))?;
+                work.fill(0);
+                self.peers[i].at = 0;
+                return Ok(true);
+            }
+            let mut tail = [0; 16];
+            self.io(i, &mut tail, false)?;
+            self.peers[i].frame[16..].copy_from_slice(&tail);
+            self.peers[i].at = 32;
+        }
+        let frame = self.peers[i].frame;
+        if &frame[..8] == b"AEZFC001" {
+            self.child_ready(i, &frame)?;
+            self.peers[i].at = 0;
+            return Ok(true);
+        }
+        if p.phase != Phase::Ready {
+            return Err(-13);
+        }
+        if self.stream(i, &frame)? {
+            self.peers[i].at = 0;
+            self.peers[i].pending = false;
+            Ok(true)
+        } else {
+            self.peers[i].pending = true;
+            Ok(false)
+        }
+    }
+    fn dispatch(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
+        self.budget.deadline = Deadline::after(0, 24000)?;
+        loop {
+            self.budget.observe(&mut self.kernel)?;
+            let sequence = self.budget.sequence;
+            let mut progress = false;
+            for i in (0..4).rev() {
+                progress |= self.terminal(i)?;
+            }
+            if self.root_status.is_some() {
+                break;
+            }
+            for i in 0..4 {
+                progress |= self.poll(i, work, image)?;
+            }
+            self.streams.retire_idle(self.peers.map(|p| p.pending));
+            if !progress {
+                // Preserve the observation made before scanning. Recheck native
+                // terminal and every cached frame before registering the park;
+                // a later observation must never absorb an intervening event.
+                for i in (0..4).rev() {
+                    progress |= self.terminal(i)?;
+                }
+                for i in 0..4 {
+                    progress |= self.poll(i, work, image)?;
+                }
+                if !progress && self.root_status.is_none() {
+                    self.budget.park(&mut self.kernel, sequence)?;
+                }
+            }
+        }
+        let (admitted, reclaimed) = self.tree.counts()?;
+        if self.root_status != Some(0)
+            || self.stdout != 65
+            || self.stderr != 0
+            || admitted == 0
+            || admitted != reclaimed
+            || (1..4).any(|i| self.tree.at(i).is_some())
+        {
+            return Err(-5);
+        }
+        let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?.min(30000);
+        self.budget.deadline = Deadline::after(0, deadline)?;
+        let (terminal, refs, who, mode) = self.tty.as_mut().ok_or(-9)?;
+        for reference in [refs.stdin, refs.stdout, refs.stderr] {
+            terminal.close(*who, reference).map_err(tty_errno)?;
+        }
+        mode.cleanup(terminal, *who, true)?;
+        Ok(())
+    }
+    fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        let engine = self.engine;
+        self.files(|f| {
+            f.configure(|io| {
+                io.cleanup = true;
+                Ok(())
+            })?;
+            if f.shutdown(|io| io.verify(engine))? != [0; 2] {
+                return Err(filesystem_readonly::Error::Protocol);
+            }
+            Ok(())
+        })?;
+        // Export and terminal are established before independently reclaiming the
+        // engine. A successful root or namespace acknowledgment cannot replace it.
+        if self.ctl(0x20001, engine, 0)?.0 != 1 {
+            return Err(-5);
+        }
+        zero(self.ctl(0x20002, engine, 0)?.0)?;
+        if self.ctl(0x20001, engine, 0)?.0 != -9 {
+            return Err(-5);
+        }
+        self.engine = 0;
+        self.oracle(work)?;
+        if self.console_attempted {
+            return Err(-9);
+        }
+        self.console_attempted = true;
+        self.reserved()?;
+        zero(self.kernel.ctl(0x26002, 0xf001, 0).0)?;
+        self.reserved()?;
+        self.halt_attempted = true;
+        self.kernel.ctl(0x2a002, 0xf002, 0);
+        Err(-5) // A returning halt is contained, never replayed.
+    }
+    fn oracle(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        let (admitted, reclaimed) = self.tree.counts()?;
+        let cold = cfg!(native_package_hash_cold);
+        if self.engine != 0
+            || admitted != reclaimed
+            || self.requests > 256
+            || cold
+                && (self.root_status != Some(0)
+                    || self.stdout != DIGEST.len()
+                    || self.stderr != 0
+                    || self.mutations != 0
+                    || self.tty.as_ref().and_then(|t| t.3.cleanup_result()) != Some(0))
+            || !cold
+                && (self.root_status.is_some()
+                    || self.trace_events != 0
+                    || admitted != 0
+                    || self.mutations != self.payload.seed_mutations())
+        {
+            return Err(-5);
+        }
+        let length = self.trace_row(work)?;
+        self.emit(&mut work[..length])?;
+        work.fill(0);
+        let mut length = 0;
+        append(work, &mut length, b"AETHER HASH OWNER v=1 role=")?;
+        append(work, &mut length, if cold { b"cold" } else { b"seed" })?;
+        append(work, &mut length, b" requests=")?;
+        decimal(work, &mut length, self.requests)?;
+        append(work, &mut length, b" mutations=")?;
+        decimal(work, &mut length, self.mutations as u32)?;
+        append(work, &mut length, b" root_status=")?;
+        append(work, &mut length, if cold { b"0" } else { b"unused" })?;
+        append(work, &mut length, b" descendants=")?;
+        decimal(work, &mut length, reclaimed)?;
+        append(work, &mut length, b" digest_verified=")?;
+        append(work, &mut length, if cold { b"1" } else { b"0" })?;
+        append(work, &mut length, b" mode_cleanup=0\n")?;
+        self.emit(&mut work[..length])?;
+        work.fill(0);
+        Ok(())
+    }
+    fn trace_row(&self, work: &mut [u8; 4096]) -> Result<usize, i64> {
+        work.fill(0);
+        let mut length = 0;
+        append(work, &mut length, b"AETHER HASH TRACE v=1 events=")?;
+        decimal(work, &mut length, u32::from(self.trace_events))?;
+        append(work, &mut length, b" data=")?;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in &self.trace[..usize::from(self.trace_events) * 3] {
+            append(
+                work,
+                &mut length,
+                &[HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]],
+            )?;
+        }
+        append(work, &mut length, b"\n")?;
+        Ok(length)
+    }
+    fn emit(&mut self, bytes: &mut [u8]) -> Result<(), i64> {
+        for chunk in bytes.chunks_mut(16) {
+            let mut at = 0;
+            while at < chunk.len() {
+                self.budget.before(&mut self.kernel)?;
+                let raw = self.kernel.serial(true, &mut chunk[at..]);
+                if raw == -11 {
+                    self.ctl(0x1fffe, 0, 0)?;
+                    continue;
+                }
+                if raw <= 0 || raw as usize > chunk.len() - at {
+                    return Err(-5);
+                }
+                at += raw as usize;
+            }
+        }
+        Ok(())
+    }
+    pub fn run(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
+        let result = (|| {
+            self.provision(work)?;
+            if cfg!(native_package_hash_cold) {
+                self.phase = RunPhase::Root;
+                self.root(work)?;
+                self.phase = RunPhase::Dispatch;
+                self.dispatch(work, image)?;
+                self.phase = RunPhase::Finish;
+            }
+            self.finish(work)
+        })();
+        work.fill(0);
+        image.fill(0);
+        self.saved.fill(0);
+        self.arguments.fill(0);
+        if let Err(code) = result {
+            self.failure = Some(Failure {
+                code,
+                phase: self.phase,
+                tick: self.budget.tick,
+                requests: self.requests,
+                left: self.budget.left,
+            });
+            self.budget.failed = code;
+            self.tree.poison();
+        }
+        result
+    }
+    fn reserved(&mut self) -> Result<(), i64> {
+        self.budget.reserve = self.budget.reserve.checked_sub(1).ok_or(-5)?;
+        Ok(())
+    }
+    fn failure_diagnostic(&mut self) {
+        let Some(failure) = self.failure else {
+            return;
+        };
+        let mut row = [0; 96];
+        let Some(length) = failure.row(&mut row) else {
+            return;
+        };
+        // Engine cleanup used at most four of twelve prepaid credits. Preserve
+        // the final console-close (if still owed) and fault before any logging.
+        let mandatory = 1 + u32::from(!self.console_attempted);
+        let chunks = length.div_ceil(16) as u32;
+        if self.budget.reserve.saturating_sub(mandatory) < chunks {
+            return;
+        }
+        for chunk in row[..length].chunks_mut(16) {
+            if self.reserved().is_err() {
+                break;
+            }
+            // Optional output is one attempt per chunk: no observation, wait,
+            // retry or ordinary budget, even on short/unknown serial results.
+            if self.kernel.serial(true, chunk) != chunk.len() as i64 {
+                break;
+            }
+        }
+    }
+    pub fn contain(&mut self) -> Result<(), i64> {
+        if self.contained || self.halt_attempted {
+            return Err(-5);
+        }
+        self.contained = true;
+        self.tree.poison();
+        if self.files_live {
+            let _ = self.files(|f| {
+                f.abort();
+                Ok(())
+            });
+        }
+        for i in (0..4).rev() {
+            let _ = self.close_peer(i);
+            let Some(p) = self.tree.at(i) else {
+                continue;
+            };
+            let Some(id) = p.identity else {
+                continue;
+            };
+            if matches!(p.phase, Phase::Settled) {
+                continue;
+            }
+            let _ = self.peer_leaf(i, 0x20007, id.handle);
+            if let Ok(s) = self.peer_leaf(i, 0x20001, id.handle) {
+                if s.0 > 0 && matches!(s.2, 1..=4) {
+                    if i == 0 {
+                        if let Some((terminal, _, who, mode)) = self.tty.as_mut() {
+                            let _ = mode.cleanup(terminal, *who, true);
+                        }
+                    }
+                    if self.peer_leaf(i, 0x20002, id.handle).is_ok() {
+                        let _ = self.peer_leaf(i, 0x20001, id.handle);
+                    }
+                }
+            }
+        }
+        for end in &mut self.engine_ends {
+            if end.owned && !end.attempted {
+                end.attempted = true;
+                end.status = self.kernel.close(end.cap);
+            }
+        }
+        if self.engine != 0 {
+            self.reserved()?;
+            self.kernel.ctl(0x20007, self.engine, 0);
+            self.reserved()?;
+            let raw = self.kernel.ctl(0x20001, self.engine, 0);
+            if raw.0 > 0 && matches!(raw.2, 1..=4) {
+                self.reserved()?;
+                if self.kernel.ctl(0x20002, self.engine, 0).0 == 0 {
+                    self.reserved()?;
+                    self.kernel.ctl(0x20001, self.engine, 0);
+                }
+            }
+        }
+        self.failure_diagnostic();
+        if !self.console_attempted {
+            self.reserved()?;
+            self.console_attempted = true;
+            self.kernel.ctl(0x26002, 0xf001, 0);
+        }
+        self.reserved()?;
+        self.halt_attempted = true;
+        self.kernel.ctl(0x100e7, 125, 0);
+        Err(-5)
+    }
+}
+fn append(output: &mut [u8; 4096], at: &mut usize, bytes: &[u8]) -> Result<(), i64> {
+    let end = at
+        .checked_add(bytes.len())
+        .filter(|n| *n <= output.len())
+        .ok_or(-5)?;
+    output[*at..end].copy_from_slice(bytes);
+    *at = end;
+    Ok(())
+}
+fn decimal(output: &mut [u8; 4096], at: &mut usize, mut value: u32) -> Result<(), i64> {
+    let mut digits = [0; 10];
+    let mut begin = 10;
+    loop {
+        begin -= 1;
+        digits[begin] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    append(output, at, &digits[begin..])
+}
+
+fn launch_arguments(raw: &mut [u8; 272]) {
+    raw.fill(0);
+    raw[..8].copy_from_slice(&4u64.to_le_bytes());
+    raw[8..16].copy_from_slice(&4u64.to_le_bytes());
+    for (i, value) in [
+        b"sh".as_slice(),
+        b"mk/verify-metadata.sh",
+        b"hash-file",
+        b"/pkg/input",
+        b"PATH=/pkg/bin",
+        b"LC_ALL=C",
+        b"HOME=/pkg",
+        b"PWD=/pkg",
+    ]
+    .iter()
+    .enumerate()
+    {
+        raw[16 + 32 * i..16 + 32 * i + value.len()].copy_from_slice(value);
+    }
+}
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+#[path = "hash_runtime_tests.rs"]
+mod tests;

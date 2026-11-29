@@ -1,5 +1,29 @@
 {
   "roles": {
+    "hash-cold": {
+      "envelope": "a5fb13d1fead92cb01f4e970b022c47ac30ccc4ca29c5076026b84ca1398531c",
+      "members": {
+        "dirname.elf": "2c5740269e28269117ebf6307282a3a8b138b628e7416374c07ae64827a7a65f",
+        "filesystem.elf": "2adb86c3808883af6ad9257cb9cc26bbf963b49ff3ba9666a40ec13801ea88ab",
+        "helper.elf": "dcfce770012c9de833955535d12efd59ee62e4a0c946fce7e5d7990c1e691dfd",
+        "owner.bin": "d3fc670b0376afd9ba711409dc2d86235e732a17c0a89063add1f9f894f9f0e0",
+        "sha256sum.elf": "d67d93a93c485fad28e00e054e6a3fb8b671e68fdbe198aed2bd0bdc3a39ce41",
+        "verify-metadata.sh": "e58ecb22378f751caf98f59bcf2a358da8064f83385e59c6624247e0188351f9",
+        "zsh.elf": "dcfce770012c9de833955535d12efd59ee62e4a0c946fce7e5d7990c1e691dfd"
+      }
+    },
+    "hash-seed": {
+      "envelope": "c175a73343ca8d3173eeb012f3d5890b24cf54bbba9b5c824e377c748b0818f4",
+      "members": {
+        "dirname.elf": "2c5740269e28269117ebf6307282a3a8b138b628e7416374c07ae64827a7a65f",
+        "filesystem.elf": "7b1b965b4df3594103c9f80776c028de4593ae70f2a6304991630b24e8bbcebf",
+        "helper.elf": "dcfce770012c9de833955535d12efd59ee62e4a0c946fce7e5d7990c1e691dfd",
+        "owner.bin": "2bf850e6e385bba9758c517ad8053f71edc3075b7172122cad40756a2bacce2e",
+        "sha256sum.elf": "d67d93a93c485fad28e00e054e6a3fb8b671e68fdbe198aed2bd0bdc3a39ce41",
+        "verify-metadata.sh": "e58ecb22378f751caf98f59bcf2a358da8064f83385e59c6624247e0188351f9",
+        "zsh.elf": "dcfce770012c9de833955535d12efd59ee62e4a0c946fce7e5d7990c1e691dfd"
+      }
+    },
     "note": {
       "envelope": "ca787314377692515163d9fa01f09d8ba9ee80c4419ac6e2b2a873ab5323ce1d",
       "members": {

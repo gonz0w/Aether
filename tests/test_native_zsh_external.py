@@ -39,7 +39,7 @@ def checker_source(native,omission=None):
     scaffold=scaffold.replace('fn payloadBytes(s:*State)', 'fn context(s:*State)*Execution{return &s.execution;}\n fn payloadBytes(s:*State)')
     scaffold=scaffold.replace('fn result(_: *State,value:i64)void{response=value;}', 'fn result(s:*State,value:i64)void{response=value;s.execution.frame.rax=@bitCast(value);}')
     scaffold=scaffold.replace('s.admitted=false;s.execution=.{};', 's.admitted=false;s.ready=false;s.freeze_sequence=0;s.image_commit=.{};s.app_binding=.{};s.tty_signal_owner_generation=null;s.signal_actions=.{};s.execution=.{};')
-    bodies='\n'.join(block(native,'fn '+name+'(') for name in ('imagePreflight','copyPreflight','freezeOperation','copyOperation','execOperation','notifyParent'))
+    bodies='\n'.join(block(native,'fn '+name+'(') for name in ('hashEnabled','hashRootValid','hashParentSlot','hashProcessValid','imagePreflight','copyPreflight','freezeOperation','copyOperation','execOperation','notifyParent'))
     aliases=block(native,'fn aliases(');bodies+='\n'+aliases[:aliases.index('    asm volatile')]+'}\n'
     if omission=='clock':
         old='child.app_binding = child_binding;';assert bodies.count(old)==1;bodies=bodies.replace(old,'child.app_binding = source.app_binding;')

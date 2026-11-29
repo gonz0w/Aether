@@ -1,0 +1,11 @@
+--- a/Src/exec.c
++++ b/Src/exec.c
+@@ -31,0 +32,2 @@
++
++extern int aether_waitforsubstitution(pid_t);
+@@ -4762 +4764 @@
+-	waitforpid(pid, 0);		/* unblocks */
++	aether_waitforsubstitution(pid);		/* unblocks */
+@@ -4967 +4969 @@
+-	waitforpid(pid, 0);
++	aether_waitforsubstitution(pid);

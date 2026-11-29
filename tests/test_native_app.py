@@ -361,7 +361,8 @@ class NativeApp(unittest.TestCase):
                  'imagePreflight', 'byte', 'copy', 'word', 'channelBuffer', 'ownedChannel',
                  'channelOperation', 'closeChannels', 'handle', 'lookup', 'clearTid',
                  'stopContexts', 'freezeOperation')
-        bodies = '\n'.join(block(native, 'fn '+name+'(') for name in names)
+        # This fixture selects the unchanged profile; hash execution is checked separately.
+        bodies = 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n' + '\n'.join(block(native, 'fn '+name+'(') for name in names)
         bodies = block(native, 'const ChannelBuffer = struct')+';\n'+bodies
         dispatch = block(native, 'pub fn exception(')
         branches = []

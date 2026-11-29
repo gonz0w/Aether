@@ -3,6 +3,7 @@
 const std = @import("std");
 const elf = @import("native_elf.zig");
 const launch = @import("native_launch.zig");
+const hash = @import("native_fs_package_hash.zig");
 const roles = @import("arch/x86_64/native_fs_roles.zig");
 pub const magic = "AENFS002";
 pub const init_magic = "AENFS003";
@@ -11,6 +12,8 @@ pub const owner_stack_magic = "AENFS005";
 pub const application_magic = "AENFS006";
 pub const operator_note_magic = "AENFS007";
 pub const bytecount_magic = "AENFS008";
+pub const hash_magic = "AENFS009";
+pub const hash_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + hash.maximum_bytes;
 // Outer/header + existing engine + three selected apps + existing ABI31 Owner.
 pub const application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.owner_stack_code_limit;
@@ -27,6 +30,7 @@ pub const Bundle = struct {
     engine: []const u8,
     engine_entropy: []const u8,
     session: launch.Bundle,
+    boot_reference: []const u8 = &.{},
 };
 pub fn parse(raw: []const u8) Error!Bundle {
     return parseProfile(raw, false);
@@ -57,6 +61,32 @@ pub fn parseOperatorNoteApplication(raw: []const u8) Error!Bundle {
 }
 pub fn parseBytecountApplication(raw: []const u8) Error!Bundle {
     return parseSelected(raw, .bytecount_application);
+}
+pub fn parseHashApplication(raw: []const u8) Error!Bundle {
+    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], hash_magic) or
+        std.mem.readInt(u32, raw[20..24], .little) != 0 or
+        std.mem.readInt(u64, raw[56..64], .little) != 0)
+        return error.InvalidComposition;
+    const engine: usize = std.mem.readInt(u32, raw[8..12], .little);
+    const session: usize = std.mem.readInt(u32, raw[12..16], .little);
+    const data: usize = std.mem.readInt(u32, raw[16..20], .little);
+    if (engine == 0 or engine > elf.large_limits.file_bytes or session < 112 or
+        session > 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit or
+        data > hash.maximum_bytes or raw.len != 64 + engine + session + data)
+        return error.InvalidComposition;
+    const engine_bytes = raw[64..][0..engine];
+    const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;
+    launch.layout(&engine_image) catch return error.InvalidComposition;
+    const bundle = launch.bytecountApplicationBundle(raw[64 + engine ..][0..session]) catch return error.InvalidComposition;
+    if (!std.mem.eql(u8, bundle.images[0], bundle.images[1]) or !std.mem.eql(u8, bundle.images[1], bundle.images[2]))
+        return error.InvalidComposition;
+    for (bundle.images) |bytes| {
+        const image = elf.parseApplication(bytes) catch return error.InvalidComposition;
+        launch.layout(&image) catch return error.InvalidComposition;
+    }
+    const reference = raw[64 + engine + session ..];
+    _ = hash.parse(reference) catch return error.InvalidComposition;
+    return .{ .engine = engine_bytes, .engine_entropy = raw[24..56], .session = bundle, .boot_reference = reference };
 }
 const Profile = enum { conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };
 fn parseSelected(raw: []const u8, comptime profile: Profile) Error!Bundle {
@@ -192,4 +222,41 @@ test "selected outer and nested application admission parses all three image rol
     try std.testing.expectError(error.InvalidComposition, parseApplication(&raw));
     @memcpy(raw[0..8], owner_stack_magic);
     _ = try parseOwnerStack(&raw); // Original selector still accepts its small closure.
+    const payload_bytes = 128 + 41089 + 1 + 1 + 6;
+    var leaf = [_]u8{0} ** (64 + 4096 + 112 + 3 * 4096 + 1 + payload_bytes);
+    @memcpy(leaf[0..8], hash_magic);
+    std.mem.writeInt(u32, leaf[8..12], 4096, .little);
+    std.mem.writeInt(u32, leaf[12..16], 112 + 3 * 4096 + 1, .little);
+    std.mem.writeInt(u32, leaf[16..20], payload_bytes, .little);
+    @memcpy(leaf[64..][0..4096], raw[48..][0..4096]);
+    @memcpy(leaf[64 + 4096 ..][0 .. 112 + 3 * 4096 + 1], raw[48 + 4096 ..]);
+    @memcpy(leaf[64 + 4096 ..][0..8], "AENMX011");
+    const payload = leaf[leaf.len - payload_bytes ..];
+    @memcpy(payload[0..8], hash.magic);
+    std.mem.writeInt(u32, payload[8..12], 1, .little);
+    std.mem.writeInt(u32, payload[12..16], 4, .little);
+    std.mem.writeInt(u32, payload[16..20], payload_bytes, .little);
+    var data_offset: u32 = 128;
+    for ([_]u32{ 41089, 1, 1, 6 }, 0..) |length, i| {
+        const row = payload[32 + 24 * i ..][0..24];
+        std.mem.writeInt(u32, row[0..4], @intCast(i + 1), .little);
+        std.mem.writeInt(u32, row[4..8], data_offset, .little);
+        std.mem.writeInt(u32, row[8..12], length, .little);
+        data_offset += length;
+    }
+    @memcpy(payload[payload.len - 6 ..], "abcdef");
+    const leaf_bundle = try parseHashApplication(&leaf);
+    try std.testing.expectEqual(@as(usize, payload_bytes), leaf_bundle.boot_reference.len);
+    try std.testing.expectError(error.InvalidComposition, parseBytecountApplication(&leaf));
+    try std.testing.expectError(error.InvalidComposition, parseOperatorNoteApplication(&leaf));
+    const hostile_fields = [_]usize{ 8, 12, 16, 20, 56, 63, 64 + 4096 + 112 + 4096 + 512 };
+    for (hostile_fields) |at| {
+        leaf[at] ^= 1;
+        try std.testing.expectError(error.InvalidComposition, parseHashApplication(&leaf));
+        leaf[at] ^= 1;
+    }
+    try std.testing.expectError(error.InvalidComposition, parseHashApplication(leaf[0 .. leaf.len - 1]));
+    var excess = [_]u8{0} ** (leaf.len + 1);
+    @memcpy(excess[0..leaf.len], &leaf);
+    try std.testing.expectError(error.InvalidComposition, parseHashApplication(&excess));
 }

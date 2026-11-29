@@ -51,8 +51,14 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             return Err(Error::Invalid);
         }
         self.check_home(home)?;
-        let home_rights = Rights::new(15)?;
-        let root_rights = Rights::new(3)?;
+        let home_rights = Rights::new(if cfg!(fs_package_hash_cold) {
+            19
+        } else if cfg!(fs_package_hash) {
+            31
+        } else {
+            15
+        })?;
+        let root_rights = Rights::new(if cfg!(fs_package_hash) { 19 } else { 3 })?;
         let connection = self
             .connections
             .iter()

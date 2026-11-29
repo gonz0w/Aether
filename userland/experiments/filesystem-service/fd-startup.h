@@ -2,7 +2,11 @@
 #ifndef AETHER_FD_STARTUP_H
 #define AETHER_FD_STARTUP_H
 #include "fd-context.h"
+#ifdef AEFD_PACKAGE_HASH
+#include "fd-hash-identity.h"
+#else
 #include "startup-identity-vendor.h"
+#endif
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
 #define AEFD_STARTUP_BYTES 336U
 #else
@@ -28,6 +32,9 @@ struct aefd_startup {
 #endif
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
     uint32_t credentials[4]; /* Advisory AECAT002 values, never authority. */
+#endif
+#ifdef AEFD_PACKAGE_HASH
+    unsigned hash_role;
 #endif
     int phase, close_attempted;
     int64_t status;
