@@ -246,7 +246,10 @@ static struct aefd_stream_result stream(struct aefd_native *n, unsigned kind,
     put(bytes, 4, n->sources[selector].reference);
     put(bytes, 8, selector);
     put(bytes, 12, (uint32_t)chunk);
-#ifdef AEFD_TERMINAL_SIGNAL_BINDINGS
+#if defined(AEFD_TERMINAL_SIGNAL_BINDINGS) && defined(AEFD_PACKAGE_HASH)
+    if (op == 1 && kind != AEFD_BIND_PIPE)
+        bytes[16] = !(n->saved_mask & UINT64_C(2));
+#elif defined(AEFD_TERMINAL_SIGNAL_BINDINGS)
     if (op == 1)
         bytes[16] = !(n->saved_mask & UINT64_C(2));
 #endif
@@ -324,7 +327,13 @@ static struct aefd_pipe_result create_pipe(void *context)
     unsigned gen = word(bytes, 4), rsel = word(bytes, 16);
     if (!word(bytes, 0) && (rsel == 3 || rsel == 5)) {
         unsigned object = (rsel - 3) / 2;
-        if (gen >= 1 && gen <= 9 && gen == n->generations[object] + 1 &&
+        if (gen >= 1 && gen <= 9 &&
+#ifdef AEFD_PACKAGE_HASH
+            /* Other admitted participants may use generations not held here. */
+            gen > n->generations[object] &&
+#else
+            gen == n->generations[object] + 1 &&
+#endif
             !n->sources[rsel].reference && !n->sources[rsel + 1].reference &&
             word(bytes, 8) == pipe_ref(object, gen, 1) &&
             word(bytes, 12) == pipe_ref(object, gen, 2) &&

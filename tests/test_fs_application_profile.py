@@ -203,7 +203,7 @@ class ApplicationProfile(unittest.TestCase):
             aliases = aliases.replace('fn aliases(owner: *State, writable: bool)', 'fn aliases(owner: *State, _: bool)')
         with tempfile.TemporaryDirectory(prefix='aether-application-host-') as folder:
             out = Path(folder)
-            (out / 'main.zig').write_text(SCAFFOLD + af09_prelude(native) + api + bodies + aliases)
+            (out / 'main.zig').write_text(SCAFFOLD + af09_prelude(native) + '\nfn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n' + api + bodies + aliases)
             values = dict(native_process_exec=True,native_exec_copy=False,native_signal_actions=False,
                           native_copy_signals=False,native_copy_lose_anonymous=False,native_copy_share=False,
                           native_copy_fail_stage=rollback,native_copy_skip_zero=mode == 'skip-zero',
@@ -298,7 +298,7 @@ class ApplicationProfile(unittest.TestCase):
         scaffold=r'''
 const std=@import("std");const FsSession=@import("composition");const Map=struct{};
 const combined_profile=true;const combined_application_profile=true;const combined_owner_stack=true;const combined_owner_data=true;const combined_init=true;
-const service_memory=true;const external_backing=true;const pipeline_capacity=true;
+const service_memory=true;const external_backing=true;const pipeline_capacity=true;const combined_operator_note=false;
 const mktemp_reader=false;
 var effects:usize=0;var physical:u64=0;var virtual:u64=0;var block_base:u64=0;var block_count:u64=0;
 var session_lifecycle=false;var sustained=false;var block_regions=false;var block_profile=false;var pipeline_session=false;var pipeline_console=false;var connections_console=false;var console_relay=false;var console_handoff=false;var console_profile=false;var io_profile=false;var connections_large=false;var connections_profile=false;var program_profile=false;var coexist_profile=false;var init_composed=false;var init_large=false;var init_profile=false;var file_profile=false;var channel_profile=false;var launch_profile=false;var supervised=false;

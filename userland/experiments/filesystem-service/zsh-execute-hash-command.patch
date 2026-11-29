@@ -1,0 +1,329 @@
+--- a/Src/exec.c
++++ b/Src/exec.c
+@@ -608,6 +608,10 @@
+ 
+ #define MAXCMDLEN (PATH_MAX*4)
+ 
++struct aether_command_scratch {
++    char buf[MAXCMDLEN], candidate[MAXCMDLEN];
++};
++
+ /* test whether we really want to believe the error number */
+ 
+ /**/
+@@ -685,40 +689,53 @@
+ execute_path(LinkList args, int defpath, char *arg0, char **argv, char **newenvp)
+ {
+     Cmdnam cn;
+-    char buf[MAXCMDLEN];
++    struct aether_command_scratch *scratch;
+     char *z;
+     char **pp;
+-    int eno = 0, ee;
++    int eno = 0, ee, saved_errno = errno;
++
++    scratch = zalloc(sizeof *scratch);
++    errno = saved_errno;
+ 
+     /* for command -p, search the default path */
+     if (defpath) {
+-	char pbuf[MAXCMDLEN];
+ 	char *dptr;
+ 
+-	if (!search_defpath(arg0, pbuf, MAXCMDLEN)) {
+-	    if (commandnotfound(arg0, args) == 0)
++	if (!search_defpath(arg0, scratch->candidate, MAXCMDLEN)) {
++	    if (commandnotfound(arg0, args) == 0) {
++		saved_errno = errno;
++		zfree(scratch, sizeof *scratch);
++		errno = saved_errno;
+ 		_realexit();
++	    }
+ 	    zerr("command not found: %s", arg0);
++	    saved_errno = errno;
++	    zfree(scratch, sizeof *scratch);
++	    errno = saved_errno;
+ 	    _exit(127);
+ 	}
+ 
+-	ee = zexecve(pbuf, argv, newenvp);
+-
+-	if ((dptr = strrchr(pbuf, '/')))
++	ee = zexecve(scratch->candidate, argv, newenvp);
++
++	if ((dptr = strrchr(scratch->candidate, '/')))
+ 	    *dptr = '\0';
+-	if (isgooderr(ee, *pbuf ? pbuf : "/"))
++	if (isgooderr(ee, *scratch->candidate ? scratch->candidate : "/"))
+ 	    eno = ee;
+ 
+     } else {
+ 
+ 	if ((cn = (Cmdnam) cmdnamtab->getnode(cmdnamtab, arg0))) {
+-	    char nn[MAXCMDLEN], *dptr;
++	    char *dptr;
+ 
+ 	    if (cn->node.flags & HASHED) {
+-		if (snprintf(nn, sizeof(nn), "%s", cn->u.cmd) >= (int)sizeof(nn) ||
+-		    ztrlen(nn) >= PATH_MAX)
++		if (snprintf(scratch->candidate, sizeof(scratch->candidate),
++		             "%s", cn->u.cmd) >= (int)sizeof(scratch->candidate) ||
++		    ztrlen(scratch->candidate) >= PATH_MAX)
+ 		{
+ 		    zerr("command too long: %s", arg0);
++		    saved_errno = errno;
++		    zfree(scratch, sizeof *scratch);
++		    errno = saved_errno;
+ 		    _exit(127);
+ 		}
+ 	    } else {
+@@ -728,33 +745,33 @@
+ 			if (isgooderr(ee, *pp))
+ 			    eno = ee;
+ 		    } else if (**pp != '/') {
+-			z = buf;
+-			struncpy(&z, *pp, sizeof(buf) - 1);
++			z = scratch->buf;
++			struncpy(&z, *pp, sizeof(scratch->buf) - 1);
+ 			*z++ = '/';
+-			if ((z - buf) + strlen(arg0) >= sizeof(buf))
++			if ((z - scratch->buf) + strlen(arg0) >= sizeof(scratch->buf))
+ 			    continue;
+ 			strcpy(z, arg0);
+-			if (ztrlen(buf) >= PATH_MAX)
++			if (ztrlen(scratch->buf) >= PATH_MAX)
+ 			    continue;
+-			ee = zexecve(buf, argv, newenvp);
++			ee = zexecve(scratch->buf, argv, newenvp);
+ 			if (isgooderr(ee, *pp))
+ 			    eno = ee;
+ 		    }
+ 		}
+-		if (snprintf(nn, sizeof(nn), "%s/%s",
++		if (snprintf(scratch->candidate, sizeof(scratch->candidate), "%s/%s",
+ 			     cn->u.name ? *(cn->u.name) : "",
+-			     cn->node.nam) >= (int)sizeof(nn) ||
+-		    ztrlen(nn) >= PATH_MAX)
++			     cn->node.nam) >= (int)sizeof(scratch->candidate) ||
++		    ztrlen(scratch->candidate) >= PATH_MAX)
+ 		{
+ 		    eno = ENAMETOOLONG;
+ 		    goto execute_skip_exec;
+ 		}
+ 	    }
+-	    ee = zexecve(nn, argv, newenvp);
+-
+-	    if ((dptr = strrchr(nn, '/')))
++	    ee = zexecve(scratch->candidate, argv, newenvp);
++
++	    if ((dptr = strrchr(scratch->candidate, '/')))
+ 		*dptr = '\0';
+-	    if (isgooderr(ee, *nn ? nn : "/"))
++	    if (isgooderr(ee, *scratch->candidate ? scratch->candidate : "/"))
+ 		eno = ee;
+ 	}
+ execute_skip_exec:
+@@ -764,15 +781,15 @@
+ 		if (isgooderr(ee, *pp))
+ 		    eno = ee;
+ 	    } else {
+-		z = buf;
+-		struncpy(&z, *pp, sizeof(buf) - 1);
++		z = scratch->buf;
++		struncpy(&z, *pp, sizeof(scratch->buf) - 1);
+ 		*z++ = '/';
+-		if ((z - buf) + strlen(arg0) >= sizeof(buf))
++		if ((z - scratch->buf) + strlen(arg0) >= sizeof(scratch->buf))
+ 		    continue;
+ 		strcpy(z, arg0);
+-		if (ztrlen(buf) >= PATH_MAX)
++		if (ztrlen(scratch->buf) >= PATH_MAX)
+ 		    continue;
+-		ee = zexecve(buf, argv, newenvp);
++		ee = zexecve(scratch->buf, argv, newenvp);
+ 		if (isgooderr(ee, *pp))
+ 		    eno = ee;
+ 	    }
+@@ -780,10 +797,16 @@
+ 
+     if (eno)
+ 	zerr("%e: %s", eno, arg0);
+-    else if (commandnotfound(arg0, args) == 0)
++    else if (commandnotfound(arg0, args) == 0) {
++	saved_errno = errno;
++	zfree(scratch, sizeof *scratch);
++	errno = saved_errno;
+ 	_realexit();
+-    else
++    } else
+ 	zerr("command not found: %s", arg0);
++    saved_errno = errno;
++    zfree(scratch, sizeof *scratch);
++    errno = saved_errno;
+     _exit((eno == EACCES || eno == ENOEXEC) ? 126 : 127);
+ }
+ 
+@@ -899,18 +922,18 @@
+  * instead of the current path.
+  */
+ 
+-/**/
+-mod_export char *
+-findcmd(char *arg0, int docopy, int default_path)
++static char * __attribute__((noinline))
++aether_findcmd(char *arg0, int docopy, int default_path,
++               struct aether_command_scratch *scratch)
+ {
+     char **pp;
+-    char *z, *s, buf[MAXCMDLEN];
++    char *z, *s;
+     Cmdnam cn;
+ 
+     if (default_path)
+     {
+-	if (search_defpath(arg0, buf, MAXCMDLEN))
+-	    return docopy ? dupstring(buf) : arg0;
++	if (search_defpath(arg0, scratch->buf, MAXCMDLEN))
++	    return docopy ? dupstring(scratch->buf) : arg0;
+ 	return NULL;
+     }
+     cn = (Cmdnam) cmdnamtab->getnode(cmdnamtab, arg0);
+@@ -926,47 +949,64 @@
+ 	}
+     }
+     if (cn) {
+-	char nn[MAXCMDLEN];
+ 
+ 	if (cn->node.flags & HASHED) {
+-	    if (snprintf(nn, sizeof(nn), "%s", cn->u.cmd) >= (int)sizeof(nn)) {
+-		nn[0] = '\0';
++	    if (snprintf(scratch->candidate, sizeof(scratch->candidate),
++		         "%s", cn->u.cmd) >= (int)sizeof(scratch->candidate)) {
++		scratch->candidate[0] = '\0';
+ 	    }
+ 	} else {
+ 	    for (pp = path; pp < cn->u.name; pp++) {
+ 		if (**pp != '/') {
+-		    z = buf;
++		    z = scratch->buf;
+ 		    if (**pp) {
+-			struncpy(&z, *pp, sizeof(buf) - 1);
++			struncpy(&z, *pp, sizeof(scratch->buf) - 1);
+ 			*z++ = '/';
+-			if ((z - buf) + strlen(arg0) >= sizeof(buf))
++			if ((z - scratch->buf) + strlen(arg0) >= sizeof(scratch->buf))
+ 			    continue;
+ 		    }
+ 		    strcpy(z, arg0);
+-		    RET_IF_COM(buf);
++		    RET_IF_COM(scratch->buf);
+ 		}
+ 	    }
+-	    if (snprintf(nn, sizeof(nn), "%s/%s",
++	    if (snprintf(scratch->candidate, sizeof(scratch->candidate), "%s/%s",
+ 			 cn->u.name ? *(cn->u.name) : "",
+-			 cn->node.nam) >= (int)sizeof(nn))
++			 cn->node.nam) >= (int)sizeof(scratch->candidate))
+ 	    {
+-		nn[0] = '\0';
+-	    }
+-	}
+-	RET_IF_COM(nn);
++		scratch->candidate[0] = '\0';
++	    }
++	}
++	RET_IF_COM(scratch->candidate);
+     }
+     for (pp = path; *pp; pp++) {
+-	z = buf;
++	z = scratch->buf;
+ 	if (**pp) {
+-	    struncpy(&z, *pp, sizeof(buf) - 1);
++	    struncpy(&z, *pp, sizeof(scratch->buf) - 1);
+ 	    *z++ = '/';
+-	    if ((z - buf) + strlen(arg0) >= sizeof(buf))
++	    if ((z - scratch->buf) + strlen(arg0) >= sizeof(scratch->buf))
+ 		continue;
+ 	}
+ 	strcpy(z, arg0);
+-	RET_IF_COM(buf);
++	RET_IF_COM(scratch->buf);
+     }
+     return NULL;
++}
++
++/**/
++mod_export char *
++findcmd(char *arg0, int docopy, int default_path)
++{
++    struct aether_command_scratch *scratch;
++    char *result;
++    int saved_errno = errno;
++
++    scratch = zalloc(sizeof *scratch);
++    errno = saved_errno;
++    result = aether_findcmd(arg0, docopy, default_path, scratch);
++    saved_errno = errno;
++    zfree(scratch, sizeof *scratch);
++    errno = saved_errno;
++    return result;
+ }
+ 
+ /*
+@@ -1024,25 +1064,24 @@
+     return 0;
+ }
+ 
+-/**/
+-mod_export Cmdnam
+-hashcmd(char *arg0, char **pp)
++static Cmdnam __attribute__((noinline))
++aether_hashcmd(char *arg0, char **pp, char (*scratch)[MAXCMDLEN])
+ {
+     Cmdnam cn;
+-    char *s, buf[MAXCMDLEN];
++    char *s;
+     char **pq;
+ 
+     if ((*arg0 == '/') || !strncmp(arg0, "./", 2) || !strncmp(arg0, "../", 3))
+         return NULL;
+     for (; *pp; pp++)
+ 	if (**pp == '/') {
+-	    s = buf;
+-	    struncpy(&s, *pp, sizeof(buf) - 1);
++	    s = (*scratch);
++	    struncpy(&s, *pp, sizeof *scratch - 1);
+ 	    *s++ = '/';
+-	    if ((s - buf) + strlen(arg0) >= sizeof(buf))
++	    if ((s - (*scratch)) + strlen(arg0) >= sizeof *scratch)
+ 		continue;
+ 	    strcpy(s, arg0);
+-	    if (iscom(buf))
++	    if (iscom((*scratch)))
+ 		break;
+ 	}
+ 
+@@ -1061,6 +1100,23 @@
+     }
+ 
+     return cn;
++}
++
++/**/
++mod_export Cmdnam
++hashcmd(char *arg0, char **pp)
++{
++    char (*scratch)[MAXCMDLEN];
++    Cmdnam result;
++    int saved_errno = errno;
++
++    scratch = zalloc(sizeof *scratch);
++    errno = saved_errno;
++    result = aether_hashcmd(arg0, pp, scratch);
++    saved_errno = errno;
++    zfree(scratch, sizeof *scratch);
++    errno = saved_errno;
++    return result;
+ }
+ 
+ /* The value that 'locallevel' had when we forked. When we get back to this

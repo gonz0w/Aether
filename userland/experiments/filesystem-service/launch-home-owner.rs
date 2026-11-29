@@ -200,7 +200,9 @@ fn run(state: &mut HomeLaunchState) -> i32 {
         | ACCEPTED
         | CLOSE_ATTEMPTED
         | ACTIVATION
-        | if cfg!(fs_home_cold_reopen) || cfg!(fs_home_cold_note) && home.mutation_attempts == 0 {
+        | if cfg!(any(fs_home_cold_reopen, fs_package_hash_cold))
+            || cfg!(fs_home_cold_note) && home.mutation_attempts == 0
+        {
             0
         } else {
             ORDERED
@@ -216,9 +218,22 @@ fn run(state: &mut HomeLaunchState) -> i32 {
         || cfg!(fs_home_terminfo_six) && home.mutation_attempts != 6
         || cfg!(fs_home_terminfo_seven) && home.mutation_attempts != 7
         || cfg!(fs_home_terminfo_nine) && home.mutation_attempts != 9
-        || cfg!(fs_package_bytecount) && (home.mutation_attempts
-            != if cfg!(fs_package_bytecount_cold) { 1 } else { 17 }
-            || service.state != 2 || service.bytes_staged != 2)
+        || cfg!(fs_package_hash)
+            && home.mutation_attempts
+                != if cfg!(fs_package_hash_cold) {
+                    0
+                } else {
+                    result::hash_seed_mutations()
+                }
+        || cfg!(fs_package_bytecount)
+            && (home.mutation_attempts
+                != if cfg!(fs_package_bytecount_cold) {
+                    1
+                } else {
+                    17
+                }
+                || service.state != 2
+                || service.bytes_staged != 2)
         || cfg!(fs_af09_drain) && (home.mutation_attempts != 2 || service.requests != 3)
         || home.flags != expected_flags
         || service.ready != 1
@@ -306,5 +321,6 @@ pub unsafe extern "C" fn aether_fs_home_launch_serve(
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
-#[path = "launch-home-owner-tests.rs"]
+#[cfg_attr(fs_package_hash, path = "package-hash-launch-tests.rs")]
+#[cfg_attr(not(fs_package_hash), path = "launch-home-owner-tests.rs")]
 mod tests;

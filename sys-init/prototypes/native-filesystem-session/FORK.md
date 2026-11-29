@@ -250,6 +250,22 @@ FILE selectors do not count as console/pipe holdings. Actual alias counts and th
 client logical FD table remain client-owned; these are authoritative source/holder
 checks, not an invented second client FD ledger.
 
+The closed `native_package_hash` selection keeps two last-observed creation
+generations for each authenticated participant. A successful create records
+its generation only for its caller. Staging a copy inherits the actual parent's
+observations. Snapshot validation compares both saved values exactly, including
+an unheld pipe. Each held source also has to match the live pipe's generation,
+reference and endpoint ownership. An inner shell's creation does not change
+Root's saved observation of an unheld object. The global pipe generation still
+increases monotonically and permits at most nine creations per object.
+
+Cancellation and confirmed reclamation clear the retired participant's saved
+observations under its existing epoch checks. Exec preserves its observations
+while retiring the selected endpoints and shell factory. A failed create or
+snapshot check changes no observation. Existing pending-reply custody and
+no-replay requirements apply. The additional state is eight bytes and is
+selected only by the hash profile.
+
 The candidate `fork_pipe.rs` selects the existing SESSION core production prefix,
 with one pure parent view, two unused aliases removed and one equivalent nested-if
 collapse for scoped Clippy. See fork-pipe-provenance.json and retained diff. Its ring,

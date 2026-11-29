@@ -20,6 +20,10 @@ int64_t aefd_routed_write(const struct aefd_bindings *map,
     if (!found)
         return -9;
     memset(client->workspace, 0, AEFD_READ_MAX);
+#ifdef AEFD_PACKAGE_HASH
+    if (binding.kind == AEFD_BIND_NULL)
+        return binding.selector & 2 ? (int64_t)count : -9;
+#endif
     if (binding.kind == AEFD_BIND_FILE)
         return -30;
     if (!streams || !streams->write)

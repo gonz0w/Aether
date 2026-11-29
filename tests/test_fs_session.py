@@ -113,6 +113,7 @@ class FilesystemRoleOperations(unittest.TestCase):
         source='\n'.join(prefixes.values())
         scaffold=r"""
 const std=@import("std");const FsRoles=@import("roles");const combined_profile=true;
+fn hashProcessValid(_:usize,_:bool)bool{unreachable;}
 const Frame=struct{rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
 const State=struct{app_binding:struct{clock:u64=0,fn bound(b:*const @This())bool{return b.clock!=0;}}=.{},terminal:bool=false,frozen:bool=true,admitted:bool=false,generation:u64=1,freeze_sequence:u64=1,image_commit:struct{pending:bool=false}=.{},frame:Frame=.{}};
 var states:[7]State=@splat(.{});var active:usize=6;var effects:usize=0;

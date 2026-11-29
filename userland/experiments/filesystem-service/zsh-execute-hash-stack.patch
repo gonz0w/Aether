@@ -1,0 +1,4 @@
+--- a/Src/exec.c
++++ b/Src/exec.c
+@@ -6365,0 +6366 @@
++__attribute__((noinline))

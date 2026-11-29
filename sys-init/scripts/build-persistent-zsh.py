@@ -16,6 +16,7 @@ import subprocess
 import sys
 
 from bounded_tools import run_tool
+import hash_leaf_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'aether-persistent-zsh-image-v1'
@@ -40,6 +41,8 @@ PROFILES = {
 }
 for package_role in ("package-seed", "package-cold"):
     PROFILES[package_role] = dict(magic=b"AENFS008", owner_limit=124 * 1024)
+for hash_role in ('hash-seed', 'hash-cold'):
+    PROFILES[hash_role] = dict(magic=b'AENFS009', owner_limit=124 * 1024)
 
 BOOT_PINS = {
     'limine/BOOTX64.EFI': '17cf42c781afd2d631ca4a06a4f9f6e82af61fc03938180cd1b1d004ecdc7ad2',
@@ -71,6 +74,7 @@ KERNEL_SOURCES = (
     'user/protection/linker.ld', 'user/display/main.rs', 'user/lifecycle/main.rs',
     'user/smp_supervisor/main.rs', 'sys-init/scripts/bounded_tools.py',
     'sys-init/scripts/build-persistent-zsh.py',
+    'sys-init/scripts/hash_leaf_payload.py', 'pkg-mgr/mk/verify-metadata.sh',
 )
 
 
@@ -149,6 +153,8 @@ def source_envelope(role, inputs):
         raise ValueError('invalid R1 source artifact lock')
     role_lock = lock['roles'][role]
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
+    if role.startswith('hash-'):
+        names.update(('verify-metadata.sh', 'dirname.elf', 'sha256sum.elf'))
     if set(role_lock['members']) != names:
         raise ValueError('incomplete R1 source artifact lock')
     payloads = {}
@@ -158,6 +164,12 @@ def source_envelope(role, inputs):
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
     engine = payloads.pop('filesystem.elf')
+    if role.startswith('hash-'):
+        script = payloads.pop('verify-metadata.sh')
+        if script != read_member(ROOT / 'pkg-mgr/mk', 'verify-metadata.sh'):
+            raise ValueError('hash consumer differs from the unchanged package script')
+        payloads['boot-data.bin'] = hash_leaf_payload.pack(
+            script, payloads.pop('dirname.elf'), payloads.pop('sha256sum.elf'))
     return pack_envelope(role, engine, payloads, role_lock['envelope']), digest(lock_bytes)
 
 
@@ -166,13 +178,20 @@ def pack_envelope(role, engine, app, expected):
     shell, helper, owner = (app[name] for name in ('zsh.elf', 'helper.elf', 'owner.bin'))
     if (not 0 < len(engine) <= 8388608 or not 0 < len(shell) <= 1572864
             or not 0 < len(helper) <= 1572864 or not 0 < len(owner) <= profile['owner_limit']
-            or shell == helper):
+            or (shell == helper) != role.startswith('hash-')):
         raise ValueError(f'payload sizes or roles do not match {role}')
     nested = (struct.pack('<8sIIIIQ', b'AENMX011', len(shell), len(shell), len(helper),
                           len(owner), 0)
               + bytes(range(80)) + shell + shell + helper + owner)
-    raw = struct.pack('<8sII', profile['magic'], len(engine), len(nested)) + bytes(range(32))
-    raw += engine + nested
+    if role.startswith('hash-'):
+        data = app['boot-data.bin']
+        if not 128 < len(data) <= 237831:
+            raise ValueError('hash boot reference size exceeds its closed bound')
+        raw = struct.pack('<8sIIII32sQ', profile['magic'], len(engine), len(nested),
+                          len(data), 0, bytes(range(32)), 0) + engine + nested + data
+    else:
+        raw = struct.pack('<8sII', profile['magic'], len(engine), len(nested)) + bytes(range(32))
+        raw += engine + nested
     if digest(raw) != expected:
         raise ValueError(f'composed envelope does not match the accepted {role} bytes')
     return raw
@@ -212,13 +231,16 @@ def tool_pins(args):
 def check_source_geometry(role, work, zig, environment):
     view = work / 'kernel-view'
     view.mkdir()
-    for name in ('native_fs_session.zig', 'native_elf.zig', 'native_launch.zig', 'arch'):
+    for name in ('native_fs_session.zig', 'native_fs_package_hash.zig',
+                 'native_elf.zig', 'native_launch.zig', 'arch'):
         (view / name).symlink_to(ROOT / 'kernel' / name)
     (view / 'facade.zig').write_text(
         'pub const session=@import("native_fs_session.zig");\n'
         'pub const elf=@import("native_elf.zig");\n'
-        'pub const launch=@import("native_launch.zig");\n')
-    parser = ('parseBytecountApplication' if role.startswith('package-') else
+        'pub const launch=@import("native_launch.zig");\n'
+        + ('pub const hash=@import("native_fs_package_hash.zig");\n' if role.startswith('hash-') else ''))
+    parser = ('parseHashApplication' if role.startswith('hash-') else
+              'parseBytecountApplication' if role.startswith('package-') else
               'parseOperatorNoteApplication' if role == 'note' else 'parseHomeRedirectionApplication')
     check = work / 'check-source-image.zig'
     check.write_text('''
@@ -239,7 +261,16 @@ pub fn main() !void {
     std.debug.print("engine_pages={d} app_pages={any} owner_bytes={d}\\n",
         .{ engine_pages, pages, bundle.session.supervisor.len });
 }
-'''.replace('PARSER', parser))
+'''.replace('PARSER', parser).replace('    std.debug.print(', '''    const reference = try kernel.hash.parse(bundle.boot_reference);
+    for (reference.objects[1..3]) |tool| {
+        const image = try kernel.elf.parseApplication(tool);
+        try kernel.launch.layout(&image);
+        if (try kernel.launch.backingPages(&image) > 640) return error.ToolBacking;
+    }
+    const owner_pages = (bundle.session.supervisor.len + 4095) / 4096;
+    if (owner_pages + 8 + 1 + 24 + 3 + reference.pages() > 128)
+        return error.HashOwnerBacking;
+    std.debug.print(''' if role.startswith('hash-') else '    std.debug.print('))
     output = run_tool(
         [zig, 'run', '-OReleaseSafe', '--cache-dir', str(work / 'cache'),
          '--global-cache-dir', str(work / 'global'), '--dep', 'kernel',
@@ -260,6 +291,15 @@ def build(args, work, report):
         raw, lock_sha = source_envelope(args.role, args.source_inputs.resolve(strict=True))
         report['source_artifact_lock_sha256'] = lock_sha
     packed.write_bytes(raw)
+    if args.role.startswith('hash-'):
+        engine_bytes, session_bytes = struct.unpack_from('<II', raw, 8)
+        data = raw[64 + engine_bytes + session_bytes:]
+        dirname_bytes = struct.unpack_from('<I', data, 64)[0]
+        sha_bytes = struct.unpack_from('<I', data, 88)[0]
+        report['hash_leaf'] = dict(
+            reference_sha256=digest(data), dirname_bytes=dirname_bytes,
+            sha256sum_bytes=sha_bytes,
+            seed_mutations=hash_leaf_payload.seed_mutations(dirname_bytes, sha_bytes))
     report.update(
         envelope_sha256=identity(packed),
         boot_inputs=boot_pins(),
@@ -304,6 +344,8 @@ def build(args, work, report):
         command.append('-Dnative-zsh-operator-note=true')
     if args.role.startswith('package-'):
         command.append('-Dnative-package-bytecount=true')
+    if args.role.startswith('hash-'):
+        command.append('-Dnative-package-hash=true')
     report['command'] = command
     run_tool(command, environment, work / 'build.log', timeout=180, cwd=ROOT)
     report['build_child_reaped'] = True
@@ -332,8 +374,8 @@ def main():
     for name in ('app-seal', 'engine-seal', 'source-inputs'):
         parser.add_argument(f'--{name}', type=Path)
     args = parser.parse_args()
-    if args.role.startswith('package-') and args.source_inputs is None:
-        parser.error('package roles require --source-inputs')
+    if args.role.startswith(('package-', 'hash-')) and args.source_inputs is None:
+        parser.error('package/hash roles require --source-inputs')
     if args.source_inputs is None:
         if args.app_seal is None or args.engine_seal is None:
             parser.error('supply both seals, or use --source-inputs')

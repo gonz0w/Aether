@@ -125,6 +125,16 @@ int main(int argc, char **argv)
     exec_ready_error = -13;
     assert(aefd_startup_ready(&f.fork.boot) == -13 && f.new_closes == 2);
     ++checks;
+    /* Generic non-Zsh exec retains the admitted slot2-4 contract. */
+    for (unsigned slot = 3; slot <= 4; ++slot) {
+        exec_setup();
+        f.fork.boot.identity.slot = slot;
+        f.aux.memory = UINT64_C(0x40000100) | (slot + 1);
+        f.pid = (long)(7 + slot + 1);
+        assert(attempt() == -2 && exec_written == 608 && !f.new_closes);
+        assert(aether_fs_session_u32(exec_sent + 32) == slot);
+        ++checks;
+    }
     exec_setup();
     f.fork.counter = UINT64_MAX;
     assert(attempt() == -75 && !exec_written && f.new_closes == 0);

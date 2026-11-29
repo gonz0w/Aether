@@ -272,6 +272,12 @@ int64_t aefd_mixed_close(struct aefd_bindings *map, struct aefd_client *client,
     int64_t error = binding_slot(map, client, fd, &binding);
     if (error)
         return error;
+#ifdef AEFD_PACKAGE_HASH
+    if (binding.kind == AEFD_BIND_NULL) {
+        map->slots[fd] = (struct aefd_binding){0};
+        return 0;
+    }
+#endif
     if (binding.kind == AEFD_BIND_FILE)
         return aefd_table_close(map, client, fd);
 #ifdef AEFD_TERMINAL_DUPLEX_BINDINGS

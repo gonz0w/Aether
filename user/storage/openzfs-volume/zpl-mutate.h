@@ -24,6 +24,14 @@ int aether_zpl_create(aether_zpl_view *, uint64_t directory,
                       size_t length, uint64_t uid, uint64_t gid,
                       uint64_t seconds, uint64_t nanoseconds,
                       aether_zpl_node *created, aether_zpl_write_result *);
+#ifdef AETHER_FS_PACKAGE_HASH
+/* Closed hash seed only: phases5/6 and exact tool names. One counted original
+ * create installs0700 and matching protected owner-EXECUTE ACL atomically. */
+int aether_zpl_create_hash_executable(aether_zpl_view *, uint64_t, uint64_t,
+                      const unsigned char *, size_t, uint64_t, uint64_t,
+                      uint64_t, uint64_t, uint64_t phase,
+                      aether_zpl_node *, aether_zpl_write_result *);
+#endif
 int aether_zpl_rename(aether_zpl_view *, uint64_t directory,
                       uint64_t directory_generation, const unsigned char *from,
                       size_t from_length, const unsigned char *to,

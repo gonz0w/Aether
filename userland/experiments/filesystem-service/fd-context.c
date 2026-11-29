@@ -253,14 +253,14 @@ static int64_t write_note(struct aefd_context *c, struct aefd_binding binding,
         return -EROFS;
     if (!in || !length || length > AEFD_NOTE_WRITE_MAX)
         return -EINVAL;
-    int64_t result =
-        aefd_file_write(&c->client, binding.selector, in, length, &c->note_write);
+    int64_t result = aefd_file_write(&c->client, binding.selector, in, length,
+                                     &c->note_write);
     note_refresh(c);
     return result;
 }
 int64_t aefd_context_zsh_vector_write(struct aefd_context *c, int fd,
-                                     const struct iovec *parts, int count,
-                                     size_t total)
+                                      const struct iovec *parts, int count,
+                                      size_t total)
 {
     int64_t result = begin(c);
     if (result)
@@ -433,6 +433,11 @@ int64_t aefd_context_describe(struct aefd_context *c, int fd,
         } else {
             actual = 3;
         }
+    } else
+#endif
+#ifdef AEFD_PACKAGE_HASH
+        if (!result && binding.kind == AEFD_BIND_NULL) {
+        actual = binding.selector;
     } else
 #endif
         if (!result && binding.kind != AEFD_BIND_FILE) {
@@ -729,7 +734,8 @@ int64_t aefd_context_home_chdir(struct aefd_context *c,
     }
     uint64_t args[4] = {0, length, 0, 0};
     struct aefd_reply reply;
-    int moved = aefd_client_exchange(&c->client, 13, args, path, length, &reply);
+    int moved =
+        aefd_client_exchange(&c->client, 13, args, path, length, &reply);
     result = moved == 1 ? reply.status : moved < 0 ? -EIO : -EINVAL;
     if (c->client.workspace)
         memset(c->workspace, 0, AEFD_READ_MAX);

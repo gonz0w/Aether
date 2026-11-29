@@ -30,7 +30,7 @@ int64_t aefd_stream_replace(struct aefd_bindings *map,
     return target;
 }
 
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
 static int64_t invalid(struct aefd_client *client)
 {
     aefd_client_abort(client);

@@ -176,13 +176,25 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
         generation: u32,
         inherit: [bool; 2],
     ) -> Result<(), i32> {
+        self.stage_participant_from(Caller::Parent, slot, generation, inherit)
+    }
+    /// The dispatcher authenticates the actual copying parent; inherit may only
+    /// retain endpoints that parent currently holds, never root's unrelated view.
+    pub(crate) fn stage_participant_from(
+        &mut self,
+        parent: Caller,
+        slot: usize,
+        generation: u32,
+        inherit: [bool; 2],
+    ) -> Result<(), i32> {
+        let source = self.caller(parent).ok_or(EACCES)?;
         if slot == 0
             || slot >= PEERS
-            || self.peers[0] != Child::Ready(0)
+            || slot == source
             || self.peers[slot] != Child::Absent
             || generation <= self.last_generation[slot]
             || generation > Self::participant_limit()
-            || (0..2).any(|end| inherit[end] && !self.holders[0][end])
+            || (0..2).any(|end| inherit[end] && !self.holders[source][end])
         {
             return Err(EACCES);
         }
@@ -258,6 +270,39 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
         }
     }
 
+    /// Selected Owner role validation must precede this internal creation seam.
+    /// This checks the actual ready participant and fixed factory request again.
+    pub(crate) fn create_for(&mut self, caller: Caller, frame: &[u8; 32]) -> Outcome {
+        let Some(who) = self.caller(caller) else {
+            return reply(EACCES);
+        };
+        if word(frame, 0) != 82 {
+            return reply(EINVAL);
+        }
+
+        if word(frame, 8) != 1 || frame[12..] != [0; 20] {
+            return reply(EINVAL);
+        }
+        if word(frame, 4) != FACTORY {
+            return reply(EACCES);
+        }
+        if self.active || self.generation >= Self::creation_limit() {
+            return reply(ENFILE);
+        }
+        self.generation += 1;
+        self.active = true;
+        self.holders[who] = [true; 2];
+        let mut response = [0; 32];
+        put(&mut response, 4, self.generation);
+        put(&mut response, 8, 0x78000001 | (self.generation << 8));
+        put(&mut response, 12, 0x78000002 | (self.generation << 8));
+        put(&mut response, 16, 3);
+        put(&mut response, 20, 4);
+        put(&mut response, 24, CAPACITY as u32);
+        put(&mut response, 28, REQUEST_BOUND as u32);
+        Outcome::Reply(response)
+    }
+
     /// A Reply may have applied effects. Send/cache it once; never resubmit its
     /// request on reply failure. Only Pending guarantees no bytes were changed.
     pub fn request(&mut self, caller: Caller, frame: &[u8; 32]) -> Outcome {
@@ -266,27 +311,10 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
         };
         let op = word(frame, 0);
         if op == 82 {
-            if word(frame, 8) != 1 || frame[12..] != [0; 20] {
-                return reply(EINVAL);
-            }
-            if who != 0 || word(frame, 4) != FACTORY {
+            if who != 0 {
                 return reply(EACCES);
             }
-            if self.active || self.generation >= Self::creation_limit() {
-                return reply(ENFILE);
-            }
-            self.generation += 1;
-            self.active = true;
-            self.holders[0] = [true; 2];
-            let mut response = [0; 32];
-            put(&mut response, 4, self.generation);
-            put(&mut response, 8, 0x78000001 | (self.generation << 8));
-            put(&mut response, 12, 0x78000002 | (self.generation << 8));
-            put(&mut response, 16, 3);
-            put(&mut response, 20, 4);
-            put(&mut response, 24, CAPACITY as u32);
-            put(&mut response, 28, REQUEST_BOUND as u32);
-            return Outcome::Reply(response);
+            return self.create_for(caller, frame);
         }
         let n = word(frame, 12) as usize;
         if !(1..=3).contains(&op)

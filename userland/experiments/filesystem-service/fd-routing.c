@@ -22,6 +22,12 @@ int64_t aefd_routed_read(const struct aefd_bindings *map,
         return retired(client);
     if (!found)
         return -9;
+#ifdef AEFD_PACKAGE_HASH
+    if (binding.kind == AEFD_BIND_NULL) {
+        memset(client->workspace, 0, AEFD_READ_MAX);
+        return binding.selector & 1 ? 0 : -9;
+    }
+#endif
     if (binding.kind == AEFD_BIND_FILE) {
         int64_t result = aefd_file_read(client, binding.selector, out, count);
         if (client->workspace)

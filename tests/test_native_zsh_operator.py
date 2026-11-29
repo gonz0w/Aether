@@ -32,9 +32,15 @@ class ZshOperatorBuild(unittest.TestCase):
                     **dict.fromkeys(flags, 'true')}
             selected = {**base, 'native-zsh-operator': 'true'}
             package = {**selected, 'native-package-bytecount': 'true'}
+            hash_leaf = {**selected, 'native-package-hash': 'true'}
             cases = [('default', {}, False), ('old-file-exec', base, False),
                      ('operator', selected, False),
                      ('package', package, False),
+                     ('hash', hash_leaf, False),
+                     ('hash-with-bytecount', {**hash_leaf, 'native-package-bytecount': 'true'}, True),
+                     ('hash-without-operator', {**hash_leaf, 'native-zsh-operator': 'false'}, True),
+                     ('hash-without-file-exec', {**hash_leaf, 'native-zsh-file-exec': 'false'}, True),
+                     ('hash-release', {**hash_leaf, 'release-artifact': 'true'}, True),
                      ('package-without-operator', {**package, 'native-zsh-operator': 'false'}, True),
                      ('package-without-file-exec', {**package, 'native-zsh-file-exec': 'false'}, True),
                      ('package-release', {**package, 'release-artifact': 'true'}, True),

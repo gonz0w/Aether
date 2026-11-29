@@ -15,7 +15,7 @@ int64_t aefd_file_seek(struct aefd_client *, int fd, int64_t delta, int whence);
 int64_t aefd_file_dup(struct aefd_client *, int fd, int minimum, int cloexec);
 int64_t aefd_file_close(struct aefd_client *, int fd);
 int64_t aefd_file_set_cloexec(struct aefd_client *, int fd, int cloexec);
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
 int64_t aefd_file_replace(struct aefd_client *, int source, int target);
 #endif
 #ifdef AEFD_ZSH_HOME_WRITE_BINDINGS

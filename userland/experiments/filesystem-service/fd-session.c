@@ -63,7 +63,7 @@ int64_t aefd_session_dup(struct aefd_session *s, int fd, int minimum, int flag)
 }
 int64_t aefd_session_replace(struct aefd_session *s, int from, int to)
 {
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
     return ready(s)
                ? aefd_dup2(s->map, s->client, &s->adapters.closer, from, to)
                : -5;

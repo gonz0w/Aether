@@ -19,6 +19,8 @@ COLD_REOPEN_PROFILE = (*PROFILE[:-1], 'fs_home_cold_reopen')
 COLD_NOTE_PROFILE = (*PROFILE[:-1], 'fs_home_cold_note')
 PACKAGE_SEED_PROFILE = (*PROFILE[:-1], 'fs_package_bytecount')
 PACKAGE_COLD_PROFILE = (*PACKAGE_SEED_PROFILE, 'fs_package_bytecount_cold')
+HASH_SEED_PROFILE = (*PROFILE[:-1], 'fs_package_hash')
+HASH_COLD_PROFILE = (*HASH_SEED_PROFILE, 'fs_package_hash_cold')
 DRAIN_CASES = ('file_prefix', 'exec_prefix', 'fork_prefix', 'stream', 'no_ack',
                'partial_ack', 'exit_deadline', 'pending_fragment')
 CRATES = (
@@ -47,7 +49,9 @@ def drain_selection(drain_case):
     return 0 if drain_case == 'none' else DRAIN_CASES.index(drain_case) + 1
 
 
-def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None):
+def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None):
+    if hash_leaf is not None:
+        return HASH_SEED_PROFILE if hash_leaf == 'seed' else HASH_COLD_PROFILE
     if package is not None:
         return PACKAGE_SEED_PROFILE if package == 'seed' else PACKAGE_COLD_PROFILE
     return (COLD_NOTE_PROFILE if cold_note else COLD_REOPEN_PROFILE if cold_reopen
@@ -55,7 +59,7 @@ def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, termin
             else TERMINFO_PROFILE if terminfo_six else DRAIN_PROFILE if case_id else PROFILE)
 
 
-def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None):
+def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None):
     case_id = drain_selection(drain_case)
     if type(terminfo_six) is not bool or terminfo_six and case_id:
         raise ValueError('AF09 terminfo-six requires its closed non-drain selection')
@@ -71,7 +75,11 @@ def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo
                                 or cold_note or cold_reopen or terminfo_nine
                                 or terminfo_seven or terminfo_six or case_id):
         raise ValueError('bytecount requires one dedicated package role')
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package)
+    if hash_leaf is not None and (hash_leaf not in ('seed', 'cold') or package is not None
+                                or cold_note or cold_reopen or terminfo_nine
+                                or terminfo_seven or terminfo_six or case_id):
+        raise ValueError('hash leaf requires one dedicated package role')
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf)
     if tuple(profile) != selected:
         raise ValueError('AF09 profile must match every explicit selected flag')
     return selected
@@ -91,7 +99,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -100,10 +108,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     alternate native-service entry and does not reuse an older service object.
     """
     case_id = drain_selection(drain_case)
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf)
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
-                               cold_note=cold_note, package=package)
+                               cold_note=cold_note, package=package, hash_leaf=hash_leaf)
     if (package is None) != (package_elf is None):
         raise ValueError('package roles require the matched bytecount ELF')
     if package is not None and source_toolchain is None:
@@ -114,6 +122,19 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         package_bytes = package_elf.stat().st_size
         if not 40960 < package_bytes <= 45056:
             raise ValueError('bytecount seed must consume exactly eleven write chunks')
+    if (hash_leaf is None) != (hash_tools is None):
+        raise ValueError('hash leaf requires both final matched tools')
+    hash_payload = None
+    if hash_leaf is not None:
+        if source_toolchain is None or not isinstance(hash_tools, (list, tuple)) or len(hash_tools) != 2:
+            raise ValueError('hash leaf requires the source toolchain and two exact tools')
+        hash_payload = [R.parent / 'pkg-mgr/mk/verify-metadata.sh', *[Path(p).resolve() for p in hash_tools]]
+        sizes = [p.stat().st_size for p in hash_payload]
+        if sizes[0] != 41089 or not all(0 < n <= 98304 for n in sizes[1:]):
+            raise ValueError('hash leaf final script/tool sizes exceed the closed profile')
+        hash_mutations = 7 + sum((n + 4095) // 4096 for n in sizes) + 1
+        if hash_mutations > 67:
+            raise ValueError('hash leaf exact seed mutation bound')
     folder = work / 'home-engine-rust'
     folder.mkdir()
     if source_toolchain is None:
@@ -122,7 +143,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             raise ValueError('AF09 native Rust dependency manifest')
         pins = json.loads(pins_path.read_text())
     else:
-        if not (terminfo_nine or cold_note or package is not None):
+        if not (terminfo_nine or cold_note or package is not None or hash_leaf is not None):
             raise ValueError('source toolchain is limited to the selected R1 profiles')
         pins_path, pins = source_toolchain
     for name in ('rustc', 'clippy-driver', 'lld', 'nm', 'readelf'):
@@ -152,6 +173,12 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         inputs[str(package_elf)] = sha(package_elf)
         policy = S / 'package-bytecount-policy.rs'
         sources[str(policy)] = inputs[str(policy)] = sha(policy)
+    if hash_payload is not None:
+        for path in hash_payload:
+            inputs[str(path)] = sha(path)
+        for name in ('package-hash-policy.rs', 'native-hash.rs'):
+            path = S / name
+            sources[str(path)] = inputs[str(path)] = sha(path)
     retained = record.setdefault('inputs', {})
     for path, digest in inputs.items():
         if not Path(path).is_absolute() or path in retained and retained[path] != digest:
@@ -183,6 +210,15 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         env['AETHER_PACKAGE_BYTECOUNT_BYTES'] = str(package_bytes)
         record['home_engine_rust']['package'] = dict(
             role=package, bytes=package_bytes, sha256=inputs[str(package_elf)])
+
+    if hash_payload is not None:
+        env.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(sizes[1]),
+                   AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(sizes[2]),
+                   AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(hash_mutations))
+        record['home_engine_rust']['package_hash'] = dict(role=hash_leaf,
+            expected_mutations=0 if hash_leaf == 'cold' else hash_mutations, seed_mutations=hash_mutations,
+            request_limit=256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
+                for name,path,n in zip(('script','dirname','sha256sum'),hash_payload,sizes)})
 
 
     def run(label, argv):

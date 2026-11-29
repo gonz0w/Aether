@@ -63,6 +63,31 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
 {
     if (args[3])
         return 0;
+#ifdef AEFD_PACKAGE_HASH
+    switch (opcode) {
+    case 1:
+        return args[0] <= 1 && args[1] == name_length && name_length &&
+               name_length <= 255 && !args[2];
+    case 8:
+        return args[0] <= 7 && args[1] == name_length && name_length &&
+               name_length <= 255 && !args[2];
+    case 10:
+    case 13:
+        return !args[0] && args[1] == name_length && name_length &&
+               name_length <= 255 && !args[2];
+    case 9:
+        return !args[0] && !args[1] && !args[2] && !name_length;
+    case 14:
+        return aefd_file_selector(args[0]) && !args[1] && !args[2] &&
+               !name_length;
+    case 7:
+        return aefd_file_selector(args[0]) && aefd_file_selector(args[1]) &&
+               !args[2] && !name_length;
+    default:
+        break;
+    }
+#endif
+
 #ifdef AEFD_ZSH_HOME_WRITE_BINDINGS
     if (opcode == 11)
         return 0; /* Typed entry retains the actual mutation receipt. */
@@ -101,7 +126,7 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
                name_length >= 1 && name_length <= 255 && !args[2];
     if (name_length)
         return 0;
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
     if (opcode == 7)
         return args[0] < 16 && args[1] < 16 && !args[2];
 #endif
@@ -171,6 +196,9 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
         return -1;
     }
     int path_call = opcode == 1;
+#ifdef AEFD_PACKAGE_HASH
+    path_call = path_call || opcode == 13;
+#endif
 #ifdef AEFD_ZSH_HOME_CWD_BINDINGS
     path_call = path_call || opcode == 13;
 #endif
@@ -209,7 +237,7 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
         !aefd_decode(frame, sizeof frame, client->generation, client->sequence,
                      opcode, opcode == 2 ? (size_t)args[1] : 0, &reply))
         goto retired;
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
     if (opcode == 7 && !reply.status && reply.result != args[1])
         goto retired;
 #endif
@@ -238,7 +266,7 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
         }
     }
 #endif
-#ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
+#if defined(AEFD_ZSH_FILESYSTEM_BINDINGS) && !defined(AEFD_PACKAGE_HASH)
     if (!reply.status &&
         ((opcode == 9 &&
 #ifdef AEFD_ZSH_HOME_CWD_BINDINGS
@@ -365,8 +393,8 @@ int aefd_client_note_create(struct aefd_client *client,
         return -1;
     }
     if (!name || length != sizeof(AEFD_NOTE_CREATE_PATH) - 1 ||
-        memcmp(name, AEFD_NOTE_CREATE_PATH, length) ||
-        cloexec < 0 || cloexec > 1 || mode != 0600) {
+        memcmp(name, AEFD_NOTE_CREATE_PATH, length) || cloexec < 0 ||
+        cloexec > 1 || mode != 0600) {
         *out = r;
         return 0;
     }

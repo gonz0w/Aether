@@ -145,6 +145,17 @@ mod host_trap {
         });
     }
     #[test]
+    fn actual_native_exec_receipt_selects_supervisor_then_child_with_zero_tail() {
+        let mut native = Native;
+        assert_eq!(native.receipt(0xb0000104), (0, 19, 20));
+        LAST.with(|cell| {
+            assert_eq!(
+                *cell.borrow(),
+                Some((0x23008, [0xa001, 0xb0000104, 0, 0, 0, 0]))
+            )
+        });
+    }
+    #[test]
     fn actual_native_park_routes_deadline_in_rdx_and_preserves_generic_ctl() {
         let mut native = Native;
         let deadline = Deadline::after(100, 500).unwrap();
@@ -169,7 +180,7 @@ mod host_trap {
         native.observe_events();
         LAST.with(|cell| assert_eq!(*cell.borrow(), Some((0x2a000, [0xe002, 0, 0, 0, 0, 0]))));
     }
-    #[cfg(not(native_package_bytecount))]
+    #[cfg(not(any(native_package_bytecount, native_package_hash)))]
     #[test]
     fn actual_native_file_exec_copies_complete_typed_snapshot_arguments() {
         let mut native = Native;
@@ -196,6 +207,47 @@ mod host_trap {
             LAST.with(|last| *last.borrow_mut() = None);
             assert_eq!(native.exec_file(0xb0000103, 101, &args, bad), -22);
             LAST.with(|last| assert_eq!(*last.borrow(), None, "NO_INVALID_SNAPSHOT_TRAP"));
+        }
+    }
+    #[cfg(native_package_hash)]
+    #[test]
+    fn actual_hash_exec_uses_only_fixed_complete_snapshot_span() {
+        let args = [0; 272];
+        for length in [1, 4096, 49153, 98304] {
+            assert_eq!(
+                native::exec_file_snapshot(0xb0000103, 17, &args, 0x910000, length),
+                0
+            );
+            LAST.with(|last| {
+                assert_eq!(
+                    *last.borrow(),
+                    Some((
+                        0x2300b,
+                        [
+                            0xa001,
+                            0xb0000103,
+                            0x910000,
+                            17,
+                            args.as_ptr() as u64,
+                            length as u64
+                        ]
+                    ))
+                )
+            });
+        }
+        for (address, length) in [
+            (0x910000, 0),
+            (0x910000, 98305),
+            (0x910001, 4096),
+            (0x904000, 4096),
+            (0x900000, 4096),
+        ] {
+            LAST.with(|last| *last.borrow_mut() = None);
+            assert_eq!(
+                native::exec_file_snapshot(0xb0000103, 17, &args, address, length),
+                -22
+            );
+            LAST.with(|last| assert_eq!(*last.borrow(), None));
         }
     }
     #[cfg(native_package_bytecount)]

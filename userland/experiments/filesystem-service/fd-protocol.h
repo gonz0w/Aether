@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) &&                               \
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) &&                                \
     !defined(AEFD_ZSH_HOME_CWD_EXEC_BINDINGS)
 #error "operator note requires the closed home CWD execution provider"
 #endif
@@ -13,7 +13,7 @@
     !defined(AEFD_ZSH_HOME_CWD_BINDINGS)
 #error "home CWD execution requires the closed home CWD provider"
 #endif
-#if defined(AEFD_ZSH_HOME_CWD_BINDINGS) && \
+#if defined(AEFD_ZSH_HOME_CWD_BINDINGS) &&                                     \
     !defined(AEFD_ZSH_LOGIN_STARTUP_BINDINGS)
 #error "home CWD requires the closed login startup provider"
 #endif
@@ -215,6 +215,17 @@
 #undef AEFD_MAGIC
 #define AEFD_MAGIC "AEFP0007"
 #endif
+#ifdef AEFD_PACKAGE_HASH
+#undef AEFD_MAGIC
+#undef AEFD_MAP_MAGIC
+#undef AEFD_STARTUP_MAGIC
+#define AEFD_MAGIC "AEFP0008"
+#define AEFD_MAP_MAGIC "AEFDT010"
+#define AEFD_STARTUP_MAGIC "AEFDB010"
+#define AEFD_IDENTITY_MAGIC "AEFSH002"
+#else
+#define AEFD_IDENTITY_MAGIC "AEFSH001"
+#endif
 #define AEFD_FRAME 64U
 #define AEFD_READ_MAX 4096U
 #ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
@@ -276,7 +287,11 @@ static inline int aefd_name(unsigned char out[256], const unsigned char *name,
         memset(out, 0, 256);
         return 0;
     }
-#ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
+#ifdef AEFD_PACKAGE_HASH
+    for (size_t i = 0; i < length; ++i)
+        if (!name[i])
+            goto invalid_name;
+#elif defined(AEFD_ZSH_FILESYSTEM_BINDINGS)
     /* This literal alias is the selected ncurses lookup, not normalization. */
     static const char *const allowed[] = {"/home/.terminfo",
                                           "/home/.terminfo/v/vt100",
@@ -285,10 +300,12 @@ static inline int aefd_name(unsigned char out[256], const unsigned char *name,
                                           ,
                                           AEFD_HOME_PROFILE_PATH
 #ifdef AEFD_ZSH_HOME_CWD_BINDINGS
-                                          , ".zprofile"
+                                          ,
+                                          ".zprofile"
 #endif
 #ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
-                                          , AEFD_NOTE_CREATE_PATH
+                                          ,
+                                          AEFD_NOTE_CREATE_PATH
 #endif
 #endif
     };
@@ -362,7 +379,7 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
         case 10:
 #endif
         case 4:
-#ifdef AEFD_DUP2_WIRE
+#if defined(AEFD_DUP2_WIRE) || defined(AEFD_PACKAGE_HASH)
         case 7:
 #endif
             if (!aefd_file_selector(result) || body)
@@ -385,21 +402,28 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
                 return 0;
             break;
         case 9:
-#ifdef AEFD_ZSH_HOME_CWD_BINDINGS
+#ifdef AEFD_PACKAGE_HASH
+            if (result || body < 2 || body > 256)
+#elif defined(AEFD_ZSH_HOME_CWD_BINDINGS)
             if (result || (body != 2 && body != 6))
 #else
             if (result || body != 2)
 #endif
                 return 0;
             break;
-#ifdef AEFD_ZSH_HOME_CWD_BINDINGS
+#if defined(AEFD_ZSH_HOME_CWD_BINDINGS) || defined(AEFD_PACKAGE_HASH)
         case 13:
             if (result || body)
                 return 0;
             break;
 #endif
         case 10:
+#ifdef AEFD_PACKAGE_HASH
+        case 14:
+            if (result < 1 || result > 8 || body != 112)
+#else
             if (result || body != 32)
+#endif
                 return 0;
             break;
 #endif

@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "fd-zsh-external.h"
 #include "fd-libc.h"
+#ifdef AEFD_PACKAGE_HASH
+#include "fd-hash-native.h"
+#endif
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
 #include "fd-fork-stage.h"
 #endif
@@ -150,6 +153,9 @@ mode_t aether_zsh_umask(mode_t requested)
 #endif
 int aether_zsh_open(const char *path, int flags, mode_t mode)
 {
+#ifdef AEFD_PACKAGE_HASH
+    return aefd_hash_open(path, flags, mode);
+#endif
     (void)mode; /* Only the admitted parent creation path consumes mode. */
     int saved = errno;
     /* On this x86_64 target O_LARGEFILE is the musl syscall shim's no-op bit,
@@ -400,6 +406,9 @@ gid_t __wrap_getgid(void) { return (gid_t)identity(2); }
 gid_t __wrap_getegid(void) { return (gid_t)identity(3); }
 int __wrap_access(const char *path, int mode)
 {
+#ifdef AEFD_PACKAGE_HASH
+    return aefd_hash_access(path, mode);
+#endif
     int saved = errno;
     size_t n = path_length(path);
     int64_t result =
@@ -423,20 +432,23 @@ int __wrap_chdir(const char *path)
 #else
     size_t n = path_length(path);
     int64_t result =
-        !path                         ? -EFAULT
-        : n == 256                    ? -ENAMETOOLONG
+        !path                           ? -EFAULT
+        : n == 256                      ? -ENAMETOOLONG
         : !outside_context(path, n + 1) ? -EFAULT
-        : !((n == 1 && path[0] == '/') ||
-            (n == 5 && !memcmp(path, "/home", 5))) ? -EACCES
-        : !live()                     ? -EBADF
-        : aefd_context_home_chdir(&startup.context,
-                                   (const unsigned char *)path, n);
+        : !((n == 1 && path[0] == '/') || (n == 5 && !memcmp(path, "/home", 5)))
+            ? -EACCES
+        : !live() ? -EBADF
+                  : aefd_context_home_chdir(&startup.context,
+                                            (const unsigned char *)path, n);
     return (int)libc_result(result, saved);
 #endif
 }
 #endif
 char *__wrap_getcwd(char *buffer, size_t size)
 {
+#ifdef AEFD_PACKAGE_HASH
+    return aefd_hash_getcwd(buffer, size);
+#endif
     int saved = errno;
     if ((buffer && !size) || (size && size < 2)) {
         errno = buffer && !size ? EINVAL : ERANGE;
@@ -499,7 +511,12 @@ int aether_zsh_directory_probe(const char *path,
     return (int)libc_result(result, saved);
 }
 #endif
+#ifdef AEFD_PACKAGE_HASH
+unsigned aefd_shell_hash_role(void) { return live() ? startup.hash_role : 0; }
+int __wrap_chdir(const char *path) { return aefd_hash_chdir(path); }
+#endif
 #if !defined(AEFD_ZSH_HELPER_ENTRY) && !defined(AEFD_FILESYSTEM_RUNNER_BINDINGS)
+#ifndef AEFD_PACKAGE_HASH
 static int bootstrap(void)
 {
     struct sigaction action = {0};
@@ -518,6 +535,7 @@ static int bootstrap(void)
     saved.c_cc[VMIN] = 1;
     return tcsetattr(0, TCSADRAIN, &saved);
 }
+#endif
 static int64_t ready(void)
 {
     if (!live() || startup.context.native.active || startup.context.native.busy)
@@ -540,6 +558,15 @@ static _Noreturn void failed(void)
 }
 int __wrap_main(int argc, char **argv)
 {
+#ifdef AEFD_PACKAGE_HASH
+    if (argc != 4 || !argv || strcmp(argv[0], "sh") ||
+        strcmp(argv[1], "mk/verify-metadata.sh") ||
+        strcmp(argv[2], "hash-file") || strcmp(argv[3], "/pkg/input") ||
+        aefd_zsh_admit() || !live() || startup.identity.slot != 1 ||
+        startup.hash_role != 1 || ready())
+        failed();
+    __wrap__exit(__real_main(argc, argv));
+#else
     (void)argc;
     (void)argv;
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
@@ -571,5 +598,6 @@ int __wrap_main(int argc, char **argv)
     char no_monitor[] = "+m";
     char *arguments[] = {program, no_rcs, interactive, no_monitor, NULL};
     __wrap__exit(__real_main(4, arguments));
+#endif
 }
 #endif /* Zsh parent entry */

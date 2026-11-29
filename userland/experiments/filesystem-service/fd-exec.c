@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #define _POSIX_C_SOURCE 200809L
 #include "fd-exec.h"
+#ifdef AEFD_PACKAGE_HASH
+#include "fd-hash-env.h"
+#endif
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
 #include "fd-zsh-process.h"
 #endif
@@ -36,6 +39,7 @@ static int64_t failed(struct aefd_fork *f)
     aefd_native_leave(&f->boot.context.native);
     return -5;
 }
+#ifndef AEFD_PACKAGE_HASH
 static int arguments(unsigned char raw[272], char *const argv[],
                      char *const envp[])
 {
@@ -57,6 +61,7 @@ static int arguments(unsigned char raw[272], char *const argv[],
     }
     return 1;
 }
+#endif
 int64_t aefd_startup_ready(struct aefd_startup *b)
 {
     if (!b || b->phase != 2 || b->context.state != 1 ||
@@ -96,7 +101,13 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
         return -75;
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
     unsigned char raw[AEFD_ZSH_EXEC_BYTES] = {0};
-    if (b->identity.slot != 2 || !arguments(raw + 400, argv, envp))
+    if (
+#ifdef AEFD_PACKAGE_HASH
+        b->hash_role != 1 || !aefd_hash_arguments(raw + 400, path, argv, envp)
+#else
+        b->identity.slot != 2 || !arguments(raw + 400, argv, envp)
+#endif
+    )
         return -7;
     int64_t result = aefd_native_enter(&b->context.native);
     if (result)

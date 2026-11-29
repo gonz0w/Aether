@@ -36,9 +36,11 @@ pub(super) fn exec_file_snapshot(
     address: u64,
     length: usize,
 ) -> i64 {
-    #[cfg(native_package_bytecount)]
+    #[cfg(native_package_hash)]
+    let valid = address == 0x910000 && (1..=96 * 1024).contains(&length);
+    #[cfg(all(native_package_bytecount, not(native_package_hash)))]
     let valid = address == 0x904000 && (1..=48 * 1024).contains(&length);
-    #[cfg(not(native_package_bytecount))]
+    #[cfg(not(any(native_package_bytecount, native_package_hash)))]
     let valid = (1..=4096).contains(&length);
     if !valid {
         return -22;

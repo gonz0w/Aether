@@ -34,11 +34,17 @@ impl<T: Channel> Client<T> {
             }
             self.bindings[0] = Some(Binding {
                 entry: root,
-                rights: 3,
+                rights: if cfg!(fs_package_hash) { 19 } else { 3 },
             });
             self.bindings[1] = Some(Binding {
                 entry: home,
-                rights: 15,
+                rights: if cfg!(fs_package_hash_cold) {
+                    19
+                } else if cfg!(fs_package_hash) {
+                    31
+                } else {
+                    15
+                },
             });
             Ok(())
         })();

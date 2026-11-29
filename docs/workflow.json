@@ -213,6 +213,11 @@
       "validation": "Issue69 selected host plan: actual-path unittest test_fs_application_profile.py, affected kernel models/guards, actual Zsh/envelope parser and configured kernel-check footprint; final zig build test with exact private prerequisites/current associations.",
       "gap": "No guest, native heap/stack/IRQ/copy latency, TTY/jobs/persistence or ISO qualification. Private SDK/artifact receipts remain local."
     },
+    "docs/native-fs-package-hash-v1.json": {
+      "status": "experimental-reference",
+      "validation": "Run the focused hash-leaf controls and matched seed/cold trial described in sys-init/docs/HASH-LEAF-TRIAL.md after required fits and review.",
+      "gap": "Runtime fit, native cohort and review, full package import and R1 remain open."
+    },
     "docs/NATIVE-AF09-DRAIN.md": {
       "status": "experimental-reference",
       "validation": "Issue75 owner-approved closed control, separate implemented source/reader review, actual kernel-body/default guard tests and prospective writer/empty-reader controls. Fresh component/target and major-handoff gates remain separate.",
@@ -2867,6 +2872,16 @@
       "gaps": "Full package scripts, native tool closure and import remain open in issues17/18."
     },
     {
+      "id": "native-package-hash-leaf",
+      "reference": "sys-init/docs/HASH-LEAF-TRIAL.md",
+      "owner": "sys-init and userland with pkg-mgr, issues17/18",
+      "budget_seconds": 600,
+      "command": "Run tests/test_native_package_hash.py, sys-init/tests/test_hash_leaf_image.py, sys-init/tests/test_hash_leaf_run.py, userland/experiments/filesystem-service/home_engine_build_tests.py and hash-leaf-controls.py as documented, including actual bound open/open64 and pipe/stdout dup2 controls for hash-shell, hash-tool and generic selectors in fd-hash-open-tests.c, the production path resolver adapter fd-hash-open-policy-tests.rs, C-to-Rust pipe READ controls in fd-hash-pipe-read-tests.c/.rs, pipe-create receipt controls in fd-hash-pipe-create-tests.c, upstream script-input controls in zsh-hash-input-tests.c, old/new command-scratch controls in zsh-hash-command-tests.c, and derived upstream substitution-wait controls in zsh-hash-wait-tests.c. Review matched fits and run one guarded seed/cold cohort.",
+      "invariants": "Owner-only immutable inputs, bounded descendants and pipes, at most 67 seed mutations, zero cold mutations and stopped media lineage.",
+      "oracle": "Exact hash output, normal root and descendant termination, complete reclaim, export and confirmed host cleanup.",
+      "gaps": "The cold trial qualifies the hash-file path on the persisted six-byte input. The remaining package-script tools, full native import and R1 remain open."
+    },
+    {
       "id": "package-hash-provider-fit",
       "reference": "userland/experiments/package-hash-fit/README.md",
       "owner": "userland with pkg-mgr consumer, issues17/18",
@@ -2874,7 +2889,7 @@
       "command": "From the system root, run python3 -B userland/experiments/package-hash-fit/build.py --sdk SDK --archive PINNED_TOYBOX_ARCHIVE --tools-lock TOOLS_JSON --work FRESH_USERLAND_BUILD_DIRECTORY using the documented guarded source SDK. Run check-read-error.py with the pinned archive, generated SHA config, tools lock and a fresh work directory as documented.",
       "invariants": "Only pinned dirname and sha256sum applets; existing guarded Aether providers; no guest, new authority, resource increase or substituted runtime.",
       "oracle": "Eight actual-source host data/EOF/read-fault cases distinguish pristine false-success from patched nonzero/no-digest failure; exact applet selection, defined target linkage, actual kernel ELF geometry and compact measured intake facts. Native operation/error/peak-fit gaps remain explicit.",
-      "gaps": "Current pathname/output bindings and nested process/pipe authority do not qualify the real hash-file script. Full package tool closure/import and R1 remain open."
+      "gaps": "The native-package-hash-leaf entry covers the successful script run. The remaining package-script tools, full native import and R1 remain open."
     }
   ]
 }

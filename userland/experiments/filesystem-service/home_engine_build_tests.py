@@ -15,6 +15,28 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_hash_roles_and_final_tools_are_closed_before_effects(self):
+        for role, profile in [('seed', builder['HASH_SEED_PROFILE']),
+                              ('cold', builder['HASH_COLD_PROFILE'])]:
+            self.assertEqual(builder['validate_profile'](profile, hash_leaf=role), profile)
+            for extra in (dict(package='seed'), dict(cold_note=True),
+                          dict(terminfo_nine=True), dict(drain_case='stream')):
+                with self.subTest(role=role, extra=extra), self.assertRaises(ValueError):
+                    builder['validate_profile'](profile, hash_leaf=role, **extra)
+            for wrong in (profile[:-1], (*profile, profile[-1]), PROFILE):
+                with self.assertRaises(ValueError):
+                    builder['validate_profile'](wrong, hash_leaf=role)
+        for kwargs in (dict(hash_leaf='other'), dict(hash_leaf=True),
+                       dict(hash_leaf='seed'), dict(hash_leaf='cold', hash_tools=[]),
+                       dict(hash_tools=[])):
+            with self.subTest(kwargs=kwargs), tempfile.TemporaryDirectory() as directory:
+                process = mock.Mock()
+                with self.assertRaises(ValueError):
+                    builder['build'](Path(directory), process, {}, 0, {}, **kwargs)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+                process.clean_env.assert_not_called()
+                process.run.assert_not_called()
+
     def test_package_roles_require_disjoint_closed_selections(self):
         seed = (*PROFILE[:-1], 'fs_package_bytecount')
         cold = (*seed, 'fs_package_bytecount_cold')

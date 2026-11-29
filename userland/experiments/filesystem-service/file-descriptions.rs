@@ -119,7 +119,7 @@ impl<S: Store, const VIEWS: usize> Descriptions<S, VIEWS> {
         Ok((index, self.descriptors[view][index].ok_or(Failure::BadFd)?))
     }
 
-    #[cfg(any(fs_process_views, native_zsh_process))]
+    #[cfg(any(fs_process_views, native_zsh_process, fs_package_hash))]
     /// Exact remote FD presence/flags, computed from the sole authoritative view.
     pub(crate) fn file_view_in(&self, view: usize) -> Result<(u16, u16), S::Error> {
         self.view(view)?;
@@ -210,7 +210,7 @@ impl<S: Store, const VIEWS: usize> Descriptions<S, VIEWS> {
     }
 
     /// Exact-target aliasing; failed last-handle close retires every view.
-    #[cfg(fs_replace)]
+    #[cfg(any(fs_replace, fs_package_hash))]
     pub(crate) fn replace_in(&mut self, view: usize, from: i32, to: i32) -> Result<i32, S::Error> {
         let (source, binding) = self.binding_in(view, from)?;
         if !(FIRST_FILE_FD..MAX_FDS).contains(&to) {
@@ -389,7 +389,7 @@ impl<S: Store, const VIEWS: usize> Descriptions<S, VIEWS> {
         }
         Ok(())
     }
-    #[cfg(any(fs_process_views, native_zsh_process))]
+    #[cfg(any(fs_process_views, native_zsh_process, fs_package_hash))]
     pub(crate) fn inherit_view(&mut self, parent: usize, child: usize) -> Result<(), S::Error> {
         self.view(parent)?;
         self.view(child)?;
@@ -399,7 +399,7 @@ impl<S: Store, const VIEWS: usize> Descriptions<S, VIEWS> {
         self.descriptors[child] = self.descriptors[parent];
         Ok(())
     }
-    #[cfg(any(fs_process_views, native_zsh_process))]
+    #[cfg(any(fs_process_views, native_zsh_process, fs_package_hash))]
     pub(crate) fn settle_view(&mut self, view: usize) -> Result<(), S::Error> {
         self.view(view)?;
         for index in 0..SLOTS {

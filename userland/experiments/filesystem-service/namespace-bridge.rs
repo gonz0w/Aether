@@ -17,6 +17,21 @@ unsafe extern "C" {
         created: *mut RawNode,
         result: *mut RawWrite,
     ) -> i32;
+    #[cfg(fs_package_hash)]
+    fn aether_zpl_create_hash_executable(
+        view: *mut c_void,
+        directory: u64,
+        generation: u64,
+        name: *const u8,
+        length: usize,
+        uid: u64,
+        gid: u64,
+        seconds: u64,
+        nanoseconds: u64,
+        phase: u64,
+        created: *mut RawNode,
+        result: *mut RawWrite,
+    ) -> i32;
     fn aether_zpl_rename(
         view: *mut c_void,
         directory: u64,
@@ -105,7 +120,13 @@ impl Zpl<'_> {
                     && (created.object == 0
                         || created.generation == 0
                         || created.size != 0
-                        || created.mode != 0o100600)
+                        || created.mode
+                            != if cfg!(fs_package_hash) && matches!(name, b"dirname" | b"sha256sum")
+                            {
+                                0o100700
+                            } else {
+                                0o100600
+                            })
                 {
                     5
                 } else {
@@ -177,6 +198,28 @@ impl Zpl<'_> {
         let mut created = RawNode::default();
         // SAFETY: exclusive live context/SPA; exact initialized name borrow and
         // disjoint initialized node/progress outputs; synchronous, no escape.
+        #[cfg(fs_package_hash)]
+        if (self.writes == 5 && name == b"dirname") || (self.writes == 6 && name == b"sha256sum") {
+            // SAFETY: same live synchronous disjoint borrows as ordinary create;
+            // the enforcing hash Owner selected this exact seed phase first.
+            let error = unsafe {
+                aether_zpl_create_hash_executable(
+                    self.pointer.as_ptr(),
+                    parent,
+                    generation,
+                    name.as_ptr(),
+                    name.len(),
+                    labels.0,
+                    labels.1,
+                    utc.seconds,
+                    utc.nanoseconds,
+                    self.writes as u64,
+                    &mut created,
+                    result,
+                )
+            };
+            return (error, created);
+        }
         let error = unsafe {
             aether_zpl_create(
                 self.pointer.as_ptr(),
@@ -231,7 +274,17 @@ impl Zpl<'_> {
             policy::Creation::File(name) => {
                 let (error, node) =
                     self.file_creation(directory, name, identity.credentials(), utc, &mut raw);
-                (error, node, 0o100600, 0, Kind::File)
+                (
+                    error,
+                    node,
+                    if cfg!(fs_package_hash) && matches!(name, b"dirname" | b"sha256sum") {
+                        0o100700
+                    } else {
+                        0o100600
+                    },
+                    0,
+                    Kind::File,
+                )
             }
             #[cfg(fs_directories)]
             policy::Creation::Directory(name) => {

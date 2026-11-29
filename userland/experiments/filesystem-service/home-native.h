@@ -12,7 +12,28 @@
 #if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) && !defined(AETHER_FS_PACKAGE_BYTECOUNT)
 #error "Cold bytecount requires the dedicated package engine"
 #endif
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
+#if defined(AETHER_FS_PACKAGE_HASH_COLD) && !defined(AETHER_FS_PACKAGE_HASH)
+#error "Cold hash leaf requires its dedicated package engine"
+#endif
+#if defined(AETHER_FS_PACKAGE_HASH) && (defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE))
+#error "Hash leaf requires its dedicated seed or cold selection"
+#endif
+#ifdef AETHER_FS_PACKAGE_HASH
+#define AETHER_FS_HOME_REQUEST_LIMIT 256
+#ifndef AETHER_PACKAGE_HASH_SEED_MUTATIONS
+#error "Hash leaf requires its frozen exact seed mutation count"
+#endif
+#if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 20 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 67
+#error "Hash leaf seed exceeds its approved exact mutation bound"
+#endif
+#else
+#define AETHER_FS_HOME_REQUEST_LIMIT 96
+#endif
+#if defined(AETHER_FS_PACKAGE_HASH_COLD)
+#define AETHER_FS_HOME_MUTATION_LIMIT 0
+#elif defined(AETHER_FS_PACKAGE_HASH)
+#define AETHER_FS_HOME_MUTATION_LIMIT AETHER_PACKAGE_HASH_SEED_MUTATIONS
+#elif defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
 #define AETHER_FS_HOME_MUTATION_LIMIT 1
 #elif defined(AETHER_FS_PACKAGE_BYTECOUNT)
 #define AETHER_FS_HOME_MUTATION_LIMIT 17
@@ -142,7 +163,7 @@ aether_fs_home_receipt_order(const struct aether_fs_bootstrap_receipt *r,
         *protocol = 1;
     return !valid || (r->provider != 0 && !unassigned);
 }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD)
 /* Final success only; this does not make an incomplete/unknown record clean. */
 static inline int
 aether_fs_home_cold_final_zero(const struct aether_fs_home_result *h)
@@ -155,7 +176,7 @@ aether_fs_home_cold_final_zero(const struct aether_fs_home_result *h)
            !h->error_kind && !h->error_value &&
            (h->flags & ~UINT64_C(2)) == UINT64_C(61) &&
            !h->mutation_attempts && receipts && h->service.ready == 1 &&
-           h->service.requests >= 1 && h->service.requests <= 96 &&
+           h->service.requests >= 1 && h->service.requests <= AETHER_FS_HOME_REQUEST_LIMIT &&
            !h->service.stop && !h->service.reader_close &&
            !h->service.writer_close && !h->service.error &&
            !h->service.txg && !h->service.bytes_staged && !h->service.state;
@@ -189,20 +210,23 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 h->flags == 48 && !close_attempted &&
                 !h->service.reader_close && !h->service.writer_close;
     }
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
+#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_HASH_COLD)
     valid = valid && !h->mkdir.provider && !h->mkdir.returned &&
             !h->create.provider && !h->create.returned;
-#elif defined(AETHER_FS_PACKAGE_BYTECOUNT)
+#ifdef AETHER_FS_PACKAGE_HASH_COLD
+    valid = valid && !h->mutation_attempts && !h->service.state;
+#endif
+#elif defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_PACKAGE_HASH)
     valid = valid && !h->create.provider && !h->create.returned &&
             (!active || h->mkdir.returned == 1);
-#elif !defined(AETHER_FS_HOME_COLD_REOPEN) && !defined(AETHER_FS_HOME_COLD_NOTE)
+#elif !defined(AETHER_FS_HOME_COLD_REOPEN) && !defined(AETHER_FS_HOME_COLD_NOTE) && !defined(AETHER_FS_PACKAGE_HASH_COLD)
     if (h->create.returned || active)
         valid = valid && h->mkdir.returned == 1;
 #else
     /* Receipt validation above checks every zero carrier field. */
     valid = valid && !h->mkdir.provider && !h->mkdir.returned &&
             !h->create.provider && !h->create.returned;
-#ifdef AETHER_FS_HOME_COLD_REOPEN
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_PACKAGE_HASH_COLD)
     valid = valid && !h->mutation_attempts && !h->service.state;
 #else
     valid = valid && h->mutation_attempts <= 2 &&
@@ -222,19 +246,19 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
 #endif
     if (active)
         valid = valid && accepted &&
-#if !defined(AETHER_FS_HOME_COLD_REOPEN) && !defined(AETHER_FS_HOME_COLD_NOTE) && !defined(AETHER_FS_PACKAGE_BYTECOUNT)
+#if !defined(AETHER_FS_HOME_COLD_REOPEN) && !defined(AETHER_FS_HOME_COLD_NOTE) && !defined(AETHER_FS_PACKAGE_BYTECOUNT) && !defined(AETHER_FS_PACKAGE_HASH)
                 h->create.returned == 1 &&
 #endif
                 (h->phase == 0 || h->phase == 9) && h->service.ready <= 1 &&
-                h->service.requests <= 96 && h->service.stop <= 6 &&
+                h->service.requests <= AETHER_FS_HOME_REQUEST_LIMIT && h->service.stop <= 6 &&
                 h->service.bytes_staged <= 4096 && h->service.state <= 3 &&
                 (h->service.ready || !h->service.requests) &&
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT)
+#if defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_PACKAGE_HASH)
                 h->mutation_attempts <= calls + h->service.requests &&
 #else
                 h->mutation_attempts <= 2 + h->service.requests &&
 #endif
-                (h->service.stop != 3 || h->service.requests == 96) &&
+                (h->service.stop != 3 || h->service.requests == AETHER_FS_HOME_REQUEST_LIMIT) &&
                 (h->phase == 9 ? h->service.stop == 4 : h->service.stop != 4);
     if (h->service.state != 0)
         valid = valid && h->service.ready && h->service.requests;
@@ -250,7 +274,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 (h->service.stop == 2 || h->service.stop == 5) &&
                 h->service.error && !h->service.txg && !h->service.bytes_staged;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD)
     if (accepted) {
         switch (h->phase) {
         case 0:
@@ -309,7 +333,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 !s->requests && !s->stop && !s->error && !s->txg &&
                 !s->bytes_staged && !s->state;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD)
     order |= active && !aether_fs_home_cold_final_zero(h);
 #else
     order |= active;

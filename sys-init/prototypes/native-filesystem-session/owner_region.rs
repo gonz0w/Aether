@@ -5,6 +5,10 @@ use core::mem::{MaybeUninit, align_of, size_of};
 pub const BASE: usize = 0x900000;
 pub const BYTES: usize = 8192;
 pub const WORKSPACE: usize = 4096;
+pub const HASH_BYTES: usize = 32768;
+pub const HASH_WORKSPACE: usize = 0x909000;
+pub const HASH_SNAPSHOT: usize = 0x910000;
+pub const HASH_SNAPSHOT_BYTES: usize = 98304;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Binding,
@@ -23,6 +27,173 @@ pub fn validate(entry: [u64; 8]) -> Result<Binding, Error> {
 /// Explicit ABI31 stack profile only. Old ABI30 consumers remain exact.
 pub fn validate_stack(entry: [u64; 8]) -> Result<Binding, Error> {
     validate_abi(entry, 31)
+}
+pub struct HashBinding {
+    _private: (),
+}
+pub fn validate_hash(entry: [u64; 8]) -> Result<HashBinding, Error> {
+    if entry
+        != [
+            32,
+            0xa001,
+            0xf101,
+            0xc002,
+            0xd001,
+            0xc003,
+            BASE as u64,
+            HASH_BYTES as u64,
+        ]
+    {
+        return Err(Error::Binding);
+    }
+    Ok(HashBinding { _private: () })
+}
+pub struct HashRegion<'a> {
+    runtime: &'a mut [MaybeUninit<u8>],
+    workspace: &'a mut [u8; WORKSPACE],
+    snapshot: &'a mut [u8; HASH_SNAPSHOT_BYTES],
+}
+impl<'a> HashRegion<'a> {
+    /// Three exclusive spans, with the same fixed lengths/alignment as ABI32.
+    pub fn from_storage(
+        runtime: &'a mut [MaybeUninit<u8>],
+        workspace: &'a mut [u8; WORKSPACE],
+        snapshot: &'a mut [u8; HASH_SNAPSHOT_BYTES],
+    ) -> Result<Self, Error> {
+        if runtime.len() != HASH_BYTES {
+            return Err(Error::Bytes);
+        }
+        if [
+            runtime.as_ptr() as usize,
+            workspace.as_ptr() as usize,
+            snapshot.as_ptr() as usize,
+        ]
+        .iter()
+        .any(|at| !at.is_multiple_of(4096))
+        {
+            return Err(Error::Alignment);
+        }
+        for byte in runtime.iter_mut() {
+            byte.write(0);
+        }
+        workspace.fill(0);
+        snapshot.fill(0);
+        Ok(Self {
+            runtime,
+            workspace,
+            snapshot,
+        })
+    }
+    pub fn partition<T>(
+        self,
+    ) -> Result<
+        (
+            &'a mut MaybeUninit<T>,
+            &'a mut [u8; WORKSPACE],
+            &'a mut [u8; HASH_SNAPSHOT_BYTES],
+        ),
+        Error,
+    > {
+        if size_of::<T>() == 0 || size_of::<T>() > HASH_BYTES || align_of::<T>() > 4096 {
+            return Err(Error::Layout);
+        }
+        // SAFETY: exclusive page-aligned span covers T; no typed reference exists
+        // until its field-wise initializer completes. Other spans are disjoint.
+        let slot = unsafe { &mut *self.runtime.as_mut_ptr().cast::<MaybeUninit<T>>() };
+        Ok((slot, self.workspace, self.snapshot))
+    }
+}
+/// # Safety
+/// Once only from the actual ABI32 Owner entry. The kernel must supply all three
+/// unique guarded, zeroed RW/NX mappings until termination; no reentry or aliases.
+pub unsafe fn claim_hash(_: HashBinding) -> Result<HashRegion<'static>, Error> {
+    // SAFETY: exact live mapping/exclusivity obligations above, checked before
+    // granting any typed view. No Runtime padding has been initialized yet.
+    let (runtime, workspace, snapshot) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(BASE as *mut u8, HASH_BYTES),
+            &mut *(HASH_WORKSPACE as *mut [u8; WORKSPACE]),
+            &mut *(HASH_SNAPSHOT as *mut [u8; HASH_SNAPSHOT_BYTES]),
+        )
+    };
+    if runtime
+        .iter()
+        .chain(workspace.iter())
+        .chain(snapshot.iter())
+        .any(|b| *b != 0)
+    {
+        return Err(Error::Dirty);
+    }
+    // SAFETY: same exclusive mapping, retained as MaybeUninit for typed padding.
+    let storage =
+        unsafe { core::slice::from_raw_parts_mut(BASE as *mut MaybeUninit<u8>, HASH_BYTES) };
+    HashRegion::from_storage(storage, workspace, snapshot)
+}
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod hash_tests {
+    use super::*;
+    use std::boxed::Box;
+    #[repr(align(4096))]
+    struct Data([MaybeUninit<u8>; HASH_BYTES]);
+    #[repr(align(4096))]
+    struct Work([u8; WORKSPACE]);
+    #[repr(align(4096))]
+    struct Image([u8; HASH_SNAPSHOT_BYTES]);
+    #[test]
+    fn hash_exact_abi32_never_relabels_old_regions() {
+        let good = [
+            32,
+            0xa001,
+            0xf101,
+            0xc002,
+            0xd001,
+            0xc003,
+            BASE as u64,
+            HASH_BYTES as u64,
+        ];
+        assert!(validate_hash(good).is_ok());
+        assert!(validate(good).is_err());
+        assert!(validate_stack(good).is_err());
+        for at in 0..8 {
+            let mut bad = good;
+            bad[at] ^= 1;
+            assert!(validate_hash(bad).is_err());
+        }
+    }
+    #[test]
+    fn hash_partition_preserves_three_disjoint_fixed_spans_and_bounds() {
+        let mut data = Box::new(Data([MaybeUninit::new(0xa5); HASH_BYTES]));
+        let mut work = Box::new(Work([0xa5; WORKSPACE]));
+        let mut image = Box::new(Image([0xa5; HASH_SNAPSHOT_BYTES]));
+        {
+            let region = HashRegion::from_storage(&mut data.0, &mut work.0, &mut image.0).unwrap();
+            assert!(
+                region
+                    .workspace
+                    .iter()
+                    .chain(region.snapshot.iter())
+                    .all(|b| *b == 0)
+            );
+            let (slot, workspace, snapshot) = region.partition::<[u8; HASH_BYTES]>().unwrap();
+            assert_ne!(slot.as_mut_ptr() as usize, workspace.as_mut_ptr() as usize);
+            assert_ne!(
+                workspace.as_mut_ptr() as usize,
+                snapshot.as_mut_ptr() as usize
+            );
+        }
+        let region = HashRegion::from_storage(&mut data.0, &mut work.0, &mut image.0).unwrap();
+        assert!(matches!(
+            region.partition::<[u8; HASH_BYTES + 1]>(),
+            Err(Error::Layout)
+        ));
+        assert!(
+            HashRegion::from_storage(&mut data.0[..HASH_BYTES - 1], &mut work.0, &mut image.0)
+                .is_err()
+        );
+    }
 }
 fn validate_abi(entry: [u64; 8], abi: u64) -> Result<Binding, Error> {
     if entry

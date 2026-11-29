@@ -64,7 +64,9 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     if (!aether_fs_session_decode(raw + 16, 32, observed.memory, (long)pid,
                                   (long)parent, &identity) ||
         aether_fs_session_u32(raw + 300) !=
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#ifdef AEFD_PACKAGE_HASH
+            0
+#elif defined(AEFD_ZSH_PROCESS_BINDINGS)
             (identity.slot == 1 ? AEFD_MODE_CONTROL : 0)
 #elif defined(AEFD_TERMINAL_MODE_BINDINGS)
             AEFD_MODE_CONTROL
@@ -76,13 +78,22 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     uint32_t factory = aether_fs_session_u32(raw + 296);
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
     if (
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#ifdef AEFD_PACKAGE_HASH
+        (identity.slot < 1 || identity.slot > 4) ||
+        (aether_fs_session_u32(raw + 320) != 1 &&
+         aether_fs_session_u32(raw + 320) != 2) ||
+        (identity.slot == 1 && aether_fs_session_u32(raw + 320) != 1) ||
+        factory != (aether_fs_session_u32(raw + 320) == 1 ? UINT32_C(0x76050001)
+                                                          : 0) ||
+#elif defined(AEFD_ZSH_PROCESS_BINDINGS)
         (identity.slot != 1 && identity.slot != 2) ||
         factory != (identity.slot == 1 ? UINT32_C(0x76050001) : 0) ||
 #else
         identity.slot != 1 || factory ||
 #endif
+#ifndef AEFD_PACKAGE_HASH
         aether_fs_session_u32(raw + 320) != 1 ||
+#endif
         aether_fs_session_u32(raw + 324) || aefd_word(raw + 328, 0))
         goto cleanup;
     for (unsigned i = 0; i < 4; ++i)
@@ -113,6 +124,9 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
         b->credentials[i] = aether_fs_session_u32(raw + 304 + i * 4);
 #endif
     b->identity = identity;
+#ifdef AEFD_PACKAGE_HASH
+    b->hash_role = aether_fs_session_u32(raw + 320);
+#endif
     b->phase = 2;
     /* The temporary guard relinquishes its channel borrow. Only the context
      * can use/close endpoints after startup. Restore failure is fail-stop. */

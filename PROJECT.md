@@ -197,3 +197,69 @@ See the canonical [routing policy](docs/policy/routing.md#terra-product-routing-
 Follow the adopted [artifact lifecycle](.agent-temper/docs/reference/artifact-lifecycle.md) and the project's
 existing output, evidence, recovery and approval rules. Record a bounded
 retention decision in the owning issue before substantial generated output.
+
+
+## Issue17/18 hash-file leaf — owner decision,2026-11-23
+
+Cam directly approved “Approve scoped hash-leaf design and gates” for the
+[reviewed proposal](https://github.com/gonz0w/Aether/issues/17#issuecomment-7103273272),
+recorded in the [owning issue](https://github.com/gonz0w/Aether/issues/17#issuecomment-7103418003).
+Select one closed seed/cold profile for unchanged verify-metadata.sh hash-file
+through noninteractive Zsh. Authorize immutable Owner-only RO/NX inputs, bounded
+shell descendants and shell-only pipe creation, exact-generation Owner-mediated
+execution and truthful read-only path/CWD/null bindings. Real fixed-mode/ACL
+creation, at most67 seed mutations and cold0 apply. Final matched artifacts
+determine the exact ordered ledger. Permit96KiB executable intake, at most59
+RO input pages and256 attempted namespace RPCs; measured fixed Runtime state
+may exceed4KiB only within unchanged128 Owner backing pages. Preserve124KiB
+RX,4KiB workspace,12KiB mapped stack, existing application/engine/pipe/channel/
+generation/time bounds and old profiles. Freeze exact guards/layout/identities
+and fund operation/shutdown costs before effects. Fresh affected fits, focused
+controls and separate review precede one guarded seed/cold cohort; it may establish
+remaining composed-workload fit. Focused delivery after success, result review
+and protected CI is approved while141 remains open. Routine implementation/wire
+details within this contract remain delegated. No full import, general mutation,
+new service, broad utility campaign or R1 acceptance; stop/replan on required
+bound failure, new consequential authority/design or hard blocker.
+
+## Issue17/18 additional diagnostic exception —2026-11-23
+
+Cam approved “Approve diagnostic seed; cold on full success,” recorded in
+[issue17](https://github.com/gonz0w/Aether/issues/17#issuecomment-7108789035)
+for the [reviewed exception](https://github.com/gonz0w/Aether/issues/17#issuecomment-7108406933)
+and proposal6fb1218872034f17c7713250b6eda9e5d71a7a8ab75876ca4f74f48c80dc8b29.
+This grants one fresh session03 diagnostic seed despite the unresolved earlier
+failure. Preserve58 mutations,6000 startup ticks and all existing limits.
+Conditional cold and original delivery require full strict seed success,
+confirmed export, known stop and exact media binding. Any failure stops;
+no retry, timer increase or additional attempt follows from this exception.
+
+## Issue17/18 seed-only phase timing amendment —2026-11-23
+
+Cam approved “Approve scoped seed timing and gates,” binding the
+[reviewed amendment](https://github.com/gonz0w/Aether/issues/17#issuecomment-7108971004),
+recorded in [issue17](https://github.com/gonz0w/Aether/issues/17#issuecomment-7109133532).
+Only hash-seed may finish engine readiness, engine-local `/pkg` creation and both
+validated greetings under6000 ticks, then use absolute24000 for the remaining57
+ordered mutations. Check a fresh observation against the outgoing phase before
+changing it. After seed success, finish/export uses a fresh checked tick plus6000,
+capped at30000. Never extend an expired phase or reset clocks/counters/history.
+Cold phases, global30000, host60/330/360-second and9-second-stop bounds, existing
+memory/authority/transport/request limits and exact58 total effects remain.
+Focused phase/refusal checks, fresh affected fits, separate review and matching
+images precede one fresh seed/cold cohort. Cold requires full strict seed pass,
+export, known stop and exact stopped media. Stop any failure; no automatic retry
+or further increase. Original focused delivery after successful evidence, result
+review and required protected CI remains approved while141 stays open.
+
+## Issue17/18 dirname diagnostic — owner decision, 2026-11-23
+
+Cam approved one fresh seed and conditional cold boot to diagnose the
+persisted dirname tool's exit status. The Rust Owner may retain bounded
+write results and up to 16 sanitized stderr bytes from the first committed
+dirname process. Report them only on failure within the existing 96-byte
+diagnostic and prepaid cleanup budget. The cold boot requires a successful
+export, confirmed stop and exact seed disk identity. All resource limits and
+the original success and delivery gates apply. Stop at the first failure.
+[Proposal](https://github.com/gonz0w/Aether/issues/17#issuecomment-7115812562)
+and [approval](https://github.com/gonz0w/Aether/issues/17#issuecomment-7115865883).

@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Integer-only private AF09 carriers, shared by the entry and executable owner.
+#[cfg(all(fs_package_hash_cold, not(fs_package_hash)))]
+compile_error!("cold hash leaf requires its closed package engine");
+#[cfg(all(
+    fs_package_hash,
+    any(
+        fs_package_bytecount,
+        fs_home_probe_three,
+        fs_home_terminfo_six,
+        fs_home_terminfo_seven,
+        fs_home_terminfo_nine,
+        fs_home_cold_reopen,
+        fs_home_cold_note,
+        fs_af09_drain
+    )
+))]
+compile_error!("hash leaf result requires its dedicated seed or cold selection");
 pub const ACTIVATION: u64 = 1;
 pub const ORDERED: u64 = 2;
 pub const ACCEPTED: u64 = 4;
@@ -7,9 +23,38 @@ pub const CLOSE_ATTEMPTED: u64 = 8;
 pub const CALLBACK: u64 = 16;
 pub const ENTRY: u64 = 32;
 const fn mutation_limit() -> u64 {
-    if cfg!(fs_package_bytecount_cold) { 1 }
-    else if cfg!(fs_package_bytecount) { 17 }
-    else { 9 }
+    if cfg!(fs_package_hash_cold) {
+        0
+    } else if cfg!(fs_package_hash) {
+        hash_seed_mutations()
+    } else if cfg!(fs_package_bytecount_cold) {
+        1
+    } else if cfg!(fs_package_bytecount) {
+        17
+    } else {
+        9
+    }
+}
+
+#[cfg(fs_package_hash)]
+pub(crate) const fn hash_seed_mutations() -> u64 {
+    let bytes = env!("AETHER_PACKAGE_HASH_SEED_MUTATIONS").as_bytes();
+    let mut value = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        assert!(bytes[at] >= b'0' && bytes[at] <= b'9');
+        value = value * 10 + (bytes[at] - b'0') as u64;
+        at += 1;
+    }
+    assert!(value >= 20 && value <= 67);
+    value
+}
+#[cfg(not(fs_package_hash))]
+pub(crate) const fn hash_seed_mutations() -> u64 {
+    0
+}
+const fn request_limit() -> u64 {
+    if cfg!(fs_package_hash) { 256 } else { 96 }
 }
 
 #[repr(C)]
@@ -241,7 +286,7 @@ impl HomeResult {
     }
     /// Complete healthy cold teardown only. ORDERED may still be set while the
     /// producer checks this predicate; no other flag is ignored.
-    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note))]
+    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold))]
     pub fn cold_final_zero(&self) -> bool {
         self.version == 1
             && self.bytes == 320
@@ -253,7 +298,7 @@ impl HomeResult {
             && self.mkdir.is_zero()
             && self.create.is_zero()
             && self.service.ready == 1
-            && (1..=96).contains(&self.service.requests)
+            && (1..=request_limit()).contains(&self.service.requests)
             && self.service.stop == 0
             && self.service.reader_close == 0
             && self.service.writer_close == 0
@@ -276,7 +321,7 @@ impl HomeResult {
     }
     pub fn requires_ordering(&self) -> bool {
         let active = self.flags & ACTIVATION != 0;
-        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note))]
+        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold))]
         let active = active && !self.cold_final_zero();
         active || self.mkdir.requires_ordering() || self.create.requires_ordering()
     }
@@ -303,12 +348,18 @@ impl HomeResult {
         {
             return false;
         }
-        if cfg!(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_bytecount_cold))
-            && (!self.mkdir.is_zero() || !self.create.is_zero())
+        if cfg!(any(
+            fs_home_cold_reopen,
+            fs_home_cold_note,
+            fs_package_bytecount_cold,
+            fs_package_hash_cold
+        )) && (!self.mkdir.is_zero() || !self.create.is_zero())
         {
             return false;
         }
-        if cfg!(fs_home_cold_reopen) && (self.mutation_attempts != 0 || self.service.state != 0) {
+        if cfg!(any(fs_home_cold_reopen, fs_package_hash_cold))
+            && (self.mutation_attempts != 0 || self.service.state != 0)
+        {
             return false;
         }
         #[cfg(fs_home_cold_note)]
@@ -326,7 +377,7 @@ impl HomeResult {
         {
             return false;
         }
-        if cfg!(fs_package_bytecount) && !self.create.is_zero() {
+        if cfg!(any(fs_package_bytecount, fs_package_hash)) && !self.create.is_zero() {
             return false;
         }
         if self.create.returned != 0 && self.mkdir.returned != 1 {
@@ -339,7 +390,12 @@ impl HomeResult {
             return false;
         }
         let active = self.flags & ACTIVATION != 0;
-        let phase_valid = if cfg!(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_bytecount_cold)) {
+        let phase_valid = if cfg!(any(
+            fs_home_cold_reopen,
+            fs_home_cold_note,
+            fs_package_bytecount_cold,
+            fs_package_hash_cold
+        )) {
             match self.phase {
                 0 => active && self.service.stop != 4,
                 2 | 3 | 5 | 7 | 8 => !active,
@@ -377,9 +433,14 @@ impl HomeResult {
             return false;
         }
         if self.flags & ACTIVATION != 0 {
-            if (!cfg!(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_bytecount_cold))
-                && (self.mkdir.returned != 1
-                    || (!cfg!(fs_package_bytecount) && self.create.returned != 1)))
+            if (!cfg!(any(
+                fs_home_cold_reopen,
+                fs_home_cold_note,
+                fs_package_bytecount_cold,
+                fs_package_hash_cold
+            )) && (self.mkdir.returned != 1
+                || (!cfg!(any(fs_package_bytecount, fs_package_hash))
+                    && self.create.returned != 1)))
                 || !matches!(self.phase, 0 | 9)
             {
                 return false;
@@ -396,7 +457,7 @@ impl HomeResult {
             return false;
         }
         if self.service.ready > 1
-            || self.service.requests > 96
+            || self.service.requests > request_limit()
             || self.service.stop > 6
             || self.service.bytes_staged > 4096
             || self.service.state > 3
@@ -406,8 +467,14 @@ impl HomeResult {
             || self.service.state == 1
                 && (!matches!(self.service.stop, 2 | 5) || self.service.error == 0)
             || self.service.ready == 0 && self.service.requests != 0
-            || active && self.mutation_attempts > (if cfg!(fs_package_bytecount) { attempts } else { 2 }) + self.service.requests
-            || self.service.stop == 3 && self.service.requests != 96
+            || active
+                && self.mutation_attempts
+                    > (if cfg!(any(fs_package_bytecount, fs_package_hash)) {
+                        attempts
+                    } else {
+                        2
+                    }) + self.service.requests
+            || self.service.stop == 3 && self.service.requests != request_limit()
             || self.service.state == 3
                 && (self.service.ready != 1
                     || self.service.requests == 0
@@ -474,11 +541,13 @@ mod cold_tests {
         let good = active();
         assert!(good.valid(), "COLD_ZERO_ACTIVE");
         for attempts in [1, 2, 7, 9, u64::MAX] {
-            assert!(!HomeResult {
-                mutation_attempts: attempts,
-                ..good
-            }
-            .valid());
+            assert!(
+                !HomeResult {
+                    mutation_attempts: attempts,
+                    ..good
+                }
+                .valid()
+            );
         }
         for create in [false, true] {
             let mut bad = good;
@@ -513,16 +582,20 @@ mod cold_tests {
             let mut bad = good;
             bad.mkdir.provider = 2;
             assert!(!bad.valid());
-            assert!(!HomeResult {
-                flags: good.flags | ORDERED,
-                ..good
-            }
-            .valid());
-            assert!(!HomeResult {
-                error_kind: 0,
-                ..good
-            }
-            .valid());
+            assert!(
+                !HomeResult {
+                    flags: good.flags | ORDERED,
+                    ..good
+                }
+                .valid()
+            );
+            assert!(
+                !HomeResult {
+                    error_kind: 0,
+                    ..good
+                }
+                .valid()
+            );
         }
         for phase in [4, 6] {
             let bad = HomeResult {
@@ -539,49 +612,59 @@ mod cold_tests {
     fn cold_active_keeps_order_state_request_and_close_observations() {
         let good = active();
         assert!(!good.requires_ordering());
-        assert!(!HomeResult {
-            flags: good.flags | ORDERED,
-            ..good
-        }
-        .valid());
-        assert!(!HomeResult {
-            service: ServiceResult {
-                requests: 97,
-                ..good.service
-            },
-            ..good
-        }
-        .valid());
-        assert!(!HomeResult {
-            service: ServiceResult {
-                state: 2,
-                txg: 800,
-                ..good.service
-            },
-            ..good
-        }
-        .valid());
+        assert!(
+            !HomeResult {
+                flags: good.flags | ORDERED,
+                ..good
+            }
+            .valid()
+        );
+        assert!(
+            !HomeResult {
+                service: ServiceResult {
+                    requests: 97,
+                    ..good.service
+                },
+                ..good
+            }
+            .valid()
+        );
+        assert!(
+            !HomeResult {
+                service: ServiceResult {
+                    state: 2,
+                    txg: 800,
+                    ..good.service
+                },
+                ..good
+            }
+            .valid()
+        );
         // Closing errors remain truthful carrier observations; the executable
         // completion predicate, not valid(), rejects successful delivery.
-        assert!(HomeResult {
-            flags: good.flags | ORDERED,
-            service: ServiceResult {
-                reader_close: -5,
-                ..good.service
-            },
-            ..good
-        }
-        .valid());
+        assert!(
+            HomeResult {
+                flags: good.flags | ORDERED,
+                service: ServiceResult {
+                    reader_close: -5,
+                    ..good.service
+                },
+                ..good
+            }
+            .valid()
+        );
     }
     #[test]
     fn cold_final_zero_requires_every_known_final_fact() {
         let good = active();
         assert!(good.cold_final_zero());
-        assert!(HomeResult {
-            flags: good.flags | ORDERED,
-            ..good
-        }
-        .cold_final_zero());
+        assert!(
+            HomeResult {
+                flags: good.flags | ORDERED,
+                ..good
+            }
+            .cold_final_zero()
+        );
         for requests in [0, 1, 96, 97, u64::MAX] {
             let candidate = HomeResult {
                 service: ServiceResult {

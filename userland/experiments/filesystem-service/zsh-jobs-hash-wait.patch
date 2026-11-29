@@ -1,0 +1,41 @@
+--- a/Src/jobs.c
++++ b/Src/jobs.c
+@@ -1570,2 +1570,2 @@
+-int
+-waitforpid(pid_t pid, int wait_cmd)
++static int
++waitforpid_impl(pid_t pid, int wait_cmd, int substitution)
+@@ -1586 +1586,11 @@
+-    while (!errflag && (kill(pid, 0) >= 0 || errno != ESRCH)) {
++    if (substitution && pid <= 0) {
++	errno = ECHILD;
++	errflag |= ERRFLAG_ERROR;
++    }
++    while (!errflag && (substitution ? cmdoutpid != 0 :
++		       (kill(pid, 0) >= 0 || errno != ESRCH))) {
++	if (substitution && cmdoutpid != pid) {
++	    errno = ECHILD;
++	    errflag |= ERRFLAG_ERROR;
++	    break;
++	}
+@@ -1589 +1599 @@
+-	else if (!wait_cmd)
++	else if (!wait_cmd && !substitution)
+@@ -1606,0 +1617,17 @@
++}
++
++/**/
++int
++waitforpid(pid_t pid, int wait_cmd)
++{
++    return waitforpid_impl(pid, wait_cmd, 0);
++}
++
++/* The two substitution callers saved this exact positive fork PID while
++ * SIGCHLD was blocked. Their cmdoutpid is cleared only by the matching
++ * wait_for_processes receipt, including collection before this wait. */
++/**/
++int
++aether_waitforsubstitution(pid_t pid)
++{
++    return waitforpid_impl(pid, 0, 1);

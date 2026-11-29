@@ -26,8 +26,15 @@ compile_error!("cold bytecount requires the dedicated package engine");
 compile_error!("package bytecount requires the bounded home transport");
 #[cfg(all(
     fs_package_bytecount,
-    any(fs_home_probe_three, fs_home_terminfo_six, fs_home_terminfo_seven,
-        fs_home_terminfo_nine, fs_home_cold_reopen, fs_home_cold_note, fs_af09_drain)
+    any(
+        fs_home_probe_three,
+        fs_home_terminfo_six,
+        fs_home_terminfo_seven,
+        fs_home_terminfo_nine,
+        fs_home_cold_reopen,
+        fs_home_cold_note,
+        fs_af09_drain
+    )
 ))]
 compile_error!("package bytecount requires its dedicated seed or cold selection");
 #[cfg(fs_package_bytecount)]
@@ -35,6 +42,31 @@ compile_error!("package bytecount requires its dedicated seed or cold selection"
 mod package_bytecount_policy;
 #[cfg(fs_package_bytecount)]
 pub use package_bytecount_policy::{PACKAGE_BYTECOUNT_BYTES, PACKAGE_MUTATIONS};
+#[cfg(all(fs_package_hash_cold, not(fs_package_hash)))]
+compile_error!("cold hash leaf requires its closed package engine");
+#[cfg(all(
+    fs_package_hash,
+    any(
+        fs_package_bytecount,
+        fs_home_probe_three,
+        fs_home_terminfo_six,
+        fs_home_terminfo_seven,
+        fs_home_terminfo_nine,
+        fs_home_cold_reopen,
+        fs_home_cold_note,
+        fs_af09_drain
+    )
+))]
+compile_error!("hash leaf requires its dedicated seed or cold selection");
+#[cfg(all(fs_package_hash, not(all(fs_home_native, fs_names, fs_metadata))))]
+compile_error!("hash leaf requires the bounded name-capable metadata HOME transport");
+#[cfg(fs_package_hash)]
+#[path = "package-hash-policy.rs"]
+mod package_hash_policy;
+#[cfg(fs_package_hash)]
+pub use package_hash_policy::{
+    HASH_DIRNAME_BYTES, HASH_SCRIPT_BYTES, HASH_SEED_MUTATIONS, HASH_SHA256SUM_BYTES,
+};
 #[cfg(fs_metadata)]
 #[path = "metadata-policy.rs"]
 mod metadata_policy;
@@ -53,7 +85,13 @@ pub type MutationCount = usize;
 pub type MutationCount = u8;
 #[cfg(fs_package_bytecount)]
 pub const MUTATION_LIMIT: MutationCount = PACKAGE_MUTATIONS;
-#[cfg(not(fs_package_bytecount))]
+#[cfg(fs_package_hash)]
+pub const MUTATION_LIMIT: MutationCount = if cfg!(fs_package_hash_cold) {
+    0
+} else {
+    HASH_SEED_MUTATIONS
+};
+#[cfg(not(any(fs_package_bytecount, fs_package_hash)))]
 pub const MUTATION_LIMIT: MutationCount = if cfg!(fs_home_native) {
     9
 } else if cfg!(fs_runtime) {
@@ -275,6 +313,8 @@ pub struct Owner<B: Backend, C: Clock> {
     backend: Option<B>,
     #[cfg(fs_package_bytecount)]
     package_root: Option<Node>,
+    #[cfg(fs_package_hash)]
+    hash_directories: [Option<Node>; 3],
     root: Node,
     epoch: u64,
     // Zero means permanently exhausted, never a wrapping/reusable serial.
@@ -311,6 +351,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             backend: Some(backend),
             #[cfg(fs_package_bytecount)]
             package_root: None,
+            #[cfg(fs_package_hash)]
+            hash_directories: [None; 3],
             root,
             epoch,
             next_serial: 1,
@@ -451,6 +493,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         if self.next_serial == 0 {
             return Err(Error::Full);
         }
+        #[cfg(fs_package_hash)]
+        self.hash_lookup(parent.node, name)?;
         let node = self
             .backend
             .as_mut()
@@ -470,6 +514,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         if node.kind == Kind::File && rights.contains(Rights::MUTATE_DIR) {
             return Err(Error::Denied);
         }
+        #[cfg(fs_package_hash)]
+        self.hash_lookup_observed(parent.node, name, node)?;
         let serial = self.issue(1)?;
         self.handles[free] = Some(Open {
             serial,
@@ -588,6 +634,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         }
         #[cfg(fs_package_bytecount)]
         self.package_write(file.node, offset, bytes)?;
+        #[cfg(fs_package_hash)]
+        self.hash_write(file.node, offset, bytes)?;
         let utc = self.clock.utc()?;
         if utc.seconds > i64::MAX as u64 || utc.nanoseconds >= 1_000_000_000 {
             return Err(Error::Clock);

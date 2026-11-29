@@ -21,19 +21,35 @@ int aefd_zsh_snapshot_decode(const unsigned char *raw, size_t size,
 {
     struct aether_fs_session_identity identity;
     struct aefd_bindings map;
-    if (!raw || !out || size != 336 || memcmp(raw, "AEFDB009", 8) ||
+    if (!raw || !out || size != 336 || memcmp(raw, AEFD_STARTUP_MAGIC, 8) ||
         aether_fs_session_u32(raw + 8) != 1 ||
         aether_fs_session_u32(raw + 12) != 336 || !observed.input ||
         !observed.output || observed.input == observed.output ||
         !aether_fs_session_decode(raw + 16, 32, observed.memory, pid, parent,
                                   &identity) ||
+#ifdef AEFD_PACKAGE_HASH
+        (identity.slot < 1 || identity.slot > 4) ||
+#else
         (identity.slot != 1 && identity.slot != 2) ||
+#endif
         !aefd_bindings_decode(raw + 48, 128, aefd_word(raw + 48, 1), &map) ||
         aether_fs_session_u32(raw + 296) !=
+#ifdef AEFD_PACKAGE_HASH
+            (aether_fs_session_u32(raw + 320) == 1 ? UINT32_C(0x76050001)
+                                                   : 0) ||
+#else
             (identity.slot == 1 ? UINT32_C(0x76050001) : 0) ||
+#endif
         aether_fs_session_u32(raw + 300) !=
+#ifdef AEFD_PACKAGE_HASH
+            0 ||
+        (aether_fs_session_u32(raw + 320) != 1 &&
+         aether_fs_session_u32(raw + 320) != 2) ||
+        (identity.slot == 1 && aether_fs_session_u32(raw + 320) != 1) ||
+#else
             (identity.slot == 1 ? AEFD_MODE_CONTROL : 0) ||
         aether_fs_session_u32(raw + 320) != 1 ||
+#endif
         aether_fs_session_u32(raw + 324) || aefd_word(raw + 328, 0))
         return 0;
     for (unsigned i = 0; i < 4; ++i)
@@ -98,7 +114,12 @@ int aefd_zsh_fork_encode(unsigned char *out, size_t size,
     if (!out || size != 368 || !sequence_ok(sequence) ||
         !aefd_zsh_snapshot_decode(snapshot, 336, observed, pid, parent,
                                   &view) ||
-        view.identity.slot != 1)
+#ifdef AEFD_PACKAGE_HASH
+        aether_fs_session_u32(view.raw + 320) != 1
+#else
+        view.identity.slot != 1
+#endif
+    )
         return 0;
     memmove(out + 32, snapshot, 336);
     prefix(out, "AEZFK001", size, sequence);
@@ -114,7 +135,12 @@ int aefd_zsh_fork_decode(const unsigned char *raw, size_t size,
     if (!out || !sequence || !header(raw, size, "AEZFK001", 368, &value) ||
         !aefd_zsh_snapshot_decode(raw + 32, 336, observed, pid, parent,
                                   &view) ||
-        view.identity.slot != 1 || view.generation != generation)
+#ifdef AEFD_PACKAGE_HASH
+        aether_fs_session_u32(view.raw + 320) != 1
+#else
+        view.identity.slot != 1
+#endif
+        || view.generation != generation)
         return 0;
     *out = view;
     *sequence = value;
@@ -129,11 +155,23 @@ int aefd_zsh_child_match(const unsigned char *request, size_t size,
     struct aefd_zsh_snapshot before, after;
     uint64_t sequence;
     if (!out || !request || size != 368 ||
-        !aefd_zsh_fork_decode(request, size, parent, parent_pid, 7,
+        !aefd_zsh_fork_decode(request, size, parent, parent_pid,
+#ifdef AEFD_PACKAGE_HASH
+                              (long)aether_fs_session_u32(request + 72),
+#else
+                              7,
+#endif
                               aefd_word(request + 80, 1), &before, &sequence) ||
         !aefd_zsh_snapshot_decode(startup, 336, child, child_pid, parent_pid,
                                   &after) ||
-        after.identity.slot != 2 || before.generation == after.generation ||
+#ifdef AEFD_PACKAGE_HASH
+        after.identity.slot == 1 ||
+        after.identity.slot == before.identity.slot ||
+        aether_fs_session_u32(startup + 320) != 1 ||
+#else
+        after.identity.slot != 2 ||
+#endif
+        before.generation == after.generation ||
         parent.memory == child.memory || child.input == parent.input ||
         child.input == parent.output || child.output == parent.input ||
         child.output == parent.output ||
@@ -174,7 +212,13 @@ int aefd_zsh_exec_encode(unsigned char *out, size_t size,
         !arguments_ok(arguments) ||
         !aefd_zsh_snapshot_decode(snapshot, 336, observed, pid, parent,
                                   &view) ||
-        view.identity.slot != 2)
+#ifdef AEFD_PACKAGE_HASH
+        (view.identity.slot < 2 || view.identity.slot > 4 ||
+         aether_fs_session_u32(view.raw + 320) != 1)
+#else
+        view.identity.slot != 2
+#endif
+    )
         return 0;
     size_t length = 0;
     while (length < 32 && path[length])
@@ -198,8 +242,13 @@ int aefd_zsh_exec_decode(const unsigned char *raw, size_t size,
     if (!out || !sequence || !header(raw, size, "AEZEX001", 672, &value) ||
         !aefd_zsh_snapshot_decode(raw + 32, 336, observed, pid, parent,
                                   &view) ||
-        view.identity.slot != 2 || view.generation != generation ||
-        !arguments_ok(raw + 400))
+#ifdef AEFD_PACKAGE_HASH
+        (view.identity.slot < 2 || view.identity.slot > 4 ||
+         aether_fs_session_u32(view.raw + 320) != 1)
+#else
+        view.identity.slot != 2
+#endif
+        || view.generation != generation || !arguments_ok(raw + 400))
         return 0;
     size_t end = 0;
     while (end < 32 && raw[368 + end])
@@ -221,7 +270,11 @@ static int receipt_kind(const char magic[8])
 }
 static int receipt_result(const char magic[8], int64_t result)
 {
+#ifdef AEFD_PACKAGE_HASH
+    int child_pid = aether_fs_session_child_pid((long)result);
+#else
     int child_pid = result >= 10 && result <= 108 && (result - 3) % 7 == 0;
+#endif
     int error = result >= -4095 && result <= -1;
     return !memcmp(magic, "AEZFR001", 8)   ? child_pid || error
            : !memcmp(magic, "AEZFC001", 8) ? child_pid
