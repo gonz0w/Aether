@@ -85,7 +85,7 @@ impl<T: Channel, P: FnMut() -> i64> Channel for HomeActivated<T, P> {
 // Mirror the existing seven producer parameters plus its readiness callback.
 #[allow(clippy::too_many_arguments)]
 pub fn run_home<B: Backend, C: Clock, T: Channel, P: FnMut() -> i64>(
-    owner: Owner<B, C>,
+    owner: impl core::borrow::BorrowMut<Owner<B, C>>,
     channel: T,
     source_peer: u64,
     source_session: Session,

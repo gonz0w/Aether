@@ -2,11 +2,11 @@
 //! Two fixed grants from trusted owner provisioning; never request-selected.
 use super::*;
 
-/// Consumes the owner and both endpoint-close obligations. Source grants remain
+/// Shuts down the owner and both endpoint-close obligations. Source grants remain
 /// in the existing ledger until owner shutdown; no extra capacity is implied.
 /// The caller authenticates both peers and supplies a nonreused service epoch.
 pub fn run_home<B: Backend, C: Clock, T: Channel>(
-    owner: Owner<B, C>,
+    owner: impl core::borrow::BorrowMut<Owner<B, C>>,
     channel: T,
     source_peer: u64,
     source_session: filesystem_policy::Session,

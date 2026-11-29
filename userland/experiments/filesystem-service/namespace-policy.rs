@@ -84,8 +84,13 @@ fn name(value: &[u8]) -> Result<(), Error> {
 impl<B: Backend, C: Clock> Owner<B, C> {
     /// Trusted bootstrap configuration, never an opcode or authority source.
     pub fn with_namespace_identity(mut self, identity: Identity) -> Self {
-        self.identity = Some(identity);
+        self.set_namespace_identity(identity);
         self
+    }
+
+    /// Set the trusted bootstrap identity before granting namespace access.
+    pub fn set_namespace_identity(&mut self, identity: Identity) {
+        self.identity = Some(identity);
     }
 
     #[cfg(fs_mixed)]

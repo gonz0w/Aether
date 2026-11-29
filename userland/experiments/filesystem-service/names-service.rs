@@ -143,17 +143,18 @@ pub fn run<B: Backend, C: Clock, T: Channel>(
 }
 
 pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
-    mut owner: Owner<B, C>,
+    mut owner: impl core::borrow::BorrowMut<Owner<B, C>>,
     mut channel: T,
     epoch: u64,
     provision: impl FnOnce(&mut Owner<B, C>) -> Result<(Binding, Option<Entry>), Error>,
 ) -> Report {
+    let owner = owner.borrow_mut();
     let mut ready = false;
     let mut requests = 0usize;
     let mut last_write = None;
     let mut body = [0; MAX_READ];
     let stop = (|| {
-        let (mut binding, home) = match provision(&mut owner) {
+        let (mut binding, home) = match provision(owner) {
             Ok(value) => value,
             Err(error) => return Stop::Provision(error),
         };
@@ -247,13 +248,13 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             let before = owner.mutation_attempts();
             let reply = if cfg!(fs_package_import) && matches!(opcode,16|17) {
                 #[cfg(fs_package_import)]
-                { import_request(&binding,&mut owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
+                { import_request(&binding,owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
                 #[cfg(not(fs_package_import))]
                 { failure(epoch,Error::Invalid) }
             } else if cfg!(fs_package_query) && opcode == 15 {
                 #[cfg(fs_package_query)]
                 {
-                    query_directory_service::request(&binding, &mut owner, &raw, &mut body)
+                    query_directory_service::request(&binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_package_query))]
@@ -263,7 +264,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             } else if cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14) {
                 #[cfg(fs_directory_contexts)]
                 {
-                    directory_context_service::request(&mut binding, &mut owner, &raw, &mut body)
+                    directory_context_service::request(&mut binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_directory_contexts))]
@@ -273,7 +274,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             } else if cfg!(fs_metadata) && opcode == 12 {
                 #[cfg(fs_metadata)]
                 {
-                    metadata_service::request(&binding, &mut owner, &raw, &mut body)
+                    metadata_service::request(&binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_metadata))]
@@ -281,14 +282,14 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     failure(epoch, Error::Invalid)
                 }
             } else if data {
-                data_request(&binding, &mut owner, &raw, &mut body, length)
+                data_request(&binding, owner, &raw, &mut body, length)
                     .unwrap_or_else(|error| failure(epoch, error))
             } else {
                 if let Some(lengths) = names {
-                    self::request(&mut binding, &mut owner, &raw, &body, lengths)
+                    self::request(&mut binding, owner, &raw, &body, lengths)
                         .unwrap_or_else(|error| failure(epoch, error))
                 } else {
-                    binding.request(&mut owner, &raw)
+                    binding.request(owner, &raw)
                 }
             };
             let dispatched = owner.mutation_attempts() != before;
@@ -401,12 +402,13 @@ mod import_wire_tests {
             _ => 256,
         };
         assert_eq!(REQUESTS,expected);
-        let owner=Owner::new(Storage,Time,1).unwrap();
+        let mut owner=Owner::new(Storage,Time,1).unwrap();
         let mut request=message(9,6);put(&mut request,3,1);
-        let report=run_bound(owner,Frames{first:request},9,|owner|{
+        let report=run_bound(&mut owner,Frames{first:request},9,|owner|{
             Binding::new(owner,7,Rights::ALL,9).map(|binding|(binding,None))
         });
         assert_eq!(report.requests,expected);assert_eq!(report.stop,Stop::Limit);
         assert!(report.ready);assert_eq!(report.mutation_attempts,0);assert_eq!(report.cleanup,[0,0]);
+        assert!(matches!(owner.attach(7,Rights::ALL),Err(Error::Closed)));
     }
 }

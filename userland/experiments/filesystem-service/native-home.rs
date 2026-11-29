@@ -483,13 +483,14 @@ pub unsafe extern "C" fn aether_fs_home_run(
     };
     // SAFETY: checked nonnull; trusted caller guarantees exclusive live SPA contract.
     let mut spa = unsafe { Spa::from_raw(NonNull::new(spa).unwrap()) };
-    let setup = spa
+    let mut setup = spa
         .open(name)
         .and_then(|backend| Owner::new(backend, EntryUtc, reader));
-    let mut owner = match setup {
-        Ok(owner) => owner.with_namespace_identity(Identity::new(uid, gid).unwrap()),
+    // Keep the import lease table in its original stack slot through shutdown.
+    let owner = match setup.as_mut() {
+        Ok(owner) => owner,
         Err(error) => {
-            fail(output, 2, error);
+            fail(output, 2, *error);
             output.flags |= CLOSE_ATTEMPTED;
             let closes = endpoints.close();
             output.service.reader_close = closes[0];
@@ -497,7 +498,8 @@ pub unsafe extern "C" fn aether_fs_home_run(
             return 5;
         }
     };
-    let (session, home) = match bootstrap(&mut owner, reader, output) {
+    owner.set_namespace_identity(Identity::new(uid, gid).unwrap());
+    let (session, home) = match bootstrap(owner, reader, output) {
         Ok(value) => value,
         Err((phase, error)) => {
             fail(output, phase, error);
