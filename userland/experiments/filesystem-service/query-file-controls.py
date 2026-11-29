@@ -33,7 +33,8 @@ def main():
     evidence.mkdir()
     sources = [F / name for name in ('query-file-controls.py', 'fd-query-file-tests.c',
         'fd-query-flags-tests.c', 'fd-client.c', 'fd-protocol.h', 'fd-facade.c',
-        'fd-table.c', 'fd-bindings.h', 'fd-write.c', 'fd-libc.c', 'fd-query-native.h')]
+        'fd-table.c', 'fd-bindings.h', 'fd-write.c', 'fd-libc.c', 'fd-query-native.h',
+        'fd-query-native.inc', 'fd-query-creation-tests.c')]
     pins = {str(p): sha(p) for p in sources}
     commands = []
     deadline = time.monotonic() + 180
@@ -73,12 +74,40 @@ def main():
         binary = work / 'flags'
         run([*flags, F / 'fd-query-flags-tests.c', '-o', binary], 'flags-build')
         run([binary], 'flags')
+        # Compile the actual creation bodies with controlled native leaves.
+        creation = (F / 'fd-query-native.inc').read_text()
+        mask = 'static mode_t query_mask = 0077;'
+        assert creation.count(mask) == 1
+        bodies = [mask + '\n']
+        creation_pins = {}
+        for signature in ('mode_t umask(', 'static int64_t query_directory(',
+                          'int aefd_query_openat(', 'static int query_path_operation(',
+                          'int mkdirat('):
+            start = creation.index(signature)
+            opening = creation.index('{', start)
+            depth, end = 1, opening + 1
+            while depth:
+                depth += (creation[end] == '{') - (creation[end] == '}')
+                end += 1
+            actual = creation[start:end] + '\n'
+            bodies.append(actual)
+            creation_pins[signature] = hashlib.sha256(actual.encode()).hexdigest()
+        (work / 'query-creation-functions.inc').write_text(''.join(bodies))
+        for profile in ('query', 'import'):
+            selected = ['-DAEFD_PACKAGE_IMPORT'] if profile == 'import' else []
+            binary = work / (profile + '-creation')
+            run([*flags, *selected, '-DO_LARGEFILE=0', F / 'fd-query-creation-tests.c',
+                 '-o', binary], profile + '-creation-build')
+            print(run([binary], profile + '-creation').decode(), end='')
     if any(sha(Path(p)) != pin for p, pin in pins.items()):
         raise ValueError('query FILE control source changed')
     (evidence / 'result.json').write_text(json.dumps(dict(status='passed',
-        scope='Actual FILE codec/table/write and F_GETFL source controls with host leaves',
+        scope='Actual FILE codec/table/write, F_GETFL and creation source controls with host leaves',
         sources=pins, commands=commands, compiler=tool,
-        fcntl_body_sha256=hashlib.sha256(body.encode()).hexdigest(), guest_executed=False), indent=2) + '\n')
+        fcntl_body_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        creation_body_sha256=creation_pins,
+        creation_mode_width='32-bit target musl signature emulation; not a host ABI check',
+        guest_executed=False), indent=2) + '\n')
     print('query FILE and status flag controls passed')
 
 

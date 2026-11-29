@@ -28,6 +28,13 @@ int aefd_query_openat(int directory, const char *path, int flags, mode_t mode)
         return result(-EFAULT, saved);
     const int allowed = O_ACCMODE | O_CREAT | O_EXCL | O_TRUNC | O_APPEND |
                         O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW | O_NOCTTY | O_LARGEFILE;
+#ifdef AEFD_PACKAGE_IMPORT
+    /* Pinned cp passes source st_mode. Strip only the expected regular tag
+     * for creation; the ordinary permission check below still rejects every
+     * special or unknown bit, and the Owner retains its 0600 policy. */
+    if ((flags & O_CREAT) && (mode & S_IFMT) == S_IFREG)
+        mode &= ~(mode_t)S_IFREG;
+#endif
     if ((flags & ~allowed) || (flags & O_ACCMODE) > O_RDWR ||
         ((flags & O_EXCL) && !(flags & O_CREAT)) || (mode & ~0777U))
         return result(-EOPNOTSUPP, saved);
@@ -91,6 +98,11 @@ static int query_path_operation(unsigned operation, int directory,
 
 int mkdirat(int directory, const char *path, mode_t mode)
 {
+#ifdef AEFD_PACKAGE_IMPORT
+    /* Recursive cp similarly preserves the source directory's type tag. */
+    if ((mode & S_IFMT) == S_IFDIR)
+        mode &= ~(mode_t)S_IFDIR;
+#endif
     if (mode & ~0777U)
         return result(-EOPNOTSUPP, errno);
     return query_path_operation(19, directory, path, mode & ~query_mask);

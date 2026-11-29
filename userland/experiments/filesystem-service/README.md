@@ -1494,3 +1494,19 @@ bytecount contract requires exactly the installed path and `--decimal`, matching
 the Rust Owner. Omitted, changed or extra arguments and substituted paths reject
 without modifying the outgoing record.
 These are host controls; target fit and same-disk execution remain separate.
+
+
+The import creation bindings accept the optional regular-file type tag supplied
+by pinned Toybox cp only with `O_CREAT`, and the optional directory tag supplied
+by recursive cp only for directory creation. They remove that expected tag
+before the existing ordinary-permission and umask checks. Wrong types, special
+permission bits and unknown bits reject before channel entry. The query-only
+profile is unchanged. The Rust Owner still restricts created files to 0600 and
+directories to 0700.
+
+The existing `query-file-controls.py` command above also checks the actual
+creation entry bodies in query and import selections. It compares typed and
+plain cp modes and masked outgoing arguments, and verifies refusal without
+entry or channel effects. The host fixture uses the target's 32-bit mode width
+for those extracted signatures so high unknown bits cannot truncate on the
+16-bit-mode development host; it makes no host ABI or native runtime claim.
