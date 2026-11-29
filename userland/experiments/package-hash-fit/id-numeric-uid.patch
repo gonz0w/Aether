@@ -1,0 +1,12 @@
+--- a/toys/posix/id.c
++++ b/toys/posix/id.c
+@@ -82,6 +82,8 @@
+   gid_t gid = getgid(), egid = getegid();
+   gid_t *groups = (gid_t *)toybuf;
+   int i = sizeof(toybuf)/sizeof(gid_t), ngroups;
+-
++
++  if (!username && toys.optflags == FLAG_u) showone("", NULL, euid, 1);
++
+   // check if a username is given
+   if (username) {

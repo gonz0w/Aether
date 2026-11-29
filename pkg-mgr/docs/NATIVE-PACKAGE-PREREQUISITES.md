@@ -103,6 +103,20 @@ The full import, files and verify paths still need native qualification.
 [Hash trial](../../sys-init/docs/HASH-LEAF-TRIAL.md).
 [Record and list trial](../../sys-init/docs/MAWK-LEAF-TRIAL.md).
 
+The unchanged `state.sh list ROOT` and `state.sh files ROOT bytecount`
+also check the private root, enumerate the package state, reconstruct and
+hash the manifest and build record, sort the requested view and remove
+their temporary files. With the registered bytecount fixture, each command
+launched 29 external commands on the development host, including 13 calls
+to awk. The expected list is 25 bytes. The expected files view is 218 bytes
+across the executable and license rows.
+
+The target build supplies nine of the required commands in one 208,088-byte
+Toybox executable. Zsh supplies sh, and mawk supplies awk. Running the full
+commands on Aether still requires nested shell execution, directory reads
+and the disposable scratch directory.
+[Target build and numeric uid check](../../userland/experiments/package-hash-fit/README.md#package-state-query-tool-fit).
+
 ## Native bytecount admission
 
 The package owner supplies the expected descriptor and native target SHA-256
