@@ -324,3 +324,19 @@ offline writer boots and runs one direct cold Zsh session per query. The
 and scoped delivery gates are recorded with the decision.
 [Runtime design](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257951388).
 [Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7258023483).
+
+## Native bytecount import and reboot
+
+Cam approved the two checked find-to-Zsh callbacks and the Rust filesystem
+Owner's confined publication of bytecount. Bind callback execution to the
+pinned applet and exact invocation, the enumerated entries of its held stage
+subtree, the live caller generation and the named output bindings. The Owner
+may apply the recorded ordinary modes and publish the stage and package record
+by separate same-filesystem moves inside the dedicated package root. Refuse
+occupied destinations. Preserve and report an unregistered stage after a
+crash between the moves. The batch covers import, list, files, verification,
+installed bytecount execution and the repeat checks after same-disk reboot.
+Establish target workload fit before any guest execution. Resource changes
+require the owner's measured decision.
+[Approved design](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259352808).
+[Owner decision](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259480581).
