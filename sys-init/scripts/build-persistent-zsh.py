@@ -17,6 +17,7 @@ import sys
 
 from bounded_tools import run_tool
 import hash_leaf_payload
+import mawk_leaf_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'aether-persistent-zsh-image-v1'
@@ -43,6 +44,8 @@ for package_role in ("package-seed", "package-cold"):
     PROFILES[package_role] = dict(magic=b"AENFS008", owner_limit=124 * 1024)
 for hash_role in ('hash-seed', 'hash-cold'):
     PROFILES[hash_role] = dict(magic=b'AENFS009', owner_limit=124 * 1024)
+for mawk_role in ('mawk-seed', 'mawk-cold'):
+    PROFILES[mawk_role] = dict(magic=b'AENFS010', owner_limit=124 * 1024)
 
 BOOT_PINS = {
     'limine/BOOTX64.EFI': '17cf42c781afd2d631ca4a06a4f9f6e82af61fc03938180cd1b1d004ecdc7ad2',
@@ -75,6 +78,10 @@ KERNEL_SOURCES = (
     'user/smp_supervisor/main.rs', 'sys-init/scripts/bounded_tools.py',
     'sys-init/scripts/build-persistent-zsh.py',
     'sys-init/scripts/hash_leaf_payload.py', 'pkg-mgr/mk/verify-metadata.sh',
+    'sys-init/scripts/mawk_leaf_payload.py', 'pkg-mgr/mk/state-schema.awk',
+    'pkg-mgr/mk/state-views.awk', 'pkg-mgr/fixtures/native-bytecount-state/check.sh',
+    'pkg-mgr/fixtures/native-bytecount-state/package.tsv',
+    'pkg-mgr/fixtures/native-bytecount-state/database.tsv',
 )
 
 
@@ -155,6 +162,9 @@ def source_envelope(role, inputs):
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
     if role.startswith('hash-'):
         names.update(('verify-metadata.sh', 'dirname.elf', 'sha256sum.elf'))
+    if role.startswith('mawk-'):
+        names.update(('check.sh', 'mawk.elf', 'state-schema.awk', 'state-views.awk',
+                      'package.tsv', 'database'))
     if set(role_lock['members']) != names:
         raise ValueError('incomplete R1 source artifact lock')
     payloads = {}
@@ -170,6 +180,18 @@ def source_envelope(role, inputs):
             raise ValueError('hash consumer differs from the unchanged package script')
         payloads['boot-data.bin'] = hash_leaf_payload.pack(
             script, payloads.pop('dirname.elf'), payloads.pop('sha256sum.elf'))
+    if role.startswith('mawk-'):
+        for name, directory, canonical in (
+                ('check.sh', ROOT / 'pkg-mgr/fixtures/native-bytecount-state', 'check.sh'),
+                ('state-schema.awk', ROOT / 'pkg-mgr/mk', 'state-schema.awk'),
+                ('state-views.awk', ROOT / 'pkg-mgr/mk', 'state-views.awk'),
+                ('package.tsv', ROOT / 'pkg-mgr/fixtures/native-bytecount-state', 'package.tsv'),
+                ('database', ROOT / 'pkg-mgr/fixtures/native-bytecount-state', 'database.tsv')):
+            if payloads[name] != read_member(directory, canonical):
+                raise ValueError(f'mawk consumer differs from the selected package fixture: {name}')
+        payloads['boot-data.bin'] = mawk_leaf_payload.pack(
+            *(payloads.pop(name) for name in ('check.sh', 'mawk.elf', 'state-schema.awk',
+                                             'state-views.awk', 'package.tsv', 'database')))
     return pack_envelope(role, engine, payloads, role_lock['envelope']), digest(lock_bytes)
 
 
@@ -178,15 +200,18 @@ def pack_envelope(role, engine, app, expected):
     shell, helper, owner = (app[name] for name in ('zsh.elf', 'helper.elf', 'owner.bin'))
     if (not 0 < len(engine) <= 8388608 or not 0 < len(shell) <= 1572864
             or not 0 < len(helper) <= 1572864 or not 0 < len(owner) <= profile['owner_limit']
-            or (shell == helper) != role.startswith('hash-')):
+            or (shell == helper) != role.startswith(('hash-', 'mawk-'))):
         raise ValueError(f'payload sizes or roles do not match {role}')
     nested = (struct.pack('<8sIIIIQ', b'AENMX011', len(shell), len(shell), len(helper),
                           len(owner), 0)
               + bytes(range(80)) + shell + shell + helper + owner)
-    if role.startswith('hash-'):
+    if role.startswith(('hash-', 'mawk-')):
         data = app['boot-data.bin']
-        if not 128 < len(data) <= 237831:
-            raise ValueError('hash boot reference size exceeds its closed bound')
+        header, maximum = ((mawk_leaf_payload.HEADER_BYTES, mawk_leaf_payload.PAYLOAD_BYTES_MAX)
+                           if role.startswith('mawk-') else (128, 237831))
+        if (not header < len(data) <= maximum
+                or role.startswith('mawk-') and data[:8] != b'AEPA0001'):
+            raise ValueError('boot reference shape exceeds its selected closed bound')
         raw = struct.pack('<8sIIII32sQ', profile['magic'], len(engine), len(nested),
                           len(data), 0, bytes(range(32)), 0) + engine + nested + data
     else:
@@ -231,15 +256,17 @@ def tool_pins(args):
 def check_source_geometry(role, work, zig, environment):
     view = work / 'kernel-view'
     view.mkdir()
-    for name in ('native_fs_session.zig', 'native_fs_package_hash.zig',
+    for name in ('native_fs_session.zig', 'native_fs_package_hash.zig', 'native_fs_package_awk.zig',
                  'native_elf.zig', 'native_launch.zig', 'arch'):
         (view / name).symlink_to(ROOT / 'kernel' / name)
     (view / 'facade.zig').write_text(
         'pub const session=@import("native_fs_session.zig");\n'
         'pub const elf=@import("native_elf.zig");\n'
         'pub const launch=@import("native_launch.zig");\n'
-        + ('pub const hash=@import("native_fs_package_hash.zig");\n' if role.startswith('hash-') else ''))
-    parser = ('parseHashApplication' if role.startswith('hash-') else
+        + ('pub const hash=@import("native_fs_package_hash.zig");\n' if role.startswith('hash-') else '')
+        + ('pub const mawk=@import("native_fs_package_awk.zig");\n' if role.startswith('mawk-') else ''))
+    parser = ('parseMawkApplication' if role.startswith('mawk-') else
+              'parseHashApplication' if role.startswith('hash-') else
               'parseBytecountApplication' if role.startswith('package-') else
               'parseOperatorNoteApplication' if role == 'note' else 'parseHomeRedirectionApplication')
     check = work / 'check-source-image.zig'
@@ -261,7 +288,15 @@ pub fn main() !void {
     std.debug.print("engine_pages={d} app_pages={any} owner_bytes={d}\\n",
         .{ engine_pages, pages, bundle.session.supervisor.len });
 }
-'''.replace('PARSER', parser).replace('    std.debug.print(', '''    const reference = try kernel.hash.parse(bundle.boot_reference);
+'''.replace('PARSER', parser).replace('    std.debug.print(', '''    const reference = try kernel.mawk.parse(bundle.boot_reference);
+    const image = try kernel.elf.parseApplication(reference.objects[1]);
+    try kernel.launch.layout(&image);
+    if (try kernel.launch.backingPages(&image) > 640) return error.ToolBacking;
+    const owner_pages = (bundle.session.supervisor.len + 4095) / 4096;
+    const snapshot_pages = (kernel.mawk.snapshot_bytes + 4095) / 4096;
+    if (owner_pages + 8 + 1 + snapshot_pages + 3 + reference.pages() > 192)
+        return error.MawkOwnerBacking;
+    std.debug.print(''' if role.startswith('mawk-') else '''    const reference = try kernel.hash.parse(bundle.boot_reference);
     for (reference.objects[1..3]) |tool| {
         const image = try kernel.elf.parseApplication(tool);
         try kernel.launch.layout(&image);
@@ -300,6 +335,12 @@ def build(args, work, report):
             reference_sha256=digest(data), dirname_bytes=dirname_bytes,
             sha256sum_bytes=sha_bytes,
             seed_mutations=hash_leaf_payload.seed_mutations(dirname_bytes, sha_bytes))
+    if args.role.startswith('mawk-'):
+        engine_bytes, session_bytes = struct.unpack_from('<II', raw, 8)
+        data = raw[64 + engine_bytes + session_bytes:]
+        tool_bytes = struct.unpack_from('<I', data, 64)[0]
+        report['mawk_leaf'] = dict(reference_sha256=digest(data), tool_bytes=tool_bytes,
+                                  seed_mutations=mawk_leaf_payload.seed_mutations(tool_bytes))
     report.update(
         envelope_sha256=identity(packed),
         boot_inputs=boot_pins(),
@@ -344,8 +385,10 @@ def build(args, work, report):
         command.append('-Dnative-zsh-operator-note=true')
     if args.role.startswith('package-'):
         command.append('-Dnative-package-bytecount=true')
-    if args.role.startswith('hash-'):
+    if args.role.startswith(('hash-', 'mawk-')):
         command.append('-Dnative-package-hash=true')
+    if args.role.startswith('mawk-'):
+        command.append('-Dnative-package-mawk=true')
     report['command'] = command
     run_tool(command, environment, work / 'build.log', timeout=180, cwd=ROOT)
     report['build_child_reaped'] = True
@@ -374,8 +417,8 @@ def main():
     for name in ('app-seal', 'engine-seal', 'source-inputs'):
         parser.add_argument(f'--{name}', type=Path)
     args = parser.parse_args()
-    if args.role.startswith(('package-', 'hash-')) and args.source_inputs is None:
-        parser.error('package/hash roles require --source-inputs')
+    if args.role.startswith(('package-', 'hash-', 'mawk-')) and args.source_inputs is None:
+        parser.error('package/hash/mawk roles require --source-inputs')
     if args.source_inputs is None:
         if args.app_seal is None or args.engine_seal is None:
             parser.error('supply both seals, or use --source-inputs')

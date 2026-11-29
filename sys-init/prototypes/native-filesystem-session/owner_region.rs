@@ -8,7 +8,11 @@ pub const WORKSPACE: usize = 4096;
 pub const HASH_BYTES: usize = 32768;
 pub const HASH_WORKSPACE: usize = 0x909000;
 pub const HASH_SNAPSHOT: usize = 0x910000;
-pub const HASH_SNAPSHOT_BYTES: usize = 98304;
+pub const HASH_SNAPSHOT_BYTES: usize = if cfg!(native_package_mawk) {
+    272 * 1024
+} else {
+    98304
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
     Binding,

@@ -263,3 +263,18 @@ export, confirmed stop and exact seed disk identity. All resource limits and
 the original success and delivery gates apply. Stop at the first failure.
 [Proposal](https://github.com/gonz0w/Aether/issues/17#issuecomment-7115812562)
 and [approval](https://github.com/gonz0w/Aether/issues/17#issuecomment-7115865883).
+
+## Issue17 package-record and view commands
+
+Cam approved extending Aether's existing filesystem loader for the pinned mawk
+and the arguments used by the package scripts. The Rust Owner retains custody
+of the persisted executable, the schema and view scripts and their read-only
+data. The selected workload is the bytecount record check and package view.
+Use the existing eager ELF loader with a bounded private snapshot, a measured
+Owner allocation and a checked argument record for these commands. Derive
+the exact allocation, argument, seed, request and cleanup ledgers before
+building a guest image. Check real output, error streams, status, cold
+readback and cleanup. Existing profiles retain their contracts. Actual full
+package import and recovery remain in issue18.
+[Design and measurements](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257082276).
+[Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257089702).

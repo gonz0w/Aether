@@ -181,22 +181,27 @@ int aefd_zsh_child_match(const unsigned char *request, size_t size,
     *out = after;
     return 1;
 }
-static int arguments_ok(const unsigned char raw[272])
+static int arguments_ok(const unsigned char raw[AEFD_ZSH_ARG_BYTES])
 {
-    if (!raw || aefd_word(raw, 0) < 1 || aefd_word(raw, 0) > 4 ||
-        aefd_word(raw, 1) > 4)
+    if (!raw || aefd_word(raw, 0) < 1 ||
+        aefd_word(raw, 0) > AEFD_ZSH_ARG_SLOTS || aefd_word(raw, 1) > 4)
         return 0;
-    for (unsigned i = 0; i < 8; ++i) {
-        const unsigned char *s = raw + 16 + i * 32;
-        unsigned count = (unsigned)aefd_word(raw, i < 4 ? 0 : 1);
-        int used = (i % 4) < count;
+#ifdef AEFD_PACKAGE_MAWK
+    if (!raw[16])
+        return 0;
+#endif
+    for (unsigned i = 0; i < AEFD_ZSH_ARG_SLOTS + 4; ++i) {
+        const unsigned char *slot = raw + 16 + i * 32;
+        int used = i < AEFD_ZSH_ARG_SLOTS
+                       ? i < aefd_word(raw, 0)
+                       : i - AEFD_ZSH_ARG_SLOTS < aefd_word(raw, 1);
         size_t end = 0;
-        while (end < 32 && used && s[end])
+        while (end < 32 && used && slot[end])
             ++end;
         if (end == 32)
             return 0;
         for (size_t j = end; j < 32; ++j)
-            if (s[j])
+            if (slot[j])
                 return 0;
     }
     return 1;
@@ -205,10 +210,10 @@ int aefd_zsh_exec_encode(unsigned char *out, size_t size,
                          const unsigned char snapshot[336],
                          struct aefd_startup_auxv observed, long pid,
                          long parent, uint64_t sequence, const char *path,
-                         const unsigned char arguments[272])
+                         const unsigned char arguments[AEFD_ZSH_ARG_BYTES])
 {
     struct aefd_zsh_snapshot view;
-    if (!out || size != 672 || !path || !sequence_ok(sequence) ||
+    if (!out || size != AEFD_ZSH_EXEC_BYTES || !path || !sequence_ok(sequence) ||
         !arguments_ok(arguments) ||
         !aefd_zsh_snapshot_decode(snapshot, 336, observed, pid, parent,
                                   &view) ||
@@ -226,10 +231,10 @@ int aefd_zsh_exec_encode(unsigned char *out, size_t size,
     if (!length || length == 32)
         return 0;
     memmove(out + 32, snapshot, 336);
-    prefix(out, "AEZEX001", size, sequence);
+    prefix(out, AEFD_ZSH_EXEC_MAGIC, size, sequence);
     memset(out + 368, 0, 32);
     memcpy(out + 368, path, length);
-    memmove(out + 400, arguments, 272);
+    memmove(out + 400, arguments, AEFD_ZSH_ARG_BYTES);
     return 1;
 }
 int aefd_zsh_exec_decode(const unsigned char *raw, size_t size,
@@ -239,7 +244,7 @@ int aefd_zsh_exec_decode(const unsigned char *raw, size_t size,
 {
     struct aefd_zsh_snapshot view;
     uint64_t value;
-    if (!out || !sequence || !header(raw, size, "AEZEX001", 672, &value) ||
+    if (!out || !sequence || !header(raw, size, AEFD_ZSH_EXEC_MAGIC, AEFD_ZSH_EXEC_BYTES, &value) ||
         !aefd_zsh_snapshot_decode(raw + 32, 336, observed, pid, parent,
                                   &view) ||
 #ifdef AEFD_PACKAGE_HASH

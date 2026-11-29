@@ -130,6 +130,8 @@ def provider_flags(base, profile, helper=False):
     if profile.get("hash_leaf"):
         flags = [x for x in flags if x != "-DAEFD_ZSH_DIAGNOSTIC"]
         flags += ["-DAEFD_PACKAGE_HASH"]
+    if profile.get("mawk"):
+        flags += ["-DAEFD_PACKAGE_MAWK"]
     if helper:
         flags = [x for x in flags if x not in ("-DAEFD_ZSH_DIAGNOSTIC", "-DAEFD_ZSH_OPERATOR_NOTE_BINDINGS")]
         flags += ["-DAEFD_ZSH_HELPER_ENTRY"]
@@ -351,7 +353,15 @@ if [ "$link" = yes ]; then
 
 
 
+def build_mawk_providers(label, musl, work, sdk_lib, sdk_inc):
+    return _package_providers(label, musl, work, sdk_lib, sdk_inc, tool=True, mawk=True)
+
+
 def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
+    return _package_providers(label, musl, work, sdk_lib, sdk_inc, tool=tool, mawk=False)
+
+
+def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk):
     """Real closed hash bindings, without an application or bytecount rebinding.
 
     The caller links its actual payload beside objects exactly once; wraps are
@@ -361,11 +371,13 @@ def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
     provider = directory / "providers"
     provider.mkdir(parents=True)
     profile = dict(filesystem=True, external=True, home_redirection=False, login_startup=False,
-                   home_cwd=False, home_cwd_exec=False, operator_note=False, hash_leaf=True)
+                   home_cwd=False, home_cwd_exec=False, operator_note=False, hash_leaf=True, mawk=mawk)
     base = ["--no-default-config", "--target=x86_64-unknown-none", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror",
             "-ffreestanding", "-fno-builtin", "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
             "-ffile-prefix-map=" + str(ROOT) + "=/src/aether", "-ffile-prefix-map=" + str(BUILD) + "=/build/aether",
             "-fstack-usage", "-nostdinc", "-isystem", str(sdk_inc), "-DAEFD_TERMINAL_CANONICAL_BINDINGS", "-I" + str(F)]
+    if mawk:
+        base.append("-ffile-prefix-map=" + str(SDK) + "=/sdk/aether")
     common = provider_flags(base, profile, helper=tool)
     objects = []
     names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
@@ -493,7 +505,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main(*, hash_leaf=False):
+def _main(*, hash_leaf=False, mawk=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -640,7 +652,7 @@ fi
                      home_cwd=True, home_cwd_exec=True, operator_note=True),
     }
     if hash_leaf:
-        profiles = {"hash": dict(filesystem=True, external=True, home_redirection=False,
+        profiles = {("mawk" if mawk else "hash"): dict(mawk=mawk, filesystem=True, external=True, home_redirection=False,
                                  login_startup=False, home_cwd=False, home_cwd_exec=False,
                                  operator_note=False, hash_leaf=True)}
     # Same static module set; hash uses its separate closed noninteractive entry.
@@ -719,8 +731,9 @@ def main():
     selected = parser.add_mutually_exclusive_group()
     selected.add_argument("--bytecount-only", action="store_true")
     selected.add_argument("--hash-leaf-only", action="store_true")
+    selected.add_argument("--mawk-only", action="store_true")
     args = parser.parse_args()
-    if (args.bytecount_only or args.hash_leaf_only) and args.out_dir is None:
+    if (args.bytecount_only or args.hash_leaf_only or args.mawk_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")
     SDK = args.sdk.resolve()
     SOURCE_ARCHIVES = args.sources.resolve()
@@ -751,7 +764,7 @@ def main():
         if args.bytecount_only:
             build_bytecount()
         else:
-            _main(hash_leaf=args.hash_leaf_only)
+            _main(hash_leaf=args.hash_leaf_only or args.mawk_only, mawk=args.mawk_only)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

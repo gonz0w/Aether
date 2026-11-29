@@ -246,3 +246,71 @@ the whole object bytes matched (SHA256
 Compiler-minimized preprocessor output also matched exactly; normal `-E -P`
 output changed only formatted predicate whitespace. This supports reusing those
 already built HASH artifacts; it is not a new native execution result.
+
+## Flat mawk record and view profile
+
+Issue17's approved record/view experiment composes `fs_package_mawk` with
+`fs_package_hash` and, for the reader, `fs_package_hash_cold`. Existing hash
+profiles keep their namespace, executable snapshots, arguments and seed plan.
+The mawk namespace is exactly Root/Pkg plus six files in `/pkg`:
+
+| Asset | File | Size bound | Mode |
+| --- | --- | --- | --- |
+| 1 | `check.sh` | 1–512 bytes | 0600 |
+| 2 | `awk` | 1–272 KiB | 0700 |
+| 3 | `state-schema.awk` | 3101 bytes | 0600 |
+| 4 | `state-views.awk` | 1757 bytes | 0600 |
+| 5 | `package.tsv` | 1–4096 bytes | 0600 |
+| 6 | `database` | 1–4096 bytes | 0600 |
+
+`hash_assets::Payload::parse(raw, lengths6)` checks AEPA0001's 192-byte header,
+six canonical 24-byte rows and exact frozen lengths, with at most72 input pages.
+`ARGUMENT_BYTES` is400 and `SNAPSHOT_BYTES` is272KiB only in this profile.
+`validate_exec(binding, /pkg/awk, args400)` accepts exactly the approved record
+or list command, eight arguments and PATH=/pkg, LC_ALL=C, HOME=/pkg, PWD=/pkg.
+`mawk_command(args400)` returns0 or1 only for those complete checked commands.
+The Runtime must still authenticate the caller and invoke `validate_exec`.
+After actual kernel commit, `exec_committed(binding, next_epoch, args400)` selects
+that command's two input files and retires shell rights. Validation or snapshot
+alone never gives a tool role. Terminal settlement removes the role.
+
+Cold authentication retains all eight actual nodes and checks lookup kind,
+full metadata, both physical directory paths, all six file byte sequences and
+EOF before admission. Its comparison omits only the extra stat already proved
+by lookup and full held metadata. Each execution still does a fresh complete
+lookup/stat/metadata/read/EOF/restat/close snapshot of the on-disk ELF.
+Only the three authenticated scripts replay from the immutable reference.
+Record/database reads and their EOF remain real filesystem operations.
+
+Let `Q` be the sum of the six 4KiB chunk counts and `A` the ELF chunk count.
+There are `7+Q` seed mutations and `19+Q` Owner namespace calls including shutdown.
+Cold consumes `Q+22` authentication calls, `2*(A+6)` snapshot calls, seven shutdown
+calls and the actual data-read count `R`: `Q+2*A+41+R`. With the matched270264-byte
+ELF, `Q=71`, `A=66`, seed is78 effects/90 calls, and cold is244 fixed calls plus
+four expected data calls,248 total. Twelve data calls fit within256; each extra
+fragment consumes that allowance without resetting counters. Runtime funds
+seven shutdown credits before effects. Client custody holds eight handles and
+peaks at nine; the engine's retained administrative Root/Pkg pair brings its
+peak to11 within the existing16. Existing tick and host deadlines apply.
+
+The engine producer accepts `mawk-seed` or `mawk-cold` and `--mawk-inputs DIR`.
+That directory contains only `check.sh`, `mawk.elf`, `state-schema.awk`,
+`state-views.awk`, `package.tsv`, `database`; the host `mawk.elf` is persisted as
+`/pkg/awk`. Build receipts bind every file hash, size and derived ledger.
+The Rust policy admits only the ordered seven creations and exact per-file
+chunks. The existing C/ZFS executable helper admits only phase3/name `awk`,
+creates0700 with the existing protected ACL, and refuses all cold effects.
+
+Focused host controls, from the repository root:
+
+```sh
+python3 userland/experiments/filesystem-service/mawk-controls.py \
+  --tools-lock .deps/source-tools.json \
+  --evidence userland/build/mawk-controls
+```
+
+Optional repeated `--group` selectors choose custody, policy, bootstrap, c,
+builder or the unchanged hash custody regression. The default runs this bounded
+set. The controls use actual Rust custody/policy/bootstrap and C create admission
+with directed storage/transport observations; they do not qualify ZFS persistence,
+ELF loading, guest execution, stack peaks or native command output.

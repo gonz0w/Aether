@@ -80,10 +80,11 @@ def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
             previous = recipe.read_json(session / 'seed/result.json')
             require(previous['status'] == 'passed' and previous['disk_identity'] == recipe.identity(disk),
                     'cold requires the stopped successful seed')
-            if profile_prefix == 'hash-':
+            if profile_prefix in ('hash-', 'mawk-'):
+                reference_key = 'hash_leaf' if profile_prefix == 'hash-' else 'mawk_leaf'
                 require(previous.get('observed', {}).get('reference_sha256') ==
-                        record.get('hash_leaf', {}).get('reference_sha256') is not None,
-                        'cold hash reference differs from the successful seed')
+                        record.get(reference_key, {}).get('reference_sha256') is not None,
+                        'cold ' + label + ' reference differs from the successful seed')
             before = recipe.written_native_media_snapshot(disk, expected_sha256=previous['disk_after']['sha256'])
         disk_id = recipe.identity(disk)
         argv = recipe.command(qemu, image, code, variables, disk)

@@ -306,8 +306,12 @@ int aether_zpl_create_hash_executable(aether_zpl_view *view, uint64_t directory,
     if (created) memset(created, 0, sizeof(*created));
     if (out) memset(out, 0, sizeof(*out));
     if (!name || !created || !out || uid != 1000 || gid != 1000 ||
+#ifdef AETHER_FS_PACKAGE_MAWK
+        !(phase == 3 && length == 3 && !memcmp(name, "awk", 3)))
+#else
         !((phase == 5 && length == 7 && !memcmp(name, "dirname", 7)) ||
           (phase == 6 && length == 9 && !memcmp(name, "sha256sum", 9))))
+#endif
         return EINVAL;
 #ifdef AETHER_FS_PACKAGE_HASH_COLD
     (void)view; (void)directory; (void)generation; (void)seconds; (void)nanos;

@@ -2872,6 +2872,16 @@
       "gaps": "Full package scripts, native tool closure and import remain open in issues17/18."
     },
     {
+      "id": "native-package-mawk-leaf",
+      "reference": "sys-init/docs/MAWK-LEAF-TRIAL.md",
+      "owner": "sys-init, userland and pkg-mgr, issue17",
+      "budget_seconds": 360,
+      "command": "Build with awk-reference/build-native.py and r1-zsh-source.py --mawk-only. Run tests/test_native_package_mawk.py, awk-reference/test-native.py, filesystem-service/mawk-controls.py, fd-mawk-env-tests.c, selected Owner host controls and sys-init mawk image/runner checks. Use run-mawk-leaf.py for the reviewed seed and cold boots.",
+      "invariants": "Fresh Owner executable snapshot per command, eight checked tool arguments, command-specific read-only inputs, 256 namespace calls and reserved shutdown.",
+      "oracle": "Both commands exit zero, exact list bytes, empty stderr, normal child collection, zero cold mutations, export and confirmed stop.",
+      "gaps": "Full package import, general awk programs and R1 qualification remain open."
+    },
+    {
       "id": "native-package-hash-leaf",
       "reference": "sys-init/docs/HASH-LEAF-TRIAL.md",
       "owner": "sys-init and userland with pkg-mgr, issues17/18",

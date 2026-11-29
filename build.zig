@@ -42,6 +42,10 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_zsh_operator", native_zsh_operator);
     const native_package_hash = b.option(bool, "native-package-hash", "Closed package hash-file boot data and shell descendants") orelse false;
     options.addOption(bool, "native_package_hash", native_package_hash);
+    const native_package_mawk = b.option(bool, "native-package-mawk", "Package record and view commands using the persisted mawk") orelse false;
+    options.addOption(bool, "native_package_mawk", native_package_mawk);
+    if (native_package_mawk and !native_package_hash)
+        @panic("package mawk requires the package filesystem and shell closure");
     const native_package_bytecount = b.option(bool, "native-package-bytecount", "Private 48 KiB filesystem exec intake for the pinned bytecount trial") orelse false;
     options.addOption(bool, "native_package_bytecount", native_package_bytecount);
     const native_zsh_home_redirection = b.option(bool, "native-zsh-home-redirection", "Private parent home redirection with the selected 80 KiB Rust Owner") orelse false;

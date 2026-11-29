@@ -42,6 +42,8 @@ compile_error!("package bytecount requires its dedicated seed or cold selection"
 mod package_bytecount_policy;
 #[cfg(fs_package_bytecount)]
 pub use package_bytecount_policy::{PACKAGE_BYTECOUNT_BYTES, PACKAGE_MUTATIONS};
+#[cfg(all(fs_package_mawk, not(fs_package_hash)))]
+compile_error!("mawk requires the closed hash engine composition");
 #[cfg(all(fs_package_hash_cold, not(fs_package_hash)))]
 compile_error!("cold hash leaf requires its closed package engine");
 #[cfg(all(
@@ -64,9 +66,11 @@ compile_error!("hash leaf requires the bounded name-capable metadata HOME transp
 #[path = "package-hash-policy.rs"]
 mod package_hash_policy;
 #[cfg(fs_package_hash)]
-pub use package_hash_policy::{
-    HASH_DIRNAME_BYTES, HASH_SCRIPT_BYTES, HASH_SEED_MUTATIONS, HASH_SHA256SUM_BYTES,
-};
+pub use package_hash_policy::HASH_SEED_MUTATIONS;
+#[cfg(all(fs_package_hash, not(fs_package_mawk)))]
+pub use package_hash_policy::{HASH_DIRNAME_BYTES, HASH_SCRIPT_BYTES, HASH_SHA256SUM_BYTES};
+#[cfg(fs_package_mawk)]
+pub use package_hash_policy::{MAWK_BYTES, MAWK_NAMES};
 #[cfg(fs_metadata)]
 #[path = "metadata-policy.rs"]
 mod metadata_policy;

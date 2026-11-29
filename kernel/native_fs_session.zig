@@ -4,6 +4,7 @@ const std = @import("std");
 const elf = @import("native_elf.zig");
 const launch = @import("native_launch.zig");
 const hash = @import("native_fs_package_hash.zig");
+const mawk = @import("native_fs_package_awk.zig");
 const roles = @import("arch/x86_64/native_fs_roles.zig");
 pub const magic = "AENFS002";
 pub const init_magic = "AENFS003";
@@ -13,7 +14,9 @@ pub const application_magic = "AENFS006";
 pub const operator_note_magic = "AENFS007";
 pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
+pub const mawk_magic = "AENFS010";
 pub const hash_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + hash.maximum_bytes;
+pub const mawk_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit + mawk.maximum_bytes;
 // Outer/header + existing engine + three selected apps + existing ABI31 Owner.
 pub const application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.owner_stack_code_limit;
@@ -63,7 +66,14 @@ pub fn parseBytecountApplication(raw: []const u8) Error!Bundle {
     return parseSelected(raw, .bytecount_application);
 }
 pub fn parseHashApplication(raw: []const u8) Error!Bundle {
-    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], hash_magic) or
+    return parseReferenceApplication(raw, false);
+}
+pub fn parseMawkApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, true);
+}
+fn parseReferenceApplication(raw: []const u8, comptime package_mawk: bool) Error!Bundle {
+    const reference_contract = if (package_mawk) mawk else hash;
+    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], if (package_mawk) mawk_magic else hash_magic) or
         std.mem.readInt(u32, raw[20..24], .little) != 0 or
         std.mem.readInt(u64, raw[56..64], .little) != 0)
         return error.InvalidComposition;
@@ -72,7 +82,7 @@ pub fn parseHashApplication(raw: []const u8) Error!Bundle {
     const data: usize = std.mem.readInt(u32, raw[16..20], .little);
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < 112 or
         session > 112 + 3 * elf.application_limits.file_bytes + roles.bytecount_owner_code_limit or
-        data > hash.maximum_bytes or raw.len != 64 + engine + session + data)
+        data > reference_contract.maximum_bytes or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];
     const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;
@@ -85,7 +95,7 @@ pub fn parseHashApplication(raw: []const u8) Error!Bundle {
         launch.layout(&image) catch return error.InvalidComposition;
     }
     const reference = raw[64 + engine + session ..];
-    _ = hash.parse(reference) catch return error.InvalidComposition;
+    _ = reference_contract.parse(reference) catch return error.InvalidComposition;
     return .{ .engine = engine_bytes, .engine_entropy = raw[24..56], .session = bundle, .boot_reference = reference };
 }
 const Profile = enum { conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };
@@ -259,4 +269,35 @@ test "selected outer and nested application admission parses all three image rol
     var excess = [_]u8{0} ** (leaf.len + 1);
     @memcpy(excess[0..leaf.len], &leaf);
     try std.testing.expectError(error.InvalidComposition, parseHashApplication(&excess));
+    try std.testing.expectError(error.InvalidComposition, parseMawkApplication(&leaf));
+    const mawk_payload_bytes = 192 + 1 + 1 + 3101 + 1757 + 1 + 1;
+    var awk = [_]u8{0} ** (64 + 4096 + 112 + 3 * 4096 + 1 + mawk_payload_bytes);
+    const prefix = leaf.len - payload_bytes;
+    @memcpy(awk[0..prefix], leaf[0..prefix]);
+    @memcpy(awk[0..8], mawk_magic);
+    std.mem.writeInt(u32, awk[16..20], mawk_payload_bytes, .little);
+    const awk_payload = awk[prefix..];
+    @memcpy(awk_payload[0..8], mawk.magic);
+    std.mem.writeInt(u32, awk_payload[8..12], 1, .little);
+    std.mem.writeInt(u32, awk_payload[12..16], 6, .little);
+    std.mem.writeInt(u32, awk_payload[16..20], mawk_payload_bytes, .little);
+    var awk_offset: u32 = 192;
+    for ([_]u32{ 1, 1, 3101, 1757, 1, 1 }, 0..) |length, i| {
+        const row = awk_payload[32 + i * 24 ..][0..24];
+        std.mem.writeInt(u32, row[0..4], @intCast(i + 1), .little);
+        std.mem.writeInt(u32, row[4..8], awk_offset, .little);
+        std.mem.writeInt(u32, row[8..12], length, .little);
+        awk_offset += length;
+    }
+    const awk_bundle = try parseMawkApplication(&awk);
+    try std.testing.expectEqual(@as(usize, mawk_payload_bytes), awk_bundle.boot_reference.len);
+    try std.testing.expectError(error.InvalidComposition, parseHashApplication(&awk));
+    @memcpy(awk[0..8], hash_magic);
+    try std.testing.expectError(error.InvalidComposition, parseHashApplication(&awk));
+    @memcpy(awk[0..8], mawk_magic);
+    for ([_]usize{ 20, 56, 63, prefix + 12, prefix + 176, prefix + 191 }) |at| {
+        awk[at] ^= 1;
+        try std.testing.expectError(error.InvalidComposition, parseMawkApplication(&awk));
+        awk[at] ^= 1;
+    }
 }

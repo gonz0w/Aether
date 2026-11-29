@@ -1,49 +1,133 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Fixed exposed namespace. Each directory ID denotes its actual retained handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum Node {
-    Root,
-    Pkg,
-    Mk,
-    Bin,
-    Script,
-    Dirname,
-    Sha256,
-    Input,
+#[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+mod selected {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum Node {
+        Root,
+        Pkg,
+        Mk,
+        Bin,
+        Script,
+        Dirname,
+        Sha256,
+        Input,
+    }
+    impl Node {
+        pub fn directory(self) -> bool {
+            (self as u8) < 4
+        }
+        pub fn path(self) -> &'static [u8] {
+            match self {
+                Self::Root => b"/",
+                Self::Pkg => b"/pkg",
+                Self::Mk => b"/pkg/mk",
+                Self::Bin => b"/pkg/bin",
+                Self::Script => b"/pkg/mk/verify-metadata.sh",
+                Self::Dirname => b"/pkg/bin/dirname",
+                Self::Sha256 => b"/pkg/bin/sha256sum",
+                Self::Input => b"/pkg/input",
+            }
+        }
+        pub fn parent(self) -> Self {
+            match self {
+                Self::Root | Self::Pkg => Self::Root,
+                Self::Mk | Self::Bin | Self::Input => Self::Pkg,
+                Self::Script => Self::Mk,
+                Self::Dirname | Self::Sha256 => Self::Bin,
+            }
+        }
+        pub fn asset(self) -> Option<usize> {
+            match self {
+                Self::Script => Some(1),
+                Self::Dirname => Some(2),
+                Self::Sha256 => Some(3),
+                Self::Input => Some(4),
+                _ => None,
+            }
+        }
+    }
 }
-impl Node {
-    pub fn directory(self) -> bool {
-        (self as u8) < 4
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+mod selected {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[repr(u8)]
+    pub enum Node {
+        Root,
+        Pkg,
+        Driver,
+        Mawk,
+        Schema,
+        View,
+        Record,
+        Database,
     }
-    pub fn path(self) -> &'static [u8] {
-        match self {
-            Self::Root => b"/",
-            Self::Pkg => b"/pkg",
-            Self::Mk => b"/pkg/mk",
-            Self::Bin => b"/pkg/bin",
-            Self::Script => b"/pkg/mk/verify-metadata.sh",
-            Self::Dirname => b"/pkg/bin/dirname",
-            Self::Sha256 => b"/pkg/bin/sha256sum",
-            Self::Input => b"/pkg/input",
+    impl Node {
+        pub fn directory(self) -> bool {
+            (self as u8) < 2
+        }
+        pub fn path(self) -> &'static [u8] {
+            match self {
+                Self::Root => b"/",
+                Self::Pkg => b"/pkg",
+                Self::Driver => b"/pkg/check.sh",
+                Self::Mawk => b"/pkg/awk",
+                Self::Schema => b"/pkg/state-schema.awk",
+                Self::View => b"/pkg/state-views.awk",
+                Self::Record => b"/pkg/package.tsv",
+                Self::Database => b"/pkg/database",
+            }
+        }
+        pub fn parent(self) -> Self {
+            match self {
+                Self::Root | Self::Pkg => Self::Root,
+                _ => Self::Pkg,
+            }
+        }
+        pub fn asset(self) -> Option<usize> {
+            if self.directory() {
+                None
+            } else {
+                Some(self as usize - 1)
+            }
         }
     }
-    pub fn parent(self) -> Self {
-        match self {
-            Self::Root | Self::Pkg => Self::Root,
-            Self::Mk | Self::Bin | Self::Input => Self::Pkg,
-            Self::Script => Self::Mk,
-            Self::Dirname | Self::Sha256 => Self::Bin,
-        }
+}
+pub use selected::Node;
+#[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+pub const DIRECTORIES: &[Node] = &[Node::Root, Node::Pkg, Node::Mk, Node::Bin];
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+pub const DIRECTORIES: &[Node] = &[Node::Root, Node::Pkg];
+#[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+pub const FILES: &[Node] = &[Node::Script, Node::Dirname, Node::Sha256, Node::Input];
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+pub const FILES: &[Node] = &[
+    Node::Driver,
+    Node::Mawk,
+    Node::Schema,
+    Node::View,
+    Node::Record,
+    Node::Database,
+];
+pub fn executable(node: Node) -> bool {
+    #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+    {
+        matches!(node, Node::Dirname | Node::Sha256)
     }
-    pub fn asset(self) -> Option<usize> {
-        match self {
-            Self::Script => Some(1),
-            Self::Dirname => Some(2),
-            Self::Sha256 => Some(3),
-            Self::Input => Some(4),
-            _ => None,
-        }
+    #[cfg(any(fs_package_mawk, native_package_mawk))]
+    {
+        node == Node::Mawk
+    }
+}
+pub fn replay(node: Node) -> bool {
+    #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+    {
+        node == Node::Script
+    }
+    #[cfg(any(fs_package_mawk, native_package_mawk))]
+    {
+        matches!(node, Node::Driver | Node::Schema | Node::View)
     }
 }
 pub fn resolve(cwd: Node, path: &[u8]) -> Result<Node, i64> {
@@ -61,16 +145,15 @@ pub fn resolve(cwd: Node, path: &[u8]) -> Result<Node, i64> {
         node = match name {
             b"." => node,
             b".." => node.parent(),
-            _ => match (node, name) {
-                (Node::Root, b"pkg") => Node::Pkg,
-                (Node::Pkg, b"mk") => Node::Mk,
-                (Node::Pkg, b"bin") => Node::Bin,
-                (Node::Pkg, b"input") => Node::Input,
-                (Node::Mk, b"verify-metadata.sh") => Node::Script,
-                (Node::Bin, b"dirname") => Node::Dirname,
-                (Node::Bin, b"sha256sum") => Node::Sha256,
-                _ => return Err(-2),
-            },
+            _ => *DIRECTORIES
+                .iter()
+                .chain(FILES.iter())
+                .find(|candidate| {
+                    **candidate != Node::Root
+                        && candidate.parent() == node
+                        && candidate.path().rsplit(|b| *b == b'/').next() == Some(name)
+                })
+                .ok_or(-2i64)?,
         };
     }
     if path.last() == Some(&b'/') && !node.directory() {
@@ -78,7 +161,7 @@ pub fn resolve(cwd: Node, path: &[u8]) -> Result<Node, i64> {
     }
     Ok(node)
 }
-#[cfg(test)]
+#[cfg(all(test, not(any(fs_package_mawk, native_package_mawk))))]
 mod tests {
     use super::*;
     #[test]

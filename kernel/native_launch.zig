@@ -15,6 +15,71 @@ pub fn arguments(raw: *const [record_size]u8) Error!Arguments {
     }
     return result;
 }
+pub const package_record_size = 400;
+pub const PackageArguments = struct { argc: usize, envc: usize, strings: [12][32]u8 };
+/// The separately selected package launch record reserves eight argv slots,
+/// followed by four environment slots. Command identity remains Owner policy.
+pub fn packageArguments(raw: *const [package_record_size]u8) Error!PackageArguments {
+    const argc = std.mem.readInt(u64, raw[0..8], .little);
+    const envc = std.mem.readInt(u64, raw[8..16], .little);
+    if (argc == 0 or argc > 8 or envc > 4) return error.InvalidLaunch;
+    var result = PackageArguments{ .argc = @intCast(argc), .envc = @intCast(envc), .strings = undefined };
+    for (&result.strings, 0..) |*s, i| {
+        @memcpy(s, raw[16 + i * 32 ..][0..32]);
+        const active = i < argc or (i >= 8 and i - 8 < envc);
+        if (active) {
+            const end = std.mem.indexOfScalar(u8, s, 0) orelse return error.InvalidLaunch;
+            if ((i == 0 and end == 0) or !std.mem.allEqual(u8, s[end..], 0)) return error.InvalidLaunch;
+        } else if (!std.mem.allEqual(u8, s, 0)) return error.InvalidLaunch;
+    }
+    return result;
+}
+pub const launch_stack_pointer = 0x0800c000;
+pub const launch_data_address = 0x0800e000;
+pub const launch_strings_address = launch_data_address + 256;
+// The existing 64-byte application startup record starts at data+512.
+pub const package_launch_strings_address = launch_data_address + 576;
+pub const StackAuxiliary = struct {
+    memory: ?u64 = null,
+    reader: ?u64 = null,
+    writer: ?u64 = null,
+    startup: ?struct { tag: u64, address: u64 } = null,
+};
+pub const StackWords = struct {
+    words: [49]u64 = @splat(0),
+    len: usize = 0,
+    fn append(self: *StackWords, value: u64) void {
+        self.words[self.len] = value;
+        self.len += 1;
+    }
+    fn pair(self: *StackWords, tag: u64, value: u64) void {
+        self.append(tag);
+        self.append(value);
+    }
+};
+pub fn stack(args: *const Arguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
+    return stackWords(4, launch_strings_address, args.argc, args.envc, image, auxiliary);
+}
+pub fn packageStack(args: *const PackageArguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
+    return stackWords(8, package_launch_strings_address, args.argc, args.envc, image, auxiliary);
+}
+fn stackWords(comptime argv_slots: usize, comptime strings: usize, argc: usize, envc: usize, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
+    if (argc == 0 or argc > argv_slots or envc > 4) return error.InvalidLaunch;
+    var result = StackWords{};
+    result.append(argc);
+    for (0..argc) |i| result.append(strings + i * 32);
+    result.append(0);
+    for (0..envc) |i| result.append(strings + (argv_slots + i) * 32);
+    result.append(0);
+    const aux = [_]u64{ 3, image.phdr, 4, 56, 5, image.phnum, 6, 4096, 9, image.entry, 11, 1000, 12, 1000, 13, 1000, 14, 1000, 23, 0, 25, launch_data_address + 128, 31, strings };
+    for (aux) |value| result.append(value);
+    if (auxiliary.memory) |cap| result.pair(0xa000, cap);
+    if (auxiliary.reader) |cap| result.pair(0xa001, cap);
+    if (auxiliary.writer) |cap| result.pair(0xa002, cap);
+    if (auxiliary.startup) |startup| result.pair(startup.tag, startup.address);
+    result.pair(0, 0);
+    return result;
+}
 pub const Bundle = struct { images: [3][]const u8, supervisor: []const u8, entropy: []const u8 };
 pub fn bundle(raw: []const u8) Error!Bundle {
     if (raw.len >= 8 and (std.mem.eql(u8, raw[0..8], "AENSI001") or std.mem.eql(u8, raw[0..8], "AENPG001") or std.mem.eql(u8, raw[0..8], "AENMX001") or std.mem.eql(u8, raw[0..8], "AENMX002") or std.mem.eql(u8, raw[0..8], "AENMX003"))) {
@@ -122,6 +187,103 @@ test "launch arguments validate counts and active terminators" {
     _ = try arguments(&raw);
     raw[8] = 5;
     try std.testing.expectError(error.InvalidLaunch, arguments(&raw));
+}
+test "package launch separates eight arguments from four environment entries" {
+    var raw = [_]u8{0} ** package_record_size;
+    std.mem.writeInt(u64, raw[0..8], 8, .little);
+    std.mem.writeInt(u64, raw[8..16], 4, .little);
+    const calls = [_][8][]const u8{
+        .{ "awk", "-v", "mode=record", "-v", "expected=bytecount", "-f", "mk/state-schema.awk", "/pkg/package.tsv" },
+        .{ "awk", "-v", "mode=list", "-v", "query=", "-f", "mk/state-views.awk", "/pkg/database" },
+    };
+    const environment = [_][]const u8{ "PATH=/pkg/bin", "LC_ALL=C", "HOME=/pkg", "PWD=/pkg" };
+    for (calls) |call| {
+        @memset(raw[16..], 0);
+        for (call, 0..) |value, i| @memcpy(raw[16 + i * 32 ..][0..value.len], value);
+        for (environment, 0..) |value, i| @memcpy(raw[272 + i * 32 ..][0..value.len], value);
+        const parsed = try packageArguments(&raw);
+        try std.testing.expectEqual(@as(usize, 8), parsed.argc);
+        try std.testing.expectEqual(@as(usize, 4), parsed.envc);
+        for (call, 0..) |value, i| try std.testing.expectEqualStrings(value, std.mem.sliceTo(&parsed.strings[i], 0));
+        for (environment, 0..) |value, i| try std.testing.expectEqualStrings(value, std.mem.sliceTo(&parsed.strings[8 + i], 0));
+        try std.testing.expectError(error.InvalidLaunch, arguments(raw[0..record_size]));
+    }
+}
+test "package launch checks complete counts and every active string terminator" {
+    var raw = [_]u8{0} ** package_record_size;
+    raw[16] = 'a';
+    for ([_]u64{ 0, 9, std.math.maxInt(u64) }) |argc| {
+        std.mem.writeInt(u64, raw[0..8], argc, .little);
+        try std.testing.expectError(error.InvalidLaunch, packageArguments(&raw));
+    }
+    std.mem.writeInt(u64, raw[0..8], 8, .little);
+    for ([_]u64{ 5, std.math.maxInt(u64) }) |envc| {
+        std.mem.writeInt(u64, raw[8..16], envc, .little);
+        try std.testing.expectError(error.InvalidLaunch, packageArguments(&raw));
+    }
+    std.mem.writeInt(u64, raw[8..16], 4, .little);
+    for (0..12) |i| {
+        @memset(raw[16 + i * 32 ..][0..32], 'x');
+        try std.testing.expectError(error.InvalidLaunch, packageArguments(&raw));
+        raw[16 + i * 32 + 31] = 0;
+        _ = try packageArguments(&raw);
+    }
+    // The new record's inactive slots and bytes after NUL are canonical zeroes.
+    @memset(raw[16..], 0);
+    try std.testing.expectError(error.InvalidLaunch, packageArguments(&raw));
+    raw[16] = 'a';
+    std.mem.writeInt(u64, raw[0..8], 1, .little);
+    std.mem.writeInt(u64, raw[8..16], 1, .little);
+    _ = try packageArguments(&raw);
+    for ([_]usize{ 18, 47, 48, 271, 273, 303, 304, 399 }) |at| {
+        raw[at] = 'x';
+        try std.testing.expectError(error.InvalidLaunch, packageArguments(&raw));
+        raw[at] = 0;
+    }
+}
+test "shared launch stack preserves legacy word layout and handoff addresses" {
+    const image = elf.Image{ .entry = 0x200800, .phdr = 0x200040, .phnum = 3, .count = 0, .segments = undefined };
+    const args = Arguments{ .argc = 4, .envc = 4, .strings = @splat(@splat(0)) };
+    const auxiliary = StackAuxiliary{ .memory = 0xb001, .reader = 0xc001, .writer = 0xc002, .startup = .{ .tag = 0xa003, .address = 0x800e200 } };
+    const result = try stack(&args, &image, auxiliary);
+    const expected = [_]u64{
+        4,         0x800e100, 0x800e120, 0x800e140, 0x800e160, 0,
+        0x800e180, 0x800e1a0, 0x800e1c0, 0x800e1e0, 0,         3,
+        0x200040,  4,         56,        5,         3,         6,
+        4096,      9,         0x200800,  11,        1000,      12,
+        1000,      13,        1000,      14,        1000,      23,
+        0,         25,        0x800e080, 31,        0x800e100, 0xa000,
+        0xb001,    0xa001,    0xc001,    0xa002,    0xc002,    0xa003,
+        0x800e200, 0,         0,
+    };
+    try std.testing.expectEqualSlices(u64, &expected, result.words[0..result.len]);
+    try std.testing.expectEqual(@as(usize, 0x800c000), launch_stack_pointer);
+    try std.testing.expectEqual(@as(usize, 0x800e000), launch_data_address);
+    const minimal = try stack(&args, &image, .{});
+    try std.testing.expectEqualSlices(u64, expected[0..35], minimal.words[0..35]);
+    try std.testing.expectEqualSlices(u64, &.{ 0, 0 }, minimal.words[35..minimal.len]);
+}
+test "package launch stack uses eight argv slots without overlapping entropy or startup" {
+    const image = elf.Image{ .entry = 0x200800, .phdr = 0x200040, .phnum = 3, .count = 0, .segments = undefined };
+    var args = PackageArguments{ .argc = 8, .envc = 4, .strings = @splat(@splat(0)) };
+    const result = try packageStack(&args, &image, .{ .memory = 0, .reader = 1, .writer = 2, .startup = .{ .tag = 0xa003, .address = 0x800e200 } });
+    try std.testing.expectEqual(@as(usize, 49), result.len);
+    try std.testing.expectEqual(@as(u64, 8), result.words[0]);
+    for (0..8) |i| try std.testing.expectEqual(@as(u64, package_launch_strings_address + i * 32), result.words[1 + i]);
+    try std.testing.expectEqual(@as(u64, 0), result.words[9]);
+    for (0..4) |i| try std.testing.expectEqual(@as(u64, package_launch_strings_address + (8 + i) * 32), result.words[10 + i]);
+    try std.testing.expectEqual(@as(u64, 0), result.words[14]);
+    try std.testing.expectEqual(@as(u64, 31), result.words[37]);
+    try std.testing.expectEqual(@as(u64, package_launch_strings_address), result.words[38]);
+    try std.testing.expectEqual(@as(u64, 0x800e200), result.words[46]);
+    try std.testing.expect(package_launch_strings_address >= 0x800e200 + 64);
+    try std.testing.expect(package_launch_strings_address + 12 * 32 <= 0x8010000);
+    try std.testing.expect(launch_stack_pointer + result.len * 8 <= launch_data_address);
+    args.argc = 9;
+    try std.testing.expectError(error.InvalidLaunch, packageStack(&args, &image, .{}));
+    args.argc = 1;
+    args.envc = 5;
+    try std.testing.expectError(error.InvalidLaunch, packageStack(&args, &image, .{}));
 }
 test "launch bundle rejects truncation, excess, reserved and huge lengths" {
     var raw = [_]u8{0} ** 59;

@@ -5,7 +5,12 @@ use abi29_dispatch_core::startup::Identity;
 use fd_startup::{Binding, Plan, Source};
 pub const STARTUP: usize = 336;
 pub const FORK: usize = 368;
-pub const EXEC: usize = 672;
+pub const EXEC: usize = if cfg!(native_package_mawk) { 800 } else { 672 };
+pub const EXEC_MAGIC: &[u8; 8] = if cfg!(native_package_mawk) {
+    b"AEZEX002"
+} else {
+    b"AEZEX001"
+};
 #[derive(Clone, Copy)]
 pub struct Expected {
     pub identity: Identity,
@@ -210,7 +215,7 @@ pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; 336]) -> Result<(), i64> {
 pub fn request(raw: &[u8], magic: &[u8; 8], expected: Expected) -> Result<(Plan, u64), i64> {
     let length = if magic == b"AEZFK001" {
         FORK
-    } else if magic == b"AEZEX001" {
+    } else if magic == EXEC_MAGIC {
         EXEC
     } else {
         return Err(-22);

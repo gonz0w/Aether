@@ -559,9 +559,14 @@ static _Noreturn void failed(void)
 int __wrap_main(int argc, char **argv)
 {
 #ifdef AEFD_PACKAGE_HASH
+#ifdef AEFD_PACKAGE_MAWK
+    if (argc != 2 || !argv || strcmp(argv[0], "sh") ||
+        strcmp(argv[1], "/pkg/check.sh") ||
+#else
     if (argc != 4 || !argv || strcmp(argv[0], "sh") ||
         strcmp(argv[1], "mk/verify-metadata.sh") ||
         strcmp(argv[2], "hash-file") || strcmp(argv[3], "/pkg/input") ||
+#endif
         aefd_zsh_admit() || !live() || startup.identity.slot != 1 ||
         startup.hash_role != 1 || ready())
         failed();

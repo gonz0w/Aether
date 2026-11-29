@@ -18,13 +18,22 @@
 #if defined(AETHER_FS_PACKAGE_HASH) && (defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE))
 #error "Hash leaf requires its dedicated seed or cold selection"
 #endif
+#if defined(AETHER_FS_PACKAGE_MAWK) && !defined(AETHER_FS_PACKAGE_HASH)
+#error "Mawk requires the closed hash engine composition"
+#endif
 #ifdef AETHER_FS_PACKAGE_HASH
 #define AETHER_FS_HOME_REQUEST_LIMIT 256
 #ifndef AETHER_PACKAGE_HASH_SEED_MUTATIONS
 #error "Hash leaf requires its frozen exact seed mutation count"
 #endif
+#ifdef AETHER_FS_PACKAGE_MAWK
+#if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 13 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80
+#error "Mawk seed exceeds its derived closed mutation bound"
+#endif
+#else
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 20 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 67
 #error "Hash leaf seed exceeds its approved exact mutation bound"
+#endif
 #endif
 #else
 #define AETHER_FS_HOME_REQUEST_LIMIT 96

@@ -2,6 +2,7 @@
 #![no_std]
 //! Trusted owner-side mechanisms. Labels never confer native authority.
 use af07_transport::Kernel;
+pub const FILE_ARGUMENT_BYTES: usize = if cfg!(native_package_mawk) { 400 } else { 272 };
 pub type Status = (i64, u64, u64);
 /// Delivered-interrupt ticks only; zero must never disable an armed deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +77,7 @@ pub trait Control: Kernel + Clone {
         &mut self,
         _process: u64,
         _token: u64,
-        _arguments: &[u8; 272],
+        _arguments: &[u8; FILE_ARGUMENT_BYTES],
         _image: &[u8],
     ) -> i64 {
         -38
@@ -212,8 +213,13 @@ mod host_trap {
     #[cfg(native_package_hash)]
     #[test]
     fn actual_hash_exec_uses_only_fixed_complete_snapshot_span() {
-        let args = [0; 272];
-        for length in [1, 4096, 49153, 98304] {
+        let args = [0; FILE_ARGUMENT_BYTES];
+        let limit = if cfg!(native_package_mawk) {
+            272 * 1024
+        } else {
+            98304
+        };
+        for length in [1, 4096, 49153, 98304, limit] {
             assert_eq!(
                 native::exec_file_snapshot(0xb0000103, 17, &args, 0x910000, length),
                 0
@@ -237,7 +243,7 @@ mod host_trap {
         }
         for (address, length) in [
             (0x910000, 0),
-            (0x910000, 98305),
+            (0x910000, limit + 1),
             (0x910001, 4096),
             (0x904000, 4096),
             (0x900000, 4096),

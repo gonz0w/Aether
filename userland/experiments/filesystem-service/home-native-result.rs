@@ -46,7 +46,11 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
         value = value * 10 + (bytes[at] - b'0') as u64;
         at += 1;
     }
-    assert!(value >= 20 && value <= 67);
+    assert!(if cfg!(fs_package_mawk) {
+        value >= 13 && value <= 80
+    } else {
+        value >= 20 && value <= 67
+    });
     value
 }
 #[cfg(not(fs_package_hash))]

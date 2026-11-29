@@ -1048,7 +1048,7 @@ fn hash_cold_dispatch_and_teardown_deadlines_are_unchanged() {
             }
         }
         r.root_status = Some(0);
-        r.stdout = DIGEST.len();
+        r.stdout = OUTPUT.len();
         k.0.borrow_mut().observed = (0, 0, tick);
         let mut image = vec![0; SNAPSHOT];
         let result = r.dispatch(&mut [0; 4096], image.as_mut_slice().try_into().unwrap());

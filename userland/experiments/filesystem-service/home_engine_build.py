@@ -49,9 +49,9 @@ def drain_selection(drain_case):
     return 0 if drain_case == 'none' else DRAIN_CASES.index(drain_case) + 1
 
 
-def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None):
+def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False):
     if hash_leaf is not None:
-        return HASH_SEED_PROFILE if hash_leaf == 'seed' else HASH_COLD_PROFILE
+        return (HASH_SEED_PROFILE if hash_leaf == 'seed' else HASH_COLD_PROFILE) + (('fs_package_mawk',) if mawk else ())
     if package is not None:
         return PACKAGE_SEED_PROFILE if package == 'seed' else PACKAGE_COLD_PROFILE
     return (COLD_NOTE_PROFILE if cold_note else COLD_REOPEN_PROFILE if cold_reopen
@@ -59,7 +59,7 @@ def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, termin
             else TERMINFO_PROFILE if terminfo_six else DRAIN_PROFILE if case_id else PROFILE)
 
 
-def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None):
+def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False):
     case_id = drain_selection(drain_case)
     if type(terminfo_six) is not bool or terminfo_six and case_id:
         raise ValueError('AF09 terminfo-six requires its closed non-drain selection')
@@ -79,10 +79,44 @@ def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo
                                 or cold_note or cold_reopen or terminfo_nine
                                 or terminfo_seven or terminfo_six or case_id):
         raise ValueError('hash leaf requires one dedicated package role')
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf)
+    if type(mawk) is not bool or mawk and hash_leaf is None:
+        raise ValueError('mawk requires the closed hash seed or cold composition')
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk)
     if tuple(profile) != selected:
         raise ValueError('AF09 profile must match every explicit selected flag')
     return selected
+
+
+MAWK_FILES = ('check.sh', 'mawk.elf', 'state-schema.awk', 'state-views.awk', 'package.tsv', 'database')
+
+
+def mawk_ledger(sizes):
+    chunks = [(n + 4095) // 4096 for n in sizes]
+    # Full cold lookup/metadata/path/bytes/EOF, two fresh executable snapshots,
+    # actual data reads+EOF (one chunk per input), and the prepaid shutdown.
+    cold = sum(chunks) + 2 * chunks[1] + 41 + 4
+    if cold > 256:
+        raise ValueError('mawk immutable files cannot fund the 256-call namespace limit')
+    return dict(seed_mutations=7 + sum(chunks), seed_calls=19 + sum(chunks),
+                cold_fixed_calls=cold - 4, cold_expected_calls=cold,
+                dynamic_data_calls_reserved=256 - (cold - 4), shutdown_calls=7,
+                retained_handles=8, peak_handles=9, engine_retained_handles=10,
+                engine_peak_handles=11, tool_chunks=chunks[1])
+
+
+def validate_mawk_inputs(paths):
+    if not isinstance(paths, (tuple, list)) or len(paths) != 6:
+        raise ValueError('mawk requires six ordered frozen input paths')
+    files = [Path(p).resolve() for p in paths]
+    if len(set(files)) != 6 or not all(p.is_file() for p in files):
+        raise ValueError('mawk requires six distinct regular input files')
+    sizes = [p.stat().st_size for p in files]
+    if not (0 < sizes[0] <= 512 and 0 < sizes[1] <= 272 * 1024
+            and sizes[2:4] == [3101, 1757] and all(0 < n <= 4096 for n in sizes[4:])
+            and 192 + sum(sizes) <= 72 * 4096):
+        raise ValueError('mawk final frozen inputs exceed the closed profile')
+    ledger = mawk_ledger(sizes)
+    return files, sizes, ledger['seed_mutations']
 
 
 def validate_symbols(service, launch):
@@ -99,7 +133,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -108,10 +142,11 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     alternate native-service entry and does not reuse an older service object.
     """
     case_id = drain_selection(drain_case)
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf)
+    mawk = mawk_inputs is not None
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk)
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
-                               cold_note=cold_note, package=package, hash_leaf=hash_leaf)
+                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk)
     if (package is None) != (package_elf is None):
         raise ValueError('package roles require the matched bytecount ELF')
     if package is not None and source_toolchain is None:
@@ -122,19 +157,24 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         package_bytes = package_elf.stat().st_size
         if not 40960 < package_bytes <= 45056:
             raise ValueError('bytecount seed must consume exactly eleven write chunks')
-    if (hash_leaf is None) != (hash_tools is None):
-        raise ValueError('hash leaf requires both final matched tools')
-    hash_payload = None
-    if hash_leaf is not None:
-        if source_toolchain is None or not isinstance(hash_tools, (list, tuple)) or len(hash_tools) != 2:
-            raise ValueError('hash leaf requires the source toolchain and two exact tools')
-        hash_payload = [R.parent / 'pkg-mgr/mk/verify-metadata.sh', *[Path(p).resolve() for p in hash_tools]]
-        sizes = [p.stat().st_size for p in hash_payload]
-        if sizes[0] != 41089 or not all(0 < n <= 98304 for n in sizes[1:]):
-            raise ValueError('hash leaf final script/tool sizes exceed the closed profile')
-        hash_mutations = 7 + sum((n + 4095) // 4096 for n in sizes) + 1
-        if hash_mutations > 67:
-            raise ValueError('hash leaf exact seed mutation bound')
+    if mawk:
+        if hash_leaf is None or hash_tools is not None or source_toolchain is None:
+            raise ValueError('mawk requires its dedicated hash role, six files and source toolchain')
+        hash_payload, sizes, hash_mutations = validate_mawk_inputs(mawk_inputs)
+    else:
+        if (hash_leaf is None) != (hash_tools is None):
+            raise ValueError('hash leaf requires both final matched tools')
+        hash_payload = None
+        if hash_leaf is not None:
+            if source_toolchain is None or not isinstance(hash_tools, (list, tuple)) or len(hash_tools) != 2:
+                raise ValueError('hash leaf requires the source toolchain and two exact tools')
+            hash_payload = [R.parent / 'pkg-mgr/mk/verify-metadata.sh', *[Path(p).resolve() for p in hash_tools]]
+            sizes = [p.stat().st_size for p in hash_payload]
+            if sizes[0] != 41089 or not all(0 < n <= 98304 for n in sizes[1:]):
+                raise ValueError('hash leaf final script/tool sizes exceed the closed profile')
+            hash_mutations = 7 + sum((n + 4095) // 4096 for n in sizes) + 1
+            if hash_mutations > 67:
+                raise ValueError('hash leaf exact seed mutation bound')
     folder = work / 'home-engine-rust'
     folder.mkdir()
     if source_toolchain is None:
@@ -212,13 +252,22 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             role=package, bytes=package_bytes, sha256=inputs[str(package_elf)])
 
     if hash_payload is not None:
-        env.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(sizes[1]),
-                   AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(sizes[2]),
-                   AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(hash_mutations))
-        record['home_engine_rust']['package_hash'] = dict(role=hash_leaf,
+        if mawk:
+            names = ('driver', 'tool', 'schema', 'view', 'record', 'database')
+            env.update({f'AETHER_PACKAGE_MAWK_{name.upper()}_BYTES': str(n)
+                        for name, n in zip(names, sizes)})
+        else:
+            names = ('script', 'dirname', 'sha256sum')
+            env.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(sizes[1]),
+                       AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(sizes[2]))
+        env['AETHER_PACKAGE_HASH_SEED_MUTATIONS'] = str(hash_mutations)
+        item = dict(role=hash_leaf,
             expected_mutations=0 if hash_leaf == 'cold' else hash_mutations, seed_mutations=hash_mutations,
             request_limit=256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
-                for name,path,n in zip(('script','dirname','sha256sum'),hash_payload,sizes)})
+                for name,path,n in zip(names,hash_payload,sizes)})
+        if mawk:
+            item.update(namespace_ledger=mawk_ledger(sizes))
+        record['home_engine_rust']['package_mawk' if mawk else 'package_hash'] = item
 
 
     def run(label, argv):

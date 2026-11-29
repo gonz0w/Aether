@@ -22,10 +22,13 @@ mod stream_transport;
 #[path = "tty_mode.rs"]
 mod tty_mode;
 use hash_process::{Phase, Role, Settlement, Tree};
-const SNAPSHOT: usize = 98304;
+const SNAPSHOT: usize = filesystem_readonly::SNAPSHOT_BYTES;
 // Three transitions per descendant lifetime plus every permitted pipe creation.
 const TRACE_EVENTS: usize = 3 * 15 * 3 + 2 * 9;
-const DIGEST: &[u8; 65] = b"bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721\n";
+#[cfg(native_package_mawk)]
+const OUTPUT: &[u8] = b"bytecount\t0.1\tdependency\n";
+#[cfg(not(native_package_mawk))]
+const OUTPUT: &[u8] = b"bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721\n";
 fn zero(n: i64) -> Result<(), i64> {
     if n == 0 {
         Ok(())
@@ -401,8 +404,10 @@ pub struct Runtime<K: AppControl> {
     requests: u32,
     payload: Payload<'static>,
     next_map: u64,
-    saved: [u8; 672],
-    arguments: [u8; 272],
+    saved: [u8; hash_frames::EXEC],
+    arguments: [u8; owner_control::FILE_ARGUMENT_BYTES],
+    #[cfg(native_package_mawk)]
+    command_pids: [u32; 2],
     stdout: usize,
     stderr: usize,
     root_status: Option<i32>,
@@ -464,8 +469,10 @@ impl<K: AppControl> Runtime<K> {
             put!(requests, 0);
             put!(payload, payload);
             put!(next_map, 1);
-            put!(saved, [0; 672]);
-            put!(arguments, [0; 272]);
+            put!(saved, [0; hash_frames::EXEC]);
+            put!(arguments, [0; owner_control::FILE_ARGUMENT_BYTES]);
+            #[cfg(native_package_mawk)]
+            put!(command_pids, [0; 2]);
             put!(stdout, 0);
             put!(stderr, 0);
             put!(root_status, None);
@@ -677,7 +684,9 @@ impl<K: AppControl> Runtime<K> {
         {
             return Err(-9);
         }
-        if self.mutations != self.payload.seed_mutations() || self.mutations > 67 {
+        if self.mutations != self.payload.seed_mutations()
+            || self.mutations > if cfg!(native_package_mawk) { 80 } else { 67 }
+        {
             return Err(-5);
         }
         // Never reuse a cached tick or extend an already expired seed phase.
@@ -745,11 +754,10 @@ impl<K: AppControl> Runtime<K> {
         self.budget.spend(6)?;
         self.peers[0].credits = 6;
         let caps = self.pair(0xd001, Some(0))?;
-        launch_arguments(&mut self.arguments);
         work.fill(0);
         work[..8].copy_from_slice(b"AENAP002");
         work[8..16].copy_from_slice(&320u64.to_le_bytes());
-        work[16..288].copy_from_slice(&self.arguments);
+        launch_arguments((&mut work[16..288]).try_into().unwrap());
         for (at, value) in [
             (288, self.engine),
             (296, self.engine_ends[2].cap),
@@ -996,10 +1004,10 @@ impl<K: AppControl> Runtime<K> {
         work: &mut [u8; 4096],
         image: &mut [u8; SNAPSHOT],
     ) -> Result<(), i64> {
-        self.saved.copy_from_slice(&work[..672]);
-        self.arguments.copy_from_slice(&self.saved[400..672]);
+        self.saved.copy_from_slice(&work[..hash_frames::EXEC]);
+        self.arguments.copy_from_slice(&self.saved[400..]);
         let e = self.expected(i)?;
-        let (mut plan, sequence) = hash_frames::request(&self.saved, b"AEZEX001", e)?;
+        let (mut plan, sequence) = hash_frames::request(&self.saved, hash_frames::EXEC_MAGIC, e)?;
         self.streams
             .validate_context(caller(e.identity), &plan)
             .map_err(i64::from)?;
@@ -1023,6 +1031,22 @@ impl<K: AppControl> Runtime<K> {
         if let Err(code) = checked {
             return self.refuse_exec(i, sequence, freeze, before, code);
         }
+        #[cfg(native_package_mawk)]
+        let command = {
+            let index = filesystem_readonly::mawk_command(&arguments).ok_or(-22)?;
+            if index > 1
+                || self.command_pids[index] != 0
+                || (index == 1
+                    && (self.command_pids[0] == 0
+                        || (1..4).filter_map(|peer| self.tree.at(peer)).any(|peer| {
+                            peer.identity
+                                .is_some_and(|id| id.pid == self.command_pids[0])
+                        })))
+            {
+                return self.refuse_exec(i, sequence, freeze, before, -13);
+            }
+            index
+        };
         let clear = ClearSnapshot(image);
         let remaining = 256u32.checked_sub(self.requests).ok_or(-28)?;
         let size = match self.files(|f| f.snapshot_tool(b, &path[..n], clear.0, work, remaining)) {
@@ -1041,15 +1065,18 @@ impl<K: AppControl> Runtime<K> {
             self.tree.poison();
             return Err(-5);
         }
-        self.trace_event(
-            2,
-            e.identity.pid,
-            if &path[..n] == b"/pkg/bin/dirname" {
-                2
-            } else {
-                3
-            },
-        )?;
+        #[cfg(native_package_mawk)]
+        let tool_id = {
+            self.command_pids[command] = e.identity.pid;
+            4 + command as u32
+        };
+        #[cfg(not(native_package_mawk))]
+        let tool_id = if &path[..n] == b"/pkg/bin/dirname" {
+            2
+        } else {
+            3
+        };
+        self.trace_event(2, e.identity.pid, tool_id)?;
         // Actual commit irreversibly retires all Shell authority before any
         // subsequent publication or transport can fail. No committed replay.
         self.streams
@@ -1063,7 +1090,10 @@ impl<K: AppControl> Runtime<K> {
             .checked_add(1)
             .filter(|v| *v != u64::MAX)
             .ok_or(-28)?;
+        #[cfg(not(native_package_mawk))]
         let next_binding = self.files(|f| f.exec_committed(b, next))?;
+        #[cfg(native_package_mawk)]
+        let next_binding = self.files(|f| f.exec_committed(b, next, &arguments))?;
         self.tree.exec_committed(e.identity, next)?;
         let (present, _) = self.files(|f| f.file_view(next_binding))?;
         for v in &mut plan.bindings {
@@ -1221,6 +1251,10 @@ impl<K: AppControl> Runtime<K> {
             return Err(-22);
         }
         let selector = word(frame, 8);
+        #[cfg(native_package_mawk)]
+        let output_holder = e.role == Role::Tool && self.command_pids[1] == e.identity.pid;
+        #[cfg(not(native_package_mawk))]
+        let output_holder = i == 0;
         let (kernel, budget, stdout, stderr) = (
             &mut self.kernel,
             &mut self.budget,
@@ -1238,16 +1272,32 @@ impl<K: AppControl> Runtime<K> {
                     return -13;
                 }
                 if selector == 2 {
-                    *stderr = stderr.saturating_add(bytes.len());
-                    return -5;
+                    #[cfg(not(native_package_mawk))]
+                    {
+                        *stderr = stderr.saturating_add(bytes.len());
+                        return -5;
+                    }
+                    #[cfg(native_package_mawk)]
+                    {
+                        let raw = kernel.serial(true, bytes);
+                        if raw < -4095 || raw > bytes.len() as i64 {
+                            unknown = true;
+                        } else if raw > 0 {
+                            *stderr = stderr.saturating_add(raw as usize);
+                        }
+                        return raw;
+                    }
                 }
-                if i != 0
+                if !output_holder
                     || selector != 1
                     || stdout
                         .checked_add(bytes.len())
-                        .is_none_or(|n| n > DIGEST.len())
-                    || bytes != &DIGEST[*stdout..*stdout + bytes.len()]
+                        .is_none_or(|n| n > OUTPUT.len())
+                    || bytes != &OUTPUT[*stdout..*stdout + bytes.len()]
                 {
+                    if cfg!(native_package_mawk) {
+                        unknown = true;
+                    }
                     return -5;
                 }
                 let raw = kernel.serial(true, bytes);
@@ -1319,8 +1369,8 @@ impl<K: AppControl> Runtime<K> {
         if self.peers[i].at == 16 {
             let large = if &frame[..8] == b"AEZFK001" {
                 368
-            } else if &frame[..8] == b"AEZEX001" {
-                672
+            } else if &frame[..8] == hash_frames::EXEC_MAGIC {
+                hash_frames::EXEC
             } else {
                 0
             };
@@ -1424,7 +1474,7 @@ impl<K: AppControl> Runtime<K> {
         }
         let (admitted, reclaimed) = self.tree.counts()?;
         if self.root_status != Some(0)
-            || self.stdout != 65
+            || self.stdout != OUTPUT.len()
             || self.stderr != 0
             || admitted == 0
             || admitted != reclaimed
@@ -1483,7 +1533,7 @@ impl<K: AppControl> Runtime<K> {
             || self.requests > 256
             || cold
                 && (self.root_status != Some(0)
-                    || self.stdout != DIGEST.len()
+                    || self.stdout != OUTPUT.len()
                     || self.stderr != 0
                     || self.mutations != 0
                     || self.tty.as_ref().and_then(|t| t.3.cleanup_result()) != Some(0))
@@ -1495,11 +1545,23 @@ impl<K: AppControl> Runtime<K> {
         {
             return Err(-5);
         }
+        #[cfg(native_package_mawk)]
+        if cold && (admitted != 2 || self.command_pids.contains(&0)) {
+            return Err(-5);
+        }
         let length = self.trace_row(work)?;
         self.emit(&mut work[..length])?;
         work.fill(0);
         let mut length = 0;
-        append(work, &mut length, b"AETHER HASH OWNER v=1 role=")?;
+        append(
+            work,
+            &mut length,
+            if cfg!(native_package_mawk) {
+                b"AETHER MAWK OWNER v=1 role="
+            } else {
+                b"AETHER HASH OWNER v=1 role="
+            },
+        )?;
         append(work, &mut length, if cold { b"cold" } else { b"seed" })?;
         append(work, &mut length, b" requests=")?;
         decimal(work, &mut length, self.requests)?;
@@ -1509,7 +1571,15 @@ impl<K: AppControl> Runtime<K> {
         append(work, &mut length, if cold { b"0" } else { b"unused" })?;
         append(work, &mut length, b" descendants=")?;
         decimal(work, &mut length, reclaimed)?;
-        append(work, &mut length, b" digest_verified=")?;
+        append(
+            work,
+            &mut length,
+            if cfg!(native_package_mawk) {
+                b" view_verified="
+            } else {
+                b" digest_verified="
+            },
+        )?;
         append(work, &mut length, if cold { b"1" } else { b"0" })?;
         append(work, &mut length, b" mode_cleanup=0\n")?;
         self.emit(&mut work[..length])?;
@@ -1519,7 +1589,15 @@ impl<K: AppControl> Runtime<K> {
     fn trace_row(&self, work: &mut [u8; 4096]) -> Result<usize, i64> {
         work.fill(0);
         let mut length = 0;
-        append(work, &mut length, b"AETHER HASH TRACE v=1 events=")?;
+        append(
+            work,
+            &mut length,
+            if cfg!(native_package_mawk) {
+                b"AETHER MAWK TRACE v=1 events="
+            } else {
+                b"AETHER HASH TRACE v=1 events="
+            },
+        )?;
         decimal(work, &mut length, u32::from(self.trace_events))?;
         append(work, &mut length, b" data=")?;
         const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -1703,9 +1781,28 @@ fn decimal(output: &mut [u8; 4096], at: &mut usize, mut value: u32) -> Result<()
 
 fn launch_arguments(raw: &mut [u8; 272]) {
     raw.fill(0);
-    raw[..8].copy_from_slice(&4u64.to_le_bytes());
+    raw[..8].copy_from_slice(
+        &(if cfg!(native_package_mawk) {
+            2u64
+        } else {
+            4u64
+        })
+        .to_le_bytes(),
+    );
     raw[8..16].copy_from_slice(&4u64.to_le_bytes());
-    for (i, value) in [
+    #[cfg(native_package_mawk)]
+    let fields: [&[u8]; 8] = [
+        b"sh",
+        b"/pkg/check.sh",
+        b"",
+        b"",
+        b"PATH=/pkg",
+        b"LC_ALL=C",
+        b"HOME=/pkg",
+        b"PWD=/pkg",
+    ];
+    #[cfg(not(native_package_mawk))]
+    let fields = [
         b"sh".as_slice(),
         b"mk/verify-metadata.sh",
         b"hash-file",
@@ -1714,15 +1811,39 @@ fn launch_arguments(raw: &mut [u8; 272]) {
         b"LC_ALL=C",
         b"HOME=/pkg",
         b"PWD=/pkg",
-    ]
-    .iter()
-    .enumerate()
-    {
+    ];
+    for (i, value) in fields.iter().enumerate() {
         raw[16 + 32 * i..16 + 32 * i + value.len()].copy_from_slice(value);
     }
 }
 #[cfg(test)]
 extern crate std;
-#[cfg(test)]
+#[cfg(all(test, not(native_package_mawk)))]
 #[path = "hash_runtime_tests.rs"]
 mod tests;
+
+#[cfg(all(test, native_package_mawk))]
+#[test]
+fn mawk_root_launch_and_file_exec_frames_use_distinct_layouts() {
+    let mut launch = [0xff; 272];
+    launch_arguments(&mut launch);
+    assert_eq!(&launch[..8], &2u64.to_le_bytes());
+    assert_eq!(&launch[8..16], &4u64.to_le_bytes());
+    let fields: [&[u8]; 8] = [
+        b"sh",
+        b"/pkg/check.sh",
+        b"",
+        b"",
+        b"PATH=/pkg",
+        b"LC_ALL=C",
+        b"HOME=/pkg",
+        b"PWD=/pkg",
+    ];
+    for (slot, value) in launch[16..].chunks_exact(32).zip(fields) {
+        assert_eq!(&slot[..value.len()], value);
+        assert!(slot[value.len()..].iter().all(|byte| *byte == 0));
+    }
+    assert_eq!(hash_frames::EXEC, 800);
+    assert_eq!(hash_frames::EXEC_MAGIC, b"AEZEX002");
+    assert_eq!(SNAPSHOT, 272 * 1024);
+}

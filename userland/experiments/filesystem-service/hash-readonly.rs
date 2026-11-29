@@ -16,7 +16,26 @@ pub use assets::Payload;
 use descriptions::{Descriptions, Failure, Seek, Store};
 use paths::Node;
 pub const MAGIC: &[u8; 8] = b"AEFP0008";
-pub const SNAPSHOT_BYTES: usize = 98304;
+pub const SNAPSHOT_BYTES: usize = assets::TOOL_BYTES;
+#[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+pub const ARGUMENT_BYTES: usize = 272;
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+pub const ARGUMENT_BYTES: usize = 400;
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Record,
+    View,
+}
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+impl Role {
+    fn permits(self, node: Node) -> bool {
+        match self {
+            Self::Record => matches!(node, Node::Schema | Node::Record),
+            Self::View => matches!(node, Node::View | Node::Database),
+        }
+    }
+}
 pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 4096;
 pub const SHUTDOWN_REQUESTS: u32 = 7;
@@ -45,6 +64,77 @@ fn word(raw: &[u8], n: usize) -> u64 {
 }
 fn put(raw: &mut [u8], n: usize, v: u64) {
     raw[n * 8..n * 8 + 8].copy_from_slice(&v.to_le_bytes());
+}
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+#[inline(never)]
+fn mawk_equal(actual: &[u8], expected: &[u8]) -> bool {
+    if actual.len() != expected.len() {
+        return false;
+    }
+    // Bounded byte reduction keeps a direct Rust call in the stack graph;
+    // variable slice equality otherwise hoists memcmp into an indirect call.
+    let mut difference = 0u8;
+    for (a, b) in actual.iter().zip(expected) {
+        difference |= a ^ b;
+    }
+    difference == 0
+}
+#[cfg(any(fs_package_mawk, native_package_mawk))]
+pub fn mawk_command(arguments: &[u8; ARGUMENT_BYTES]) -> Option<usize> {
+    if word(arguments, 0) != 8 || word(arguments, 1) != 4 {
+        return None;
+    }
+    let string = |index: usize| -> Option<&[u8]> {
+        let bytes = &arguments[16 + index * 32..48 + index * 32];
+        let end = bytes.iter().position(|b| *b == 0)?;
+        if bytes[end..].iter().any(|b| *b != 0) {
+            return None;
+        }
+        Some(&bytes[..end])
+    };
+    let role = match string(2)? {
+        b"mode=record" => Role::Record,
+        b"mode=list" => Role::View,
+        _ => return None,
+    };
+    let (expected, schema, data) = match role {
+        Role::Record => (
+            &b"expected=bytecount"[..],
+            &b"/pkg/state-schema.awk"[..],
+            &b"/pkg/package.tsv"[..],
+        ),
+        Role::View => (
+            &b"query="[..],
+            &b"/pkg/state-views.awk"[..],
+            &b"/pkg/database"[..],
+        ),
+    };
+    let values: [&[u8]; 11] = [
+        b"-v",
+        string(2)?,
+        b"-v",
+        expected,
+        b"-f",
+        schema,
+        data,
+        b"PATH=/pkg",
+        b"LC_ALL=C",
+        b"HOME=/pkg",
+        b"PWD=/pkg",
+    ];
+    let name = string(0)?;
+    if !mawk_equal(name, b"awk") && !mawk_equal(name, b"/pkg/awk") {
+        return None;
+    }
+    for (at, expected) in values.iter().enumerate() {
+        if !mawk_equal(string(at + 1)?, expected) {
+            return None;
+        }
+    }
+    Some(match role {
+        Role::Record => 0,
+        Role::View => 1,
+    })
 }
 fn permissions(metadata: &[u8; 112]) -> u64 {
     let shift = if word(metadata, 3) == 1000 {
@@ -103,8 +193,11 @@ impl<T: Channel> Store for Source<T> {
         if !self.authenticated || length > 4096 {
             return Err(Error::Invalid);
         }
-        if node == Node::Script {
-            let bytes = self.payload.bytes(1).map_err(|_| Error::Protocol)?;
+        if paths::replay(node) {
+            let bytes = self
+                .payload
+                .bytes(node.asset().ok_or(Error::Invalid)?)
+                .map_err(|_| Error::Protocol)?;
             let at = usize::try_from(offset)
                 .map_err(|_| Error::Invalid)?
                 .min(bytes.len());
@@ -145,6 +238,8 @@ pub struct Files<T: Channel> {
     views: [Option<Binding>; 4],
     cwd: [Node; 4],
     shell: [bool; 4],
+    #[cfg(any(fs_package_mawk, native_package_mawk))]
+    roles: [Option<Role>; 4],
     sequence: [u64; 4],
     pending: [bool; 4],
     ticket: Option<(Binding, Node)>,
@@ -165,6 +260,8 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).views).write([None; 4]);
             core::ptr::addr_of_mut!((*pointer).cwd).write([Node::Pkg; 4]);
             core::ptr::addr_of_mut!((*pointer).shell).write([false; 4]);
+            #[cfg(any(fs_package_mawk, native_package_mawk))]
+            core::ptr::addr_of_mut!((*pointer).roles).write([None; 4]);
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; 4]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; 4]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
@@ -232,7 +329,7 @@ impl<T: Channel> Files<T> {
             .hash_metadata(self.handle(node)?)?;
         let expected_mode = if node.directory() {
             0o040700
-        } else if matches!(node, Node::Dirname | Node::Sha256) {
+        } else if paths::executable(node) {
             0o100700
         } else {
             0o100600
@@ -272,9 +369,14 @@ impl<T: Channel> Files<T> {
             .bytes(node.asset().ok_or(Error::Invalid)?)
             .map_err(|_| Error::Protocol)?;
         let handle = self.handle(node)?;
-        let entry = self.descriptions.source.client.stat(handle)?;
-        if entry.kind != Kind::File || entry.size != expected.len() as u64 {
-            return Err(Error::Protocol);
+        // This profile has already checked lookup kind and full held metadata.
+        // Keep the historical hash sequence unchanged.
+        #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+        {
+            let entry = self.descriptions.source.client.stat(handle)?;
+            if entry.kind != Kind::File || entry.size != expected.len() as u64 {
+                return Err(Error::Protocol);
+            }
         }
         for (i, chunk) in expected.chunks(4096).enumerate() {
             let n = self.descriptions.source.client.read(
@@ -303,29 +405,13 @@ impl<T: Channel> Files<T> {
     /// Cold boot authenticates actual objects/metadata/EOF before exposing views.
     /// CWD strings below are accepted only after the held-directory paths match.
     pub fn cold(&mut self, workspace: &mut [u8; 4096]) -> Result<(), Error> {
-        for node in [
-            Node::Mk,
-            Node::Bin,
-            Node::Script,
-            Node::Dirname,
-            Node::Sha256,
-            Node::Input,
-        ] {
+        for &node in paths::DIRECTORIES[2..].iter().chain(paths::FILES.iter()) {
             self.bind(node, if node.directory() { 19 } else { 18 })?;
         }
-        for node in [
-            Node::Root,
-            Node::Pkg,
-            Node::Mk,
-            Node::Bin,
-            Node::Script,
-            Node::Dirname,
-            Node::Sha256,
-            Node::Input,
-        ] {
+        for &node in paths::DIRECTORIES.iter().chain(paths::FILES.iter()) {
             self.metadata(node)?;
         }
-        for node in [Node::Root, Node::Pkg, Node::Mk, Node::Bin] {
+        for &node in paths::DIRECTORIES {
             let mut path = [0; 256];
             let n = self
                 .descriptions
@@ -336,14 +422,14 @@ impl<T: Channel> Files<T> {
                 return Err(Error::Protocol);
             }
         }
-        for node in [Node::Script, Node::Dirname, Node::Sha256, Node::Input] {
+        for &node in paths::FILES {
             self.compare(node, workspace)?;
         }
         self.descriptions.source.authenticated = true;
         Ok(())
     }
     pub fn seed(&mut self, workspace: &mut [u8; 4096]) -> Result<usize, Error> {
-        for node in [Node::Mk, Node::Bin] {
+        for &node in &paths::DIRECTORIES[2..] {
             let parent = self.handle(Node::Pkg)?;
             let name = node.path().rsplit(|b| *b == b'/').next().unwrap();
             self.descriptions
@@ -353,7 +439,7 @@ impl<T: Channel> Files<T> {
                 .map_err(|f| f.error)?;
             self.bind(node, 31)?;
         }
-        for node in [Node::Script, Node::Dirname, Node::Sha256, Node::Input] {
+        for &node in paths::FILES {
             let parent = self.handle(node.parent())?;
             let name = node.path().rsplit(|b| *b == b'/').next().unwrap();
             self.descriptions
@@ -363,7 +449,7 @@ impl<T: Channel> Files<T> {
                 .map_err(|f| f.error)?;
             self.bind(node, 22)?;
         }
-        for node in [Node::Script, Node::Dirname, Node::Sha256, Node::Input] {
+        for &node in paths::FILES {
             let bytes = self
                 .descriptions
                 .source
@@ -456,11 +542,12 @@ impl<T: Channel> Files<T> {
         }
     }
     /// Validate the complete fixed exec request before lookup, snapshot or kernel effects.
+    #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
     pub fn validate_exec(
         &self,
         binding: Binding,
         path: &[u8],
-        arguments: &[u8; 272],
+        arguments: &[u8; ARGUMENT_BYTES],
     ) -> Result<(), Error> {
         let i = self.view(binding)?;
         if binding.slot == 1 || !self.shell[i] || word(arguments, 0) != 2 || word(arguments, 1) != 4
@@ -506,6 +593,38 @@ impl<T: Channel> Files<T> {
         }
         Ok(())
     }
+    #[cfg(any(fs_package_mawk, native_package_mawk))]
+    fn exec_role(
+        &self,
+        binding: Binding,
+        path: &[u8],
+        arguments: &[u8; ARGUMENT_BYTES],
+    ) -> Result<Role, Error> {
+        let i = self.view(binding)?;
+        if binding.slot == 1
+            || !self.shell[i]
+            || path != b"/pkg/awk"
+            || word(arguments, 0) != 8
+            || word(arguments, 1) != 4
+            || self.cwd[i] != Node::Pkg
+        {
+            return Err(Error::Remote(-13));
+        }
+        match mawk_command(arguments) {
+            Some(0) => Ok(Role::Record),
+            Some(1) => Ok(Role::View),
+            _ => Err(Error::Remote(-13)),
+        }
+    }
+    #[cfg(any(fs_package_mawk, native_package_mawk))]
+    pub fn validate_exec(
+        &self,
+        binding: Binding,
+        path: &[u8],
+        arguments: &[u8; ARGUMENT_BYTES],
+    ) -> Result<(), Error> {
+        self.exec_role(binding, path, arguments).map(|_| ())
+    }
     pub fn file_view(&self, binding: Binding) -> Result<(u16, u16), Error> {
         self.descriptions
             .file_view_in(self.view(binding)?)
@@ -519,6 +638,10 @@ impl<T: Channel> Files<T> {
         self.views[i] = None;
         self.pending[i] = false;
         self.shell[i] = false;
+        #[cfg(any(fs_package_mawk, native_package_mawk))]
+        {
+            self.roles[i] = None;
+        }
         Ok(())
     }
     /// Fresh full persisted comparison on each execution attempt. This creates
@@ -534,8 +657,7 @@ impl<T: Channel> Files<T> {
         image.fill(0);
         let i = self.view(binding)?;
         let node = paths::resolve(self.cwd[i], path).map_err(Error::Remote)?;
-        if !self.shell[i] || !matches!(node, Node::Dirname | Node::Sha256) || self.ticket.is_some()
-        {
+        if !self.shell[i] || !paths::executable(node) || self.ticket.is_some() {
             return Err(Error::Remote(-13));
         }
         let bytes = self
@@ -548,7 +670,7 @@ impl<T: Channel> Files<T> {
             return Err(Error::Remote(-28));
         }
         self.ticket = Some((binding, node));
-        let parent = self.handle(Node::Bin)?;
+        let parent = self.handle(node.parent())?;
         let name = node.path().rsplit(|b| *b == b'/').next().unwrap();
         let entry = match self.descriptions.source.client.lookup(parent, name, 18) {
             Ok(entry) => entry,
@@ -622,22 +744,36 @@ impl<T: Channel> Files<T> {
             Err(Error::Invalid)
         }
     }
-    pub fn exec_committed(&mut self, binding: Binding, generation: u64) -> Result<Binding, Error> {
+    pub fn exec_committed(
+        &mut self,
+        binding: Binding,
+        generation: u64,
+        #[cfg(any(fs_package_mawk, native_package_mawk))] arguments: &[u8; ARGUMENT_BYTES],
+    ) -> Result<Binding, Error> {
         let i = self.view(binding)?;
         if !self.ticket.is_some_and(|(b, _)| b == binding)
             || binding.map_generation.checked_add(1) != Some(generation)
         {
             return Err(Error::Invalid);
         }
+        #[cfg(any(fs_package_mawk, native_package_mawk))]
+        let role = self.exec_role(binding, b"/pkg/awk", arguments)?;
         self.ticket = None;
         self.descriptions
             .commit_exec_close_in(i)
             .map_err(|_| Error::Protocol)?;
         for fd in 3..16 {
             if let Ok((_, slot)) = self.descriptions.binding_in(i, fd) {
-                if self.descriptions.descriptions[slot.description as usize]
-                    .is_some_and(|d| d.handle != Node::Input)
-                {
+                if self.descriptions.descriptions[slot.description as usize].is_some_and(|d| {
+                    #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+                    {
+                        d.handle != Node::Input
+                    }
+                    #[cfg(any(fs_package_mawk, native_package_mawk))]
+                    {
+                        !role.permits(d.handle)
+                    }
+                }) {
                     self.descriptions
                         .close_in(i, fd)
                         .map_err(|_| Error::Protocol)?;
@@ -651,12 +787,22 @@ impl<T: Channel> Files<T> {
         self.views[i] = Some(next);
         self.sequence[i] = 1;
         self.shell[i] = false;
+        #[cfg(any(fs_package_mawk, native_package_mawk))]
+        {
+            self.roles[i] = Some(role);
+        }
         Ok(next)
     }
     fn node(&self, view: usize, name: &[u8]) -> Result<Node, i64> {
         let node = paths::resolve(self.cwd[view], name)?;
-        if !self.shell[view] && node != Node::Input {
-            return Err(-13);
+        if !self.shell[view] {
+            #[cfg(not(any(fs_package_mawk, native_package_mawk)))]
+            let permitted = node == Node::Input;
+            #[cfg(any(fs_package_mawk, native_package_mawk))]
+            let permitted = self.roles[view].is_some_and(|role| role.permits(node));
+            if !permitted {
+                return Err(-13);
+            }
         }
         Ok(node)
     }
@@ -896,6 +1042,10 @@ mod binding_tests {
         assert_eq!(permissions(&raw), 6);
     }
 }
-#[cfg(test)]
+#[cfg(all(test, not(any(fs_package_mawk, native_package_mawk))))]
 #[path = "hash-readonly-tests.rs"]
 mod consumer_tests;
+
+#[cfg(all(test, any(fs_package_mawk, native_package_mawk)))]
+#[path = "mawk-readonly-tests.rs"]
+mod mawk_tests;

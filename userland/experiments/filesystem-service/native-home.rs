@@ -40,12 +40,12 @@ use filesystem_bridge::policy::Kind;
 )))]
 use filesystem_bridge::policy::{Completion, Mutation, NamespaceObservation};
 use filesystem_bridge::{
-    policy::{Error, Handle, Identity, Owner, Rights, Session},
     Spa,
+    policy::{Error, Handle, Identity, Owner, Rights, Session},
 };
 use filesystem_service::{
-    channel::{Framed, Io},
     Stop,
+    channel::{Framed, Io},
 };
 
 #[cfg(not(any(fs_home_probe_three, fs_home_terminfo_six)))]
@@ -176,6 +176,9 @@ impl Drop for Endpoints<'_> {
 #[path = "home-native-result.rs"]
 pub mod result;
 pub use result::*;
+#[cfg(fs_package_mawk)]
+const _: () =
+    assert!(result::hash_seed_mutations() == filesystem_bridge::policy::HASH_SEED_MUTATIONS as u64);
 #[cfg(not(all(
     fs_home_native,
     fs_home_activation,
@@ -562,11 +565,7 @@ pub unsafe extern "C" fn aether_fs_home_run(
     if clean && output.cold_final_zero() {
         output.flags &= !ORDERED;
     }
-    if clean {
-        0
-    } else {
-        5
-    }
+    if clean { 0 } else { 5 }
 }
 #[cfg(test)]
 extern crate std;

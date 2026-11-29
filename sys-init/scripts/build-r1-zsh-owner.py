@@ -11,6 +11,7 @@ import sys
 import time
 
 from bounded_tools import run_tool
+import mawk_leaf_payload as mawk
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -21,7 +22,8 @@ INPUTS = {
     'probe': (3548, '15d1a20d584543555420effcdb28fac2ca1f188dc2e1a88684e86f177a017de3'),
 }
 CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'package-cold': 124 * 1024,
-               'hash-seed': 124 * 1024, 'hash-cold': 124 * 1024}
+               'hash-seed': 124 * 1024, 'hash-cold': 124 * 1024,
+               'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
 PHDRS { code PT_LOAD FLAGS(5); }
@@ -41,6 +43,13 @@ def digest(data):
 
 def load_inputs(args):
     result = {}
+    if args.role.startswith('mawk-'):
+        paths = [(args.mawk_inputs / name).resolve(strict=True) for name in mawk.INPUT_NAMES]
+        if any(not path.is_file() or path.stat().st_size > limit for path, limit in
+               zip(paths, (512, mawk.TOOL_BYTES_MAX, 3101, 1757, 4096, 4096))):
+            raise ValueError('invalid package-state input size')
+        mawk.pack(*(path.read_bytes() for path in paths))
+        return dict(zip(('driver', 'tool', 'schema', 'view', 'record', 'database'), paths))
     if args.role.startswith('hash-'):
         for name in ('dirname', 'sha256sum'):
             path = getattr(args, name).resolve(strict=True)
@@ -78,18 +87,23 @@ def owner_rows(role):
     profiles = json.loads((HERE / 'r1-zsh-owner-profiles.json').read_text())
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
-    hash_leaf = role.startswith('hash-')
+    mawk_leaf = role.startswith('mawk-')
+    hash_leaf = mawk_leaf or role.startswith('hash-')
     for row in profiles['roles']['seed' if package or hash_leaf else role]:
         name, source, edition, cfg, dependencies = shared[row] if isinstance(row, str) else row
         cfg = list(cfg)
         if hash_leaf:
             cfg = [option for option in cfg if not option.startswith('native_zsh_')]
             cfg.append('native_package_hash')
-            if role == 'hash-cold':
+            if mawk_leaf:
+                cfg.append('native_package_mawk')
+            if role.endswith('-cold'):
                 cfg.append('native_package_hash_cold')
             if name in ('filesystem_client', 'filesystem_readonly'):
                 cfg.append('fs_package_hash')
-                if role == 'hash-cold':
+                if mawk_leaf:
+                    cfg.append('fs_package_mawk')
+                if role.endswith('-cold'):
                     cfg.append('fs_package_hash_cold')
             if name == 'filesystem_readonly':
                 source = 'userland/experiments/filesystem-service/hash-readonly.rs'
@@ -112,16 +126,20 @@ def build(args):
     work.mkdir(mode=0o700)
     (work / 'tmp').mkdir()
     (work / 'owner.ld').write_text(LINKER)
-    for name, path in inputs.items():
-        (work / name).write_bytes(path.read_bytes())
+    if not args.role.startswith(('hash-', 'mawk-')):
+        for name, path in inputs.items():
+            (work / name).write_bytes(path.read_bytes())
     environment = {
         'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TMPDIR': str(work / 'tmp'),
         'AETHER_ZSH_TERMINFO': str(work / 'terminfo'),
         'AETHER_ZSH_FILE_EXEC_ELF': str(work / 'probe'),
     }
     libraries = {}
-    hash_leaf = args.role.startswith('hash-')
-    if hash_leaf:
+    hash_leaf = args.role.startswith(('hash-', 'mawk-'))
+    if args.role.startswith('mawk-'):
+        for name, path in inputs.items():
+            environment['AETHER_PACKAGE_MAWK_' + name.upper() + '_BYTES'] = str(path.stat().st_size)
+    elif hash_leaf:
         environment.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(inputs['dirname'].stat().st_size),
                            AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(inputs['sha256sum'].stat().st_size))
     for name, source, edition, cfg, dependencies in owner_rows(args.role):
@@ -181,7 +199,7 @@ pub static LAYOUT: [u64; 2] =
         result.update(inputs={name: dict(path=str(path), bytes=path.stat().st_size,
                                         sha256=digest(path.read_bytes())) for name, path in inputs.items()},
                       owner_abi=32, runtime_region_bytes=32768, workspace_address=0x909000,
-                      snapshot_address=0x910000, snapshot_bytes=98304)
+                      snapshot_address=0x910000, snapshot_bytes=mawk.TOOL_BYTES_MAX if args.role.startswith('mawk-') else 98304)
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
 
@@ -224,7 +242,7 @@ def check_hash_runtime(args):
             argv.extend(('--extern', dep + '=' + str(libraries[dep])))
         argv.extend((str(ROOT / source), '-o', str(binary)))
         run(name + '-tests-build', argv)
-        options = ['hash_'] if name == 'native_app_runtime' else []
+        options = ['mawk_' if args.role.startswith('mawk-') else 'hash_'] if name == 'native_app_runtime' else []
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
         print(result.decode('utf-8'), end='')
 
@@ -293,17 +311,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=CODE_LIMITS)
     parser.add_argument('--host-tests', action='store_true', help='run package Client/AF09 synthetic-storage controls')
+    parser.add_argument('--mawk-inputs', type=Path, help='directory containing the six package-state inputs')
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
         if args.host_tests:
-            if args.role.startswith('hash-'):
+            if args.role.startswith(('hash-', 'mawk-')):
                 check_hash_runtime(args)
             else:
                 check_package_files(args)
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
+            if args.role.startswith('mawk-'):
+                required = ('linker', 'objcopy', 'objdump', 'mawk_inputs')
             for name in required:
                 if getattr(args, name) is None:
                     parser.error('--' + name + ' is required for a target build')
