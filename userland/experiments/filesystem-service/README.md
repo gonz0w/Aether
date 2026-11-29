@@ -1474,3 +1474,19 @@ Run python3 -B userland/experiments/filesystem-service/query-file-controls.py
 with --tools-lock .deps/source-tools.json and a fresh --evidence directory for
 the focused FILE and status flag controls. These controls use the actual
 codec/table/write code and F_GETFL/F_SETFL dispatch with host leaf observations.
+
+
+The package shell entry validates the closed import profile's root commands and
+nested script/callback argument shapes before actual Zsh main. The Rust Owner
+retains held-object, digest, invocation and enumeration validation; an accepted
+entry shape grants no namespace or execution authority. Earlier hash, mawk and
+query profiles keep their own startup forms.
+
+From the system root, run `python3 -B
+userland/experiments/filesystem-service/query-process-controls.py
+--tools-lock .deps/source-tools.json --evidence OUTPUT` with a fresh output
+directory. In addition to process and pipe controls, this compiles the actual
+package `__wrap_main` for hash, mawk, query and import. Controlled startup and
+readiness leaves check admitted root and callback forms, malformed arguments,
+substituted paths/tokens, identity/role rejection and failure before real main.
+These are host controls; target fit and same-disk execution remain separate.

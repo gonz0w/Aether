@@ -536,6 +536,123 @@ static int bootstrap(void)
     return tcsetattr(0, TCSADRAIN, &saved);
 }
 #endif
+#ifdef AEFD_PACKAGE_IMPORT
+#include "fd-hash-env.h"
+/* This is an entry shape check, not namespace authority. The Rust Owner has
+ * already bound committed child arguments to held objects, artifact digests
+ * and (for find callbacks) the authenticated enumeration and invocation. */
+static int entry_digest(const char *value)
+{
+    return strlen(value) == 64 && strspn(value, "0123456789abcdef") == 64;
+}
+static const char *entry_token_path(const char *path, const char *prefix)
+{
+    size_t n = strlen(prefix);
+    if (strncmp(path, prefix, n)) return NULL;
+    path += n;
+    for (unsigned i = 0; i < 6; ++i)
+        if (!path[i] || !((path[i] >= '0' && path[i] <= '9') ||
+                          (path[i] >= 'A' && path[i] <= 'Z') ||
+                          (path[i] >= 'a' && path[i] <= 'z')))
+            return NULL;
+    return path + 6;
+}
+static int entry_candidate(const char *path, const char *tail)
+{
+    const char *rest = entry_token_path(path, "/pkg/.binary-work.");
+    return rest && !strcmp(rest, tail);
+}
+static int entry_stage(const char *path)
+{
+    return !strcmp(path, "/pkg/stage/bytecount") ||
+           entry_candidate(path, "/candidate/stage/bytecount");
+}
+static int entry_stage_member(const char *stage, const char *path, int files)
+{
+    static const char *const members[] = {
+        "/usr/local/bin/bytecount", "/usr/local/share/licenses/bytecount/LICENSE",
+        "", "/usr", "/usr/local", "/usr/local/bin", "/usr/local/share",
+        "/usr/local/share/licenses", "/usr/local/share/licenses/bytecount"
+    };
+    size_t n = strlen(stage);
+    if (strncmp(path, stage, n)) return 0;
+    for (unsigned i = 0; i < (files ? 2U : sizeof members / sizeof *members); ++i)
+        if (!strcmp(path + n, members[i])) return 1;
+    return 0;
+}
+static int entry_callback(int argc, char **argv, int manifest)
+{
+    unsigned first = manifest ? 6U : 5U;
+    if (argc <= (int)first || !entry_stage(argv[3])) return 0;
+    const char *failure = entry_token_path(argv[manifest ? 5 : 4], "/tmp/pkg-mgr-state.");
+    if (!failure) return 0;
+    if (manifest) {
+        const char *rows = entry_token_path(argv[4], "/tmp/pkg-mgr-state.");
+        if (!rows || memcmp(argv[4], argv[5], (size_t)(rows - argv[4]))) return 0;
+        const char *r = entry_token_path(rows, "/.actual.manifest.tmp.");
+        const char *f = entry_token_path(failure, "/.actual.manifest.tmp.");
+        if (!r || !f || strcmp(r, ".rows") || strcmp(f, ".failure") ||
+            memcmp(rows, failure, (size_t)(r - rows))) return 0;
+    } else if (strcmp(failure, "/scan-failure")) return 0;
+    for (unsigned i = first; i < (unsigned)argc; ++i) {
+        if (!entry_stage_member(argv[3], argv[i], manifest)) return 0;
+        for (unsigned j = first; j < i; ++j)
+            if (!strcmp(argv[i], argv[j])) return 0;
+    }
+    return 1;
+}
+static int import_entry_arguments(int argc, char **argv)
+{
+    if (argc < 3 || argc > (int)AEFD_TOOL_ARG_COUNT || !argv) return 0;
+    for (int i = 0; i < argc; ++i) if (!argv[i]) return 0;
+    if (argv[argc] || (strcmp(argv[0], "sh") && strcmp(argv[0], "/pm/bin/sh"))) return 0;
+    if (startup.identity.slot == 1) {
+        return (argc == 7 && !strcmp(argv[1], "/pm/mk/binary.sh") &&
+                !strcmp(argv[2], "native-import") && !strcmp(argv[3], "/pkg") &&
+                !strcmp(argv[4], "/bundle") && entry_digest(argv[5]) && entry_digest(argv[6])) ||
+               (argc == 4 && !strcmp(argv[1], "/pm/mk/state.sh") &&
+                (!strcmp(argv[2], "list") || !strcmp(argv[2], "verify")) && !strcmp(argv[3], "/pkg")) ||
+               (argc == 5 && !strcmp(argv[1], "/pm/mk/state.sh") &&
+                !strcmp(argv[2], "files") && !strcmp(argv[3], "/pkg") && !strcmp(argv[4], "bytecount")) ||
+               (argc == 3 && !strcmp(argv[1], "-c") &&
+                !strcmp(argv[2], "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output"));
+    }
+    if (startup.identity.slot < 2 || startup.identity.slot > AEFD_PEER_COUNT) return 0;
+    if (!strcmp(argv[1], "/pm/mk/check-root.sh"))
+        return argc == 3 && !strcmp(argv[2], "state");
+    if (!strcmp(argv[1], "/pm/mk/state.sh")) {
+        if (!strcmp(argv[2], "_scan")) return entry_callback(argc, argv, 0);
+        if (argc == 4 && !strcmp(argv[2], "verify"))
+            return !strcmp(argv[3], "/pkg") || entry_candidate(argv[3], "/candidate");
+        if (argc == 7 && !strcmp(argv[2], "register") && entry_candidate(argv[3], "/candidate")) {
+            const char *tails[] = {"/manifest.tsv", "/build.kv", "/deps"};
+            size_t base = strlen(argv[3]) - strlen("/candidate");
+            for (unsigned i = 0; i < 3; ++i)
+                if (strncmp(argv[3], argv[4 + i], base) || strcmp(argv[4 + i] + base, tails[i])) return 0;
+            return 1;
+        }
+        return 0;
+    }
+    if (!strcmp(argv[1], "/pm/mk/verify-metadata.sh")) {
+        if (!strcmp(argv[2], "_manifest-rows")) return entry_callback(argc, argv, 1);
+        /* The existing hash-file entry carries a file already bound by Owner. */
+        if (argc == 4 && !strcmp(argv[2], "hash-file")) return 1;
+        const char *output = argc == 5 ? entry_token_path(argv[4], "/tmp/pkg-mgr-state.") : NULL;
+        return argc == 5 && !strcmp(argv[2], "manifest") && entry_stage(argv[3]) &&
+               output && !strcmp(output, "/actual.manifest");
+    }
+    if (argc == 3 && !strcmp(argv[1], "/pm/mk/file-mode.sh")) {
+        const char *member = strstr(argv[2], "/stage/bytecount");
+        if (!member) return 0;
+        size_t n = (size_t)(member - argv[2]) + strlen("/stage/bytecount");
+        if (n >= 128) return 0;
+        char stage[128];
+        memcpy(stage, argv[2], n); stage[n] = 0;
+        return entry_stage(stage) && entry_stage_member(stage, argv[2], 1);
+    }
+    return 0;
+}
+#endif
 static int64_t ready(void)
 {
     if (!live() || startup.context.native.active || startup.context.native.busy)
@@ -559,10 +676,16 @@ static _Noreturn void failed(void)
 int __wrap_main(int argc, char **argv)
 {
 #ifdef AEFD_PACKAGE_HASH
+    if (argc < 1 || argc > 20 || !argv) failed();
+    for (int i = 0; i < argc; ++i) if (!argv[i]) failed();
+    if (argv[argc]) failed();
 #ifdef AEFD_PACKAGE_QUERY
     if (!argv || !argv[0] || (strcmp(argv[0], "sh") && strcmp(argv[0], "/pm/bin/sh")) ||
         aefd_zsh_admit() || !live() || startup.hash_role != 1)
         failed();
+#ifdef AEFD_PACKAGE_IMPORT
+    if (!import_entry_arguments(argc, argv)) failed();
+#else
     if (startup.identity.slot == 1) {
         if ((argc != 4 && argc != 5) || strcmp(argv[1], "/pm/mk/state.sh") ||
             strcmp(argv[3], "/pkg") ||
@@ -574,6 +697,7 @@ int __wrap_main(int argc, char **argv)
                  (argc == 4 && !strcmp(argv[1], "/pm/mk/verify-metadata.sh") &&
                   !strcmp(argv[2], "hash-file"))))
         failed();
+#endif
     if (ready()) failed();
     __wrap__exit(__real_main(argc, argv));
 #else
