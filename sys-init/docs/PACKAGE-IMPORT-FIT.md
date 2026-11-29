@@ -74,6 +74,32 @@ Remaining stages retain 64 KiB of stdout capture. The guest deadlines,
 mutation limits and six-request shutdown reserve apply to every stage.
 [Diagnostic approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340)
 
+Only the `import` stage adds host receipt timing to its transport record. The
+`uart_host_timing` object uses schema `aether-import-uart-host-timing-v1`, with
+`fields` equal to `["line_start", "line_end", "elapsed_us"]` and `units` equal
+to `["bytes", "bytes", "microseconds"]`. Each `events` row holds those three
+integers. Offsets select the original half-open byte range in `uart.bin`,
+including LF; the line itself identifies admission, terminal or cleanup.
+`clock` is `host-monotonic-elapsed`, `origin` is `capture-start`, and `timestamp`
+is `read-completing-line`. The timestamp belongs to the host read that receives
+the line's LF. Lines completed in one read share a timestamp, including during
+stop/drain. Host scheduling and buffering are included; these are not guest
+execution times.
+
+The parser recognizes the existing `NATIVE MEMORY admitted slot=`,
+`NATIVE terminal slot=` and `NATIVE CLEANUP v=1 slot=` prefixes. It scans only
+newly retained stdout bytes and stores offsets rather than another UART copy.
+The existing stdout byte cap also bounds the event count. A cap-cut or
+unterminated line has no event; `stdout_truncated` records stdout overflow and
+`last_complete_line_offset` identifies the retained complete-line extent.
+Prefix timing is diagnostic and does not validate the line. The exact UART,
+its digest, deadlines, capture limits and all success/failure acceptance checks
+remain unchanged. Seeds, list, files, verify, installed execution and other
+runner profiles do not enable timing. The focused `test_package_import_run.py`
+command above checks split reads, actual stop/drain, truncation, role isolation
+and the maximum event count under the existing capture cap, without a guest.
+[Host timing discussion](https://github.com/gonz0w/Aether/issues/18#issuecomment-7264699182)
+
 The closed import profile allows 132 KiB of Owner RX and 208 Owner pages
 within the existing 64 MiB pool. The approved 16 KiB stack leaves 16,376
 usable bytes at the existing stack top. The matched importer and verify Owners

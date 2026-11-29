@@ -208,7 +208,7 @@ def main():
         trial.run(args, observer=partial(observe, repeated=repeated), profile_prefix='', label='package import',
                   ready_marker=f'NATIVE MEMORY admitted slot={marker_slot} generation=1 '.encode(),
                   prepare_media=prepare_media, create_session=first, stage_name=args.stage,
-                  stdout_limit=payload.serial_stdout_limit(args.role))
+                  stdout_limit=payload.serial_stdout_limit(args.role), import_timing=args.role == 'import')
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.exit(1, '[FAILED] package import: ' + ascii(str(error)) + '\n')
 

@@ -22,6 +22,8 @@ STARTUP_FAILURE = b'AETHER PANIC: native supervisor terminated'
 HALT = re.compile(rb'(?:\A|\n)NATIVE init halted ticks=[0-9]+ idle=[0-9]+ '
                   rb'reclaimed=[0-9]+\nAETHER NATIVE BLOCK PASS\n')
 LIMITS = {'stdout': 65536, 'stderr': 4 * 1024 * 1024}
+IMPORT_TIMING_PREFIXES = (b'NATIVE MEMORY admitted slot=', b'NATIVE terminal slot=',
+                          b'NATIVE CLEANUP v=1 slot=')
 
 
 @contextmanager
@@ -85,7 +87,7 @@ def exited(child):
 
 
 class Transfer:
-    def __init__(self, child, record, manual, stdout_limit=LIMITS['stdout']):
+    def __init__(self, child, record, manual, stdout_limit=LIMITS['stdout'], *, timing_started=None):
         self.child = child
         self.record = record
         self.manual = manual
@@ -96,6 +98,14 @@ class Transfer:
         self.displayed = 0
         self.pending = b''
         self.input_fd = child.stdin.fileno() if child.stdin is not None else None
+        self.timing_started = timing_started
+        self.timing_line_start = 0
+        if timing_started is not None:
+            record['uart_host_timing'] = dict(schema='aether-import-uart-host-timing-v1',
+                clock='host-monotonic-elapsed', origin='capture-start',
+                timestamp='read-completing-line', fields=['line_start', 'line_end', 'elapsed_us'],
+                units=['bytes', 'bytes', 'microseconds'], events=[],
+                last_complete_line_offset=0, stdout_truncated=False)
 
     @property
     def uart(self):
@@ -129,6 +139,8 @@ class Transfer:
             self.pending = block
             return
         name = self.sources[fd]
+        elapsed = (time.monotonic() - self.timing_started
+                   if name == 'stdout' and block and self.timing_started is not None else None)
         if not block:
             del self.sources[fd]
             self.record[name + '_eof'] = True
@@ -136,9 +148,25 @@ class Transfer:
         buffer = self.data[name]
         limit = self.stdout_limit if name == 'stdout' else LIMITS['stderr']
         room = limit - len(buffer)
+        previous_size = len(buffer)
         buffer.extend(block[:room])
         if len(block) > room:
             self.overflow.add(name)
+        if elapsed is not None:
+            timing = self.record['uart_host_timing']
+            timing['stdout_truncated'] = name in self.overflow
+            # Scan only newly retained bytes. Offsets reference the exact UART;
+            # no second line buffer, copied payload or unbounded event source.
+            at = previous_size
+            while True:
+                end = buffer.find(b'\n', at)
+                if end < 0:
+                    break
+                if any(buffer.startswith(prefix, self.timing_line_start, end)
+                       for prefix in IMPORT_TIMING_PREFIXES):
+                    timing['events'].append([self.timing_line_start, end + 1, int(elapsed * 1_000_000)])
+                at = self.timing_line_start = end + 1
+            timing['last_complete_line_offset'] = self.timing_line_start
 
     def write(self, fd):
         try:
@@ -244,10 +272,12 @@ def stop(child, transfer, record, owned, deadline):
 
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
-            stdout_limit=LIMITS['stdout']):
+            stdout_limit=LIMITS['stdout'], import_timing=False):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
         raise ValueError('invalid serial stdout limit')
+    if type(import_timing) is not bool or import_timing and (manual or failure or inputs):
+        raise ValueError('import timing requires a fixed noninteractive command')
     if stdout_limit != LIMITS['stdout'] and (manual or failure or inputs):
         raise ValueError('expanded serial stdout requires a fixed noninteractive command')
     if (manual and failure) or ((manual or failure) and inputs):
@@ -273,7 +303,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                                          start_new_session=True, close_fds=True, preexec_fn=lambda: set_child_limits(file_limit),
                                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
                 record['pid'] = child.pid
-                transfer = Transfer(child, record, manual, stdout_limit)
+                transfer = Transfer(child, record, manual, stdout_limit,
+                                    timing_started=started if import_timing else None)
                 pgid, sid = os.getpgid(child.pid), os.getsid(child.pid)
                 record.update(pgid=pgid, sid=sid)
                 owned = pgid == sid == child.pid and child.pid != os.getpgrp()

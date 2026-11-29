@@ -47,7 +47,7 @@ def observe(raw, transport, role, *, image_record=None):
 
 def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
         ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 ',
-        prepare_media=None, create_session=None, stage_name=None, stdout_limit=None):
+        prepare_media=None, create_session=None, stage_name=None, stdout_limit=None, import_timing=False):
     session = args.session.absolute()
     require(not session.is_symlink(), 'unsafe session')
     if (args.role == 'seed' if create_session is None else create_session):
@@ -97,6 +97,9 @@ def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
         if stdout_limit is not None:
             planned['stdout_limit_bytes'] = stdout_limit
             capture_options['stdout_limit'] = stdout_limit
+        if import_timing:
+            planned['host_uart_timing'] = True
+            capture_options['import_timing'] = True
         recipe.write_json(stage / 'attempt.json', planned)
         raw, transport = capture(argv, **capture_options)
         (stage / 'uart.bin').write_bytes(raw)
