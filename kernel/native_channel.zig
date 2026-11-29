@@ -50,6 +50,10 @@ pub const Channel = struct {
     }
     // Kernel-profile selection only; no wire request may choose its lifetime cap.
     // Not reachable from native admission until the session profile is enabled.
+    pub fn createImport(c: *Channel, owner: usize) i64 {
+        if (c.sustained) return -22;
+        return c.createBounded(owner, 96);
+    }
     pub fn createSession(c: *Channel, owner: usize) i64 {
         if (c.sustained) return -22;
         return c.createBounded(owner, 15);
@@ -414,4 +418,19 @@ test "service connection preflight preserves every rejected endpoint" {
     const retired = channels;
     for (&channels) |*c| try std.testing.expectEqual(-28, c.create(2));
     try std.testing.expectEqualDeep(retired, channels);
+}
+
+test "import channel lifetime is explicit and preserves legacy limits" {
+    var channel = Channel{ .identity = 17 };
+    for (1..97) |generation| {
+        try std.testing.expect(channel.createImport(10) > 0);
+        try std.testing.expectEqual(@as(u64, generation), channel.generation);
+        const reader = channel.cap(0);
+        const writer = channel.cap(1);
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, reader));
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, writer));
+    }
+    try std.testing.expectEqual(@as(i64, -28), channel.createImport(10));
+    try std.testing.expectEqual(@as(i64, -28), channel.create(10));
+    try std.testing.expectEqual(@as(i64, -28), channel.createSession(10));
 }

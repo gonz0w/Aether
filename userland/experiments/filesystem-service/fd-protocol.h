@@ -5,21 +5,43 @@
 #include <stdint.h>
 #include <string.h>
 
-#ifdef AEFD_PACKAGE_QUERY
+#ifdef AEFD_PACKAGE_IMPORT
+#ifndef AEFD_PACKAGE_QUERY
+#error "package import requires the package query transport"
+#endif
+#define AEFD_SOURCE_COUNT 17U
+#define AEFD_PIPE_COUNT 7U
+#define AEFD_PEER_COUNT 9U
+#define AEFD_PIPE_GENERATIONS 64U
+#define AEFD_PID_STRIDE 11U
+#define AEFD_PROCESS_GENERATIONS 48U
+#elif defined(AEFD_PACKAGE_QUERY)
 #define AEFD_SOURCE_COUNT 11U
 #define AEFD_PIPE_COUNT 4U
 #define AEFD_PEER_COUNT 5U
 #define AEFD_PIPE_GENERATIONS 15U
+#define AEFD_PID_STRIDE 7U
+#define AEFD_PROCESS_GENERATIONS 15U
 #else
 #define AEFD_SOURCE_COUNT 7U
 #define AEFD_PIPE_COUNT 2U
 #define AEFD_PEER_COUNT 4U
 #define AEFD_PIPE_GENERATIONS 9U
+#define AEFD_PID_STRIDE 7U
+#define AEFD_PROCESS_GENERATIONS 15U
 #endif
 #define AEFD_HISTORY_OFFSET (176U + 16U * AEFD_SOURCE_COUNT)
 #define AEFD_FACTORY_OFFSET (AEFD_HISTORY_OFFSET + 4U * AEFD_PIPE_COUNT)
 #define AEFD_CREDENTIAL_OFFSET (AEFD_FACTORY_OFFSET + 8U)
 #define AEFD_ROLE_OFFSET (AEFD_FACTORY_OFFSET + 24U)
+#define AEFD_MAX_CHILD_PID (AEFD_PID_STRIDE * AEFD_PROCESS_GENERATIONS + AEFD_PEER_COUNT + 1U)
+#ifdef AEFD_PACKAGE_IMPORT
+#define AEFD_HASH_ROLE_MAX 3U
+#define AEFD_HASH_PROCESS_ROLE(role) ((role) == 1 || (role) == 3)
+#else
+#define AEFD_HASH_ROLE_MAX 2U
+#define AEFD_HASH_PROCESS_ROLE(role) ((role) == 1)
+#endif
 
 #if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) &&                                \
     !defined(AEFD_ZSH_HOME_CWD_EXEC_BINDINGS)
@@ -412,6 +434,10 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
             if (result < 1 || result > 35 || body != 112)
                 return 0;
             break;
+#ifdef AEFD_PACKAGE_IMPORT
+        case 25:
+        case 26:
+#endif
         case 19:
         case 20:
         case 22:
@@ -541,7 +567,12 @@ static inline int aefd_body(unsigned char out[AEFD_READ_MAX],
 #undef AEFD_STARTUP_MAGIC
 #undef AEFD_MAGIC
 #define AEFD_MAGIC "AEFP0009"
+#ifdef AEFD_PACKAGE_IMPORT
+#define AEFD_MAP_MAGIC "AEFDT012"
+#define AEFD_STARTUP_MAGIC "AEFDB012"
+#else
 #define AEFD_MAP_MAGIC "AEFDT011"
 #define AEFD_STARTUP_MAGIC "AEFDB011"
+#endif
 #endif
 #endif

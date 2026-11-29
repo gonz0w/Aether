@@ -22,13 +22,21 @@ mod stream_transport;
 #[path = "tty_mode.rs"]
 mod tty_mode;
 use hash_process::{Phase, Role, Settlement, Tree};
+const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
+#[cfg(native_package_import)]
+type TraceCount = u16;
+#[cfg(not(native_package_import))]
+type TraceCount = u8;
 const SNAPSHOT: usize = if cfg!(native_package_query) {
     0
 } else {
     filesystem_readonly::SNAPSHOT_BYTES
 };
-// Three transitions per descendant lifetime plus every permitted pipe creation.
-const TRACE_EVENTS: usize = if cfg!(native_package_query) {
+// Import's measured direct command uses931 events. Keep a finite1024-slot
+// ledger; query/legacy retain their existing lifetime-derived capacities.
+const TRACE_EVENTS: usize = if cfg!(native_package_import) {
+    1024
+} else if cfg!(native_package_query) {
     3 * 4 * 15 + 4 * 15
 } else {
     3 * 15 * 3 + 2 * 9
@@ -83,6 +91,83 @@ fn binding(id: Identity, generation: u64) -> FileBinding {
         handle: id.handle,
         map_generation: generation,
     }
+}
+fn record_trace_event(
+    trace: &mut [u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
+    count: &mut TraceCount,
+    kind: u8,
+    pid: u32,
+    value: u32,
+) -> Result<(), i64> {
+    if usize::from(*count) >= TRACE_EVENTS {
+        return Err(-28);
+    }
+    #[cfg(native_package_import)]
+    {
+        if !(1..=4).contains(&kind) {
+            return Err(-22);
+        }
+        let pid = u16::try_from(pid).map_err(|_| -5)?;
+        let value = u16::try_from(value).map_err(|_| -5)?;
+        let at = usize::from(*count) * TRACE_EVENT_BYTES;
+        trace[at] = kind;
+        trace[at + 1..at + 3].copy_from_slice(&pid.to_le_bytes());
+        trace[at + 3..at + 5].copy_from_slice(&value.to_le_bytes());
+    }
+    #[cfg(not(native_package_import))]
+    {
+        let pid = u8::try_from(pid).map_err(|_| -5)?;
+        let value = u8::try_from(value).map_err(|_| -5)?;
+        let at = usize::from(*count) * TRACE_EVENT_BYTES;
+        trace[at..at + 3].copy_from_slice(&[kind, pid, value]);
+    }
+    *count = count.checked_add(1).ok_or(-28)?;
+    Ok(())
+}
+#[cfg(native_package_import)]
+fn import_trace_chunk(
+    trace: &[u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
+    events: TraceCount,
+    work: &mut [u8; 4096],
+    offset: usize,
+    count: usize,
+) -> Result<usize, i64> {
+    let total = usize::from(events);
+    if total > TRACE_EVENTS {
+        return Err(-22);
+    }
+    let end = offset
+        .checked_add(count)
+        .filter(|end| *end <= total)
+        .ok_or(-22)?;
+    if count > 256 || (count == 0 && (total != 0 || offset != 0)) {
+        return Err(-22);
+    }
+    work.fill(0);
+    let mut length = 0;
+    append(work, &mut length, b"AETHER IMPORT TRACE v=1 total=")?;
+    decimal(work, &mut length, total as u32)?;
+    append(work, &mut length, b" offset=")?;
+    decimal(work, &mut length, offset as u32)?;
+    append(work, &mut length, b" events=")?;
+    decimal(work, &mut length, count as u32)?;
+    append(work, &mut length, b" data=")?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in &trace[offset * TRACE_EVENT_BYTES..end * TRACE_EVENT_BYTES] {
+        append(
+            work,
+            &mut length,
+            &[HEX[(byte >> 4) as usize], HEX[(byte & 15) as usize]],
+        )?;
+    }
+    append(work, &mut length, b"\n")?;
+    Ok(length)
+}
+#[cfg(native_package_import)]
+#[inline(never)]
+fn retire_import_pipe(pipe: &mut SessionPipe, pending: [bool; PEER_COUNT]) {
+    // Keep one core's retirement behind a direct call so its stack is auditable.
+    pipe.retire_if_idle(pending);
 }
 struct Budget {
     left: u32,
@@ -228,6 +313,13 @@ impl Peer {
         credits: 0,
     };
 }
+const fn namespace_request_limit(import_phase: u8) -> u32 {
+    if cfg!(native_package_import) && import_phase == 4 {
+        512
+    } else {
+        256
+    }
+}
 /// Armed only across one exclusive Files call; pointers loan disjoint fixed-slot
 /// fields. No pointer to Runtime, workspace, request or application is retained.
 pub struct Namespace<K: Control> {
@@ -239,6 +331,7 @@ pub struct Namespace<K: Control> {
     ends: *mut [End; 4],
     bodies: usize,
     cleanup: bool,
+    import_phase: u8,
     closed: Option<[i64; 2]>,
 }
 impl<K: Control> Namespace<K> {
@@ -334,22 +427,44 @@ impl<K: Control> Channel for Namespace<K> {
             let op = q(8);
             let query_directory =
                 op == 15 && cfg!(all(native_package_query, native_package_hash_cold));
-            if &frame[..8] != b"AFSRPC09" || !(matches!(op, 1..=12 | 14) || query_directory) {
+            let import_mutation =
+                matches!(op, 16 | 17)
+                    && cfg!(all(native_package_import, native_package_hash_cold))
+                    && self.import_phase == 4;
+            if &frame[..8] != b"AFSRPC09"
+                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation)
+            {
                 return Err(-22);
             }
             // SAFETY: count is a disjoint live monotonic loan. Count attempts
             // before transport effects; data-body frames never mint more credit.
             let count = unsafe { &mut *self.count };
-            let limit = if self.cleanup {
-                256
-            } else {
-                256 - SHUTDOWN_REQUESTS
-            };
+            let limit = namespace_request_limit(self.import_phase)
+                - if self.cleanup { 0 } else { SHUTDOWN_REQUESTS };
             if *count >= limit || self.cleanup && !matches!(op, 3 | 4) {
                 return Err(-28);
             }
             *count += 1;
             let n = match op {
+                16 if import_mutation => {
+                    if q(24) == 0 || q(32) & !0o777 != 0 || q(40) | q(48) | q(56) != 0 {
+                        return Err(-22);
+                    }
+                    0
+                }
+                17 if import_mutation => {
+                    let from = q(40) & 0xffffffff;
+                    let to = q(40) >> 32;
+                    if q(24) == 0
+                        || q(32) == 0
+                        || !(1..=255).contains(&from)
+                        || !(1..=255).contains(&to)
+                        || q(48) | q(56) != 0
+                    {
+                        return Err(-22);
+                    }
+                    8 + from + to
+                }
                 1 | 5 => q(40),
                 7..=11 => (q(40) & 0xffffffff) + (q(40) >> 32),
                 _ => 0,
@@ -424,8 +539,12 @@ pub struct Runtime<K: AppControl> {
     stderr: usize,
     root_status: Option<i32>,
     mutations: usize,
-    trace: [u8; TRACE_EVENTS * 3],
-    trace_events: u8,
+    trace: [u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
+    trace_events: TraceCount,
+    #[cfg(native_package_import)]
+    expected_output: [u8; 512],
+    #[cfg(native_package_import)]
+    expected_output_len: usize,
     tty: Option<(
         serial_tty::Terminal,
         serial_tty::Bindings,
@@ -439,6 +558,22 @@ pub struct Runtime<K: AppControl> {
     failure: Option<Failure>,
 }
 impl<K: AppControl> Runtime<K> {
+    fn import_phase(&self) -> u8 {
+        #[cfg(native_package_import)]
+        { self.payload.phase() }
+        #[cfg(not(native_package_import))]
+        { 0 }
+    }
+
+    fn request_limit(&self) -> u32 {
+        namespace_request_limit(self.import_phase())
+    }
+
+    #[cfg(native_package_import)]
+    fn output(&self) -> &[u8] {
+        &self.expected_output[..self.expected_output_len]
+    }
+    #[cfg(not(native_package_import))]
     fn output(&self) -> &'static [u8] {
         #[cfg(native_package_query)]
         {
@@ -461,17 +596,18 @@ impl<K: AppControl> Runtime<K> {
         kernel: K,
         payload: Payload<'static>,
     ) -> Result<&'a mut Self, i64> {
-        let streams = State::new(
-            [None, Some(source(1)), Some(source(2))],
-            core::array::from_fn(|_| SessionPipe::new()),
-        )
-        .map_err(i64::from)?;
+        let console = [None, Some(source(1)), Some(source(2))];
+        #[cfg(not(native_package_import))]
+        let streams = State::new(console, core::array::from_fn(|_| SessionPipe::new()))
+            .map_err(i64::from)?;
         let deadline = Deadline::after(0, 6000)?;
         let p = slot.as_mut_ptr();
         // SAFETY: exclusive aligned final slot; project disjoint raw fields only.
         // No whole Runtime or Files temporary, and no reference before all fields
         // are initialized. The owning kernel is moved last after fallible work.
         unsafe {
+            #[cfg(native_package_import)]
+            State::initialize_at(ptr::addr_of_mut!((*p).streams), console).map_err(i64::from)?;
             macro_rules! put {
                 ($field:ident, $value:expr) => {
                     ptr::addr_of_mut!((*p).$field).write($value)
@@ -489,6 +625,7 @@ impl<K: AppControl> Runtime<K> {
                 }
             );
             put!(tree, Tree::new());
+            #[cfg(not(native_package_import))]
             put!(streams, streams);
             put!(peers, [Peer::EMPTY; PEER_COUNT]);
             put!(engine_ends, [End::EMPTY; 4]);
@@ -506,8 +643,13 @@ impl<K: AppControl> Runtime<K> {
             put!(stderr, 0);
             put!(root_status, None);
             put!(mutations, 0);
-            put!(trace, [0; TRACE_EVENTS * 3]);
+            put!(trace, [0; TRACE_EVENTS * TRACE_EVENT_BYTES]);
             put!(trace_events, 0);
+            #[cfg(native_package_import)]
+            {
+                put!(expected_output, [0; 512]);
+                put!(expected_output_len, 0);
+            }
             put!(tty, None);
             put!(contained, false);
             put!(halt_attempted, false);
@@ -534,13 +676,7 @@ impl<K: AppControl> Runtime<K> {
         }
     }
     fn trace_event(&mut self, kind: u8, pid: u32, value: u32) -> Result<(), i64> {
-        self.trace_room()?;
-        let pid = u8::try_from(pid).map_err(|_| -5)?;
-        let value = u8::try_from(value).map_err(|_| -5)?;
-        let at = usize::from(self.trace_events) * 3;
-        self.trace[at..at + 3].copy_from_slice(&[kind, pid, value]);
-        self.trace_events += 1;
-        Ok(())
+        record_trace_event(&mut self.trace, &mut self.trace_events, kind, pid, value)
     }
     fn files<R>(
         &mut self,
@@ -592,11 +728,20 @@ impl<K: AppControl> Runtime<K> {
                 if cap >> 24 != 0xd1
                     || cap & 255 != side as u64 + 1
                     || (cap >> 8) & 255 == 0
-                    || (cap >> 8) & 255 > if peer.is_some() { 15 } else { 3 }
+                    || (cap >> 8) & 255
+                        > if peer.is_some() {
+                            if cfg!(native_package_import) { 96 } else { 15 }
+                        } else {
+                            3
+                        }
                     || if peer.is_some() {
-                        (cap >> 16) & 255 >= 10
+                        (cap >> 16) & 255 >= if cfg!(native_package_import) { 18 } else { 10 }
                     } else {
-                        !matches!((cap >> 16) & 255, 10 | 11)
+                        if cfg!(native_package_import) {
+                            !matches!((cap >> 16) & 255, 18 | 19)
+                        } else {
+                            !matches!((cap >> 16) & 255, 10 | 11)
+                        }
                     }
                 {
                     return Err(-5);
@@ -650,6 +795,7 @@ impl<K: AppControl> Runtime<K> {
             }
             self.ctl(0x1fffe, 0, 0)?;
         }
+        let import_phase = self.import_phase();
         let io = Namespace {
             kernel: self.kernel.clone(),
             reader: caps[2],
@@ -659,6 +805,7 @@ impl<K: AppControl> Runtime<K> {
             ends: &mut self.engine_ends,
             bodies: 0,
             cleanup: false,
+            import_phase,
             closed: None,
         };
         self.phase = RunPhase::Greeting;
@@ -677,6 +824,13 @@ impl<K: AppControl> Runtime<K> {
             self.files(|f| f.cold(work))?;
             #[cfg(native_package_query)]
             self.files(|f| f.cold(work, caches))?;
+            #[cfg(native_package_import)]
+            {
+                self.expected_output_len = self
+                    .payload
+                    .expected_output(&mut self.expected_output)
+                    .map_err(|_| -22)?;
+            }
         } else {
             let effects = self.payload.seed_mutations();
             // Bootstrap /pkg is engine-local; six other creates, all payload
@@ -688,7 +842,7 @@ impl<K: AppControl> Runtime<K> {
             if self
                 .requests
                 .checked_add(rpc + SHUTDOWN_REQUESTS)
-                .is_none_or(|n| n > 256)
+                .is_none_or(|n| n > self.request_limit())
             {
                 return Err(-28);
             }
@@ -803,16 +957,28 @@ impl<K: AppControl> Runtime<K> {
         work.fill(0);
         #[cfg(native_package_query)]
         {
-            work[..8].copy_from_slice(b"AENAP003");
-            work[8..16].copy_from_slice(&560u64.to_le_bytes());
-            query_launch_arguments(
-                (&mut work[16..528]).try_into().unwrap(),
-                self.payload.phase(),
-            )?;
+            const END: usize = 16 + owner_control::FILE_ARGUMENT_BYTES;
+            #[cfg(native_package_import)]
+            {
+                work[..8].copy_from_slice(b"AENAP004");
+                work[8..16].copy_from_slice(&1200u64.to_le_bytes());
+                self.payload
+                    .launch_arguments((&mut work[16..END]).try_into().unwrap())
+                    .map_err(|_| -22)?;
+            }
+            #[cfg(not(native_package_import))]
+            {
+                work[..8].copy_from_slice(b"AENAP003");
+                work[8..16].copy_from_slice(&560u64.to_le_bytes());
+                query_launch_arguments(
+                    (&mut work[16..END]).try_into().unwrap(),
+                    self.payload.phase(),
+                )?;
+            }
             for (at, value) in [
-                (528, self.engine),
-                (536, self.engine_ends[2].cap),
-                (544, self.engine_ends[1].cap),
+                (END, self.engine),
+                (END + 8, self.engine_ends[2].cap),
+                (END + 16, self.engine_ends[1].cap),
             ] {
                 work[at..at + 8].copy_from_slice(&value.to_le_bytes());
             }
@@ -838,9 +1004,17 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(not(native_package_query))]
         let got = self.kernel.launch_app(record, caps[2], caps[1]);
         #[cfg(native_package_query)]
-        let got = self
-            .kernel
-            .launch_query((&work[..560]).try_into().unwrap(), caps[2], caps[1]);
+        let got = self.kernel.launch_query(
+            (&work[..if cfg!(native_package_import) {
+                1200
+            } else {
+                560
+            }])
+                .try_into()
+                .unwrap(),
+            caps[2],
+            caps[1],
+        );
         work.fill(0);
         if got != 0xb0000102 {
             if got < 0 {
@@ -873,7 +1047,7 @@ impl<K: AppControl> Runtime<K> {
         let mut plan = Plan {
             identity: id,
             shell: 1,
-            parent: 7,
+            parent: fd_startup::SUPERVISOR_PID,
             generation: self.next_map,
             bindings: [Binding::default(); 16],
             sources: [Source::default(); SOURCE_COUNT],
@@ -973,6 +1147,12 @@ impl<K: AppControl> Runtime<K> {
             hash_frames::FORK_MAGIC,
             expected,
         )?;
+        #[cfg(native_package_import)]
+        {
+            self.tree.forker(expected.identity)?;
+            self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
+        }
+        #[cfg(not(native_package_import))]
         self.tree.shell(expected.identity)?;
         self.streams
             .validate_context(caller(expected.identity), &plan)
@@ -980,7 +1160,7 @@ impl<K: AppControl> Runtime<K> {
         self.validate_files(i, &plan)?;
         self.trace_room()?;
         let freeze = self.frozen(expected.identity)?;
-        if self.budget.left < 40 || self.requests > 256 - SHUTDOWN_REQUESTS {
+        if self.budget.left < 40 || self.requests > self.request_limit() - SHUTDOWN_REQUESTS {
             return Err(-28);
         }
         let generation = self.allocate_map()?;
@@ -1039,7 +1219,7 @@ impl<K: AppControl> Runtime<K> {
         inherited.generation = self.next_map;
         let raw: &mut [u8; hash_frames::STARTUP] =
             (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
-        hash_frames::encode(&inherited, Role::Shell, raw)?;
+        hash_frames::encode(&inherited, expected.role, raw)?;
         self.io(c, raw, true)?;
         Ok(())
     }
@@ -1099,7 +1279,8 @@ impl<K: AppControl> Runtime<K> {
             .validate_context(caller(e.identity), &plan)
             .map_err(i64::from)?;
         self.validate_files(i, &plan)?;
-        let path: [u8; 32] = self.saved[hash_frames::PATH_OFFSET..hash_frames::ARGUMENT_OFFSET]
+        let path: [u8; hash_frames::PATH_BYTES] = self.saved
+            [hash_frames::PATH_OFFSET..hash_frames::ARGUMENT_OFFSET]
             .try_into()
             .unwrap();
         let n = path.iter().position(|b| *b == 0).ok_or(-22)?;
@@ -1107,6 +1288,12 @@ impl<K: AppControl> Runtime<K> {
             return Err(-22);
         }
         let b = binding(e.identity, e.generation);
+        #[cfg(native_package_import)]
+        let arguments: &[u8; owner_control::FILE_ARGUMENT_BYTES] =
+            (&work[hash_frames::ARGUMENT_OFFSET..hash_frames::EXEC])
+                .try_into()
+                .unwrap();
+        #[cfg(not(native_package_import))]
         let arguments = self.arguments;
         self.trace_room()?;
         let checked = self.files(|f| f.validate_exec(b, &path[..n], &arguments));
@@ -1120,6 +1307,10 @@ impl<K: AppControl> Runtime<K> {
             Ok(exec) => exec,
             Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
         };
+        #[cfg(native_package_import)]
+        if e.role == Role::Find && !matches!(exec, filesystem_readonly::Exec::Shell) {
+            return self.refuse_exec(i, sequence, freeze, before, -13);
+        }
         self.budget.before(&mut self.kernel)?;
         let (actual, role, tool_id) = match exec {
             filesystem_readonly::Exec::Shell => (
@@ -1128,11 +1319,33 @@ impl<K: AppControl> Runtime<K> {
                 Role::Shell,
                 6,
             ),
+            #[cfg(native_package_import)]
+            filesystem_readonly::Exec::Find { address, length } => {
+                // Only the trusted validator selects this exact Find instance.
+                // The workspace view and saved request remain canonical. Mark
+                // only the existing private copy for this synchronous call.
+                self.arguments[8..10].copy_from_slice(&3u16.to_le_bytes());
+                let actual = self.kernel.exec_cached(
+                    e.identity.handle,
+                    freeze,
+                    &self.arguments,
+                    address,
+                    length,
+                );
+                self.arguments[8..10].fill(0);
+                (actual, Role::Find, 9)
+            }
             filesystem_readonly::Exec::Tool { address, length } => (
                 self.kernel
                     .exec_cached(e.identity.handle, freeze, &arguments, address, length),
                 Role::Tool,
-                if address == 0x910000 { 7 } else { 8 },
+                if address == 0x910000 {
+                    7
+                } else if cfg!(native_package_import) && address == 0x9c0000 {
+                    10
+                } else {
+                    8
+                },
             ),
         };
         if actual != 0 {
@@ -1141,7 +1354,13 @@ impl<K: AppControl> Runtime<K> {
         if self.receipt(e.identity.handle)?
             != (
                 freeze as i64,
-                if role == Role::Shell { 0xc001 } else { 0xc004 },
+                if role == Role::Shell {
+                    0xc001
+                } else if cfg!(native_package_import) && role.may_request() {
+                    0xc005
+                } else {
+                    0xc004
+                },
                 1,
             )
         {
@@ -1152,7 +1371,7 @@ impl<K: AppControl> Runtime<K> {
         self.streams
             .commit_exec(caller(e.identity), &mut plan)
             .map_err(i64::from)?;
-        if role == Role::Tool {
+        if role != Role::Shell {
             self.streams
                 .retire_factory(caller(e.identity))
                 .map_err(i64::from)?;
@@ -1161,6 +1380,15 @@ impl<K: AppControl> Runtime<K> {
         let next_binding = self.files(|f| f.exec_committed(b, next, exec))?;
         if role == Role::Shell {
             self.tree.shell_committed(e.identity, next)?;
+            #[cfg(native_package_import)]
+            if e.role == Role::Find {
+                self.streams
+                    .restore_factory(caller(e.identity))
+                    .map_err(i64::from)?;
+            }
+        } else if cfg!(native_package_import) && role.may_request() {
+            #[cfg(native_package_import)]
+            self.tree.find_committed(e.identity, next)?;
         } else {
             self.tree.exec_committed(e.identity, next)?;
         }
@@ -1232,7 +1460,7 @@ impl<K: AppControl> Runtime<K> {
             index
         };
         let clear = ClearSnapshot(image);
-        let remaining = 256u32.checked_sub(self.requests).ok_or(-28)?;
+        let remaining = self.request_limit().checked_sub(self.requests).ok_or(-28)?;
         let size = match self.files(|f| f.snapshot_tool(b, &path[..n], clear.0, work, remaining)) {
             Ok(n) => n,
             Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
@@ -1388,7 +1616,7 @@ impl<K: AppControl> Runtime<K> {
                         let end = (selector - 3) % 2;
                         let reference = word(raw, 4);
                         let generation = (reference >> 8) & 255;
-                        if (1..=15).contains(&generation)
+                        if (1..=fd_startup::PIPE_GENERATIONS).contains(&generation)
                             && reference
                                 == (0x79000000
                                     | (object as u32) << 16
@@ -1409,10 +1637,11 @@ impl<K: AppControl> Runtime<K> {
         }
         for (object, pending) in debt.into_iter().enumerate() {
             // Existing holder, buffer and generation checks stay authoritative.
-            self.streams
-                .pipe_mut(object)
-                .unwrap()
-                .retire_if_idle(pending);
+            let pipe = self.streams.pipe_mut(object).unwrap();
+            #[cfg(native_package_import)]
+            retire_import_pipe(pipe, pending);
+            #[cfg(not(native_package_import))]
+            pipe.retire_if_idle(pending);
         }
     }
     fn stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
@@ -1505,6 +1734,11 @@ impl<K: AppControl> Runtime<K> {
         let output_holder = e.role == Role::Tool && self.command_pids[1] == e.identity.pid;
         #[cfg(not(native_package_mawk))]
         let output_holder = cfg!(native_package_query) || i == 0;
+        #[cfg(native_package_import)]
+        let expected = self.expected_output;
+        #[cfg(native_package_import)]
+        let output = &expected[..self.expected_output_len];
+        #[cfg(not(native_package_import))]
         let output = self.output();
         let (kernel, budget, stdout, stderr) = (
             &mut self.kernel,
@@ -1571,12 +1805,16 @@ impl<K: AppControl> Runtime<K> {
                     let generation = word(&reply, 4);
                     if !(3..SOURCE_COUNT as u32).contains(&selector)
                         || selector % 2 != 1
-                        || !(1..=if cfg!(native_package_query) { 15 } else { 9 })
-                            .contains(&generation)
+                        || !(1..=fd_startup::PIPE_GENERATIONS).contains(&generation)
                     {
                         return Err(-5);
                     }
-                    self.trace_event(3, e.identity.pid, ((selector - 3) / 2) * 16 + generation)?;
+                    self.trace_event(
+                        3,
+                        e.identity.pid,
+                        ((selector - 3) / 2) * if cfg!(native_package_import) { 256 } else { 16 }
+                            + generation,
+                    )?;
                 }
                 self.io(i, &mut reply, true)?;
                 Ok(true)
@@ -1630,7 +1868,7 @@ impl<K: AppControl> Runtime<K> {
                 0
             };
             if large != 0 {
-                if p.role != Role::Shell || p.phase != Phase::Ready {
+                if !p.role.may_request() || p.phase != Phase::Ready {
                     return Err(-13);
                 }
                 work.fill(0);
@@ -1754,6 +1992,10 @@ impl<K: AppControl> Runtime<K> {
         Ok(())
     }
     fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        #[cfg(all(native_package_import, native_package_hash_cold))]
+        {
+            self.mutations = self.files(|f| f.verify_outcome(work))?;
+        }
         let engine = self.engine;
         self.files(|f| {
             f.configure(|io| {
@@ -1790,14 +2032,19 @@ impl<K: AppControl> Runtime<K> {
     fn oracle(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         let (admitted, reclaimed) = self.tree.counts()?;
         let cold = cfg!(native_package_hash_cold);
+        let cold_mutations_ok = match self.import_phase() {
+            4 => (1..=80).contains(&self.mutations),
+            8 => matches!(self.mutations, 1 | 2),
+            _ => self.mutations == 0,
+        };
         if self.engine != 0
             || admitted != reclaimed
-            || self.requests > 256
+            || self.requests > self.request_limit()
             || cold
                 && (self.root_status != Some(0)
                     || self.stdout != self.output().len()
                     || self.stderr != 0
-                    || self.mutations != 0
+                    || !cold_mutations_ok
                     || self.tty.as_ref().and_then(|t| t.3.cleanup_result()) != Some(0))
             || !cold
                 && (self.root_status.is_some()
@@ -1811,14 +2058,28 @@ impl<K: AppControl> Runtime<K> {
         if cold && (admitted != 2 || self.command_pids.contains(&0)) {
             return Err(-5);
         }
-        let length = self.trace_row(work)?;
-        self.emit(&mut work[..length])?;
+        #[cfg(not(native_package_import))]
+        {
+            let length = self.trace_row(work)?;
+            self.emit(&mut work[..length])?;
+        }
+        #[cfg(native_package_import)]
+        {
+            let total = usize::from(self.trace_events);
+            for offset in (0..total.max(1)).step_by(256) {
+                let count = (total - offset).min(256);
+                let length = self.import_trace_row(work, offset, count)?;
+                self.emit(&mut work[..length])?;
+            }
+        }
         work.fill(0);
         let mut length = 0;
         append(
             work,
             &mut length,
-            if cfg!(native_package_query) {
+            if cfg!(native_package_import) {
+                b"AETHER IMPORT OWNER v=1 phase="
+            } else if cfg!(native_package_query) {
                 b"AETHER QUERY OWNER v=1 role="
             } else if cfg!(native_package_mawk) {
                 b"AETHER MAWK OWNER v=1 role="
@@ -1826,6 +2087,9 @@ impl<K: AppControl> Runtime<K> {
                 b"AETHER HASH OWNER v=1 role="
             },
         )?;
+        #[cfg(native_package_import)]
+        decimal(work, &mut length, u32::from(self.import_phase()))?;
+        #[cfg(not(native_package_import))]
         append(work, &mut length, if cold { b"cold" } else { b"seed" })?;
         append(work, &mut length, b" requests=")?;
         decimal(work, &mut length, self.requests)?;
@@ -1852,6 +2116,7 @@ impl<K: AppControl> Runtime<K> {
         work.fill(0);
         Ok(())
     }
+    #[cfg(not(native_package_import))]
     fn trace_row(&self, work: &mut [u8; 4096]) -> Result<usize, i64> {
         work.fill(0);
         let mut length = 0;
@@ -1878,6 +2143,15 @@ impl<K: AppControl> Runtime<K> {
         }
         append(work, &mut length, b"\n")?;
         Ok(length)
+    }
+    #[cfg(native_package_import)]
+    fn import_trace_row(
+        &self,
+        work: &mut [u8; 4096],
+        offset: usize,
+        count: usize,
+    ) -> Result<usize, i64> {
+        import_trace_chunk(&self.trace, self.trace_events, work, offset, count)
     }
     fn emit(&mut self, bytes: &mut [u8]) -> Result<(), i64> {
         for chunk in bytes.chunks_mut(16) {
@@ -2137,7 +2411,7 @@ fn mawk_root_launch_and_file_exec_frames_use_distinct_layouts() {
     assert_eq!(SNAPSHOT, 272 * 1024);
 }
 
-#[cfg(native_package_query)]
+#[cfg(all(native_package_query, not(native_package_import)))]
 fn query_launch_arguments(raw: &mut [u8; 512], phase: u8) -> Result<(), i64> {
     if phase != 3 && phase != 4 {
         return Err(-22);

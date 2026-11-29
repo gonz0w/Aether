@@ -340,3 +340,21 @@ Establish target workload fit before any guest execution. Resource changes
 require the owner's measured decision.
 [Approved design](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259352808).
 [Owner decision](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259480581).
+
+Cam approved nine application slots with 48 generations each, seven pipes
+with 64 generations each, and 18 process channels with 96 generations each.
+The engine retains its two channels. Apply the limits to one direct command
+per fresh Owner lifetime. The import launch record holds 20 arguments and
+12 environment entries, with 1,024 bytes shared by their strings. The
+execution path field holds 64 bytes. Use the existing 64 MiB pool and prove
+the matched storage, cleanup, timing and workload fits before execution.
+[Measured limits](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259623615).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259709925).
+
+Cam approved a ceiling of 512 attempted namespace calls only for the phase 4
+importer. Other roles retain 256. Count attempts before transport effects and
+preserve the existing shutdown reserve, mutation, timing and authority limits.
+This authorizes focused implementation and fit. Measure the complete selected
+workload before choosing a guest run.
+[Measured request floor](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260142494).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260161481).

@@ -40,7 +40,7 @@ def checker_source(native, omission=None):
     scaffold = scaffold.replace('const elf=@import("elf");', 'const K=@import("kernel");const App=K.App;const elf=K.elf;const launch=K.launch;')
     scaffold = scaffold.replace('const memory=@import("memory");', 'const memory=K.memory;').replace('const FsRoles=@import("roles");', 'const FsRoles=K.roles;')
     scaffold = scaffold.replace('app_binding:struct{clock:u64=0,fn bound(b:*const @This())bool{return b.clock!=0;}}=.{},',
-                                'app_binding:K.App.Binding=.{},tty_signal_owner_generation:?u64=null,signal_actions:K.Pending.State=.{},')
+                                'app_binding:K.App.Binding=.{},import_find:bool=false,import_callback:bool=false,tty_signal_owner_generation:?u64=null,signal_actions:K.Pending.State=.{},')
     start = scaffold.index('const Channel=struct{')
     end = scaffold.index('\nvar channels:', start)
     scaffold = scaffold[:start] + 'const Channel=K.Channel;' + scaffold[end:]
@@ -60,7 +60,7 @@ def checker_source(native, omission=None):
  s.count=launch.backingPages(image) catch unreachable;s.admitted=true;
 }''')
     bodies = '\n'.join(block(native, 'fn ' + name + '(') for name in
-        ('queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
+        ('importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
     aliases = block(native, 'fn aliases(')
     bodies += '\n' + aliases[:aliases.index('    asm volatile')] + '}\n'
     changes = {
@@ -82,7 +82,7 @@ def checker_source(native, omission=None):
             assert bodies.count(old) == 1
             bodies = bodies.replace(old, 'if (false)')
     extra = '''
-const FsHash=K.FsHash;const FsMawk=K.FsMawk;const FsQuery=K.FsQuery;var query_cache_lengths:[2]usize=.{0,0};
+const FsHash=K.FsHash;const FsMawk=K.FsMawk;const FsQuery=K.FsQuery;var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;
 const af09_enabled=false;const af09=struct{const engine_bound=false;};
 fn af09Fail(_:usize,_:i64)void{unreachable;}
 const combined_init=true;const combined_owner_stack=true;const launch_profile=true;const connections_profile=true;

@@ -410,11 +410,12 @@ const service_memory = @import("build_options").native_service_memory;
 const mktemp_reader = @hasDecl(@import("build_options"), "native_mktemp_reader") and @import("build_options").native_mktemp_reader;
 const FsHash = @import("../../native_fs_package_hash.zig");
 const FsMawk = @import("../../native_fs_package_awk.zig");
-const FsQuery = @import("../../native_fs_package_query.zig");
+const FsQuery = if (importEnabled()) @import("../../native_fs_package_import.zig") else @import("../../native_fs_package_query.zig");
 var query_cache_lengths: [2]usize = .{ 0, 0 };
+var import_installed_length: usize = 0;
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
-const FsRoles = @import("native_fs_roles.zig");
+const FsRoles = if (importEnabled()) @import("native_import_roles.zig") else @import("native_fs_roles.zig");
 const combined_profile = @hasDecl(@import("build_options"), "native_fs_session") and @import("build_options").native_fs_session;
 const combined_init = @hasDecl(@import("build_options"), "native_fs_session_init") and @import("build_options").native_fs_session_init;
 const combined_owner_data = @hasDecl(@import("build_options"), "native_fs_owner_data") and @import("build_options").native_fs_owner_data;
@@ -496,6 +497,8 @@ const State = struct {
         pending: bool = false,
     } else void = if (@import("build_options").native_process_exec) .{} else {},
     suspend_mask: if (@import("build_options").native_signal_suspend) ?u64 else void = if (@import("build_options").native_signal_suspend) null else {},
+    import_find: bool = false,
+    import_callback: bool = false,
     freeze_sequence: u64 = 0,
     frozen: bool = false,
     terminal: bool = false,
@@ -590,7 +593,7 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
         physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
         (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
     for (&states, 0..) |*state, owner| {
-        backing_partitions[owner] = (if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
+        backing_partitions[owner] = (if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
         bindChildren(state);
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
@@ -790,7 +793,7 @@ var pipeline_session = false;
 var session_observations: u8 = 0;
 var session_report_reclaimed: usize = 0;
 fn lifetimeLimit() u64 {
-    return if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
+    return if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
 }
 var console_profile = false;
 var console_closed = false;
@@ -951,13 +954,13 @@ fn select() *const Frame {
 pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) noreturn {
     // Reject the selected complete composition before reservation or device setup.
     if (combined_application_profile) {
-        _ = (if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
+        _ = (if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
     const service_channel = @import("build_options").native_service_channel;
-    const service_magic = if (combined_profile) (if (queryEnabled()) FsSession.query_magic else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.mawk_magic else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
+    const service_magic = if (combined_profile) (if (importEnabled()) FsSession.import_magic else if (queryEnabled()) FsSession.query_magic else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.mawk_magic else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
     if (service_memory) require(std.mem.eql(u8, envelope[0..8], if (service_channel) service_magic else if (service_block) "AENBD002" else "AENSUP01"));
     const direct_native = std.mem.eql(u8, envelope[0..8], "AENATC01") or
         std.mem.eql(u8, envelope[0..8], "AENSUP01") or
@@ -2268,15 +2271,17 @@ fn mapBytecountSnapshot(s: *State) void {
 }
 fn mapQueryOwner(s: *State, reference: []const u8) void {
     const data = FsQuery.parse(reference) catch @panic("invalid package query reference");
-    const cache_pages = if (data.cold()) (data.members[0].length + 4095) / 4096 + (data.members[4].length + 4095) / 4096 else 0;
+    const query_tools = data.cold() and (!importEnabled() or data.phase != 8);
+    const cache_pages = if (query_tools) (data.members[0].length + 4095) / 4096 + (data.members[4].length + 4095) / 4096 else 0;
     var file_bytes: usize = 0;
-    if (data.cold()) for (data.members, 0..) |member, i| {
-        if (i != 0 and i != 4) file_bytes += member.length;
+    if (query_tools) for (data.members, 0..) |member, i| {
+        if (i != 0 and i != 4 and (!importEnabled() or i < 11)) file_bytes += member.length;
     };
-    require(file_bytes <= 16 * 4096);
+    require(file_bytes <= (if (importEnabled()) @as(usize, 24) else 16) * 4096);
+    const installed_pages = if (comptime importEnabled()) (if (data.phase == 8) (data.members[16].length + 4095) / 4096 else 0) else 0;
     const file_pages = (file_bytes + 4095) / 4096;
     const fixed_pages = FsQuery.runtime_bytes / 4096 + 1;
-    require(s == &states[supervisorSlot()] and s.count + fixed_pages + data.pages() + cache_pages + file_pages <= s.backing.len);
+    require(s == &states[supervisorSlot()] and s.count + fixed_pages + data.pages() + cache_pages + file_pages + installed_pages <= s.backing.len);
     const bases = [_]usize{ FsQuery.runtime_base, FsQuery.workspace_base, FsQuery.reference_base };
     const counts = [_]usize{ FsQuery.runtime_bytes / 4096, 1, data.pages() };
     for (bases, counts, 0..) |base, pages, region| {
@@ -2292,7 +2297,17 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
         }
     }
     if (data.cold()) {
-        query_cache_lengths = .{ data.members[0].length, data.members[4].length };
+        if (comptime importEnabled()) {
+            import_installed_length = if (data.phase == 8) data.members[16].length else 0;
+            if (installed_pages != 0) {
+                require(byte(s, 0x9bf000, false) == null and byte(s, 0x9c0000 + installed_pages * 4096, false) == null);
+                for (0..installed_pages) |i| {
+                    @memset(&s.backing[s.count], 0);
+                    addPage(s, 0x9c0000 + i * 4096, 7 | nx);
+                }
+            }
+        }
+        query_cache_lengths = if (query_tools) .{ data.members[0].length, data.members[4].length } else .{ 0, 0 };
         const cache_bases = [_]usize{ FsQuery.cache_bases[0], FsQuery.cache_bases[1], 0x9a0000 };
         const lengths = [_]usize{ query_cache_lengths[0], query_cache_lengths[1], file_bytes };
         for (cache_bases, lengths) |base, length| {
@@ -2340,7 +2355,7 @@ fn startSupervised(envelope: []const u8) noreturn {
     var supervisor_code: []const u8 = undefined;
     var hash_reference: []const u8 = &.{};
     if (combined_profile) {
-        const bundle = (if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
+        const bundle = (if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
         engine_len = bundle.engine.len;
         @memcpy(engine_bytes[0..engine_len], bundle.engine);
         engine_image = parseStartup(engine_bytes[0..engine_len]) catch @panic("invalid filesystem engine ELF");
@@ -3111,11 +3126,17 @@ fn memoryOperation(f: *const Frame) *const Frame {
     return select();
 }
 
+fn appBindingValid(binding: *const App.Binding, slot: usize, generation: u64, admitted: bool, terminal: bool, value: u64) bool {
+    return if (importEnabled()) binding.validImport(slot, generation, admitted, terminal, value) else binding.valid(slot, generation, admitted, terminal, value);
+}
+fn importEnabled() bool {
+    return @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
+}
 fn queryEnabled() bool {
     return @hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query;
 }
 fn hashLastSlot() usize {
-    return if (queryEnabled()) 5 else 4;
+    return if (importEnabled()) 9 else if (queryEnabled()) 5 else 4;
 }
 fn mawkEnabled() bool {
     return @hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk;
@@ -3128,7 +3149,7 @@ fn hashRootValid() bool {
     const root = &states[1];
     const engine = &states[0];
     return engine.admitted and !engine.terminal and root.app_binding.epoch == engine.channel_cap and owner.admitted and !owner.terminal and root.tty_signal_owner_generation == owner.generation and
-        root.app_binding.valid(1, root.generation, root.admitted, root.terminal, root.app_binding.clock) and root.image_commit.sequence == 0;
+        appBindingValid(&root.app_binding, 1, root.generation, root.admitted, root.terminal, root.app_binding.clock) and root.image_commit.sequence == 0;
 }
 fn hashParentSlot(slot: usize) ?usize {
     if (slot < 2 or slot > hashLastSlot()) return null;
@@ -3145,14 +3166,14 @@ fn hashProcessValid(slot: usize, shell: bool) bool {
     if (slot < 1 or slot > hashLastSlot() or !hashRootValid()) return false;
     const root = &states[1];
     var current = slot;
-    for (0..5) |_| {
+    for (0..if (importEnabled()) @as(usize, 9) else 5) |_| {
         const state = &states[current];
-        if (!state.app_binding.valid(current, state.generation, state.admitted, state.terminal, state.app_binding.clock) or
+        if (!appBindingValid(&state.app_binding, current, state.generation, state.admitted, state.terminal, state.app_binding.clock) or
             state.app_binding.reader != root.app_binding.reader or state.app_binding.writer != root.app_binding.writer or
             state.app_binding.epoch != root.app_binding.epoch or
             (current != 1 and state.tty_signal_owner_generation != null) or
             ((shell or current != slot) and state.image_commit.sequence != 0 and
-                !(queryEnabled() and state.image_commit.image == 0xc001 and !state.image_commit.pending)))
+                !(queryEnabled() and (state.image_commit.image == 0xc001 or (importEnabled() and state.import_find and state.image_commit.image == 0xc005)) and !state.image_commit.pending)))
             return false;
         const reader = ownedChannel(current, state.channel_cap) orelse return false;
         const writer = ownedChannel(current, state.channel_reply_cap) orelse return false;
@@ -3262,13 +3283,13 @@ fn copyOperation(f: *const Frame) *const Frame {
     const source = &states[from];
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
-        if (!caller.admitted or caller.terminal or !hashProcessValid(from, true) or f.rdx < 2 or f.rdx > hashLastSlot()) {
+        if (!caller.admitted or caller.terminal or (!hashProcessValid(from, true) or (importEnabled() and source.import_callback)) or f.rdx < 2 or f.rdx > hashLastSlot()) {
             result(caller, -95);
             return select();
         }
     } else if (external) {
         if (from != 1 or f.rdx != 2 or !caller.admitted or caller.terminal or source.tty_signal_owner_generation != caller.generation or
-            !source.app_binding.valid(from, source.generation, source.admitted, source.terminal, source.app_binding.clock))
+            !appBindingValid(&source.app_binding, from, source.generation, source.admitted, source.terminal, source.app_binding.clock))
         {
             result(caller, -95);
             return select();
@@ -3319,7 +3340,7 @@ fn copyOperation(f: *const Frame) *const Frame {
     var child_binding = child.app_binding;
     if (external) {
         // Namespace fields are retained kernel custody provenance, never grants.
-        child_binding = @TypeOf(source.app_binding).init(slot, child.generation + 1, source.app_binding.reader, source.app_binding.writer, source.app_binding.epoch) orelse {
+        child_binding = (if (comptime importEnabled()) @TypeOf(source.app_binding).initImport else @TypeOf(source.app_binding).init)(slot, child.generation + 1, source.app_binding.reader, source.app_binding.writer, source.app_binding.epoch) orelse {
             result(caller, -28);
             return select();
         };
@@ -3377,6 +3398,7 @@ fn copyOperation(f: *const Frame) *const Frame {
         // Owner generation0 is valid, so numeric0 would retain signal authority.
         child.tty_signal_owner_generation = null;
     }
+    child.import_callback = importEnabled() and source.import_find;
     child.parent_pid = source.generation * states.len + from + 1;
     child.memory_cap = 0x40000000 | (child.generation << 8) | (slot + 1);
     child.channel_cap = f.r8;
@@ -3426,7 +3448,7 @@ fn execOperation(f: *const Frame) *const Frame {
             if (slot != 2 or !caller.admitted or caller.terminal or parent.tty_signal_owner_generation != caller.generation or
                 !parent.app_binding.valid(1, parent.generation, parent.admitted, parent.terminal, parent.app_binding.clock) or
                 s.parent_pid != parent.generation * states.len + 2 or s.tty_signal_owner_generation != null or
-                !s.app_binding.valid(slot, s.generation, s.admitted, s.terminal, s.app_binding.clock) or
+                !appBindingValid(&s.app_binding, slot, s.generation, s.admitted, s.terminal, s.app_binding.clock) or
                 s.app_binding.reader != parent.app_binding.reader or s.app_binding.writer != parent.app_binding.writer or s.app_binding.epoch != parent.app_binding.epoch)
             {
                 result(caller, -95);
@@ -3471,7 +3493,7 @@ fn execOperation(f: *const Frame) *const Frame {
         }
         return select();
     }
-    if ((queryEnabled() and (f.rdx != 0xc001 or !hashProcessValid(slot, true))) or
+    if ((queryEnabled() and (f.rdx != 0xc001 or !hashProcessValid(slot, true) or (importEnabled() and s.import_find))) or
         (f.rdx != 0xc001 and f.rdx != 0xc002 and f.rdx != 0xc003))
     {
         result(caller, -13);
@@ -3489,7 +3511,7 @@ fn execOperation(f: *const Frame) *const Frame {
         result(caller, -9);
         return select();
     }
-    var raw: [if (queryEnabled()) launch.query_record_size else launch.record_size]u8 = undefined;
+    var raw: [if (importEnabled()) launch.import_record_size else if (queryEnabled()) launch.query_record_size else launch.record_size]u8 = undefined;
     if (f.r8 > std.math.maxInt(u64) - raw.len) {
         result(caller, -14);
         return select();
@@ -3501,10 +3523,16 @@ fn execOperation(f: *const Frame) *const Frame {
         };
         v.* = address.*;
     }
-    const args = (if (comptime queryEnabled()) launch.queryArguments(&raw) else launch.arguments(&raw)) catch {
+    const args = (if (comptime importEnabled()) launch.importArguments(&raw) else if (comptime queryEnabled()) launch.queryArguments(&raw) else launch.arguments(&raw)) catch {
         result(caller, -22);
         return select();
     };
+    if (comptime importEnabled()) {
+        if (args.role != 0) {
+            result(caller, -13);
+            return select();
+        }
+    }
     const image = if (f.rdx == 0xc001) &service_image else if (f.rdx == 0xc002) &second_image else &third_image;
     const bytes = if (f.rdx == 0xc001) service_bytes[0..service_len] else if (f.rdx == 0xc002) second_bytes[0..second_len] else third_bytes[0..third_len];
     if (!imagePreflight(s, image)) {
@@ -3530,6 +3558,8 @@ fn execOperation(f: *const Frame) *const Frame {
     s.execution = next;
     launchStack(s, &args, image);
     s.ready = false;
+    s.import_find = false;
+    s.import_callback = false;
     s.image_commit = .{ .sequence = f.r10, .image = f.rdx, .pending = true };
     s.frozen = !@import("build_options").native_exec_early;
     for (&states) |*owner| aliases(owner, false);
@@ -3572,7 +3602,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     } else if (slot != 2 or !processSlot(slot) or parent.tty_signal_owner_generation != caller.generation or
         !parent.app_binding.valid(1, parent.generation, parent.admitted, parent.terminal, parent.app_binding.clock) or
         s.parent_pid != parent.generation * states.len + 2 or s.tty_signal_owner_generation != null or
-        !s.app_binding.valid(slot, s.generation, s.admitted, s.terminal, s.app_binding.clock) or
+        !appBindingValid(&s.app_binding, slot, s.generation, s.admitted, s.terminal, s.app_binding.clock) or
         s.app_binding.reader != parent.app_binding.reader or s.app_binding.writer != parent.app_binding.writer or
         s.app_binding.epoch != parent.app_binding.epoch or !engine.admitted or engine.terminal or
         engine.channel_cap != parent.app_binding.epoch)
@@ -3608,14 +3638,18 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -22);
         return select();
     }
-    if ((queryEnabled() and !((f.rdx == FsQuery.cache_bases[0] and f.r9 == query_cache_lengths[0]) or (f.rdx == FsQuery.cache_bases[1] and f.r9 == query_cache_lengths[1]))) or
+    if ((queryEnabled() and !((f.rdx == FsQuery.cache_bases[0] and f.r9 == query_cache_lengths[0]) or (f.rdx == FsQuery.cache_bases[1] and f.r9 == query_cache_lengths[1]) or (importEnabled() and import_installed_length != 0 and f.rdx == 0x9c0000 and f.r9 == import_installed_length))) or
         (hashEnabled() and !queryEnabled() and f.rdx != FsHash.snapshot_base) or (package_bytecount and f.rdx != FsRoles.bytecount_snapshot_base))
     {
         result(caller, -14);
         return select();
     }
+    if (importEnabled() and (s.import_find or s.import_callback)) {
+        result(caller, -13);
+        return select();
+    }
     const length: usize = @intCast(f.r9);
-    var raw: [if (queryEnabled()) launch.query_record_size else if (mawkEnabled()) launch.package_record_size else launch.record_size]u8 = undefined;
+    var raw: [if (importEnabled()) launch.import_record_size else if (queryEnabled()) launch.query_record_size else if (mawkEnabled()) launch.package_record_size else launch.record_size]u8 = undefined;
     defer @memset(&raw, 0);
     if (f.r8 > std.math.maxInt(usize) - (raw.len - 1) or f.rdx > std.math.maxInt(usize) - (length - 1)) {
         result(caller, -14);
@@ -3628,11 +3662,17 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         };
         value.* = source.*;
     }
-    var args = (if (comptime queryEnabled()) launch.queryArguments(&raw) else if (comptime mawkEnabled()) launch.packageArguments(&raw) else launch.arguments(&raw)) catch {
+    var args = (if (comptime importEnabled()) launch.importArguments(&raw) else if (comptime queryEnabled()) launch.queryArguments(&raw) else if (comptime mawkEnabled()) launch.packageArguments(&raw) else launch.arguments(&raw)) catch {
         result(caller, -22);
         return select();
     };
     defer @memset(std.mem.asBytes(&args), 0);
+    if (comptime importEnabled()) {
+        if (args.role == 3 and f.rdx != FsQuery.cache_bases[1]) {
+            result(caller, -13);
+            return select();
+        }
+    }
     const bytes = scratch[0..length];
     for (bytes, 0..) |*value, i| {
         const source = byte(caller, @intCast(f.rdx + i), false) orelse {
@@ -3669,7 +3709,9 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     s.execution = next;
     launchStack(s, &args, &image);
     s.ready = false;
-    s.image_commit = .{ .sequence = f.r10, .image = 0xc004, .pending = true };
+    s.import_find = if (comptime importEnabled()) args.role == 3 else false;
+    s.import_callback = false;
+    s.image_commit = .{ .sequence = f.r10, .image = if (s.import_find) @as(u64, 0xc005) else 0xc004, .pending = true };
     s.frozen = true;
     for (&states) |*owner| aliases(owner, false);
     if (af09_enabled and af09.engine_bound) af09Fail(slot, -6);
@@ -3724,7 +3766,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         result(caller, -28);
         return select();
     }
-    var raw: [if (queryEnabled()) App.query_record_size else App.record_size]u8 = undefined;
+    var raw: [if (importEnabled()) App.import_record_size else if (queryEnabled()) App.query_record_size else App.record_size]u8 = undefined;
     if (f.r10 > std.math.maxInt(usize) - (raw.len - 1)) {
         result(caller, -14);
         return select();
@@ -3742,7 +3784,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
-    const record = (if (comptime queryEnabled()) App.decodeQuery(&raw) else App.decodeSelected(&raw, retained_namespace)) catch {
+    const record = (if (comptime importEnabled()) App.decodeImport(&raw) else if (comptime queryEnabled()) App.decodeQuery(&raw) else App.decodeSelected(&raw, retained_namespace)) catch {
         result(caller, -22);
         return select();
     };
@@ -3751,7 +3793,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         return select();
     };
     const engine = &states[engine_slot];
-    const preflight = if (hash_profile) App.preflightHashRetained else App.preflight;
+    const preflight = if (comptime importEnabled()) App.preflightImport else if (hash_profile) App.preflightHashRetained else App.preflight;
     const plan = preflight(channels[0..channelCount()], active, .{
         .slot = engine_slot,
         .admitted = engine.admitted,
@@ -3762,7 +3804,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     };
-    const binding = App.Binding.init(slot, s.generation + 1, record.reader, record.writer, plan.epoch) orelse {
+    const binding = (if (comptime importEnabled()) App.Binding.initImport else App.Binding.init)(slot, s.generation + 1, record.reader, record.writer, plan.epoch) orelse {
         result(caller, -28);
         return select();
     };
@@ -3844,7 +3886,7 @@ fn appClockOperation(f: *const Frame) *const Frame {
     const s = &states[active];
     if (!ordinaryAppEnabled()) {
         result(s, -38);
-    } else if (!s.app_binding.valid(active, s.generation, s.admitted, s.terminal, f.rdi)) {
+    } else if (!appBindingValid(&s.app_binding, active, s.generation, s.admitted, s.terminal, f.rdi)) {
         result(s, -13);
     } else if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {
         result(s, -22);
@@ -3931,7 +3973,8 @@ fn launchOperation(f: *const Frame) *const Frame {
     return select();
 }
 fn launchStack(s: *State, args: anytype, image: *const elf.Image) void {
-    const query = @TypeOf(args.*) == launch.QueryArguments;
+    const import = @TypeOf(args.*) == launch.ImportArguments;
+    const query = import or @TypeOf(args.*) == launch.QueryArguments;
     const package = @TypeOf(args.*) == launch.PackageArguments;
     const strings = if (package or query) launch.package_launch_strings_address else launch.launch_strings_address;
     if (query) {
@@ -3949,7 +3992,7 @@ fn launchStack(s: *State, args: anytype, image: *const elf.Image) void {
         copy(s, App.startup_address, &startup);
         auxiliary.startup = .{ .tag = App.startup_tag, .address = App.startup_address };
     }
-    var plan = (if (query) launch.queryStack(args, image, auxiliary) else if (package) launch.packageStack(args, image, auxiliary) else launch.stack(args, image, auxiliary)) catch unreachable;
+    var plan = (if (import) launch.importStack(args, image, auxiliary) else if (query) launch.queryStack(args, image, auxiliary) else if (package) launch.packageStack(args, image, auxiliary) else launch.stack(args, image, auxiliary)) catch unreachable;
     defer @memset(std.mem.asBytes(&plan), 0);
     for (plan.words[0..plan.len], 0..) |value, i| word(s, launch.launch_stack_pointer + i * 8, value);
 }
@@ -3977,7 +4020,7 @@ fn channelOperation(f: *const Frame) *const Frame {
                 busy = true;
                 continue;
             }
-            if (c.generation < (if (combined_profile and range.first == FsRoles.process_channels) @as(u64, 3) else lifetimeLimit())) {
+            if (c.generation < (if (combined_profile and range.first == FsRoles.process_channels) @as(u64, 3) else if (importEnabled()) @as(u64, 96) else lifetimeLimit())) {
                 free = c;
                 break;
             }
@@ -3986,7 +4029,7 @@ fn channelOperation(f: *const Frame) *const Frame {
             result(s, if (busy) -16 else -28);
             return select();
         };
-        const r = if (sustained) selected.createSustained(active) else if (pipeline_session and (!combined_profile or range.first == 0)) selected.createSession(active) else selected.create(active);
+        const r = if (importEnabled() and range.first == 0) selected.createImport(active) else if (sustained) selected.createSustained(active) else if (pipeline_session and (!combined_profile or range.first == 0)) selected.createSession(active) else selected.create(active);
         result(s, r);
         if (r >= 0) {
             s.context().frame.rdx = selected.cap(1);

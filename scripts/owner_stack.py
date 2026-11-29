@@ -112,8 +112,13 @@ def inspect(disassembly, elf=None, *, stack_bytes=4096):
             elif op == 'call' or not re.match(r'(?:0x)?[0-9a-f]+\s*$', args):
                 raise ValueError('unknown/indirect call or tail edge: '+args)
         elif re.match(r'rsp\s*,', args):
-            if not (op == 'add' and re.fullmatch(r'rsp, (0x[0-9a-f]+|[0-9]+)', args)
-                    and int(args.split(',')[1].strip(), 0) <= usable):
+            release = None
+            if op == 'add':
+                release = re.fullmatch(r'rsp, (0x[0-9a-f]+|[0-9]+)', args)
+            elif op == 'lea':
+                release = re.fullmatch(r'rsp, \[rsp \+ (0x[0-9a-f]+|[0-9]+)\]', args)
+            # A static release cannot increase the conservative frame sum.
+            if release is None or int(release[1], 0) > usable:
                 raise ValueError('unknown stack adjustment: '+op+' '+args)
     if not functions or 0x400000 not in functions:
         raise ValueError('missing owner entry')

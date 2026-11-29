@@ -25,6 +25,21 @@ impl State {
         console: [Option<Source>; 3],
         pipes: [SessionPipe; PIPE_COUNT],
     ) -> Result<Self, i32> {
+        let held = Self::validate_console(&console)?;
+        Ok(Self {
+            console,
+            pipes,
+            console_held: core::array::from_fn(|i| if i == 0 { held } else { [false; 3] }),
+            peers: core::array::from_fn(|i| if i == 0 { Some(0) } else { None }),
+            ready: core::array::from_fn(|i| i == 0),
+            #[cfg(native_package_hash)]
+            factory_held: core::array::from_fn(|i| i == 0),
+            #[cfg(native_package_hash)]
+            seen_history: [[0; PIPE_COUNT]; PEER_COUNT],
+        })
+    }
+
+    fn validate_console(console: &[Option<Source>; 3]) -> Result<[bool; 3], i32> {
         for (i, source) in console.iter().enumerate() {
             if let Some(s) = source
                 && (s.reference == 0
@@ -39,18 +54,35 @@ impl State {
                 return Err(-22);
             }
         }
-        let held = console.map(|s| s.is_some());
-        Ok(Self {
-            console,
-            pipes,
-            console_held: core::array::from_fn(|i| if i == 0 { held } else { [false; 3] }),
-            peers: core::array::from_fn(|i| if i == 0 { Some(0) } else { None }),
-            ready: core::array::from_fn(|i| i == 0),
-            #[cfg(native_package_hash)]
-            factory_held: core::array::from_fn(|i| i == 0),
-            #[cfg(native_package_hash)]
-            seen_history: [[0; PIPE_COUNT]; PEER_COUNT],
-        })
+        Ok(console.map(|s| s.is_some()))
+    }
+
+    /// Initialize fresh stream state without copying the whole pipe array.
+    ///
+    /// # Safety
+    /// `slot` must be exclusive, aligned, and writable for one uninitialized State.
+    #[cfg(native_package_import)]
+    pub unsafe fn initialize_at(slot: *mut Self, console: [Option<Source>; 3]) -> Result<(), i32> {
+        use core::ptr::addr_of_mut;
+        let held = Self::validate_console(&console)?;
+        // SAFETY: the caller owns the uninitialized slot. Each raw projection
+        // initializes its field without forming a reference to partial state.
+        unsafe {
+            addr_of_mut!((*slot).console).write(console);
+            let pipes = addr_of_mut!((*slot).pipes).cast::<SessionPipe>();
+            for i in 0..PIPE_COUNT {
+                pipes.add(i).write(SessionPipe::new());
+            }
+            addr_of_mut!((*slot).console_held).write(core::array::from_fn(|i| {
+                if i == 0 { held } else { [false; 3] }
+            }));
+            addr_of_mut!((*slot).peers)
+                .write(core::array::from_fn(|i| if i == 0 { Some(0) } else { None }));
+            addr_of_mut!((*slot).ready).write(core::array::from_fn(|i| i == 0));
+            addr_of_mut!((*slot).factory_held).write(core::array::from_fn(|i| i == 0));
+            addr_of_mut!((*slot).seen_history).write([[0; PIPE_COUNT]; PEER_COUNT]);
+        }
+        Ok(())
     }
     /// Caller first confirms actual endpoint closure; this records its result.
     /// Unknown native close must retain the record and fail-stop instead.
@@ -83,7 +115,10 @@ impl ForkStreams for State {
         self.ready[who] = true;
         #[cfg(native_package_hash)]
         {
-            self.factory_held[who] = true;
+            #[cfg(not(native_package_import))]
+            {
+                self.factory_held[who] = true;
+            }
         }
         Ok(())
     }
@@ -189,6 +224,7 @@ impl State {
         #[cfg(native_package_hash)]
         let inherited_history = {
             let parent = self.caller(parent)?;
+            #[cfg(not(native_package_import))]
             if !self.factory_held[parent] {
                 return Err(-13);
             }
@@ -198,6 +234,8 @@ impl State {
         if parent != Caller::Parent {
             return Err(-13);
         }
+        #[cfg(native_package_import)]
+        let inherited_factory = self.factory_held[self.caller(parent)?];
         let (who, epoch) = target(pid)?;
         if self.peers[who].is_some() {
             return Err(-16);
@@ -220,6 +258,10 @@ impl State {
         #[cfg(native_package_hash)]
         {
             self.seen_history[who] = inherited_history;
+            #[cfg(native_package_import)]
+            {
+                self.factory_held[who] = inherited_factory;
+            }
         }
         Ok(())
     }
@@ -235,6 +277,10 @@ impl State {
         #[cfg(native_package_hash)]
         {
             self.seen_history[who] = [0; PIPE_COUNT];
+            #[cfg(native_package_import)]
+            {
+                self.factory_held[who] = false;
+            }
         }
         Ok(())
     }
@@ -281,6 +327,16 @@ impl State {
             return Err(-13);
         }
         self.factory_held[who] = false;
+        Ok(())
+    }
+    /// Only a confirmed sealed callback Shell commit may restore this right.
+    #[cfg(native_package_import)]
+    pub fn restore_factory(&mut self, caller: Caller) -> Result<(), i32> {
+        let who = self.caller(caller)?;
+        if self.factory_held[who] {
+            return Err(-13);
+        }
+        self.factory_held[who] = true;
         Ok(())
     }
     pub fn retire_idle(&mut self, pending: [bool; PEER_COUNT]) {
@@ -480,8 +536,13 @@ impl State {
 }
 fn target(pid: u32) -> Result<(usize, u32), i32> {
     let suffix = pid.checked_sub(1).ok_or(-9)?;
-    let (slot, epoch) = (suffix % 7, suffix / 7);
-    if !(2..=PEER_COUNT as u32).contains(&slot) || !(1..=15).contains(&epoch) {
+    let (slot, epoch) = (
+        suffix % fd_startup::PID_STRIDE,
+        suffix / fd_startup::PID_STRIDE,
+    );
+    if !(2..=PEER_COUNT as u32).contains(&slot)
+        || !(1..=fd_startup::PROCESS_GENERATIONS).contains(&epoch)
+    {
         return Err(-9);
     }
     Ok(((slot - 1) as usize, epoch))

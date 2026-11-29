@@ -11,6 +11,44 @@ mod metadata_service;
 #[path = "query-directory-service.rs"]
 mod query_directory_service;
 
+#[cfg(fs_package_import)]
+fn import_header(binding: &Binding, raw: &Message) -> Result<usize, Error> {
+    if raw[..8] != MAGIC[..] || raw[48..].iter().any(|v| *v != 0) {
+        return Err(Error::Invalid);
+    }
+    if word(raw, 2) != binding.epoch { return Err(Error::Stale); }
+    if word(raw, 1) == 16 {
+        if word(raw, 5) != 0 { return Err(Error::Invalid); }
+        return Ok(0);
+    }
+    let first = word(raw, 5) as u32 as usize;
+    let second = (word(raw, 5) >> 32) as usize;
+    if !(1..=255).contains(&first) || !(1..=255).contains(&second) {
+        return Err(Error::Invalid);
+    }
+    Ok(8 + first + second)
+}
+
+#[cfg(fs_package_import)]
+fn import_request<B: Backend, C: Clock>(binding: &Binding, owner: &mut Owner<B,C>,
+    raw: &Message, body: &[u8;MAX_READ]) -> Result<Message,Error> {
+    let handle = |id| binding.tokens.iter().flatten().find(|token|token.id==id)
+        .map(|token|token.handle).ok_or(Error::Stale);
+    let source = handle(word(raw,3))?;
+    let completion = if word(raw,1)==16 {
+        owner.import_mode(binding.peer,binding.attachment.session,source,word(raw,4))?
+    } else {
+        let first=word(raw,5) as u32 as usize;
+        let second=(word(raw,5)>>32) as usize;
+        let child=u64::from_le_bytes(body[..8].try_into().unwrap());
+        if child==0 { return Err(Error::Invalid); }
+        owner.import_rename(binding.peer,binding.attachment.session,(source,
+            handle(word(raw,4))?),handle(child)?,&body[8..8+first],&body[8+first..8+first+second])?
+    };
+    let mut reply=message(binding.epoch,0);
+    put(&mut reply,4,completion.txg);put(&mut reply,6,completion.state);Ok(reply)
+}
+
 pub(super) fn lengths(binding: &Binding, raw: &Message) -> Result<(usize, usize), Error> {
     if raw[..8] != MAGIC[..] || raw[48..].iter().any(|byte| *byte != 0) {
         return Err(Error::Invalid);
@@ -151,6 +189,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_metadata) && opcode == 12)
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
                 || (cfg!(fs_package_query) && opcode == 15)
+                || (cfg!(fs_package_import) && matches!(opcode,16|17))
             {
                 0
             } else {
@@ -185,6 +224,20 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     return Stop::Receive(code);
                 }
             }
+            #[cfg(fs_package_import)]
+            if matches!(opcode,16|17) {
+                let length=match import_header(&binding,&raw) {
+                    Ok(length)=>length,
+                    Err(error)=>{
+                        let reply=failure(epoch,error);
+                        if let Err(code)=channel.send(&reply){return Stop::ReplyLost(code)}
+                        return Stop::Receive(word(&reply,1) as i64)
+                    }
+                };
+                if length!=0 {
+                    if let Err(code)=receive_body(&mut channel,&mut body,length){return Stop::Receive(code)}
+                }
+            }
             // Check before provider effects; no report/counter can wrap even at
             // representation exhaustion in the separately selected runtime.
             requests = match requests.checked_add(1) {
@@ -192,7 +245,12 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 None => return Stop::Limit,
             };
             let before = owner.mutation_attempts();
-            let reply = if cfg!(fs_package_query) && opcode == 15 {
+            let reply = if cfg!(fs_package_import) && matches!(opcode,16|17) {
+                #[cfg(fs_package_import)]
+                { import_request(&binding,&mut owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
+                #[cfg(not(fs_package_import))]
+                { failure(epoch,Error::Invalid) }
+            } else if cfg!(fs_package_query) && opcode == 15 {
                 #[cfg(fs_package_query)]
                 {
                     query_directory_service::request(&binding, &mut owner, &raw, &mut body)
@@ -296,5 +354,54 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
         last_write,
         #[cfg(fs_home_native)]
         mutation_attempts,
+    }
+}
+
+#[cfg(all(test,fs_package_import))]
+mod import_wire_tests {
+    use super::*;
+    struct Storage;
+    impl Backend for Storage {
+        fn root(&mut self)->Result<filesystem_policy::Node,Error>{Ok(filesystem_policy::Node::new(1,1,2,Kind::Directory))}
+        fn lookup(&mut self,_:filesystem_policy::Node,_:&[u8])->Result<filesystem_policy::Node,Error>{panic!("unexpected lookup")}
+        fn read(&mut self,_:filesystem_policy::Node,_:u64,_:&mut[u8])->Result<usize,Error>{panic!("unexpected read")}
+        fn write(&mut self,_:filesystem_policy::Node,_:u64,_:&[u8],_:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{panic!("unexpected write")}
+        fn mutate(&mut self,_:filesystem_policy::Node,_:filesystem_policy::Namespace<'_>,_:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{panic!("unexpected mutation")}
+    }
+    struct Time;
+    impl Clock for Time {fn utc(&mut self)->Result<filesystem_policy::Utc,Error>{panic!("unexpected clock")}}
+    struct Frames { first:Message }
+    impl Channel for Frames {
+        fn receive(&mut self,raw:&mut Message)->Result<(),i64>{*raw=self.first;Ok(())}
+        fn send(&mut self,_:&Message)->Result<(),i64>{Ok(())}
+        fn close(&mut self)->[i64;2]{[0,0]}
+    }
+    #[test]
+    fn import_wire_header_and_padded_body_are_fail_closed(){
+        let mut owner=Owner::new(Storage,Time,1).unwrap();
+        let binding=Binding::new(&mut owner,7,Rights::ALL,9).unwrap();
+        let mut raw=message(9,16);put(&mut raw,3,1);put(&mut raw,4,0o755);
+        assert_eq!(import_header(&binding,&raw),Ok(0));
+        put(&mut raw,5,1);assert_eq!(import_header(&binding,&raw),Err(Error::Invalid));
+        let mut raw=message(9,17);put(&mut raw,3,1);put(&mut raw,4,2);put(&mut raw,5,3|(3<<32));
+        assert_eq!(import_header(&binding,&raw),Ok(14));
+        put(&mut raw,6,1);assert_eq!(import_header(&binding,&raw),Err(Error::Invalid));put(&mut raw,6,0);
+        put(&mut raw,2,8);assert_eq!(import_header(&binding,&raw),Err(Error::Stale));put(&mut raw,2,9);
+        let mut body=[0;MAX_READ];let mut frame=[0;FRAME];frame[..8].copy_from_slice(&3u64.to_le_bytes());frame[8..14].copy_from_slice(b"oldnew");
+        assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Ok(()));
+        assert_eq!(import_request(&binding,&mut owner,&raw,&body),Err(Error::Stale));
+        frame[14]=1;assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Err(-22));assert!(body.iter().all(|v|*v==0));
+    }
+    #[test]
+    fn import_wire_actual_server_enforces_selected_complete_request_fence(){
+        let expected=if filesystem_policy::IMPORT_PHASE==4{512}else{256};
+        assert_eq!(REQUESTS,expected);
+        let owner=Owner::new(Storage,Time,1).unwrap();
+        let mut request=message(9,6);put(&mut request,3,1);
+        let report=run_bound(owner,Frames{first:request},9,|owner|{
+            Binding::new(owner,7,Rights::ALL,9).map(|binding|(binding,None))
+        });
+        assert_eq!(report.requests,expected);assert_eq!(report.stop,Stop::Limit);
+        assert!(report.ready);assert_eq!(report.mutation_attempts,0);assert_eq!(report.cleanup,[0,0]);
     }
 }

@@ -119,14 +119,19 @@ impl Control for Native {
         &mut self,
         process: u64,
         token: u64,
-        arguments: &[u8; 512],
+        arguments: &[u8; super::FILE_ARGUMENT_BYTES],
         address: usize,
         length: usize,
     ) -> i64 {
         exec_file_snapshot(process, token, arguments, address as u64, length)
     }
     #[cfg(native_package_query)]
-    fn exec_shell(&mut self, process: u64, token: u64, arguments: &[u8; 512]) -> i64 {
+    fn exec_shell(
+        &mut self,
+        process: u64,
+        token: u64,
+        arguments: &[u8; super::FILE_ARGUMENT_BYTES],
+    ) -> i64 {
         call(
             0x23007,
             [0xa001, process, 0xc001, token, arguments.as_ptr() as u64, 0],
@@ -183,7 +188,12 @@ impl Control for Native {
 
 impl AppControl for Native {
     #[cfg(native_package_query)]
-    fn launch_query(&mut self, record: &[u8; 560], reader: u64, writer: u64) -> i64 {
+    fn launch_query(
+        &mut self,
+        record: &[u8; super::QUERY_LAUNCH_BYTES],
+        reader: u64,
+        writer: u64,
+    ) -> i64 {
         call(
             0x2300a,
             [0xa001, 0xc002, 1, record.as_ptr() as u64, reader, writer],

@@ -15,6 +15,17 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_import_roles_keep_seed_import_readonly_and_output_profiles_separate(self):
+        for phase, role in enumerate(builder['IMPORT_ROLES'], 1):
+            selected = builder['select_profile'](False, False, False, False, False, 0, import_role=role)
+            self.assertEqual(builder['validate_profile'](selected, import_role=role), selected)
+            self.assertEqual('fs_package_hash_cold' in selected, phase in (5, 6, 7))
+            self.assertEqual('fs_package_import_later' in selected, phase != 1)
+            for extra in (dict(query_role='cold'), dict(hash_leaf='seed'),
+                          dict(package='seed'), dict(cold_note=True), dict(mawk=True)):
+                with self.assertRaises(ValueError):
+                    builder['validate_profile'](selected, import_role=role, **extra)
+
     def test_query_roles_preserve_two_bounded_stages_and_reject_mixed_selections(self):
         for role in ('seed1', 'seed2', 'cold'):
             profile = builder['select_profile'](False, False, False, False, False, 0, query_role=role)

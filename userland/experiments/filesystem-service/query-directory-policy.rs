@@ -61,12 +61,15 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         if opened.node.kind != Kind::Directory {
             return Err(Error::NotDirectory);
         }
+        #[cfg(not(fs_package_import))]
         if !self.query_directories[4..6]
             .iter()
             .any(|held| held.is_some_and(|node| node.identity() == opened.node.identity()))
         {
             return Err(Error::Denied);
         }
+        #[cfg(fs_package_import)]
+        self.import_directory(opened.node)?;
         let result = self
             .backend
             .as_mut()

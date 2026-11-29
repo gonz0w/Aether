@@ -7,7 +7,9 @@
 #else
 #include "startup-identity-vendor.h"
 #endif
-#ifdef AEFD_PACKAGE_QUERY
+#ifdef AEFD_PACKAGE_IMPORT
+#define AEFD_STARTUP_BYTES 516U
+#elif defined(AEFD_PACKAGE_QUERY)
 #define AEFD_STARTUP_BYTES 408U
 #elif defined(AEFD_ZSH_FILESYSTEM_BINDINGS)
 #define AEFD_STARTUP_BYTES 336U

@@ -103,7 +103,11 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
     unsigned char raw[AEFD_ZSH_EXEC_BYTES] = {0};
     if (
 #ifdef AEFD_PACKAGE_HASH
-        b->hash_role != 1 || !aefd_hash_arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, path, argv, envp)
+        !AEFD_HASH_PROCESS_ROLE(b->hash_role) ||
+#ifdef AEFD_PACKAGE_IMPORT
+        (b->hash_role == 3 && (!f->find_callback_child || strcmp(path, "/pm/bin/sh"))) ||
+#endif
+        !aefd_hash_arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, path, argv, envp)
 #else
         b->identity.slot != 2 || !arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, argv, envp)
 #endif

@@ -22,6 +22,9 @@ struct aefd_fork {
     void *owner;
     unsigned budget;
     int phase;
+#ifdef AEFD_PACKAGE_IMPORT
+    int find_callback_child;
+#endif
     int64_t status;
 };
 /* Host injection is qualification-only. Production uses pinned copy_rebind,

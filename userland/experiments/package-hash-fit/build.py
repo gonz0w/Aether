@@ -62,10 +62,12 @@ def main():
     for name in ('sdk', 'archive', 'tools-lock', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--applet', choices=('dirname', 'sha256sum'), help='build only the affected provider')
-    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf', 'state-query-fit', 'state-query'), default='bytecount',
+    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
     args = parser.parse_args()
-    if args.profile in ('state-query-fit', 'state-query') and args.applet is not None:
+    import_role = args.profile == 'state-import'
+    multicall = args.profile in ('state-query-fit', 'state-query', 'state-import')
+    if multicall and args.applet is not None:
         parser.error('state-query-fit measures the complete fixed multicall')
     work = args.work.resolve()
     if not work.is_relative_to(ROOT / 'userland/build'):
@@ -127,9 +129,10 @@ def main():
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
         report['provider_profile'] = args.profile
-        if args.profile == 'state-query':
+        if args.profile == 'state-query' or import_role:
             bound = r1.build_query_providers('query-tool', sdk / 'musl-1.2.6', work,
-                                            sdk / 'stage/usr/lib', sdk / 'stage/usr/include')
+                                            sdk / 'stage/usr/lib', sdk / 'stage/usr/include',
+                                            package_import=import_role)
             provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
         elif args.profile in ('hash-leaf', 'state-query-fit'):
             bound = r1.build_hash_providers('hash-tool', sdk / 'musl-1.2.6', work,
@@ -172,17 +175,20 @@ def main():
                                        'pub const launch=@import("native_launch.zig");\n')
         state_tools = ('cat', 'dirname', 'find', 'id', 'ls', 'mktemp', 'rm', 'sha256sum', 'sort')
         selected_applets = (args.applet,) if args.applet else ('dirname', 'sha256sum')
-        if args.profile in ('state-query-fit', 'state-query'):
-            selected_applets = ('state-query',)
+        if multicall:
+            selected_applets = ('state-import' if import_role else 'state-query',)
+        if import_role:
+            state_tools = tuple(sorted((*state_tools, 'basename', 'chmod', 'cmp', 'cp',
+                                        'mkdir', 'mv', 'sed', 'stat', 'tr', 'wc')))
         for applet in selected_applets:
             case = work / applet
             case.mkdir()
             with tarfile.open(args.archive) as archive:
                 archive.extractall(case, filter='data')
             tree = case / ('toybox-' + source['version'])
-            if applet in ('sha256sum', 'state-query'):
+            if applet == 'sha256sum' or multicall:
                 report['sha256_read_error_patch'] = apply_hash_patch(tree, run)
-            if applet == 'state-query':
+            if multicall:
                 report['id_numeric_uid_patch'] = apply_id_patch(tree, run)
             config = HERE / ('miniconfig-' + applet)
             selected = dict(env, CC=str(targetcc), HOSTCC=str(hostcc), CPUS='2',
@@ -198,14 +204,14 @@ def main():
                 raise ValueError('standalone hidden TOYBOX anchor changed')
             # The two old profiles keep their standalone dispatch. The query
             # fit deliberately retains one multicall dispatcher for its tools.
-            if applet != 'state-query':
+            if not multicall:
                 generated.write_text(text.replace('CONFIG_TOYBOX=y', '# CONFIG_TOYBOX is not set'))
             run(['/bin/bash', 'scripts/make.sh'], tree, selected)
             active = [line for line in generated.read_text().splitlines() if line.endswith('=y')]
             if 'CONFIG_TOYBOX_LIBCRYPTO=y' in active:
                 raise ValueError('selected SHA patch requires the builtin hash implementation')
             allowed = tuple('CONFIG_' + name.upper() + '=' for name in
-                            (('toybox', *state_tools) if applet == 'state-query' else (applet,)))
+                            (('toybox', *state_tools) if multicall else (applet,)))
             unexpected = [line for line in active if not line.startswith((*allowed, 'CONFIG_TOYBOX_', 'CONFIG_IS_'))]
             if unexpected:
                 raise ValueError('unselected applets: ' + str(unexpected))
@@ -214,14 +220,18 @@ def main():
             table.write_text('#include "generated/config.h"\n#define NEWTOY(name,...) APPLET(name)\n#define OLDTOY(name,...) APPLET(name)\n#include "generated/newtoys.h"\n')
             effective = run([*common, '-I' + str(tree), '-E', '-P', table], tree, env).decode().strip()
             expected = 'APPLET(' + applet + ')'
-            if applet == 'state-query':
+            if multicall:
                 expected = '\n'.join('APPLET(' + name + ')' for name in ('toybox', *state_tools))
             if effective != expected:
                 raise ValueError('unexpected effective applet table: ' + effective)
-            if applet == 'state-query':
+            if multicall:
                 applet_sources = [*(tree / ('toys/posix/' + name + '.c') for name in
                                     ('cat', 'dirname', 'find', 'id', 'ls', 'rm', 'sort')),
                                   tree / 'toys/lsb/mktemp.c', tree / 'toys/lsb/md5sum.c']
+                if import_role:
+                    applet_sources.extend(tree / ('toys/posix/' + name + '.c') for name in
+                                          ('basename', 'chmod', 'cmp', 'cp', 'mkdir', 'sed', 'wc'))
+                    applet_sources.extend((tree / 'toys/other/stat.c', tree / 'toys/pending/tr.c'))
             else:
                 applet_sources = [tree / ('toys/posix/dirname.c' if applet == 'dirname' else 'toys/lsb/md5sum.c')]
             source_files = [tree / 'main.c', *applet_sources, *sorted((tree / 'lib').glob('*.c'))]
@@ -307,6 +317,7 @@ pub fn main() !void {
         report['status'] = {
             'state-query-fit': 'linked; state query command authority and native APIs require integration',
             'state-query': 'linked; full package query workload requires matched native qualification',
+            'state-import': 'linked; native import requires matched Owner and storage qualification',
             'hash-leaf': 'linked; matched hash bindings require native qualification',
             'bytecount': 'linked; native runtime unsupported by current package bindings',
         }[args.profile]

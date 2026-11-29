@@ -95,8 +95,8 @@ def mapping_source():
     scaffold = scaffold.replace('backing:[128][4096]u8', 'backing:[192][4096]u8')
     scaffold = scaffold.replace('/@sizeOf(State)*128+i', '/@sizeOf(State)*192+i')
     bodies = '\n'.join(file_exec.block(native, 'fn ' + name + '(') for name in
-                       ('queryEnabled', 'addPage', 'byte', 'mapOwnerStack', 'mapQueryOwner'))
-    return scaffold + 'const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};\n' + bodies + r'''
+                       ('importEnabled', 'queryEnabled', 'addPage', 'byte', 'mapOwnerStack', 'mapQueryOwner'))
+    return scaffold + 'const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;\n' + bodies + r'''
 pub fn main()void{
  const s=&states[6];for(0..31)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
  const raw=@embedFile("reference.bin");mapQueryOwner(s,raw);

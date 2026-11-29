@@ -65,6 +65,16 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
         return 0;
 #ifdef AEFD_PACKAGE_HASH
     switch (opcode) {
+#ifdef AEFD_PACKAGE_IMPORT
+    case 25:
+        return args[0] <= 16 && args[1] == name_length && name_length &&
+               name_length <= 255 && (args[2] == 0644 || args[2] == 0755);
+    case 26: {
+        size_t from = args[2] & 255;
+        return args[0] <= 16 && args[1] == name_length && args[2] >> 8 <= 16 &&
+               from && name_length > from && name_length - from <= 255;
+    }
+#endif
 #ifdef AEFD_PACKAGE_QUERY
     case 16:
         return args[0] <= 16 && args[1] == name_length && name_length &&
@@ -220,6 +230,9 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
 #ifdef AEFD_PACKAGE_QUERY
     path_call = path_call || opcode == 16 || (opcode >= 19 && opcode <= 22);
 #endif
+#ifdef AEFD_PACKAGE_IMPORT
+    path_call = path_call || opcode == 25;
+#endif
 #ifdef AEFD_PACKAGE_HASH
     path_call = path_call || opcode == 13;
 #endif
@@ -242,6 +255,9 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
     int data_call = 0;
 #ifdef AEFD_PACKAGE_QUERY
     data_call = opcode == 17;
+#endif
+#ifdef AEFD_PACKAGE_IMPORT
+    data_call = data_call || opcode == 26;
 #endif
     if (!args || !out || !shape(opcode, args, name_length) ||
         (data_call && name_length && !name) ||

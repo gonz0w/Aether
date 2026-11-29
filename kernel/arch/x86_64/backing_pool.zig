@@ -34,6 +34,11 @@ pub const Partition = struct {
         if (owners != roles.domain_count) return error.Invalid;
         return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.mawkApplicationPages(owner) catch return error.Invalid };
     }
+    pub fn filesystemPackageImport(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_import_roles.zig");
+        if (owners != roles.domain_count) return error.Invalid;
+        return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.mawkApplicationPages(owner) catch return error.Invalid };
+    }
     pub fn frame(p: Partition, plan: geometry.Plan, index: usize) geometry.Error!u64 {
         if (index >= p.count) return error.Invalid;
         return plan.frame(p.first + index);

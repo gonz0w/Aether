@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Actual query Runtime transitions with only clock/native leaf observations doubled.
+#![cfg_attr(native_package_import, allow(dead_code, unused_imports))]
 use super::*;
 use af07_transport::Kernel;
 use std::{boxed::Box, vec};
@@ -114,6 +115,7 @@ fn payload(phase: u8) -> Payload<'static> {
     Payload::parse(Box::leak(raw.into_boxed_slice()), phase).unwrap()
 }
 #[cfg(not(native_package_hash_cold))]
+#[cfg(not(native_package_import))]
 #[test]
 fn query_seed_finish_accepts_actual_seventy_eight_effects_without_shell_cleanup() {
     let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
@@ -131,6 +133,7 @@ fn query_seed_finish_accepts_actual_seventy_eight_effects_without_shell_cleanup(
     assert_eq!(runtime.budget.deadline.get(), 6100);
     assert_eq!(runtime.finish_seed(), Err(-9));
 }
+#[cfg(not(native_package_import))]
 #[test]
 fn query_root_launch_packs_selected_command_and_six_real_environment_values() {
     for (phase, argc, command) in [(3, 4, b"list".as_slice()), (4, 5, b"files".as_slice())] {
@@ -174,6 +177,7 @@ fn namespace<'a>(
         ends,
         bodies: 0,
         cleanup: false,
+        import_phase: 0,
         closed: None,
     }
 }
@@ -185,6 +189,36 @@ fn directory_frame(op: u64) -> Message {
     }
     frame
 }
+#[cfg(native_package_import)]
+#[test]
+fn import_namespace_request_ceiling_reserves_shutdown_for_every_role() {
+    for phase in 1..=8 {
+        let ceiling = if phase == 4 { 512 } else { 256 };
+        let mut budget = namespace_budget();
+        let mut count = ceiling - SHUTDOWN_REQUESTS - 1;
+        let mut ends = [End::EMPTY; 4];
+        let trace = Rc::new(RefCell::new(Transfers::default()));
+        let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        io.import_phase = phase;
+
+        let request = directory_frame(12);
+        assert_eq!(io.send(&request), Ok(()));
+        assert_eq!(io.send(&request), Err(-28));
+        assert_eq!(trace.borrow().bytes.len(), 64);
+        io.cleanup = true;
+        assert_eq!(io.send(&request), Err(-28));
+
+        let close = directory_frame(3);
+        for _ in 0..SHUTDOWN_REQUESTS {
+            assert_eq!(io.send(&close), Ok(()));
+        }
+        assert_eq!(io.send(&close), Err(-28));
+        io.disarm();
+        assert_eq!(count, ceiling);
+        assert_eq!(trace.borrow().bytes.len(), 64 * (1 + SHUTDOWN_REQUESTS as usize));
+    }
+}
+#[cfg(not(native_package_import))]
 #[test]
 fn query_namespace_directory_request_has_exact_transfer_and_one_request_credit() {
     let mut budget = namespace_budget();
@@ -221,6 +255,7 @@ fn query_namespace_directory_request_has_exact_transfer_and_one_request_credit()
     }
     assert_eq!(frame, input);
 }
+#[cfg(not(native_package_import))]
 #[test]
 fn query_namespace_reserved_operations_cannot_consume_credit_or_transfer() {
     let mut budget = namespace_budget();
@@ -240,6 +275,7 @@ fn query_namespace_reserved_operations_cannot_consume_credit_or_transfer() {
     assert!(trace.borrow().bytes.is_empty());
 }
 #[cfg(native_package_hash_cold)]
+#[cfg(not(native_package_import))]
 #[test]
 fn query_namespace_directory_request_respects_shutdown_and_request_reserve() {
     let mut budget = namespace_budget();
@@ -261,6 +297,7 @@ fn query_namespace_directory_request_respects_shutdown_and_request_reserve() {
     assert!(trace.borrow().chunks.is_empty());
 }
 
+#[cfg(not(native_package_import))]
 #[test]
 fn query_reentered_shell_allocates_a_child_above_the_committed_map() {
     let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
@@ -319,6 +356,7 @@ fn query_reentered_shell_allocates_a_child_above_the_committed_map() {
     assert_eq!(runtime.next_map, 7);
 }
 
+#[cfg(not(native_package_import))]
 #[test]
 fn query_pipe_retirement_tracks_exact_capture_debt_and_conservative_frames() {
     fn frame(op: u32, reference: u32, selector: u32, count: u32) -> [u8; 32] {
@@ -441,4 +479,168 @@ fn query_pipe_retirement_tracks_exact_capture_debt_and_conservative_frames() {
     assert_eq!(word(&create(&mut runtime.streams, child), 0), 0);
     // Four genuinely held objects still exhaust the fixed pool.
     assert_eq!(word(&create(&mut runtime.streams, child), 0) as i32, -23);
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_wide_trace_preserves_fields_chunks_and_refuses_overflow_without_effects() {
+    let state_bytes = core::mem::size_of::<Runtime<Clock>>();
+    assert!(
+        state_bytes <= 32 * 1024,
+        "selected host Runtime state {state_bytes} exceeds owned region"
+    );
+    std::println!("IMPORT_RUNTIME_HOST_STATE_BYTES={state_bytes}");
+    assert_eq!(TRACE_EVENTS, 1024);
+    assert_eq!(TRACE_EVENT_BYTES, 5);
+    let mut trace = [0; TRACE_EVENTS * TRACE_EVENT_BYTES];
+    let mut count: TraceCount = 0;
+    record_trace_event(&mut trace, &mut count, 3, 538, (6 << 8) | 64).unwrap();
+    assert_eq!(&trace[..5], &[3, 26, 2, 64, 6]);
+    for kind in [0, 5, u8::MAX] {
+        let before = trace;
+        assert_eq!(
+            record_trace_event(&mut trace, &mut count, kind, 13, 0),
+            Err(-22)
+        );
+        assert_eq!(count, 1);
+        assert_eq!(trace, before);
+    }
+    let before = trace;
+    assert_eq!(
+        record_trace_event(&mut trace, &mut count, 1, 65536, 0),
+        Err(-5)
+    );
+    assert_eq!(count, 1);
+    assert_eq!(trace, before);
+    assert_eq!(
+        record_trace_event(&mut trace, &mut count, 1, 13, 65536),
+        Err(-5)
+    );
+    assert_eq!(count, 1);
+    assert_eq!(trace, before);
+    for _ in 1..TRACE_EVENTS {
+        record_trace_event(&mut trace, &mut count, 4, 538, 0).unwrap();
+    }
+    assert_eq!(usize::from(count), 1024);
+    let before = trace;
+    assert_eq!(
+        record_trace_event(&mut trace, &mut count, 1, 13, 538),
+        Err(-28)
+    );
+    assert_eq!(trace, before);
+    let mut work = [0; 4096];
+    let n = import_trace_chunk(&trace, count, &mut work, 0, 256).unwrap();
+    assert!(n < 4096);
+    assert!(
+        work[..n]
+            .starts_with(b"AETHER IMPORT TRACE v=1 total=1024 offset=0 events=256 data=031a024006")
+    );
+    let n = import_trace_chunk(&trace, count, &mut work, 768, 256).unwrap();
+    assert!(
+        work[..n].starts_with(b"AETHER IMPORT TRACE v=1 total=1024 offset=768 events=256 data=")
+    );
+    assert_eq!(
+        import_trace_chunk(&trace, count, &mut work, 0, 257),
+        Err(-22)
+    );
+    assert_eq!(
+        import_trace_chunk(&trace, count, &mut work, 1023, 2),
+        Err(-22)
+    );
+    assert_eq!(import_trace_chunk(&trace, count, &mut work, 0, 0), Err(-22));
+    let n = import_trace_chunk(&trace, 0, &mut work, 0, 0).unwrap();
+    assert_eq!(
+        &work[..n],
+        b"AETHER IMPORT TRACE v=1 total=0 offset=0 events=0 data=\n"
+    );
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_reserve() {
+    fn put(raw: &mut Message, word: usize, value: u64) {
+        raw[word * 8..word * 8 + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut chmod = directory_frame(16);
+    put(&mut chmod, 3, 0x102);
+    put(&mut chmod, 4, 0o755);
+    let mut moved = directory_frame(17);
+    put(&mut moved, 3, 0x101);
+    put(&mut moved, 4, 0x201);
+    put(&mut moved, 5, 30 | (30 << 32));
+    for (header, bodies) in [(chmod, 0), (moved, 2)] {
+        let trace = Rc::new(RefCell::new(Transfers::default()));
+        let mut budget = namespace_budget();
+        let mut count = 40;
+        let mut ends = [End::EMPTY; 4];
+        let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        io.import_phase = 5;
+        assert_eq!(Channel::send(&mut io, &header), Err(-22));
+        io.import_phase = 4;
+        let got = Channel::send(&mut io, &header);
+        if cfg!(native_package_hash_cold) {
+            assert_eq!(got, Ok(()));
+            assert_eq!(io.bodies, bodies);
+            let mut body = [0; 128];
+            body[..8].copy_from_slice(&3u64.to_le_bytes());
+            body[8..38].fill(b'a');
+            body[38..68].fill(b'b');
+            for chunk in body[..bodies * 64].chunks_exact(64) {
+                Channel::send(&mut io, chunk.try_into().unwrap()).unwrap();
+            }
+            assert_eq!(io.bodies, 0);
+        } else {
+            assert_eq!(got, Err(-22));
+        }
+        io.disarm();
+        assert_eq!(
+            count,
+            if cfg!(native_package_hash_cold) {
+                41
+            } else {
+                40
+            }
+        );
+        if cfg!(native_package_hash_cold) {
+            assert_eq!(&trace.borrow().bytes[..64], &header);
+            assert_eq!(trace.borrow().bytes.len(), 64 * (1 + bodies));
+        } else {
+            assert!(trace.borrow().bytes.is_empty());
+        }
+    }
+    if !cfg!(native_package_hash_cold) {
+        return;
+    }
+    for (mut header, word, value) in [
+        (chmod, 4, 0o1000),
+        (chmod, 5, 1),
+        (moved, 5, 0),
+        (moved, 5, 256 | (1 << 32)),
+        (moved, 6, 1),
+    ] {
+        put(&mut header, word, value);
+        let trace = Rc::new(RefCell::new(Transfers::default()));
+        let mut budget = namespace_budget();
+        let mut count = 40;
+        let mut ends = [End::EMPTY; 4];
+        let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        io.import_phase = 4;
+        assert_eq!(Channel::send(&mut io, &header), Err(-22));
+        io.disarm();
+        assert_eq!(count, 41);
+        assert!(trace.borrow().bytes.is_empty());
+    }
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut budget = namespace_budget();
+    let mut count = 512 - SHUTDOWN_REQUESTS;
+    let mut ends = [End::EMPTY; 4];
+    let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+    io.import_phase = 4;
+    assert_eq!(Channel::send(&mut io, &moved), Err(-28));
+    io.cleanup = true;
+    assert_eq!(Channel::send(&mut io, &chmod), Err(-28));
+    io.disarm();
+    assert_eq!(count, 512 - SHUTDOWN_REQUESTS);
+    assert_eq!(budget.reserve, 12);
+    assert!(trace.borrow().bytes.is_empty());
 }

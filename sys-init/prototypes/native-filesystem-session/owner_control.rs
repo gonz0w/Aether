@@ -2,13 +2,17 @@
 #![no_std]
 //! Trusted owner-side mechanisms. Labels never confer native authority.
 use af07_transport::Kernel;
-pub const FILE_ARGUMENT_BYTES: usize = if cfg!(native_package_query) {
+pub const FILE_ARGUMENT_BYTES: usize = if cfg!(native_package_import) {
+    1152
+} else if cfg!(native_package_query) {
     512
 } else if cfg!(native_package_mawk) {
     400
 } else {
     272
 };
+#[cfg(native_package_query)]
+pub const QUERY_LAUNCH_BYTES: usize = FILE_ARGUMENT_BYTES + 48;
 pub type Status = (i64, u64, u64);
 /// Delivered-interrupt ticks only; zero must never disable an armed deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,14 +97,19 @@ pub trait Control: Kernel + Clone {
         &mut self,
         _process: u64,
         _token: u64,
-        _arguments: &[u8; 512],
+        _arguments: &[u8; FILE_ARGUMENT_BYTES],
         _address: usize,
         _length: usize,
     ) -> i64 {
         -38
     }
     #[cfg(native_package_query)]
-    fn exec_shell(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> i64 {
+    fn exec_shell(
+        &mut self,
+        _process: u64,
+        _token: u64,
+        _arguments: &[u8; FILE_ARGUMENT_BYTES],
+    ) -> i64 {
         -38
     }
     fn receipt(&mut self, process: u64) -> Status;
@@ -109,7 +118,12 @@ pub trait Control: Kernel + Clone {
 /// Additive selected one-app seam; existing Control implementors are unchanged.
 pub trait AppControl: Control {
     #[cfg(native_package_query)]
-    fn launch_query(&mut self, _record: &[u8; 560], _reader: u64, _writer: u64) -> i64 {
+    fn launch_query(
+        &mut self,
+        _record: &[u8; QUERY_LAUNCH_BYTES],
+        _reader: u64,
+        _writer: u64,
+    ) -> i64 {
         -38
     }
     fn launch_app(&mut self, record: &[u8; 320], reader: u64, writer: u64) -> i64;
@@ -285,7 +299,7 @@ mod host_trap {
     #[test]
     fn actual_query_controls_bind_cache_windows_shell_source_and_packed_root() {
         let mut native = Native;
-        let args = [0; 512];
+        let args = [0; FILE_ARGUMENT_BYTES];
         for address in [0x910000, 0x954000] {
             assert_eq!(
                 native.exec_cached(0xb0000106, 15, &args, address, 208088),

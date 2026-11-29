@@ -47,7 +47,7 @@ def observe(raw, transport, role, *, image_record=None):
 
 def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
         ready_marker=b'NATIVE MEMORY admitted slot=1 generation=1 ',
-        prepare_media=None, create_session=None):
+        prepare_media=None, create_session=None, stage_name=None):
     session = args.session.absolute()
     require(not session.is_symlink(), 'unsafe session')
     if (args.role == 'seed' if create_session is None else create_session):
@@ -56,7 +56,7 @@ def run(args, *, observer=observe, profile_prefix='package-', label='bytecount',
             and session.stat().st_mode & 0o077 == 0, 'session must be private and owned')
     with (session / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        stage = session / args.role
+        stage = session / (args.role if stage_name is None else stage_name)
         stage.mkdir(mode=0o700)
         report = recipe.checked(args.image / 'image.json', args.image_report_sha256)
         record = recipe.read_json(report)

@@ -27,12 +27,28 @@
 #if defined(AETHER_FS_PACKAGE_QUERY_SECOND) && !defined(AETHER_FS_PACKAGE_QUERY)
 #error "The second package writer requires the query selection"
 #endif
+#ifdef AETHER_FS_PACKAGE_IMPORT
+#if !defined(AETHER_PACKAGE_IMPORT_PHASE) || AETHER_PACKAGE_IMPORT_PHASE < 1 || AETHER_PACKAGE_IMPORT_PHASE > 8 || !defined(AETHER_FS_PACKAGE_QUERY)
+#error "Native import requires one explicit matched phase"
+#endif
+#if AETHER_PACKAGE_IMPORT_PHASE != 1
+#define AETHER_FS_PACKAGE_IMPORT_LATER 1
+#endif
+#endif
 #ifdef AETHER_FS_PACKAGE_HASH
+#if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4
+#define AETHER_FS_HOME_REQUEST_LIMIT 512
+#else
 #define AETHER_FS_HOME_REQUEST_LIMIT 256
+#endif
 #ifndef AETHER_PACKAGE_HASH_SEED_MUTATIONS
 #error "Hash leaf requires its frozen exact seed mutation count"
 #endif
-#if defined(AETHER_FS_PACKAGE_MAWK) || defined(AETHER_FS_PACKAGE_QUERY)
+#if defined(AETHER_FS_PACKAGE_IMPORT)
+#if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 0 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80
+#error "Native import exceeds the unchanged mutation bound"
+#endif
+#elif defined(AETHER_FS_PACKAGE_MAWK) || defined(AETHER_FS_PACKAGE_QUERY)
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 13 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80
 #error "Mawk seed exceeds its derived closed mutation bound"
 #endif
@@ -225,7 +241,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 h->flags == 48 && !close_attempted &&
                 !h->service.reader_close && !h->service.writer_close;
     }
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND)
+#if defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND) || defined(AETHER_FS_PACKAGE_IMPORT_LATER)
     valid = valid && !h->mkdir.provider && !h->mkdir.returned &&
             !h->create.provider && !h->create.returned;
 #ifdef AETHER_FS_PACKAGE_HASH_COLD
@@ -289,7 +305,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 (h->service.stop == 2 || h->service.stop == 5) &&
                 h->service.error && !h->service.txg && !h->service.bytes_staged;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_PACKAGE_BYTECOUNT_COLD) || defined(AETHER_FS_PACKAGE_QUERY_SECOND) || defined(AETHER_FS_PACKAGE_IMPORT_LATER)
     if (accepted) {
         switch (h->phase) {
         case 0:

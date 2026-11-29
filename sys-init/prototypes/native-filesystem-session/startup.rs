@@ -12,7 +12,16 @@ pub struct Identity {
 impl Identity {
     /// Caller must already own the kernel-admitted instance and its channel.
     pub fn admitted(slot: u32, epoch: u32, handle: u64) -> Result<Self, i32> {
-        if !(1..=if cfg!(native_package_query) { 5 } else { 4 }).contains(&slot) || !(1..=15).contains(&epoch) {
+        if !(1..=if cfg!(native_package_import) {
+            9
+        } else if cfg!(native_package_query) {
+            5
+        } else {
+            4
+        })
+            .contains(&slot)
+            || !(1..=if cfg!(native_package_import) { 48 } else { 15 }).contains(&epoch)
+        {
             return Err(-22);
         }
         let suffix = ((epoch as u64) << 8) | (slot as u64 + 1);
@@ -23,7 +32,7 @@ impl Identity {
             slot,
             epoch,
             handle,
-            pid: epoch * 7 + slot + 1,
+            pid: epoch * if cfg!(native_package_import) { 11 } else { 7 } + slot + 1,
             memory: 0x40000000 | suffix,
         })
     }
@@ -38,6 +47,22 @@ pub fn greeting(identity: Identity, shell: u32, parent: u32) -> Result<[u8; 32],
     if !(1..=3).contains(&shell) {
         return Err(-22);
     }
+    #[cfg(native_package_import)]
+    {
+        let suffix = parent.saturating_sub(1);
+        if shell != 1
+            || if identity.slot == 1 {
+                identity.epoch != 1 || parent != 11
+            } else {
+                parent != 13
+                    && !((2..=9).contains(&(suffix % 11)) && (1..=48).contains(&(suffix / 11)))
+                    || parent == identity.pid
+            }
+        {
+            return Err(-9);
+        }
+    }
+    #[cfg(not(native_package_import))]
     if identity.slot == 1 {
         if identity.epoch != shell || parent != 7 {
             return Err(-9);
@@ -46,10 +71,14 @@ pub fn greeting(identity: Identity, shell: u32, parent: u32) -> Result<[u8; 32],
         return Err(-9);
     }
     let mut frame = [0; 32];
-    frame[..8].copy_from_slice(b"AEFSH001");
+    frame[..8].copy_from_slice(if cfg!(native_package_import) {
+        b"AEFSH002"
+    } else {
+        b"AEFSH001"
+    });
     for (field, value) in frame[8..].as_chunks_mut::<4>().0.iter_mut().zip([
         29,
-        7,
+        if cfg!(native_package_import) { 11 } else { 7 },
         identity.slot,
         identity.epoch,
         parent,

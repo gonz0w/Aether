@@ -4,6 +4,15 @@ use super::*;
 use policy::Namespace;
 
 unsafe extern "C" {
+    #[cfg(fs_package_import)]
+    fn aether_zpl_import_mode(view: *mut c_void, object: u64, generation: u64,
+        permissions: u64, seconds: u64, nanos: u64, result: *mut RawWrite) -> i32;
+    #[cfg(fs_package_import)]
+    fn aether_zpl_import_rename(view: *mut c_void, source: u64, source_generation: u64,
+        from: *const u8, from_length: usize, destination: u64,
+        destination_generation: u64, to: *const u8, to_length: usize, object: u64,
+        generation: u64, directory: i32, seconds: u64, nanos: u64,
+        result: *mut RawWrite) -> i32;
     fn aether_zpl_create(
         view: *mut c_void,
         directory: u64,
@@ -61,6 +70,42 @@ unsafe extern "C" {
 }
 
 impl Zpl<'_> {
+    #[cfg(fs_package_import)]
+    pub(super) fn import_mutation_inner(&mut self, operation: policy::ImportMutation<'_>, utc: Utc)
+        -> Result<Completion, Lost> {
+        if self.consumed || self.writes == policy::MUTATION_LIMIT {
+            return Ok(Completion { error: 28, txg: 0, bytes_staged: 0, state: 0 });
+        }
+        if utc.seconds > i64::MAX as u64 || utc.nanoseconds >= 1_000_000_000 {
+            return Ok(Completion { error: 22, txg: 0, bytes_staged: 0, state: 0 });
+        }
+        self.writes += 1;
+        let mut raw = RawWrite::default();
+        // SAFETY: exclusively borrowed live view/SPA; identities have been held
+        // and checked by Owner. All exact slices and initialized output remain
+        // disjoint for this synchronous call; C retains no pointer.
+        let error = unsafe { match operation {
+            policy::ImportMutation::Mode { node, permissions } => {
+                let (object, generation) = node.identity();
+                aether_zpl_import_mode(self.pointer.as_ptr(), object, generation,
+                    permissions, utc.seconds, utc.nanoseconds, &mut raw)
+            }
+            policy::ImportMutation::Rename { source, destination, child, from, to } => {
+                let (parent, generation) = source.identity();
+                let (target, target_generation) = destination.identity();
+                let (object, object_generation) = child.identity();
+                aether_zpl_import_rename(self.pointer.as_ptr(), parent, generation,
+                    from.as_ptr(), from.len(), target, target_generation,
+                    to.as_ptr(), to.len(), object, object_generation,
+                    i32::from(child.kind() == Kind::Directory), utc.seconds,
+                    utc.nanoseconds, &mut raw)
+            }
+        }};
+        let error = if error == 0 && raw.state == 2 && raw.txg > 0 && raw.bytes_staged == 0 {
+            self.finish_mixed(&raw, None)
+        } else { error };
+        Ok(Completion { error, txg: raw.txg, bytes_staged: raw.bytes_staged, state: raw.state })
+    }
     pub(super) fn namespace_mutation(
         &mut self,
         directory: Node,
@@ -201,10 +246,16 @@ impl Zpl<'_> {
     ) -> (i32, RawNode) {
         let (parent, generation) = directory.identity();
         let mut created = RawNode::default();
+        #[cfg(fs_package_import)]
+        let import_executable = (self.writes == 9 && name == b"awk" && policy::IMPORT_PHASE == 1)
+            || (self.writes == 1 && name == b"toybox" && policy::IMPORT_PHASE == 2);
+        #[cfg(all(fs_package_hash, not(fs_package_import)))]
+        let import_executable = false;
         // SAFETY: exclusive live context/SPA; exact initialized name borrow and
         // disjoint initialized node/progress outputs; synchronous, no escape.
         #[cfg(fs_package_hash)]
-        if (cfg!(fs_package_query)
+        if import_executable
+            || (cfg!(fs_package_query) && !cfg!(fs_package_import)
             && ((cfg!(fs_package_query_second) && self.writes == 1 && name == b"toybox")
                 || (!cfg!(fs_package_query_second) && self.writes == 7 && name == b"awk")))
             || (cfg!(fs_package_mawk) && self.writes == 3 && name == b"awk")

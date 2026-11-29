@@ -309,6 +309,17 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             return Err(Error::InvalidCompletion);
         }
         if completion.error == 0 && completion.state == 2 && completion.txg > 0 {
+            #[cfg(fs_package_import)]
+            {
+                if creating {
+                    let node = self.backend.as_mut().ok_or(Error::Closed)?.lookup(parent.node, source)?;
+                    if let Err(error) = self.import_created(parent.node, source, node) {
+                        self.retire(); return Err(error);
+                    }
+                } else if removing {
+                    self.import_removed(file.ok_or(Error::InvalidMetadata)?);
+                }
+            }
             return Ok(completion);
         }
         if (1..=4095).contains(&completion.error) {
@@ -509,6 +520,8 @@ impl<B: CreatingBackend, C: Clock> Owner<B, C> {
             }) {
                 return Err(Error::InvalidMetadata);
             }
+            #[cfg(fs_package_import)]
+            self.import_created(parent.node, component, node)?;
             self.handles[free] = Some(Open {
                 serial,
                 session: session.serial,

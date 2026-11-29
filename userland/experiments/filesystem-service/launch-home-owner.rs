@@ -218,13 +218,18 @@ fn run(state: &mut HomeLaunchState) -> i32 {
         || cfg!(fs_home_terminfo_six) && home.mutation_attempts != 6
         || cfg!(fs_home_terminfo_seven) && home.mutation_attempts != 7
         || cfg!(fs_home_terminfo_nine) && home.mutation_attempts != 9
-        || cfg!(fs_package_hash)
+        || cfg!(fs_package_hash) && !cfg!(fs_package_import)
             && home.mutation_attempts
                 != if cfg!(fs_package_hash_cold) {
                     0
                 } else {
                     result::hash_seed_mutations()
                 }
+        || cfg!(fs_package_import) && match result::import_phase() {
+            4 => home.mutation_attempts == 0 || home.mutation_attempts > 80 || service.state != 2,
+            8 => !(1..=2).contains(&home.mutation_attempts) || service.state != 2 || service.bytes_staged != 2,
+            _ => home.mutation_attempts != result::hash_seed_mutations(),
+        }
         || cfg!(fs_package_bytecount)
             && (home.mutation_attempts
                 != if cfg!(fs_package_bytecount_cold) {

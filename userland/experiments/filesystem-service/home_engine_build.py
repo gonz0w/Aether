@@ -21,6 +21,8 @@ PACKAGE_SEED_PROFILE = (*PROFILE[:-1], 'fs_package_bytecount')
 PACKAGE_COLD_PROFILE = (*PACKAGE_SEED_PROFILE, 'fs_package_bytecount_cold')
 HASH_SEED_PROFILE = (*PROFILE[:-1], 'fs_package_hash')
 HASH_COLD_PROFILE = (*HASH_SEED_PROFILE, 'fs_package_hash_cold')
+IMPORT_ROLES = ('import-seed-first', 'import-seed-tools', 'import-seed-inputs',
+                'import', 'import-list', 'import-files', 'import-verify', 'import-run')
 DRAIN_CASES = ('file_prefix', 'exec_prefix', 'fork_prefix', 'stream', 'no_ack',
                'partial_ack', 'exit_deadline', 'pending_fragment')
 CRATES = (
@@ -49,7 +51,10 @@ def drain_selection(drain_case):
     return 0 if drain_case == 'none' else DRAIN_CASES.index(drain_case) + 1
 
 
-def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None):
+def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None):
+    if import_role is not None:
+        phase = IMPORT_ROLES.index(import_role) + 1
+        return (HASH_COLD_PROFILE if phase in (5, 6, 7) else HASH_SEED_PROFILE) + ('fs_package_query', 'fs_package_import') + (('fs_package_import_later',) if phase != 1 else ())
     if query_role is not None:
         return (HASH_COLD_PROFILE if query_role == 'cold' else HASH_SEED_PROFILE) + ('fs_package_query',) + (('fs_package_query_second',) if query_role == 'seed2' else ())
     if hash_leaf is not None:
@@ -61,7 +66,7 @@ def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, termin
             else TERMINFO_PROFILE if terminfo_six else DRAIN_PROFILE if case_id else PROFILE)
 
 
-def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None):
+def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None):
     case_id = drain_selection(drain_case)
     if type(terminfo_six) is not bool or terminfo_six and case_id:
         raise ValueError('AF09 terminfo-six requires its closed non-drain selection')
@@ -85,7 +90,9 @@ def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo
         raise ValueError('mawk requires the closed hash seed or cold composition')
     if query_role is not None and (query_role not in ('seed1', 'seed2', 'cold') or hash_leaf is not None or package is not None or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
         raise ValueError('queries require one dedicated role')
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role)
+    if import_role is not None and (import_role not in IMPORT_ROLES or query_role is not None or hash_leaf is not None or package is not None or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
+        raise ValueError('native import requires one dedicated role')
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role)
     if tuple(profile) != selected:
         raise ValueError('AF09 profile must match every explicit selected flag')
     return selected
@@ -160,7 +167,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -170,10 +177,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     """
     case_id = drain_selection(drain_case)
     mawk = mawk_inputs is not None
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role)
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
-                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role)
+                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role)
     if (package is None) != (package_elf is None):
         raise ValueError('package roles require the matched bytecount ELF')
     if package is not None and source_toolchain is None:
@@ -184,7 +191,30 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         package_bytes = package_elf.stat().st_size
         if not 40960 < package_bytes <= 45056:
             raise ValueError('bytecount seed must consume exactly eleven write chunks')
-    if query_role is not None:
+    if import_role is not None:
+        if import_inputs is None or import_pins is None or source_toolchain is None or hash_tools is not None or query_inputs is not None:
+            raise ValueError('native import requires nineteen inputs and independent pins')
+        payload = runpy.run_path(str(R.parent / 'sys-init/scripts/package_import_payload.py'))
+        if not isinstance(import_inputs, (tuple, list)) or len(import_inputs) != 19:
+            raise ValueError('native import requires nineteen ordered input files')
+        hash_payload = [Path(p).resolve() for p in import_inputs]
+        if len(set(hash_payload)) != 19 or any(p.is_symlink() or not p.is_file() for p in hash_payload):
+            raise ValueError('native import inputs must be distinct ordinary files')
+        members = []
+        for index, path in enumerate(hash_payload, 1):
+            with path.open('rb') as stream:
+                data = stream.read(payload['cap_for'](index) + 1)
+            if len(data) > payload['cap_for'](index):
+                raise ValueError('native import member exceeds bounded intake')
+            members.append(data)
+        members = tuple(members)
+        _, seed_effects = payload['pack'](import_role, members, pins=import_pins)
+        sizes = [len(b) for b in members]
+        phase = IMPORT_ROLES.index(import_role) + 1
+        hash_mutations = seed_effects if phase <= 3 else 80 if phase == 4 else 2 if phase == 8 else 0
+    elif import_inputs is not None or import_pins is not None:
+        raise ValueError('import inputs and pins require a dedicated import role')
+    elif query_role is not None:
         if query_inputs is None or hash_tools is not None or source_toolchain is None:
             raise ValueError('queries require ten fixed inputs and source toolchain')
         hash_payload, sizes, hash_mutations = validate_query_inputs(query_inputs, query_role)
@@ -216,7 +246,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             raise ValueError('AF09 native Rust dependency manifest')
         pins = json.loads(pins_path.read_text())
     else:
-        if not (terminfo_nine or cold_note or package is not None or hash_leaf is not None or query_role is not None):
+        if not (terminfo_nine or cold_note or package is not None or hash_leaf is not None or query_role is not None or import_role is not None):
             raise ValueError('source toolchain is limited to the selected R1 profiles')
         pins_path, pins = source_toolchain
     for name in ('rustc', 'clippy-driver', 'lld', 'nm', 'readelf'):
@@ -249,7 +279,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     if hash_payload is not None:
         for path in hash_payload:
             inputs[str(path)] = sha(path)
-        for name in (('package-query-policy.rs', 'native-query.rs', 'query-directory-policy.rs', 'query-directory-service.rs') if query_role is not None else ('package-hash-policy.rs', 'native-hash.rs')):
+        for name in (('import-engine-policy.rs', 'native-query.rs', 'query-directory-policy.rs', 'query-directory-service.rs') if import_role is not None else ('package-query-policy.rs', 'native-query.rs', 'query-directory-policy.rs', 'query-directory-service.rs') if query_role is not None else ('package-hash-policy.rs', 'native-hash.rs')):
             path = S / name
             sources[str(path)] = inputs[str(path)] = sha(path)
     retained = record.setdefault('inputs', {})
@@ -285,7 +315,13 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             role=package, bytes=package_bytes, sha256=inputs[str(package_elf)])
 
     if hash_payload is not None:
-        if query_role is not None:
+        if import_role is not None:
+            names = payload['NAMES']
+            env.update(AETHER_PACKAGE_IMPORT_PHASE=str(phase),
+                       AETHER_PACKAGE_IMPORT_ELF_SHA256=sha(hash_payload[16]),
+                       AETHER_PACKAGE_IMPORT_LICENSE_SHA256=sha(hash_payload[17]))
+            env.update({f'AETHER_PACKAGE_IMPORT_BYTES_{i}': str(n) for i,n in enumerate(sizes,1)})
+        elif query_role is not None:
             names = QUERY_NAMES
             env.update(AETHER_PACKAGE_QUERY_AWK_BYTES=str(sizes[0]),
                        AETHER_PACKAGE_QUERY_TOYBOX_BYTES=str(sizes[4]))
@@ -298,13 +334,17 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             env.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(sizes[1]),
                        AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(sizes[2]))
         env['AETHER_PACKAGE_HASH_SEED_MUTATIONS'] = str(hash_mutations)
-        item = dict(role=query_role or hash_leaf,
-            expected_mutations=0 if (query_role or hash_leaf) == 'cold' else hash_mutations, seed_mutations=hash_mutations,
-            request_limit=256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
+        item = dict(role=import_role or query_role or hash_leaf,
+            expected_mutations=None if import_role in ('import', 'import-run') else 0 if (query_role or hash_leaf) == 'cold' else hash_mutations, seed_mutations=hash_mutations,
+            request_limit=512 if import_role == 'import' else 256, files={name: dict(path=str(path), bytes=n, sha256=inputs[str(path)])
                 for name,path,n in zip(names,hash_payload,sizes)})
         if mawk:
             item.update(namespace_ledger=mawk_ledger(sizes))
-        record['home_engine_rust']['package_query' if query_role else 'package_mawk' if mawk else 'package_hash'] = item
+        if import_role is not None:
+            item.update(phase=phase, independent_descriptor_sha256=import_pins[0], independent_target_sha256=import_pins[1], mutation_limit=hash_mutations)
+            if phase == 8:
+                item['allowed_mutation_outcomes'] = [1, 2]
+        record['home_engine_rust']['package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash'] = item
 
 
     def run(label, argv):

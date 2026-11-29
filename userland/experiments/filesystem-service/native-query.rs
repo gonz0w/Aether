@@ -14,6 +14,12 @@ pub(super) fn bootstrap<
     let admin = owner.attach(peer, all).map_err(|e| (3, e))?;
     #[cfg(not(any(fs_package_hash_cold, fs_package_query_second)))]
     {
+    #[cfg(not(fs_package_import))]
+    let create = !cfg!(any(fs_package_hash_cold, fs_package_query_second));
+    #[cfg(fs_package_import)]
+    let create = filesystem_bridge::policy::IMPORT_PHASE == 1;
+    if create
+    {
         let observed = owner.namespace_observed(
             peer,
             admin.session,
@@ -25,6 +31,7 @@ pub(super) fn bootstrap<
             out.flags |= ORDERED;
         }
         result.map_err(|e| (4, e))?;
+    }
     }
     #[cfg(any(fs_package_hash_cold, fs_package_query_second))]
     let _ = out;

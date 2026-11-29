@@ -25,6 +25,8 @@ ZFS = 'zfs-71a9f9578616a90c3c14bb59629fb4d31bfd68d1'
 SDK_SHA = '2459a32ba53cfc1dd62160d4bb8ea8e1afbac3615f2784c7351ad04f91183719'
 RUNTIME_SHA = '661a590b5779605008947559e76c9ff22229b62324aac9f4c937aca30e5fa440'
 SUPPORT_SHA = '33213650e4491c2eb89187f97289d56225d3c3828b049886b1047e325395b098'
+IMPORT_ROLES = ('import-seed-first', 'import-seed-tools', 'import-seed-inputs',
+                'import', 'import-list', 'import-files', 'import-verify', 'import-run')
 
 
 def sha(path):
@@ -44,6 +46,21 @@ def build(args):
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
     query_role = {'query-seed-first': 'seed1', 'query-seed-second': 'seed2',
                   'query-list': 'cold', 'query-files': 'cold'}.get(args.role)
+    import_role = args.role if args.role in IMPORT_ROLES else None
+    import_folder = getattr(args, 'import_inputs', None)
+    import_pins = (getattr(args, 'import_descriptor_sha256', None),
+                   getattr(args, 'import_target_sha256', None))
+    need((import_role is not None) == (import_folder is not None),
+         'import roles require --import-inputs DIR')
+    need((import_role is not None and all(import_pins)) or
+         (import_role is None and import_pins == (None, None)),
+         'import roles require both independent descriptor and target SHA-256 pins')
+    import_files = None
+    if import_role is not None:
+        payload = runpy.run_path(str(ROOT / 'sys-init/scripts/package_import_payload.py'))
+        members = payload['read_inputs'](import_folder)
+        payload['pack'](import_role, members, pins=import_pins)
+        import_files = tuple(import_folder / name for name in payload['NAMES'])
     query_folder = getattr(args, 'query_inputs', None)
     need((query_role is not None) == (query_folder is not None),
          'query roles require --query-inputs DIR')
@@ -128,7 +145,9 @@ def build(args):
              terminfo_nine=args.role == 'seed', cold_note=args.role == 'note',
              source_toolchain=(lock, pins), package=package_role, package_elf=args.package_elf,
              hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files,
-             query_role=query_role, query_inputs=query_files)
+             query_role=query_role, query_inputs=query_files,
+             import_role=import_role, import_inputs=import_files,
+             import_pins=import_pins if import_role is not None else None)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -144,14 +163,19 @@ def build(args):
                 package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT=1')
                 if package_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
-            if hash_role is not None or query_role is not None:
-                hash_record = frontend_record['home_engine_rust']['package_query' if query_role else 'package_mawk' if mawk else 'package_hash']
+            if hash_role is not None or query_role is not None or import_role is not None:
+                hash_record = frontend_record['home_engine_rust']['package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash']
                 package_flags.extend(('-DAETHER_FS_PACKAGE_HASH=1',
                     '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(hash_record['seed_mutations'])))
                 if query_role is not None:
                     package_flags.append('-DAETHER_FS_PACKAGE_QUERY=1')
                     if query_role == 'seed2':
                         package_flags.append('-DAETHER_FS_PACKAGE_QUERY_SECOND=1')
+                if import_role is not None:
+                    package_flags.extend(('-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1',
+                        '-DAETHER_PACKAGE_IMPORT_PHASE=' + str(hash_record['phase'])))
+                    if hash_record['phase'] in (5, 6, 7):
+                        package_flags.append('-DAETHER_FS_PACKAGE_HASH_COLD=1')
                 if mawk:
                     package_flags.append('-DAETHER_FS_PACKAGE_MAWK=1')
                 if hash_role == 'cold' or query_role == 'cold':
@@ -178,8 +202,8 @@ def build(args):
                   frame_units=sorted(frames))
     if package_role is not None:
         result['package'] = frontend_record['home_engine_rust']['package']
-    if hash_role is not None or query_role is not None:
-        key = 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash'
+    if hash_role is not None or query_role is not None or import_role is not None:
+        key = 'package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash'
         result[key] = frontend_record['home_engine_rust'][key]
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({key: value for key, value in result.items() if key != 'generated'}))
@@ -187,10 +211,13 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files'))
+    parser.add_argument('role', choices=('seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--package-elf', type=Path)
     parser.add_argument('--mawk-inputs', type=Path)
     parser.add_argument('--query-inputs', type=Path)
+    parser.add_argument('--import-inputs', type=Path)
+    parser.add_argument('--import-descriptor-sha256')
+    parser.add_argument('--import-target-sha256')
     parser.add_argument('--hash-dirname', type=Path)
     parser.add_argument('--hash-sha256sum', type=Path)
     for name in ('work', 'support', 'sdk', 'runtime', 'toolchain'):

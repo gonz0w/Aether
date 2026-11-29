@@ -80,8 +80,8 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     if (
 #ifdef AEFD_PACKAGE_HASH
         (identity.slot < 1 || identity.slot > AEFD_PEER_COUNT) ||
-        (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1 &&
-         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 2) ||
+        (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) < 1 ||
+         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) > AEFD_HASH_ROLE_MAX) ||
         (identity.slot == 1 && aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1) ||
         factory != (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) == 1 ? UINT32_C(0x76050001)
                                                           : 0) ||

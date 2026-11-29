@@ -104,6 +104,59 @@ int unlinkat(int directory, const char *path, int flags)
 }
 int unlink(const char *path) { return unlinkat(AT_FDCWD, path, 0); }
 int rmdir(const char *path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
+
+#ifdef AEFD_PACKAGE_IMPORT
+int fchmodat(int directory, const char *path, mode_t mode, int flags)
+{
+    if (flags || (mode != 0644 && mode != 0755))
+        return result(-EOPNOTSUPP, errno);
+    return query_path_operation(25, directory, path, mode);
+}
+
+int chmod(const char *path, mode_t mode)
+{
+    return fchmodat(AT_FDCWD, path, mode, 0);
+}
+
+int renameat(int source, const char *from, int destination, const char *to)
+{
+    int saved = errno;
+    if (!from || !to)
+        return result(-EFAULT, saved);
+    size_t first = strnlen(from, 256), second = strnlen(to, 256);
+    if (!first || !second || first == 256 || second == 256)
+        return result(-ENAMETOOLONG, saved);
+    unsigned char body[510];
+    memcpy(body, from, first);
+    memcpy(body + first, to, second);
+    struct aefd_startup *boot = NULL;
+    int64_t status = enter(&boot);
+    if (status)
+        return result(status, saved);
+    int64_t from_selector = query_directory(boot, source, from);
+    int64_t to_selector = query_directory(boot, destination, to);
+    if (from_selector < 0 || to_selector < 0) {
+        status = from_selector < 0 ? from_selector : to_selector;
+    } else {
+        const uint64_t args[4] = {
+            (uint64_t)from_selector, first + second,
+            (uint64_t)to_selector << 8 | first, 0,
+        };
+        struct aefd_reply reply;
+        int complete = aefd_client_exchange(&boot->context.client, 26, args,
+                                             body, first + second, &reply);
+        status = complete == 1 ? reply.status : complete == 0 ? -EINVAL : -EIO;
+    }
+    aefd_native_leave(&boot->context.native);
+    return result(status, saved);
+}
+
+int rename(const char *from, const char *to)
+{
+    return renameat(AT_FDCWD, from, AT_FDCWD, to);
+}
+#endif
+
 int aefd_query_accessat(int directory, const char *path, int mode, int flags)
 {
     if (mode & ~7 || flags)

@@ -2,11 +2,29 @@
 //! Closed four-process admission ledger. Native observations remain external.
 use abi29_dispatch_core::startup::Identity;
 
-pub const PEERS: usize = if cfg!(native_package_query) { 5 } else { 4 };
+pub const PEERS: usize = if cfg!(native_package_import) {
+    9
+} else if cfg!(native_package_query) {
+    5
+} else {
+    4
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     Shell,
     Tool,
+    #[cfg(native_package_import)]
+    Find,
+}
+impl Role {
+    pub fn may_request(self) -> bool {
+        match self {
+            Self::Shell => true,
+            Self::Tool => false,
+            #[cfg(native_package_import)]
+            Self::Find => true,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -28,6 +46,8 @@ pub struct Peer {
     pub sequence: u64,
     pub status: i32,
     settled: u8,
+    #[cfg(native_package_import)]
+    callback_child: bool,
 }
 impl Peer {
     const EMPTY: Self = Self {
@@ -39,6 +59,8 @@ impl Peer {
         sequence: 0,
         status: 0,
         settled: 0,
+        #[cfg(native_package_import)]
+        callback_child: false,
     };
 }
 pub struct Tree {
@@ -101,7 +123,7 @@ impl Tree {
         }
         self.peers[0] = Peer {
             identity: Some(identity),
-            parent: 7,
+            parent: fd_startup::SUPERVISOR_PID,
             generation,
             phase: Phase::Ready,
             ..Peer::EMPTY
@@ -116,6 +138,18 @@ impl Tree {
         }
         Ok(())
     }
+    /// Only a successfully committed exact Find invocation may fork once-level
+    /// callback copies. Copied Find code cannot recursively pass that authority.
+    #[cfg(native_package_import)]
+    pub fn forker(&self, identity: Identity) -> Result<(), i64> {
+        let peer = self.peer(identity)?;
+        if peer.phase != Phase::Ready
+            || !(peer.role == Role::Shell || peer.role == Role::Find && !peer.callback_child)
+        {
+            return Err(-13);
+        }
+        Ok(())
+    }
     /// Reserve before native effects. The actual parent snapshot and freeze must
     /// be checked by the sole dispatcher before it calls this method.
     pub fn stage(
@@ -124,6 +158,9 @@ impl Tree {
         sequence: u64,
         generation: u64,
     ) -> Result<Identity, i64> {
+        #[cfg(native_package_import)]
+        self.forker(parent)?;
+        #[cfg(not(native_package_import))]
         self.shell(parent)?;
         let previous = *self.peer(parent)?;
         if generation == 0
@@ -133,7 +170,10 @@ impl Tree {
             return Err(-22);
         }
         let index = (1..PEERS)
-            .filter(|i| self.peers[*i].phase == Phase::Empty && self.epochs[*i] < 15)
+            .filter(|i| {
+                self.peers[*i].phase == Phase::Empty
+                    && self.epochs[*i] < fd_startup::PROCESS_GENERATIONS
+            })
             .min_by_key(|i| {
                 if cfg!(native_package_query) {
                     self.epochs[*i]
@@ -155,6 +195,10 @@ impl Tree {
             parent: parent.pid,
             generation,
             phase: Phase::Staged,
+            #[cfg(native_package_import)]
+            role: previous.role,
+            #[cfg(native_package_import)]
+            callback_child: previous.role == Role::Find,
             sequence,
             ..Peer::EMPTY
         };
@@ -214,7 +258,17 @@ impl Tree {
         Ok(())
     }
     pub fn exec_begin(&mut self, identity: Identity, sequence: u64) -> Result<(), i64> {
+        #[cfg(not(native_package_import))]
         self.shell(identity)?;
+        #[cfg(native_package_import)]
+        {
+            let peer = self.peer(identity)?;
+            if peer.phase != Phase::Ready
+                || !(peer.role == Role::Shell || peer.role == Role::Find && peer.callback_child)
+            {
+                return Err(-13);
+            }
+        }
         if identity.slot == 1
             || self
                 .peers
@@ -239,25 +293,45 @@ impl Tree {
     pub fn shell_committed(&mut self, identity: Identity, generation: u64) -> Result<(), i64> {
         self.commit_role(identity, generation, Role::Shell)
     }
+    #[cfg(native_package_import)]
+    pub fn find_committed(&mut self, identity: Identity, generation: u64) -> Result<(), i64> {
+        self.commit_role(identity, generation, Role::Find)
+    }
     fn commit_role(&mut self, identity: Identity, generation: u64, role: Role) -> Result<(), i64> {
         let before = *self.peer(identity)?;
         if before.phase != Phase::Frozen
-            || before.role != Role::Shell
+            || !(before.role == Role::Shell
+                || cfg!(native_package_import) && Self::callback_commit(before, role))
             || before.generation.checked_add(1) != Some(generation)
         {
             return Err(-9);
         }
         let peer = &mut self.peers[Self::index(identity)?];
         peer.role = role;
+        #[cfg(native_package_import)]
+        {
+            peer.callback_child = false;
+        }
         peer.generation = generation;
         #[cfg(native_package_query)]
-        if role == Role::Shell {
-            // Fresh Zsh starts with an empty request counter. The advanced map
+        if role.may_request() {
+            // Fresh Zsh or the selected Find provider starts with an empty request counter. The advanced map
             // generation rejects old frames before this new sequence is used.
             peer.sequence = 0;
         }
         peer.phase = Phase::Ready;
         Ok(())
+    }
+    fn callback_commit(before: Peer, role: Role) -> bool {
+        #[cfg(native_package_import)]
+        {
+            before.role == Role::Find && before.callback_child && role == Role::Shell
+        }
+        #[cfg(not(native_package_import))]
+        {
+            let _ = (before, role);
+            false
+        }
     }
     pub fn exec_refused(&mut self, identity: Identity, error: i64) -> Result<(), i64> {
         if !(-4095..=-1).contains(&error) || self.peer(identity)?.phase != Phase::Frozen {

@@ -22,7 +22,13 @@ int main(void)
 {
     aether_zpl_node node;
     aether_zpl_write_result out;
-#ifdef AETHER_FS_PACKAGE_QUERY
+#ifdef AETHER_FS_PACKAGE_IMPORT
+#if AETHER_PACKAGE_IMPORT_PHASE == 1
+    const char *name = "awk"; uint64_t phase = 9;
+#else
+    const char *name = "toybox"; uint64_t phase = 1;
+#endif
+#elif defined(AETHER_FS_PACKAGE_QUERY)
 #ifdef AETHER_FS_PACKAGE_QUERY_SECOND
     const char *name = "toybox"; uint64_t phase = 1;
 #else
@@ -41,7 +47,7 @@ int main(void)
     assert(!result && effects == 1 && node.mode == (S_IFREG | 0700) && out.state == 2);
 #endif
     effects = 0;
-    for (uint64_t wrong = 0; wrong <= 8; ++wrong) {
+    for (uint64_t wrong = 0; wrong <= 10; ++wrong) {
         if (wrong == phase) continue;
         assert(aether_zpl_create_hash_executable(NULL, 2, 1,
             (const unsigned char *)name, strlen(name), 1000, 1000, 1, 0, wrong, &node, &out) == EINVAL);

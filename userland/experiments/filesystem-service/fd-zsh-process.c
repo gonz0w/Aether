@@ -46,8 +46,8 @@ int aefd_zsh_snapshot_decode(const unsigned char *raw, size_t size,
         aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
 #ifdef AEFD_PACKAGE_HASH
             0 ||
-        (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1 &&
-         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 2) ||
+        (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) < 1 ||
+         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) > AEFD_HASH_ROLE_MAX) ||
         (identity.slot == 1 && aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1) ||
 #else
             (identity.slot == 1 ? AEFD_MODE_CONTROL : 0) ||
@@ -119,7 +119,7 @@ int aefd_zsh_fork_encode(unsigned char *out, size_t size,
         !aefd_zsh_snapshot_decode(snapshot, AEFD_STARTUP_BYTES, observed, pid, parent,
                                   &view) ||
 #ifdef AEFD_PACKAGE_HASH
-        aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET) != 1
+        !AEFD_HASH_PROCESS_ROLE(aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET))
 #else
         view.identity.slot != 1
 #endif
@@ -140,7 +140,7 @@ int aefd_zsh_fork_decode(const unsigned char *raw, size_t size,
         !aefd_zsh_snapshot_decode(raw + 32, AEFD_STARTUP_BYTES, observed, pid, parent,
                                   &view) ||
 #ifdef AEFD_PACKAGE_HASH
-        aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET) != 1
+        !AEFD_HASH_PROCESS_ROLE(aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET))
 #else
         view.identity.slot != 1
 #endif
@@ -171,7 +171,8 @@ int aefd_zsh_child_match(const unsigned char *request, size_t size,
 #ifdef AEFD_PACKAGE_HASH
         after.identity.slot == 1 ||
         after.identity.slot == before.identity.slot ||
-        aether_fs_session_u32(startup + AEFD_ROLE_OFFSET) != 1 ||
+        aether_fs_session_u32(startup + AEFD_ROLE_OFFSET) !=
+            aether_fs_session_u32(before.raw + AEFD_ROLE_OFFSET) ||
 #else
         after.identity.slot != 2 ||
 #endif
@@ -229,20 +230,20 @@ int aefd_zsh_exec_encode(unsigned char *out, size_t size,
                                   &view) ||
 #ifdef AEFD_PACKAGE_HASH
         (view.identity.slot < 2 || view.identity.slot > AEFD_PEER_COUNT ||
-         aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET) != 1)
+         !AEFD_HASH_PROCESS_ROLE(aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET)))
 #else
         view.identity.slot != 2
 #endif
     )
         return 0;
     size_t length = 0;
-    while (length < 32 && path[length])
+    while (length < AEFD_ZSH_PATH_BYTES && path[length])
         ++length;
-    if (!length || length == 32)
+    if (!length || length == AEFD_ZSH_PATH_BYTES)
         return 0;
     memmove(out + 32, snapshot, AEFD_STARTUP_BYTES);
     prefix(out, AEFD_ZSH_EXEC_MAGIC, size, sequence);
-    memset(out + AEFD_ZSH_PATH_OFFSET, 0, 32);
+    memset(out + AEFD_ZSH_PATH_OFFSET, 0, AEFD_ZSH_PATH_BYTES);
     memcpy(out + AEFD_ZSH_PATH_OFFSET, path, length);
     memmove(out + AEFD_ZSH_ARGUMENT_OFFSET, arguments, AEFD_ZSH_ARG_BYTES);
     return 1;
@@ -259,18 +260,18 @@ int aefd_zsh_exec_decode(const unsigned char *raw, size_t size,
                                   &view) ||
 #ifdef AEFD_PACKAGE_HASH
         (view.identity.slot < 2 || view.identity.slot > AEFD_PEER_COUNT ||
-         aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET) != 1)
+         !AEFD_HASH_PROCESS_ROLE(aether_fs_session_u32(view.raw + AEFD_ROLE_OFFSET)))
 #else
         view.identity.slot != 2
 #endif
         || view.generation != generation || !arguments_ok(raw + AEFD_ZSH_ARGUMENT_OFFSET))
         return 0;
     size_t end = 0;
-    while (end < 32 && raw[AEFD_ZSH_PATH_OFFSET + end])
+    while (end < AEFD_ZSH_PATH_BYTES && raw[AEFD_ZSH_PATH_OFFSET + end])
         ++end;
-    if (!end || end == 32)
+    if (!end || end == AEFD_ZSH_PATH_BYTES)
         return 0;
-    for (size_t j = end; j < 32; ++j)
+    for (size_t j = end; j < AEFD_ZSH_PATH_BYTES; ++j)
         if (raw[AEFD_ZSH_PATH_OFFSET + j])
             return 0;
     *out = view;

@@ -67,11 +67,16 @@ compile_error!("hash leaf requires the bounded name-capable metadata HOME transp
 mod package_hash_policy;
 #[cfg(all(fs_package_hash, not(fs_package_query)))]
 pub use package_hash_policy::HASH_SEED_MUTATIONS;
-#[cfg(fs_package_query)]
+#[cfg(all(fs_package_query, not(fs_package_import)))]
 #[path = "package-query-policy.rs"]
+mod package_query_policy;
+#[cfg(fs_package_import)]
+#[path = "import-engine-policy.rs"]
 mod package_query_policy;
 #[cfg(fs_package_query)]
 pub use package_query_policy::{HASH_SEED_MUTATIONS, QUERY_BYTES, QUERY_FILES};
+#[cfg(fs_package_import)]
+pub use package_query_policy::IMPORT_PHASE;
 #[cfg(fs_package_query)]
 #[path = "query-directory-policy.rs"]
 mod query_directory_policy;
@@ -86,6 +91,8 @@ compile_error!("package queries require the bounded metadata hash profile");
 compile_error!("package queries and the earlier mawk leaf are separate selections");
 #[cfg(all(fs_package_query_second, not(fs_package_query)))]
 compile_error!("the second query writer requires the query selection");
+#[cfg(all(fs_package_import, not(fs_package_query)))]
+compile_error!("native import requires the matched package query selection");
 #[cfg(all(fs_package_hash, not(any(fs_package_mawk, fs_package_query))))]
 pub use package_hash_policy::{HASH_DIRNAME_BYTES, HASH_SCRIPT_BYTES, HASH_SHA256SUM_BYTES};
 #[cfg(fs_package_mawk)]
@@ -142,6 +149,15 @@ pub struct Completion {
     pub txg: u64,
     pub bytes_staged: u64,
     pub state: u64,
+}
+
+/// Held provider identities, constructed only after the import Owner checks its
+/// invocation lease. Wire requests carry tokens, never these backend object IDs.
+#[cfg(fs_package_import)]
+pub enum ImportMutation<'a> {
+    Mode { node: Node, permissions: u64 },
+    Rename { source: Node, destination: Node, child: Node,
+        from: &'a [u8], to: &'a [u8] },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,6 +232,9 @@ impl Node {
 /// Trusted synchronous provider; borrows may not escape a call. Its Drop owns
 /// context cleanup. A future C bridge must preserve the SPA borrow through Drop.
 pub trait Backend {
+    #[cfg(fs_package_import)]
+    fn import_mutation(&mut self, _operation: ImportMutation<'_>, _utc: Utc)
+        -> Result<Completion, Lost> { Err(Lost) }
     /// Complete bounded directory snapshot. The backend excludes mutation and
     /// publishes only after observing EOF. Names and types convey no handles.
     #[cfg(fs_package_query)]
@@ -350,6 +369,8 @@ pub struct Owner<B: Backend, C: Clock> {
     hash_directories: [Option<Node>; 3],
     #[cfg(fs_package_query)]
     query_directories: [Option<Node>; 6],
+    #[cfg(fs_package_import)]
+    import_guard: package_query_policy::Guard,
     root: Node,
     epoch: u64,
     // Zero means permanently exhausted, never a wrapping/reusable serial.
@@ -390,6 +411,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             hash_directories: [None; 3],
             #[cfg(fs_package_query)]
             query_directories: [None; 6],
+            #[cfg(fs_package_import)]
+            import_guard: package_query_policy::Guard::new(root),
             root,
             epoch,
             next_serial: 1,
@@ -731,6 +754,11 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         {
             self.write_used = false;
         }
+        #[cfg(fs_package_import)]
+        if self.import_write_committed(file.node).is_err() {
+            self.retire();
+            return Err(Error::WriteFailed(Completion { error: 5, ..completion }));
+        }
         Ok(Written {
             bytes: bytes.len(),
             assigned_txg: Some(completion.txg),
@@ -739,6 +767,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
 
     pub fn disconnect(&mut self, peer: u64, session: Session) -> Result<(), Error> {
         let index = self.connection(peer, session)?;
+        #[cfg(fs_package_import)]
+        self.import_finish()?;
         for handle in &mut self.handles {
             if handle.is_some_and(|h| h.session == session.serial) {
                 *handle = None;

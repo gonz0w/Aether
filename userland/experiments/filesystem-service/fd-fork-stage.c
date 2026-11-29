@@ -19,7 +19,7 @@ int64_t aefd_zsh_capture(struct aefd_startup *boot,
     memcpy(out, AEFD_STARTUP_MAGIC, 8);
     aefd_put(out, 1, 1 | (uint64_t)AEFD_STARTUP_BYTES << 32);
     memcpy(out + 16, AEFD_IDENTITY_MAGIC, 8);
-    aefd_put(out + 24, 0, 29 | UINT64_C(7) << 32);
+    aefd_put(out + 24, 0, 29 | (uint64_t)AEFD_PID_STRIDE << 32);
     aefd_put(out + 32, 0,
              boot->identity.slot | (uint64_t)boot->identity.epoch << 32);
     aefd_put(out + 40, 0,
@@ -118,7 +118,11 @@ int64_t aefd_fork_arm(struct aefd_fork *f, struct aefd_startup_auxv observed)
         return -16;
     if (b->phase != 2 || b->context.state != 1 ||
 #ifdef AEFD_PACKAGE_HASH
-        b->hash_role != 1 || b->identity.slot < 1 || b->identity.slot > AEFD_PEER_COUNT ||
+        !AEFD_HASH_PROCESS_ROLE(b->hash_role) ||
+#ifdef AEFD_PACKAGE_IMPORT
+        f->find_callback_child ||
+#endif
+        b->identity.slot < 1 || b->identity.slot > AEFD_PEER_COUNT ||
 #else
         b->identity.slot != 1 ||
 #endif
@@ -206,8 +210,8 @@ int64_t aefd_fork_parent(struct aefd_fork *f, int64_t native_result)
     if (!f || f->phase != AEFD_FORK_ARMED)
         return -16;
     if (native_result != -11 &&
-#if defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY)
-        (native_result <= 0 || native_result > 111 ||
+#if defined(AEFD_PACKAGE_IMPORT) || (defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY))
+        (native_result <= 0 || native_result > AEFD_MAX_CHILD_PID ||
 #else
         (native_result <= 0 || native_result > 110 ||
 #endif
@@ -247,8 +251,8 @@ static int child_grants(struct aefd_fork *f, struct aefd_startup_auxv grants,
         grants.output == f->parent.input || grants.output == f->parent.output)
         return 0;
     unsigned value = (unsigned)pid - 1;
-    return grants.memory == (UINT64_C(0x40000000) | (uint64_t)(value / 7) << 8 |
-                             (value % 7 + 1));
+    return grants.memory == (UINT64_C(0x40000000) | (uint64_t)(value / AEFD_PID_STRIDE) << 8 |
+                             (value % AEFD_PID_STRIDE + 1));
 }
 int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
                         aefd_fork_rebind rebind, void *rebind_context)
@@ -351,6 +355,9 @@ int64_t aefd_fork_child(struct aefd_fork *f, struct aefd_startup_auxv grants,
     b->identity = identity;
 #ifdef AEFD_PACKAGE_HASH
     b->hash_role = aether_fs_session_u32(b->scratch + AEFD_ROLE_OFFSET);
+#ifdef AEFD_PACKAGE_IMPORT
+    f->find_callback_child = b->hash_role == 3;
+#endif
 #endif
 #ifdef AEFD_ZSH_PROCESS_BINDINGS
     b->context.mode_control = aether_fs_session_u32(b->scratch + AEFD_FACTORY_OFFSET + 4);

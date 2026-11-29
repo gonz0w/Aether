@@ -1,3 +1,41 @@
+## Native import backend controls
+
+From the system root, run
+`python3 userland/experiments/filesystem-service/import-backend-controls.py --tools-lock userland/experiments/awk-reference/tools.lock.json --evidence /absolute/new/evidence-directory`.
+This bounded host check compiles the actual import-only OpenZFS mutation and ACL
+comparison bodies with controlled SA/ZAP/transaction leaves. It checks legacy
+mode rejection, exact ordinary ACLs, held identities, no-replace directory moves,
+parent accounting and partial-effect failure classification under UBSan. It does
+not qualify a real pool, native execution, export or reboot. Temporary binaries
+are removed; commands, source hashes and short logs remain in the chosen directory.
+
+`python3 userland/experiments/filesystem-service/import-engine-controls.py --tools-lock /absolute/source-tools.json --evidence /absolute/new/evidence-directory`
+compiles the eight selected engine roles, exercises held-token and publication
+refusals on the host, and checks the mutating bridge with Clippy. Compile-only
+member lengths select branches; actual engine fits use the nineteen pinned input
+files and independently supplied descriptor/target pins. These controls retain no
+engine image and do not qualify stack peak, export, reboot or the complete import
+workload's request budget. The approved importer role alone has512 namespace
+requests; other import roles retain256. Mutation and shutdown reservations remain
+separate and unchanged.
+
+The [native bytecount import](https://github.com/gonz0w/Aether/issues/18) engine
+keeps object/generation/parent provenance for fixed inputs and one invocation's
+created candidate. Namespace opcode16 sets an ordinary mode through a held child
+token; opcode17 takes held source/destination directory tokens and a held child
+token, followed by the two names. The64-byte header uses the existing epoch and
+completion fields; the rename body begins with the little-endian child token.
+Both use existing padded body framing. Import metadata replies additionally
+observe the held object/generation in words6/7; those labels grant no authority.
+
+The engine publishes the complete bytecount stage before its package record,
+using no-replace moves, and retains assigned-failure progress without replay or
+export. The installed run may create `/pkg/output` or overwrite its held
+ordinary0600 two-byte predecessor only after reading its exact `6\n` preimage.
+One offset-zero two-byte write and exact metadata/content readback are required.
+The fresh case consumes two mutation attempts and the reboot repeat consumes one;
+other overwrite and truncation operations are outside this profile.
+
 ## Boot-session lifetime contract
 
 [FS-SERVICE-LIFETIME](../../docs/proposals/FS-SERVICE-LIFETIME.md) specifies one

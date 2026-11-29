@@ -2872,6 +2872,16 @@
       "gaps": "Full package scripts, native tool closure and import remain open in issues17/18."
     },
     {
+      "id": "native-bytecount-import-fit",
+      "reference": "sys-init/docs/PACKAGE-IMPORT-FIT.md",
+      "owner": "sys-init, userland and pkg-mgr, issues17/18",
+      "budget_seconds": 300,
+      "command": "Use the focused commands in the reference for the import kernel, Rust Owner, source-built payload, envelope and OpenZFS backend and engine controls.",
+      "invariants": "One direct command per Owner lifetime. Confined find callbacks, independent bundle pins, no-replace stage and record moves, and one retained namespace budget.",
+      "oracle": "Exact profile fits and scoped operation results, including no callback or publication authority for other applets or unheld objects.",
+      "gaps": "Phase 4 has a 512-request ceiling. Complete matched request, memory and timing fits, then qualify native publication, verification and installed execution across reboot."
+    },
+    {
       "id": "native-package-state-queries",
       "reference": "sys-init/docs/PACKAGE-QUERY-TRIAL.md",
       "owner": "sys-init, userland and pkg-mgr, issue17",

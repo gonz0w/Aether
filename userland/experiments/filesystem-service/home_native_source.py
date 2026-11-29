@@ -48,6 +48,13 @@ def render(path, text=None):
              "        service_error = aether_fs_home_launch_serve(spa, out);\n"
              "        ordered_required = aether_fs_home_order_required(&out->home, &protocol);\n"
              "        if (protocol)\n            service_error = EPROTO;"),
+            ("    spa_close(spa, FTAG);",
+             "#ifdef AETHER_FS_PACKAGE_IMPORT\n"
+             "    /* Failed or unconfirmed service outcome: retain this SPA for\n"
+             "     * the existing failed-engine stop; never export or claim drain. */\n"
+             "    if (service_error)\n        return service_error;\n"
+             "#endif\n"
+             "    spa_close(spa, FTAG);"),
             ("    if (remaining || (out->service.txg && aether_pool_hooks_check_ordered()))\n        return EIO;",
              "    unsigned order_error = ordered_required ? aether_pool_hooks_check_ordered() : 0;\n"
              "    if (remaining || order_error)\n        return EIO;"),
