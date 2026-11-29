@@ -370,3 +370,11 @@ Cam approved a 16 KiB guarded Owner stack only for the closed import
 profile within the existing 208 pages. Preserve the approved stack top and
 all other limits. Require fresh linked fit and focused mapping controls.
 [Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289).
+
+Cam approved reviewed offline sizing followed by one bounded diagnostic
+cohort for the remaining #18 workload evidence. The diagnostic uses the
+pinned scripts and disposable offline media, with strict first-failure stop,
+export, host cleanup and same-disk lineage. This covers the evidence method.
+Any numeric resource change and selection of exact image and guest inputs
+still require a concrete reviewed disposition.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662).

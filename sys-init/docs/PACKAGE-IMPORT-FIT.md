@@ -72,7 +72,8 @@ The closed import profile allows 132 KiB of Owner RX and 208 Owner pages
 within the existing 64 MiB pool. The approved 16 KiB stack leaves 16,376
 usable bytes at the existing stack top. The matched importer and verify Owners
 link at 129,968 RX bytes and 30,776 Runtime bytes, and both pass the linked
-14,472-byte stack audit. Full namespace usage and timing remain open before
-guest selection.
+14,472-byte stack audit. Reviewed offline sizing and an exact run disposition
+precede the approved bounded diagnostic approach for namespace usage and timing.
 [Code and backing approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791)
 [Stack approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289)
+[Evidence approach](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662)
