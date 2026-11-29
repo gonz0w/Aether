@@ -48,7 +48,8 @@ pub fn build(b: *std.Build) void {
         @panic("package mawk requires the package filesystem and shell closure");
     const native_package_import = b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false;
     options.addOption(bool, "native_package_import", native_package_import);
-    const native_package_query = native_package_import or (b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false);
+    const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
+    const native_package_query = native_package_import or package_query_requested;
     options.addOption(bool, "native_package_query", native_package_query);
     if (native_package_query and (!native_package_hash or native_package_mawk))
         @panic("package queries require the hash shell closure and exclude the old mawk selector");
