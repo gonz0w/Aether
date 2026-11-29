@@ -2896,10 +2896,10 @@
       "reference": "userland/experiments/package-hash-fit/README.md",
       "owner": "userland with pkg-mgr consumer, issues17/18",
       "budget_seconds": 600,
-      "command": "From the system root, run python3 -B userland/experiments/package-hash-fit/build.py --sdk SDK --archive PINNED_TOYBOX_ARCHIVE --tools-lock TOOLS_JSON --work FRESH_USERLAND_BUILD_DIRECTORY using the documented guarded source SDK. Run check-read-error.py with the pinned archive, generated SHA config, tools lock and a fresh work directory as documented.",
-      "invariants": "Only pinned dirname and sha256sum applets; existing guarded Aether providers; no guest, new authority, resource increase or substituted runtime.",
-      "oracle": "Eight actual-source host data/EOF/read-fault cases distinguish pristine false-success from patched nonzero/no-digest failure; exact applet selection, defined target linkage, actual kernel ELF geometry and compact measured intake facts. Native operation/error/peak-fit gaps remain explicit.",
-      "gaps": "The native-package-hash-leaf entry covers the successful script run. The remaining package-script tools, full native import and R1 remain open."
+      "command": "From the system root, run userland/experiments/package-hash-fit/build.py with the pinned archive, guarded SDK, tools lock and fresh work directory listed in the reference. Use the default for the standalone hash tools or --profile state-query-fit for the package state tools. Run check-read-error.py for the SHA correction and check-numeric-id.py with the state-query build's generated configuration for numeric id.",
+      "invariants": "The default builds standalone dirname and sha256sum. The state-query profile selects nine named Toybox applets, retains the SHA correction and applies the effective-uid correction only to the no-operand numeric id -u path.",
+      "oracle": "Eight SHA source controls cover data, EOF and read faults. The numeric id control checks 24 source cases with distinct real and effective ids. The target build checks applet selection, linkage, production ELF geometry and stripped load equivalence.",
+      "gaps": "The native hash leaf has its own trial. Full state.sh list and files, their filesystem and process providers, and package import still need native execution."
     }
   ]
 }

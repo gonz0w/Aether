@@ -278,3 +278,17 @@ readback and cleanup. Existing profiles retain their contracts. Actual full
 package import and recovery remain in issue18.
 [Design and measurements](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257082276).
 [Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257089702).
+
+## Issue17 state query lifetime and private scratch
+
+Cam selected the existing package state script's list and files commands as
+a combined consumer. The Rust filesystem Owner may reuse fully verified
+persisted executable bytes within one session while writes to that object
+are excluded. Release the retained image at session cleanup. Keep installed
+records and the world file read-only. The package session may create the
+temporary database and intermediate files in one disposable private scratch
+directory, with bounded arguments for the original commands. Measure the
+target tools, argument vector, storage requests, process lifetime and cleanup
+before selecting images. Durable package installation remains in issue18.
+[Design and workload](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257727069).
+[Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257743967).

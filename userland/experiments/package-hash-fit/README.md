@@ -4,7 +4,8 @@ Issue [17](https://github.com/gonz0w/Aether/issues/17#issuecomment-7102531685)
 selects the first leaf of unchanged `pkg-mgr/mk/verify-metadata.sh`:
 `hash-file /pkg/input`. This experiment measures standalone `dirname` and
 `sha256sum` from the existing pinned Toybox 0.8.14 source against the guarded
-native musl 1.2.6 SDK. It does not select additional applets.
+native musl 1.2.6 SDK. These are the default standalone selections. The
+optional state-query fit profile measures the package query tool set below.
 
 Before implementation, the expected consumed behavior is `dirname PATH` producing
 its parent directory plus newline, and `sha256sum /pkg/input` producing the
@@ -157,3 +158,68 @@ providers. Normal and stripped candidates pass the actual kernel parser and
 layout checks, without undefined symbols or `syscall` instructions. The stripped
 SHA grows32 bytes and one backing page at a segment boundary. No cap was raised.
 The earlier dirname measurements are retained without repeating that build.
+
+## Package state query tool fit
+
+The `state-query-fit` profile measures one Toybox multicall for the
+`state.sh list` and `state.sh files` consumers. It selects exactly cat,
+dirname, find, id, ls, mktemp, rm, sha256sum and sort beside the multicall
+dispatcher. The existing builtin SHA read-error correction applies. The
+producer checks the effective applet table, ELF shape, production loader
+geometry, unresolved symbols, instruction set and stripped load equivalence.
+
+Run from the system repository root with the existing guarded Aether SDK,
+pinned offline Toybox archive and current tool lock.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/build.py \
+  --profile state-query-fit --sdk "$sdk" --archive "$toybox_archive" \
+  --tools-lock "$tools" --work "$work"
+```
+
+The work directory must be fresh and under `userland/build`. This profile
+always measures the full fixed command set. Its output is
+`state-query/state-query.stripped.elf` and `receipt.json`. It uses the
+current hash-tool startup, stdio, identity and file adapters for the target
+link. The measured candidate with the numeric uid correction is 208,088 bytes
+and 74 backing pages.
+
+Native execution of these package queries needs the selected Owner command
+and argument integration, real directory traversal, private scratch creation
+and removal, and matching file metadata. The selected
+numeric `id -u` correction prints the actual effective uid through Toybox's
+normal output/exit path. It applies only to that form with no user operand.
+Other identity forms retain their account lookup behavior. The directory
+and scratch operations need the matching Aether providers. The fit
+receipt establishes executable size and static loader acceptance. Heap peaks,
+complete stack use, actual command behavior and cleanup require the matched
+native workload.
+
+
+### Numeric uid control
+
+Only `state-query-fit` applies `id-numeric-uid.patch` to the pinned id
+source. The producer checks the before, patch and after hashes. Numeric uid
+queries use the actual effective identity returned by the current native
+adapter. Real-id, named-id and explicit-user options keep their original
+source path.
+
+Use the final target build's generated configuration for the actual-source
+host control.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/check-numeric-id.py \
+  --archive "$toybox_archive" --generated "$work/state-query/toybox-0.8.14/generated" \
+  --tools-lock "$tools" --work "$control_work"
+```
+
+The control compiles the real Toybox dispatcher, option parser, id source,
+output/exit helpers and support library for the development host. Controlled
+leaf functions return real uid 1000, effective uid 2000 and either absent,
+failed or present account lookups. Pristine numeric `id -u` fails when its
+lookup is unavailable. The selected correction prints `2000` followed by LF
+and returns zero without a lookup in all three modes. The neighboring
+`-ru`, `-un` and explicit-user forms preserve their bytes, statuses and
+lookup requests. These host doubles establish the source correction's
+behavior. Actual native startup, identity and command cleanup remain part
+of the assembled query trial.
