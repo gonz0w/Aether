@@ -552,11 +552,11 @@ var service_records: if (service_memory) [8192]Page else void = if (service_memo
 var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
 var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
-var small_children: if (service_workers) [if (combined_profile) 6 else 3][if (combined_profile) 0 else 2]Child else void = if (service_workers) @splat(@splat(.{})) else {};
+var small_children: if (service_workers and !combined_profile) [3][2]Child else void = if (service_workers and !combined_profile) @splat(@splat(.{})) else {};
 fn bindChildren(state: *State) void {
     if (!service_workers) return;
     const owner = backingOwner(state);
-    state.children = if (owner == 0) &service_children else &small_children[owner - 1];
+    state.children = if (owner == 0) &service_children else if (combined_profile) &.{} else &small_children[owner - 1];
     require(state.children.len == (if (owner == 0) @as(usize, 82) else if (combined_profile) 0 else 2));
 }
 fn arenaEnd(s: *const State) usize {
@@ -814,7 +814,7 @@ var engine_bytes: [if (combined_profile) 8 * 1024 * 1024 else 0]u8 = undefined;
 var engine_len: usize = 0;
 var engine_image: elf.Image = undefined;
 var engine_entropy: [32]u8 = undefined;
-var bootstrap: [if (pipeline_capacity) 80 else 48]u8 = undefined;
+var bootstrap: [if (importEnabled()) (FsRoles.domain_count - 1) * 16 else if (pipeline_capacity) 80 else 48]u8 = undefined;
 var reclaimed: usize = 0;
 var total_ticks: usize = 0;
 var physical: u64 = 0;

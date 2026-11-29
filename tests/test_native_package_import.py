@@ -76,6 +76,50 @@ pub fn main()void{
 
 
 class ImportKernel(unittest.TestCase):
+    def test_worker_binding_visits_every_import_domain(self):
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        declarations = '\n'.join(line for line in native.splitlines()
+                                 if line.startswith(('var service_children:', 'var small_children:')))
+        bodies = '\n'.join(file_exec.block(native, f'fn {name}(')
+                           for name in ('bindChildren', 'backingOwner'))
+        template = '''
+const std = @import("std");
+const roles = @import("roles");
+const combined_profile = PROFILE;
+const service_workers = true;
+const Child = struct { marker: u8 = 0 };
+const State = struct { children: []Child = &.{} };
+var states: [if (combined_profile) roles.domain_count else 4]State = @splat(.{});
+fn require(ok: bool) void { std.debug.assert(ok); }
+'''
+        main = '''
+pub fn main() void {
+    for (&states, 0..) |*state, slot| {
+        bindChildren(state);
+        require(state.children.len == (if (slot == 0) @as(usize, 82) else if (combined_profile) 0 else 2));
+        if (slot > 0 and !combined_profile) {
+            state.children[0].marker = @intCast(slot);
+        }
+    }
+    if (!combined_profile) {
+        for (states[1..], 1..) |state, slot| require(state.children[0].marker == slot);
+    }
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='aether-import-worker-binding-') as directory:
+            root = Path(directory)
+            for profile in ('true', 'false'):
+                with self.subTest(combined_profile=profile):
+                    program = root / 'binding.zig'
+                    program.write_text(template.replace('PROFILE', profile) + declarations + '\n' + bodies + main)
+                    result = subprocess.run(
+                        ['zig', 'run', '--cache-dir', str(root / 'cache'),
+                         '--global-cache-dir', str(root / 'global'), '--dep', 'roles',
+                         f'-Mroot={program}',
+                         f'-Mroles={ROOT}/kernel/arch/x86_64/native_import_roles.zig'],
+                        capture_output=True, text=True, timeout=60, cwd=ROOT)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_outer_and_nested_owner_limits_are_import_only(self):
         image = query.capacity.small_elf()
         reference = bytearray(2048)
@@ -86,32 +130,45 @@ class ImportKernel(unittest.TestCase):
         for i, length in enumerate(lengths):
             struct.pack_into('<IIII', reference, 64 + i * 64, i + 1,
                              0o700 if i in (0, 4) else 0o600, length, 0)
-        program = r'''const std=@import("std");const Fs=@import("session");
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        bootstrap = next(line for line in native.splitlines() if line.startswith('var bootstrap:'))
+        program = ('const FsRoles=@import("roles");const pipeline_capacity=true;\n'
+                   + file_exec.block(native, 'fn importEnabled(') + '\n' + bootstrap + '\n'
+                   + r'''const std=@import("std");const Fs=@import("session");
 fn check(ok:bool,comptime label:[]const u8)void{if(!ok){std.debug.print("{s}\n",.{label});std.process.exit(91);}}
 pub fn main()void{
  const inputs=[_] []const u8{@embedFile("old-cap.bin"),@embedFile("expanded.bin"),@embedFile("exact.bin"),@embedFile("excess.bin")};
  const sizes=[_]usize{124*1024,124*1024+1,132*1024,132*1024+1};
  for(inputs,sizes)|raw,size|{
-  if(Fs.parseImportApplication(raw))|good|check(size<=132*1024 and good.session.supervisor.len==size,"IMPORT_OWNER_EXACT_BOUND")
-  else |_|check(size>132*1024,"IMPORT_OWNER_REJECTED_IN_BOUND");
+  if(Fs.parseImportApplication(raw))|good|{
+   check(size<=132*1024 and good.session.supervisor.len==size,"IMPORT_OWNER_EXACT_BOUND");
+   check(bootstrap.len==good.session.entropy.len,"IMPORT_BOOTSTRAP_COVERS_ALL_DOMAIN_ENTROPY");
+   @memcpy(bootstrap[0..good.session.entropy.len],good.session.entropy);
+   check(bootstrap[bootstrap.len-1]==159,"IMPORT_BOOTSTRAP_PRESERVES_LAST_ENTROPY_BYTE");
+  }else |_|check(size>132*1024,"IMPORT_OWNER_REJECTED_IN_BOUND");
   if(Fs.parseQueryApplication(raw))|_|check(false,"IMPORT_WIRE_IN_QUERY")else |_|{}
  }
  check(Fs.import_application_envelope_limit-Fs.query_application_envelope_limit==8192+80,"IMPORT_OUTER_LIMIT_ROUTING");
  std.debug.print("IMPORT_OWNER_LIMIT_PASS\n",.{});
-}'''
+}''')
         with tempfile.TemporaryDirectory(prefix='aether-import-limits-') as directory:
             root = Path(directory)
             for name, size in (('old-cap', 124 * 1024), ('expanded', 124 * 1024 + 1),
                                ('exact', 132 * 1024), ('excess', 132 * 1024 + 1)):
                 nested = struct.pack('<8sIIIIQ', b'AENMX012', len(image), len(image), len(image), size, 0)
-                nested += bytes(160) + image * 3 + bytes(size)
+                nested += bytes(range(160)) + image * 3 + bytes(size)
                 outer = struct.pack('<8sIIII32sQ', b'AENFS012', len(image), len(nested), len(reference),
                                     0, bytes(32), 0) + image + nested + reference
                 (root / (name + '.bin')).write_bytes(outer)
             (root / 'limits.zig').write_text(program)
+            (root / 'options.zig').write_text('pub const native_package_import = true;\n')
+            shutil.copyfile(ROOT / 'kernel/arch/x86_64/native_import_roles.zig', root / 'roles.zig')
             result = subprocess.run(['zig', 'run', '--cache-dir', str(root / 'cache'),
-                '--global-cache-dir', str(root / 'global'), '--dep', 'session',
-                f'-Mroot={root}/limits.zig', f'-Msession={ROOT}/kernel/native_fs_session.zig'],
+                '--global-cache-dir', str(root / 'global'), '--dep', 'session', '--dep', 'roles',
+                '--dep', 'build_options', f'-Mroot={root}/limits.zig',
+                f'-Msession={ROOT}/kernel/native_fs_session.zig',
+                f'-Mroles={root}/roles.zig',
+                f'-Mbuild_options={root}/options.zig'],
                 capture_output=True, text=True, timeout=60, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('IMPORT_OWNER_LIMIT_PASS', result.stderr)
