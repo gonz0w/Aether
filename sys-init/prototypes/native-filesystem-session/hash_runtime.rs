@@ -2356,11 +2356,16 @@ impl<K: AppControl> Runtime<K> {
             }
         }
         #[cfg(native_package_import)]
-        if failure.code == -32 && self.budget.reserve > mandatory
+        if (failure.code == -32
+            || failure.code == -5 && matches!(failure.phase, RunPhase::Dispatch))
+            && self.budget.reserve > mandatory
             && self.reserved().is_ok()
         {
             // Optional one-shot observation, using one spare cleanup credit.
-            let mut row = ImportFailureSource::row(self.failed_io, self.budget.last_namespace_op);
+            // Dispatch EIO proves no particular IO endpoint failed. Preserve
+            // EPIPE attribution only for the original EPIPE diagnostic path.
+            let source = if failure.code == -32 { self.failed_io } else { None };
+            let mut row = ImportFailureSource::row(source, self.budget.last_namespace_op);
             let _ = self.kernel.serial(true, &mut row);
         }
     }

@@ -75,3 +75,8 @@ It reports numeric request and free-slot counts plus a fixed cause name before
 mapping effects. Other profiles and successful operations remain silent. This
 internal failure observation preserves all existing boot/emergency markers and
 adds no renderer or release-conformance claim.
+
+On a package-import engine mmap refusal, the existing numeric observation
+channel can also report ARC page counts. The import Owner can include the last
+counted namespace opcode in its existing optional failure row on dispatch EIO.
+These internal records use the current serial format and output budgets.

@@ -12,6 +12,10 @@ struct Transfers {
     fail_transfer: bool,
     #[cfg(native_package_import)]
     serial: Vec<u8>,
+    #[cfg(native_package_import)]
+    serial_calls: Vec<usize>,
+    #[cfg(native_package_import)]
+    serial_result: Option<(usize, i64)>,
     bytes: Vec<u8>,
     chunks: Vec<(u64, usize, bool)>,
 }
@@ -63,8 +67,14 @@ impl Control for Clock {
     fn serial(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
         #[cfg(native_package_import)]
         if writing && let Some(trace) = &self.0 {
-            trace.borrow_mut().serial.extend_from_slice(bytes);
-            return bytes.len() as i64;
+            let mut trace = trace.borrow_mut();
+            trace.serial_calls.push(bytes.len());
+            let result = trace.serial_result
+                .filter(|(call, _)| *call == trace.serial_calls.len())
+                .map_or(bytes.len() as i64, |(_, result)| result);
+            let accepted = usize::try_from(result).unwrap_or(0).min(bytes.len());
+            trace.serial.extend_from_slice(&bytes[..accepted]);
+            return result;
         }
         let _ = (writing, bytes);
         panic!("unexpected serial")
@@ -702,15 +712,15 @@ fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_rese
 }
 
 #[cfg(native_package_import)]
-#[test]
-fn import_peer_epipe_retains_failed_endpoint_before_cleanup() {
+fn import_diagnostic_payload() -> Payload<'static> {
     let mut raw = vec![0; 2048];
     raw[..8].copy_from_slice(b"AEPQ0002");
     for (at, value) in [(8, 2u32), (12, 4), (16, 19), (20, 2048)] {
         raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    let lengths = [1u32, 19, 0, 18531, 1, 9717, 4422, 41089, 3101, 1757,
-                   519, 1, 1, 1, 1, 0, 1, 1286, 6];
+    let lengths = [
+        1u32, 19, 0, 18531, 1, 9717, 4422, 41089, 3101, 1757, 519, 1, 1, 1, 1, 0, 1, 1286, 6,
+    ];
     for (i, length) in lengths.into_iter().enumerate() {
         let id = i + 1;
         let row = &mut raw[id * 64..][..64];
@@ -719,7 +729,13 @@ fn import_peer_epipe_retains_failed_endpoint_before_cleanup() {
         row[4..8].copy_from_slice(&mode.to_le_bytes());
         row[8..12].copy_from_slice(&length.to_le_bytes());
     }
-    let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap();
+    Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap()
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_peer_epipe_retains_failed_endpoint_before_cleanup() {
+    let payload = import_diagnostic_payload();
     let trace = Rc::new(RefCell::new(Transfers { fail_transfer: true, ..Default::default() }));
     let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
     let r = Runtime::initialize_in_place(&mut storage, Clock(Some(trace.clone())), payload).unwrap();
@@ -746,5 +762,134 @@ fn import_peer_epipe_retains_failed_endpoint_before_cleanup() {
         assert!(calls.serial.starts_with(b"AETHER HASH FAIL v=1 c=-32"));
         assert_eq!(calls.serial.ends_with(b"IO P4R S44  N11\n"), extra);
         assert!(r.budget.reserve >= 2);
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_dispatch_eio_reports_only_last_namespace_and_preserves_release_credits() {
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    r.budget.last_namespace_op = 5;
+    // An earlier EPIPE observation is not evidence for this dispatch EIO.
+    r.failed_io = Some(ImportFailureSource::NamespaceTransport);
+    let failure = Failure {
+        code: -5,
+        phase: RunPhase::Dispatch,
+        tick: 15605,
+        requests: 2116,
+        left: 326843,
+    };
+    r.failure = Some(failure);
+    let mut base = [0; 96];
+    let length = failure.row(&mut base).unwrap();
+    let chunks = length.div_ceil(16) as u32;
+    let ordinary = (r.budget.left, r.budget.tick, r.budget.sequence, r.requests);
+    for attempted in [false, true] {
+        r.console_attempted = attempted;
+        let mandatory = 1 + u32::from(!attempted);
+        for spare in 0..=1 {
+            r.budget.reserve = chunks + mandatory + spare;
+            *trace.borrow_mut() = Transfers::default();
+            r.failure_diagnostic();
+            let calls = trace.borrow();
+            assert!(calls.serial.starts_with(&base[..length]));
+            assert_eq!(calls.serial.ends_with(b"IO untraced N05\n"), spare == 1);
+            assert_eq!(calls.serial_calls.len(), chunks as usize + spare as usize);
+            assert!(calls.serial_calls.iter().all(|n| *n <= 16));
+            assert!(calls.serial.len() <= 96 + 16);
+            assert_eq!(r.budget.reserve, mandatory);
+            assert_eq!(r.console_attempted, attempted);
+            assert_eq!(
+                (r.budget.left, r.budget.tick, r.budget.sequence, r.requests),
+                ordinary
+            );
+            drop(calls);
+            for _ in 0..mandatory {
+                assert_eq!(r.reserved(), Ok(()));
+            }
+            assert_eq!(r.reserved(), Err(-5));
+        }
+        r.budget.reserve = chunks + mandatory - 1;
+        *trace.borrow_mut() = Transfers::default();
+        r.failure_diagnostic();
+        assert!(trace.borrow().serial_calls.is_empty());
+        assert_eq!(r.budget.reserve, chunks + mandatory - 1);
+    }
+    r.console_attempted = false;
+    for (code, phase, extra) in [
+        (-5, RunPhase::Ready, false),
+        (-5, RunPhase::Greeting, false),
+        (-5, RunPhase::Seed, false),
+        (-5, RunPhase::ColdAuth, false),
+        (-5, RunPhase::Root, false),
+        (-5, RunPhase::Finish, false),
+        (-22, RunPhase::Dispatch, false),
+        (-12, RunPhase::Dispatch, false),
+        (-28, RunPhase::Dispatch, false),
+        (-110, RunPhase::Dispatch, false),
+        (-32, RunPhase::Ready, true),
+        (-32, RunPhase::Dispatch, true),
+    ] {
+        r.failure = Some(Failure {
+            code,
+            phase,
+            ..failure
+        });
+        r.budget.reserve = 12;
+        *trace.borrow_mut() = Transfers::default();
+        r.failure_diagnostic();
+        assert_eq!(trace.borrow().serial.ends_with(b"IO FS xport N05\n"), extra);
+        assert!(r.budget.reserve >= 2);
+    }
+    r.failure = None;
+    r.budget.reserve = 12;
+    *trace.borrow_mut() = Transfers::default();
+    r.failure_diagnostic();
+    assert!(trace.borrow().serial_calls.is_empty());
+    assert_eq!(r.budget.reserve, 12);
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_dispatch_eio_logging_short_error_and_unknown_results_are_never_retried() {
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    r.budget.last_namespace_op = 17;
+    let failure = Failure {
+        code: -5,
+        phase: RunPhase::Dispatch,
+        tick: 15605,
+        requests: 2116,
+        left: 326843,
+    };
+    r.failure = Some(failure);
+    let mut base = [0; 96];
+    let chunks = failure.row(&mut base).unwrap().div_ceil(16);
+    for at in 1..=chunks + 1 {
+        for result in [-11, -5, 0, 1, 32] {
+            r.budget.reserve = chunks as u32 + 3;
+            *trace.borrow_mut() = Transfers {
+                serial_result: Some((at, result)),
+                ..Default::default()
+            };
+            r.failure_diagnostic();
+            assert_eq!(trace.borrow().serial_calls.len(), at);
+            assert_eq!(r.budget.reserve, chunks as u32 + 3 - at as u32);
+            assert!(r.budget.reserve >= 2);
+            assert!(trace.borrow().serial_calls.iter().all(|n| *n <= 16));
+        }
     }
 }

@@ -106,6 +106,56 @@ profile/slot/error gates, first-event suppression and output bounds; compiling
 semantic omissions must fail those checks. It does not start a guest or qualify
 native execution timing.
 
+The phase4 import engine also appends one version1 ARC record after its first
+valid stage15 `-12` runtime denial. The existing ten denial cells precede this
+fifteen-cell record. A later seven-cell pthread receipt still fits the existing
+32-cell/256-byte stdout capacity. Every cell uses the original eight-byte
+numeric observation, with its value in byte zero. Other import phases and
+profiles preserve their existing output.
+
+| Record byte | Encoding | Observation |
+| --- | --- | --- |
+| 0 | `0xdb` | Version1 ARC record |
+| 1 | little-endian u16 | ARC size lower bound in pages, rounded down |
+| 3 | little-endian u16 | ARC size upper bound in pages, rounded up |
+| 5 | little-endian u16 | MRU plus MFU evictable bytes in pages, rounded down |
+| 7 | little-endian u16 | Anonymous-state bytes in pages, rounded down |
+| 9 | little-endian u16 | Current ARC target in pages, rounded down |
+| 11 | little-endian u16 | ARC minimum target in pages, rounded down |
+| 13 | little-endian u16 | ARC maximum target in pages, rounded down |
+
+One page is4096 bytes. The value65535 means unavailable or unrepresentable.
+Usable values range from0 through65534. A negative signed lower bound becomes
+zero, preserving a conservative lower bound. A negative refcount invalidates
+its summed gauge. Overflow and unsigned upper values beyond the representable
+range produce the sentinel. A floored gauge `p` describes bytes from `4096*p`
+through `4096*p+4095`; the ARC upper bound uses the inclusive ceiling `4096*p`.
+
+The flag authorizing counter reads is published only after the actual `arc_init`
+body completes and is cleared before `arc_fini` begins. Before initialization,
+all seven fields carry the sentinel. The sampler uses atomic aggregate bounds,
+atomic state refcounts and atomic scalar target reads. These are independently
+timed observations. Anonymous state is a raw ARC accounting category. Exact
+dirty, pinned and native thread-stack byte counts remain unavailable. Kernel
+charged/free-page counts continue to come from the map-refusal row.
+
+The optional sampler latches the first qualifying runtime denial, independently
+of the kernel's first map-refusal latch. It performs no dynamic allocation, takes no lock,
+queries no resources and performs no retry. Short, failed or unexpected output
+ends its bounded emission. The host must reject incomplete, repeated, foreign
+or interleaved payloads. It must correlate the original denial and kernel row
+before attributing the sampled pressure. A host deadline without this denial
+leaves engine memory attribution unavailable. Successful requests emit no ARC
+record, preserving the complete existing32-cell service-error diagnostic.
+On a path that already emitted the ten-cell runtime denial, a subsequent full
+32-cell D9 record exceeds the existing stdout capacity. The ARC record preserves
+this preexisting limitation and leaves space for the original pthread receipt.
+
+Run `python3 -B -m unittest discover -s tests -p test_openzfs_import_memory.py -v`
+for the actual sampler, payload, sentinel, first-event, output-bound and
+initialization-order controls. Fresh engine target compilation and separate
+review remain required before a native diagnostic.
+
 NONE installs an absent user PTE. R is present/readable and not writable; RW is
 present/writable. All anonymous pages are NX. Page metadata and kernel buffer-copy
 validation enforce the same read/write permissions; a kernel alias cannot make a
