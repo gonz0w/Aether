@@ -871,7 +871,7 @@ fn byte(s: *State, address: usize, write: bool) ?*u8 {
     };
     return null;
 }
-// Fixed mask/descriptor inputs copy only into private kernel stack arrays.
+// Checked inputs copy only into private kernel storage.
 // IF=0 binds each checked page to this owner until the copy ends. Partial
 // failure changes no caller-visible output or authority; no pointer is retained.
 fn readUserBytes(s: *State, address: usize, output: []u8) bool {
@@ -3732,12 +3732,9 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         }
     }
     const bytes = scratch[0..length];
-    for (bytes, 0..) |*value, i| {
-        const source = byte(caller, @intCast(f.rdx + i), false) orelse {
-            result(caller, -14);
-            return select();
-        };
-        value.* = source.*;
+    if (!readUserBytes(caller, @intCast(f.rdx), bytes)) {
+        result(caller, -14);
+        return select();
     }
     const image = elf.parseApplication(bytes) catch {
         result(caller, -8);

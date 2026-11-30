@@ -60,7 +60,7 @@ def checker_source(native, omission=None):
  s.count=launch.backingPages(image) catch unreachable;s.admitted=true;
 }''')
     bodies = '\n'.join(block(native, 'fn ' + name + '(') for name in
-        ('importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
+        ('readUserBytes', 'importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
     aliases = block(native, 'fn aliases(')
     bodies += '\n' + aliases[:aliases.index('    asm volatile')] + '}\n'
     changes = {
@@ -162,13 +162,17 @@ fn precommit()void{
  for(0..14)|case|{
   setup(512);var f=fileFrame(512);var expected:i64=-22;
   switch(case){0=>f.r9=0,1=>f.r9=expected_limit+1,2=>{f.rdx=std.math.maxInt(u64);expected=-14;},
-   3=>{file_mapped=511;expected=-14;},4=>{args_mapped=271;expected=-14;},5=>{f.r8=std.math.maxInt(u64);expected=-14;},
+   3=>{file_mapped=0;expected=-14;},4=>{args_mapped=271;expected=-14;},5=>{f.r8=std.math.maxInt(u64);expected=-14;},
    6=>raw_args[0]=0,7=>{f.r10=5;expected=-9;},8=>{f.r10=0;expected=-9;},
    9=>{states[2].frozen=false;expected=-16;},10=>{states[2].image_commit.pending=true;expected=-16;},
    11=>{states[2].image_commit.sequence=4;expected=-16;},12=>{raw_file[0]=0;expected=-8;},
    13=>{states[2].pages=records[2][0..16];states[2].backing=storage[2][0..16];expected=-12;},else=>unreachable,}
   const before=states[2];_=fileExecOperation(&f);check(response==expected and preserved(before) and clean(),"PRECOMMIT_FAILURE_PRESERVES_OLD_CHILD");
  }
+ setup(512);file_mapped=4096;var crossing=fileFrame(if(expect_package_bytecount)4097 else 512);
+ if(!expect_package_bytecount)crossing.rdx=file_address+4095;
+ const before_crossing=states[2];_=fileExecOperation(&crossing);
+ check(response==-14 and preserved(before_crossing) and clean(),"MISSING_SECOND_SOURCE_PAGE_PRESERVES_CHILD_AND_CLEARS_SCRATCH");
  for(0..6)|case|{
   setup(512);
   switch(case){0=>put32(68,7),1=>put64(64+40,128),2=>put64(24,0x300000),

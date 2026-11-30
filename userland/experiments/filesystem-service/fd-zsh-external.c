@@ -316,7 +316,7 @@ long aether_zsh_vector_write(int fd, const struct iovec *parts, int count)
     long result = -EINVAL;
     if (count < 0 || count > 2)
         goto done;
-#ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
     if (count && !outside_context(parts, (size_t)count * sizeof(*parts))) {
         result = -EFAULT;
         goto done;
@@ -327,7 +327,7 @@ long aether_zsh_vector_write(int fd, const struct iovec *parts, int count)
 #endif
     size_t total = 0;
     for (int i = 0; i < count; ++i) {
-#ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
         if (!outside_context(parts[i].iov_base, parts[i].iov_len)) {
 #else
         if (parts[i].iov_len && !parts[i].iov_base) {
@@ -339,7 +339,7 @@ long aether_zsh_vector_write(int fd, const struct iovec *parts, int count)
             goto done;
         total += parts[i].iov_len;
     }
-#ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
     result = live() ? aefd_context_zsh_vector_write(&startup.context, fd, parts,
                                                     count, total)
                     : -EBADF;

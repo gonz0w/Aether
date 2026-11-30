@@ -1483,6 +1483,30 @@ out-of-profile identities, wrong body lengths, malformed headers, truncated or
 nonzero-padded bodies and overflowing stat fields must not publish output.
 These controls do not qualify target ABI layout, backend metadata or a guest.
 
+The import-only private Zsh vector writer resolves the current binding inside
+one native guard. A FILE binding writes one borrowed prefix of the first
+nonempty iovec, at most4096 bytes, through the existing session and op17 route.
+Both spans and the iovec array must be outside the private descriptor context.
+Other bindings retain the existing16-byte gather across at most two iovecs.
+Each call reports one completion; musl may continue a confirmed short write
+with a fresh guard and binding lookup. Unknown completion retires transport,
+and a nonempty zero completion returns EIO. No4096-byte gather buffer, retry,
+new wire operation, write permission or resource allowance is introduced.
+Other profiles, including the bounded operator-note writer, keep their contracts.
+
+Add `--musl-source PATH` (the pinned musl1.2.6 source tree) to the existing
+`query-file-controls.py` command to select the stdio regression controls. The
+runner checks the exact upstream `__stdio_write.c` digest and compiles its
+actual loop with the production adapter-call substitution. The actual adapter,
+context, session, routed writer and FILE client are tested with controlled
+native guard and transport leaves. Compact409-byte descriptor and259-byte target
+fixtures retain the earlier control's bytes and hashes; their split flush groups
+model the selected Zsh consumer, without claiming actual Zsh printf execution.
+The controls cover exact one/two-iovec records,4096-byte boundaries, redirected
+FILE snapshots, streams, partial/error/uncertain completions, overlap refusal,
+guarded descriptor changes and unchanged query/hash behavior. Without
+`--musl-source`, the result explicitly reports these controls as not selected.
+
 
 The package shell entry validates the closed import profile's root commands and
 nested script/callback argument shapes before actual Zsh main. The Rust Owner
