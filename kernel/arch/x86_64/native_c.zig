@@ -3040,6 +3040,20 @@ fn streamControl(f: *const Frame) *const Frame {
 // The interrupt gate keeps IF clear; this BSP-only transaction cannot be
 // preempted by a user task, supervisor stop, or timer. Nothing is published
 // until the full plan is validated. No fallible operation follows PTE commit.
+var import_mmap_reported = false;
+fn importMmapFailure(s: *State, bytes: u64, err: memory.Error, table_failure: bool) void {
+    if (!importEnabled() or active != 0 or err != error.Exhausted or import_mmap_reported) return;
+    const requested = memory.length(bytes) catch return;
+    // Called only after a default-limit planner refused, before any commit.
+    // Every nonempty record owns its corresponding backing slot.
+    const used = arena.used(s.records());
+    const free_records = s.pages.len - used;
+    const free_backing = s.payload().len - used;
+    const cause = if (table_failure) "tables" else if (requested > free_records) "quota" else "arena";
+    import_mmap_reported = true;
+    var note: [160]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&note, "NATIVE IMPORT MMAP v=1 slot=0 bytes={d} backing_free={d} records_free={d} cause={s}\n", .{ bytes, free_backing, free_records, cause }) catch unreachable);
+}
 fn memoryError(s: *State, err: memory.Error) *const Frame {
     result(s, switch (err) {
         error.Invalid => -22,
@@ -3072,8 +3086,14 @@ fn memoryOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x22001) {
-        const plan = arena.map(s.records(), f.rsi, f.rdx, .{}) catch |err| return memoryError(s, err);
-        const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| return memoryError(s, err);
+        const plan = arena.map(s.records(), f.rsi, f.rdx, .{}) catch |err| {
+            importMmapFailure(s, f.rsi, err, false);
+            return memoryError(s, err);
+        };
+        const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| {
+            importMmapFailure(s, f.rsi, err, true);
+            return memoryError(s, err);
+        };
         const flags = memory.flags(f.rdx) catch unreachable;
         // Resolve every backing, record and table slot before any mutation.
         // PROT_NONE reserves and zeros backing and retains its table too.

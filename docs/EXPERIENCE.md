@@ -68,3 +68,10 @@ command to stderr, monitors the original processes and writes final JSON to
 stdout. The foreground display disables Screen host command escapes. The
 operator exits Zsh with `exit 0`; timeout, detach and unknown cleanup are
 reported as failures. Existing capture and emergency diagnostic conventions apply.
+
+Issue18's closed import profile can emit one bounded plain ASCII mmap ENOMEM
+row from native engine slot0, as specified in [native memory](NATIVE-MEMORY.md).
+It reports numeric request and free-slot counts plus a fixed cause name before
+mapping effects. Other profiles and successful operations remain silent. This
+internal failure observation preserves all existing boot/emergency markers and
+adds no renderer or release-conformance claim.

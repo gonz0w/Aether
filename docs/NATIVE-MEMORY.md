@@ -73,6 +73,39 @@ transaction model. Host tests independently restrict backing, records, arena,
 table availability and precommit selection to exercise failure without mutations.
 Some production bounds coincide; one quota failure is not claimed to test them all.
 
+The closed package-import profile reports only slot0's first map ENOMEM, before
+any mapping commit. Its one ASCII line is:
+
+```text
+NATIVE IMPORT MMAP v=1 slot=0 bytes=<requested> backing_free=<pages> records_free=<pages> cause=<cause>
+```
+
+`bytes` is the original request length. Free counts describe slots in that
+engine's existing allocation, using its authoritative nonempty page records;
+one record owns the corresponding backing slot. They do not report free pages
+in the global pool. `cause=quota` means the rounded request exceeds the free
+slots under the actual default map limits. `cause=arena` means sufficient slots
+remain but no contiguous virtual range fits. `cause=tables` identifies the
+subsequent pure page-table reservation refusal. These distinctions apply to the
+unchanged default planners, not injected nondefault test limits.
+
+Only an exhausted map planner or table reservation can emit the line. Invalid
+arguments, denied authority/permissions, query, protect, unmap, successful maps,
+other slots and other profiles are silent. A single latch suppresses later
+events for the rest of the boot, including later engine generations; the fixed
+formatter holds at most160 bytes. No success-path scan, retry,
+mapping mutation, errno change, new authority or expanded limit is introduced.
+The diagnostic is not a success/export witness. Existing boot markers remain
+exact.
+
+Run `python3 -B -m unittest discover -s tests -p test_native_mmap_diagnostic.py -v`
+from the system root. The host fixture executes the actual syscall and diagnostic
+bodies with the pure memory planners. Hardware mapping leaves are substitutes.
+It checks cause distinctions, failed mapping nonmutation, unchanged errno,
+profile/slot/error gates, first-event suppression and output bounds; compiling
+semantic omissions must fail those checks. It does not start a guest or qualify
+native execution timing.
+
 NONE installs an absent user PTE. R is present/readable and not writable; RW is
 present/writable. All anonymous pages are NX. Page metadata and kernel buffer-copy
 validation enforce the same read/write permissions; a kernel alias cannot make a
