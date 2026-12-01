@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc, vec::Vec};
 
 #[derive(Default)]
 struct Transfers {
+    wait: Option<NamespaceWait>,
     #[cfg(native_package_import)]
     fail_transfer: bool,
     #[cfg(native_package_import)]
@@ -25,6 +26,9 @@ impl Kernel for Clock {
     fn transfer(&mut self, cap: u64, bytes: &mut [u8], writing: bool) -> i64 {
         let trace = self.0.as_ref().expect("unexpected transfer");
         let mut trace = trace.borrow_mut();
+        if let Some(wait) = &mut trace.wait {
+            return wait.transfer(cap, bytes, writing);
+        }
         #[cfg(native_package_import)]
         if trace.fail_transfer {
             return -32;
@@ -44,13 +48,41 @@ impl Kernel for Clock {
 }
 impl Control for Clock {
     fn observe_events(&mut self) -> Status {
+        if let Some(trace) = &self.0 {
+            if let Some(wait) = &mut trace.borrow_mut().wait {
+                wait.observes += 1;
+                return wait.observe_reply.unwrap_or((0, wait.sequence, wait.tick));
+            }
+        }
         (0, 1, 100)
     }
-    fn park_events(&mut self, _: u64, _: Option<Deadline>) -> Status {
-        panic!("unexpected park")
+    fn park_events(&mut self, sequence: u64, deadline: Option<Deadline>) -> Status {
+        let trace = self.0.as_ref().expect("unexpected park");
+        let mut trace = trace.borrow_mut();
+        trace
+            .wait
+            .as_mut()
+            .expect("unexpected park")
+            .park(sequence, deadline)
     }
-    fn ctl(&mut self, _: u64, _: u64, _: u64) -> Status {
-        panic!("unexpected ctl")
+    fn ctl(&mut self, op: u64, a: u64, b: u64) -> Status {
+        assert_eq!((op, a, b), (0x1fffe, 0, 0));
+        let trace = self.0.as_ref().expect("unexpected yield");
+        let mut trace = trace.borrow_mut();
+        let wait = trace.wait.as_mut().expect("unexpected yield");
+        wait.yields += 1;
+        wait.tick += 1;
+        if wait.tick == 1 && (wait.spurious || wait.hint) {
+            if wait.spurious {
+                wait.sequence += 1;
+            }
+            wait.spurious = false;
+            wait.hint = false;
+        }
+        if wait.tick == wait.ready_at {
+            wait.sequence += 1;
+        }
+        (0, 0, 0)
     }
     fn engine(&mut self, _: u64, _: u64) -> i64 {
         panic!("unexpected engine")
@@ -205,6 +237,280 @@ fn namespace<'a>(
         cleanup: false,
         import_phase: 0,
         closed: None,
+    }
+}
+// Controlled event leaves for the actual Namespace/Framed wait path. Counts
+// compare the same delayed-readiness schedules as the retained host control;
+// they do not predict native scheduling or whole-import timing.
+#[derive(Default)]
+struct NamespaceWait {
+    tick: u64,
+    sequence: u64,
+    ready_at: u64,
+    deadline: u64,
+    race: bool,
+    spurious: bool,
+    hint: bool,
+    partial: bool,
+    observes: u32,
+    transfers: u32,
+    completed: u32,
+    yields: u32,
+    holds: u32,
+    immediate: u32,
+    received: usize,
+    sent: Vec<u8>,
+    parks: Vec<u64>,
+    observe_reply: Option<Status>,
+    park_reply: Option<Status>,
+}
+impl NamespaceWait {
+    fn transfer(&mut self, cap: u64, bytes: &mut [u8], writing: bool) -> i64 {
+        assert_eq!(cap, if writing { 72 } else { 71 });
+        assert!(!bytes.is_empty() && bytes.len() <= 16);
+        self.transfers += 1;
+        let accepted = if writing {
+            self.sent.len()
+        } else {
+            self.received
+        };
+        if self.tick < self.ready_at && !(self.partial && accepted == 0) {
+            if self.race {
+                self.race = false;
+                self.ready_at = self.tick;
+                self.sequence += 1;
+            }
+            return -11;
+        }
+        let n = bytes.len().min(if self.partial { 7 } else { 16 });
+        if writing {
+            self.sent.extend_from_slice(&bytes[..n]);
+        } else {
+            for (i, byte) in bytes[..n].iter_mut().enumerate() {
+                *byte = (accepted + i) as u8;
+            }
+            self.received += n;
+        }
+        self.completed += 1;
+        self.sequence += 1;
+        n as i64
+    }
+    fn park(&mut self, sequence: u64, deadline: Option<Deadline>) -> Status {
+        self.parks.push(sequence);
+        assert_eq!(deadline.unwrap().get(), self.deadline);
+        if let Some(reply) = self.park_reply {
+            return reply;
+        }
+        if self.sequence != sequence {
+            self.immediate += 1;
+            return (0, self.sequence, self.tick);
+        }
+        self.holds += 1;
+        if self.spurious || self.hint {
+            if self.spurious {
+                self.sequence += 1;
+            }
+            self.spurious = false;
+            self.hint = false;
+            self.tick += 1;
+            return (0, self.sequence, self.tick);
+        }
+        if self.tick >= self.ready_at {
+            self.tick = self.deadline;
+        } else {
+            self.tick = self.deadline.min(self.ready_at);
+            if self.tick == self.ready_at {
+                self.sequence += 1;
+            }
+        }
+        (0, self.sequence, self.tick)
+    }
+}
+
+#[test]
+fn namespace_wait_uses_saved_sequence_only_for_importer_and_keeps_framed_contract() {
+    for phase in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, u8::MAX] {
+        for mode in 0..7 {
+            for writing in [false, true] {
+                let selected = cfg!(native_package_import) && phase == 4;
+                let deadline = if mode == 2 || mode == 6 { 20 } else { 2000 };
+                let trace = Rc::new(RefCell::new(Transfers {
+                    wait: Some(NamespaceWait {
+                        sequence: 1,
+                        ready_at: if mode == 0 { 1000 } else { 100 },
+                        deadline,
+                        race: mode == 1,
+                        spurious: mode == 3,
+                        hint: mode == 4,
+                        partial: mode == 5 || mode == 6,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }));
+                let mut budget = namespace_budget();
+                budget.left = 100_000;
+                budget.deadline = Deadline::after(0, deadline).unwrap();
+                let mut count = 41;
+                let mut ends = [End::EMPTY; 4];
+                let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+                io.import_phase = phase;
+                let original = core::array::from_fn::<_, 64, _>(|i| i as u8);
+                let mut frame = original;
+                let result = if writing {
+                    Framed(&mut io).send(&frame)
+                } else {
+                    Framed(&mut io).receive(&mut frame)
+                };
+                io.disarm();
+                let trace = trace.borrow();
+                let wait = trace.wait.as_ref().unwrap();
+                let charges =
+                    wait.observes + wait.transfers + wait.yields + wait.parks.len() as u32;
+                assert_eq!(100_000 - budget.left, charges);
+                assert_eq!(
+                    (count, budget.reserve, budget.deadline.get(), budget.failed),
+                    (41, 12, deadline, 0)
+                );
+                assert!(
+                    ends.iter().all(|end| end.cap == 0
+                        && !end.owned
+                        && !end.attempted
+                        && end.status == -5)
+                );
+                #[cfg(native_package_import)]
+                assert_eq!(budget.last_namespace_op, 0);
+                if mode == 2 || mode == 6 {
+                    assert_eq!(result, Err(-110));
+                    assert_eq!(wait.completed, if mode == 6 { 1 } else { 0 });
+                    assert_eq!(frame, if writing { original } else { [0; 64] });
+                } else {
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(frame, original);
+                    if writing {
+                        assert_eq!(wait.sent, original);
+                    } else {
+                        assert_eq!(wait.received, 64);
+                    }
+                }
+                if selected {
+                    assert_eq!(wait.yields, 0);
+                    if mode == 0 {
+                        assert_eq!(
+                            (
+                                wait.transfers,
+                                wait.completed,
+                                wait.parks.len(),
+                                wait.holds,
+                                charges
+                            ),
+                            (5, 4, 1, 1, 12)
+                        );
+                    }
+                    if mode == 1 {
+                        assert_eq!((&wait.parks, wait.immediate), (&vec![1], 1));
+                    }
+                    if mode == 2 {
+                        assert_eq!((wait.transfers, wait.parks.len(), charges), (1, 1, 4));
+                    }
+                    if mode == 3 || mode == 4 {
+                        assert_eq!(wait.parks.len(), 2);
+                    }
+                    if mode == 5 {
+                        assert_eq!((wait.completed, charges), (10, 24));
+                    }
+                    if mode == 6 {
+                        assert_eq!((wait.transfers, wait.parks.len(), charges), (2, 1, 6));
+                    }
+                } else {
+                    assert!(wait.parks.is_empty());
+                    if mode == 0 {
+                        assert_eq!(
+                            (wait.transfers, wait.completed, wait.yields, charges),
+                            (1004, 4, 1000, 4008)
+                        );
+                    }
+                    if mode == 2 {
+                        assert_eq!((wait.transfers, wait.yields, charges), (20, 20, 81));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn namespace_import_wait_rejects_invalid_loans_budget_and_observations_before_park() {
+    for closed in [false, true] {
+        let trace = Rc::new(RefCell::new(Transfers::default()));
+        let mut budget = namespace_budget();
+        let mut count = 41;
+        let mut ends = [End::EMPTY; 4];
+        let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        io.import_phase = 4;
+        if closed {
+            io.closed = Some([0; 2]);
+        } else {
+            io.disarm();
+        }
+        assert_eq!(Io::wait(&mut &mut io, false), -9);
+        io.disarm();
+        assert_eq!((budget.left, budget.reserve, count), (1000, 12, 41));
+        assert!(trace.borrow().bytes.is_empty());
+    }
+    for (left, failed, observe, park, expected, observes, parks) in [
+        (0, 0, (0, 10, 5), (0, 10, 5), -110, 0, 0),
+        (1, 0, (0, 10, 5), (0, 10, 5), -110, 1, 0),
+        (10, -32, (0, 10, 5), (0, 10, 5), -32, 0, 0),
+        (10, 0, (-13, u64::MAX, u64::MAX), (0, 10, 5), -13, 1, 0),
+        (10, 0, (1, 10, 5), (0, 10, 5), -5, 1, 0),
+        (10, 0, (0, u64::MAX, 5), (0, 10, 5), -28, 1, 0),
+        (10, 0, (0, 9, 5), (0, 10, 5), -5, 1, 0),
+        (10, 0, (0, 10, 4), (0, 10, 5), -5, 1, 0),
+        (10, 0, (0, 10, 20), (0, 10, 5), -110, 1, 0),
+        (10, 0, (0, 10, 5), (-13, u64::MAX, u64::MAX), -13, 1, 1),
+        (10, 0, (0, 10, 5), (1, 10, 5), -5, 1, 1),
+        (10, 0, (0, 10, 5), (0, u64::MAX, 5), -28, 1, 1),
+        (10, 0, (0, 10, 5), (0, 9, 5), -5, 1, 1),
+        (10, 0, (0, 10, 5), (0, 10, 4), -5, 1, 1),
+        (10, 0, (0, 10, 5), (0, 10, 20), -110, 1, 1),
+    ] {
+        for writing in [false, true] {
+            let trace = Rc::new(RefCell::new(Transfers {
+                wait: Some(NamespaceWait {
+                    deadline: 20,
+                    observe_reply: Some(observe),
+                    park_reply: Some(park),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+            let mut budget = namespace_budget();
+            budget.left = left;
+            budget.failed = failed;
+            budget.tick = 5;
+            budget.sequence = 10;
+            budget.deadline = Deadline::after(0, 20).unwrap();
+            let mut count = 41;
+            let mut ends = [End::EMPTY; 4];
+            let mut io = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+            io.import_phase = 4;
+            assert_eq!(Io::wait(&mut &mut io, writing), expected);
+            io.disarm();
+            let trace = trace.borrow();
+            let wait = trace.wait.as_ref().unwrap();
+            assert_eq!(
+                (wait.observes, wait.parks.len(), wait.yields, wait.transfers),
+                (observes, parks, 0, 0)
+            );
+            assert_eq!(
+                (budget.reserve, count, budget.deadline.get(), budget.failed),
+                (12, 41, 20, failed)
+            );
+            if parks != 0 {
+                assert_eq!(wait.parks, vec![10]);
+            }
+        }
     }
 }
 fn directory_frame(op: u64) -> Message {

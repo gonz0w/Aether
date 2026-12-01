@@ -74,6 +74,18 @@ Remaining stages retain 64 KiB of stdout capture. The guest deadlines,
 mutation limits and six-request shutdown reserve apply to every stage.
 [Diagnostic approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340)
 
+Only the phase 4 importer waits for namespace transport progress through the
+existing event park under its original absolute deadline. It preserves the
+sequence observed before the transfer that returned EAGAIN, so an event between
+that transfer and park registration causes an immediate recheck. Unrelated or
+spurious events are hints; the original framed transfer must still complete.
+Partial frames, errors and deadline expiry keep their existing behavior. Other
+import phases, query/hash profiles and peer waits retain their existing yield
+path. The `import-fit --runtime-host-tests` command above checks both transfer
+directions, the event race, delayed and partial progress, deadline and budget
+refusals, malformed observations and phase isolation using controlled kernel
+leaves. These host counts do not establish native timing or complete import fit.
+
 Only the `import` stage adds host receipt timing to its transport record. The
 `uart_host_timing` object uses schema `aether-import-uart-host-timing-v1`, with
 `fields` equal to `["line_start", "line_end", "elapsed_us"]` and `units` equal

@@ -413,6 +413,20 @@ impl<K: Control> Io for &mut Namespace<K> {
         )
     }
     fn wait(&mut self, _: bool) -> i64 {
+        if cfg!(native_package_import) && self.import_phase == 4 {
+            if self.budget.is_null() || self.closed.is_some() {
+                return -9;
+            }
+            // SAFETY: the same exclusive live loan as before(). Preserve the
+            // observation preceding EAGAIN; park's own observation must not
+            // absorb an event published between that transfer and this wait.
+            let budget = unsafe { &mut *self.budget };
+            let sequence = budget.sequence;
+            return match budget.park(&mut self.kernel, sequence) {
+                Ok(()) => 0,
+                Err(error) => error,
+            };
+        }
         match self.before() {
             Err(e) => e,
             Ok(()) => self.kernel.ctl(0x1fffe, 0, 0).0,
