@@ -98,6 +98,36 @@ mapping mutation, errno change, new authority or expanded limit is introduced.
 The diagnostic is not a success/export witness. Existing boot markers remain
 exact.
 
+The phase4 source-built import engine selects existing OpenZFS linear ABDs for
+ordinary data and metadata buffer requests through 128 KiB inclusive. Its pinned
+libzpool `abd_size_alloc_linear` predicate uses `size <= 128 * 1024`. Direct
+ordinary requests above that cap keep the original scatter choice. Other engine roles retain
+the original `size < 1536` predicate and exact generated source bytes.
+
+The source renderer selects this one-return adaptation only for the `import`
+role and preserves source line numbers. Existing linear-buffer ownership,
+metadata flags, cache alignment and borrowed-buffer lifetime rules continue to
+apply. Explicit linear/raw allocations retain their existing paths. Sametype
+allocation uses explicit linear allocation for a linear source without the
+linear-page flag. Its other sources use the ordinary size predicate. The explicit shared
+zero scatter allocation and gang construction retain their original bodies.
+All existing engine memory, namespace, timing and shutdown limits apply.
+
+The focused host comparison uses actual ordinary ABD allocation, iterator,
+borrow/copy/return and pinned mallocng allocation/free bodies with controlled
+VM and metadata leaves. It checks exact data and metadata bytes, alignment,
+partial offset copies, dirty copyback, read return, no-copy borrowing, zero
+sharing and error outcomes. Host logical page counts describe those controlled
+calls. Native allocation pressure and import completion require matched native
+evidence. Run the focused predicate checks for the compiled thresholds, role
+selection, strict pinned-source anchor and line-number preservation controls.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_openzfs_import_buffers.py -v
+```
+
+Source-built engine fits and separate source/image review precede a native trial.
+
 Run `python3 -B -m unittest discover -s tests -p test_native_mmap_diagnostic.py -v`
 from the system root. The host fixture executes the actual syscall and diagnostic
 bodies with the pure memory planners. Hardware mapping leaves are substitutes.

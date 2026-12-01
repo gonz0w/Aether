@@ -29,6 +29,15 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def import_linear_abd(text):
+    """Keep ordinary import I/O buffers through 128 KiB linear."""
+    original = ('boolean_t\nabd_size_alloc_linear(size_t size)\n{\n'
+                '\treturn (size < ABD_SCATTER_MIN_SIZE);\n}')
+    require(text.count(original) == 1, 'import ABD size predicate context changed')
+    selected = original.replace('size < ABD_SCATTER_MIN_SIZE', 'size <= 128U * 1024U')
+    return text.replace(original, selected, 1)
+
+
 def import_memory_arc(text):
     """Bind import-only observations to completed ARC initialization."""
     init = elapsed.function(text, 'arc_init')
@@ -45,7 +54,7 @@ def import_memory_arc(text):
     return text + '\n#include "import-memory.inc"\n'
 
 
-def render(upstream, sdk, work):
+def render(upstream, sdk, work, *, linear_import_buffers=False):
     """Use pinned upstream and tracked adapters to render a fresh engine tree."""
     sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
     from bounded_tools import run_tool
@@ -78,7 +87,8 @@ def render(upstream, sdk, work):
         path.write_bytes(data)
         generated[name] = digest(data)
 
-    write('base/port/abd_os.c', originals['abd'])
+    write('base/port/abd_os.c', import_linear_abd(originals['abd'])
+          if linear_import_buffers else originals['abd'])
     write('base/port/backtrace-native.c', originals['backtrace'])
     write('base/port/native-diagnostics.h',
           '/* SPDX-License-Identifier: BSD-2-Clause */\n'

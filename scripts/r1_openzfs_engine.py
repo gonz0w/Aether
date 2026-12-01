@@ -126,7 +126,8 @@ def build(args):
     def expand(argument):
         return re.sub(r'@([a-z_]+)', lambda match: str(roots[match[1]]), argument)
 
-    generated = render(roots['zfs'], sdk, work)
+    generated = render(roots['zfs'], sdk, work,
+                       linear_import_buffers=import_role == 'import')
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
     if args.role == 'note':
