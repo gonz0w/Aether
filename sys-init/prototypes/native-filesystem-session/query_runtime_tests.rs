@@ -8,6 +8,7 @@ use std::{cell::RefCell, rc::Rc, vec::Vec};
 
 #[derive(Default)]
 struct Transfers {
+    transfer_result: Option<i64>,
     wait: Option<NamespaceWait>,
     #[cfg(native_package_import)]
     fail_transfer: bool,
@@ -26,6 +27,10 @@ impl Kernel for Clock {
     fn transfer(&mut self, cap: u64, bytes: &mut [u8], writing: bool) -> i64 {
         let trace = self.0.as_ref().expect("unexpected transfer");
         let mut trace = trace.borrow_mut();
+        if let Some(result) = trace.transfer_result {
+            trace.chunks.push((cap, bytes.len(), writing));
+            return result;
+        }
         if let Some(wait) = &mut trace.wait {
             return wait.transfer(cap, bytes, writing);
         }
@@ -210,6 +215,8 @@ fn query_root_launch_packs_selected_command_and_six_real_environment_values() {
 
 fn namespace_budget() -> Budget {
     Budget {
+        #[cfg(native_package_import)]
+        credit: CreditTrace::new(true),
         #[cfg(native_package_import)]
         last_namespace_op: 0,
         left: 1000,
@@ -1019,9 +1026,13 @@ fn import_namespace_modes_and_moves_transfer_exact_bodies_and_keep_shutdown_rese
 
 #[cfg(native_package_import)]
 fn import_diagnostic_payload() -> Payload<'static> {
+    import_diagnostic_payload_phase(4)
+}
+#[cfg(native_package_import)]
+fn import_diagnostic_payload_phase(phase: u8) -> Payload<'static> {
     let mut raw = vec![0; 2048];
     raw[..8].copy_from_slice(b"AEPQ0002");
-    for (at, value) in [(8, 2u32), (12, 4), (16, 19), (20, 2048)] {
+    for (at, value) in [(8, 2u32), (12, phase as u32), (16, 19), (20, 2048)] {
         raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     let lengths = [
@@ -1035,7 +1046,7 @@ fn import_diagnostic_payload() -> Payload<'static> {
         row[4..8].copy_from_slice(&mode.to_le_bytes());
         row[8..12].copy_from_slice(&length.to_le_bytes());
     }
-    Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap()
+    Payload::parse(Box::leak(raw.into_boxed_slice()), phase).unwrap()
 }
 
 #[cfg(native_package_import)]
@@ -1197,5 +1208,383 @@ fn import_dispatch_eio_logging_short_error_and_unknown_results_are_never_retried
             assert!(r.budget.reserve >= 2);
             assert!(trace.borrow().serial_calls.iter().all(|n| *n <= 16));
         }
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_failure_reports_exhaustion_without_changing_primary_or_release() {
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    let left = r.budget.left;
+    assert_eq!(r.budget.spend(left), Ok(()));
+    assert_eq!(r.budget.spend(1), Err(-110));
+    r.failure = Some(Failure {
+        code: -110,
+        phase: RunPhase::Dispatch,
+        tick: 19622,
+        requests: 5700,
+        left: 0,
+    });
+    r.budget.failed = -110;
+    r.budget.reserve = 8;
+    let mut base = [0; 96];
+    let n = r.failure.unwrap().row(&mut base).unwrap();
+    r.failure_diagnostic();
+    let trace = trace.borrow();
+    assert!(trace.serial.starts_with(&base[..n]));
+    assert!(trace.serial[n..].starts_with(b"CR1 C "));
+    assert_eq!(trace.serial.len(), n + 31);
+    assert!(trace.serial_calls.iter().all(|n| *n <= 16));
+    assert_eq!(r.budget.reserve, 2);
+    assert_eq!(r.budget.left, 0);
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_poll_keeps_preflight_errors_separate_from_native_transfer_results() {
+    for status in [-11, -32] {
+        for preflight in [true, false] {
+            let trace = Rc::new(RefCell::new(Transfers {
+                transfer_result: Some(status),
+                wait: Some(NamespaceWait {
+                    observe_reply: Some(if preflight {
+                        (status, u64::MAX, u64::MAX)
+                    } else {
+                        (0, 1, 100)
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }));
+            let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+            let r = Runtime::initialize_in_place(
+                &mut storage,
+                Clock(Some(trace.clone())),
+                import_diagnostic_payload(),
+            )
+            .unwrap();
+            r.tree
+                .root(Identity::admitted(1, 1, 0xb0000102).unwrap(), 1)
+                .unwrap();
+            r.peers[0].ends[0] = End {
+                cap: 71,
+                owned: true,
+                ..End::EMPTY
+            };
+            let got = r.poll(0, &mut [0; 4096], &mut []);
+            assert_eq!(
+                got,
+                if !preflight && status == -11 {
+                    Ok(false)
+                } else {
+                    Err(status)
+                }
+            );
+            assert_eq!(r.failed_io.is_some(), !preflight && status == -32);
+            assert_eq!(trace.borrow().chunks.len(), usize::from(!preflight));
+            assert_eq!(r.peers[0].at, 0);
+            assert_eq!(
+                r.budget.credit.counts[CreditKind::PeerProbe as usize],
+                if preflight { 1 } else { 2 }
+            );
+        }
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_categories_partition_actual_namespace_peer_control_and_prepay_debits() {
+    let trace = Rc::new(RefCell::new(Transfers {
+        wait: Some(NamespaceWait {
+            sequence: 1,
+            ready_at: 1,
+            deadline: 6000,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    let initial = r.budget.left;
+    r.peers[0].ends[3] = End {
+        cap: 72,
+        owned: true,
+        ..End::EMPTY
+    };
+    assert_eq!(r.io(0, &mut [0x5a; 64], true), Ok(()));
+    assert_eq!(r.budget.credit.counts, [0, 0, 0, 8, 2, 2, 0]);
+    assert_eq!(r.ctl(0x1fffe, 0, 0), Ok((0, 0, 0)));
+    assert_eq!(r.budget.credit.counts[6], 2);
+    assert_eq!(r.budget.spend(6), Ok(()));
+    let mut count = 0;
+    let mut ends = [End::EMPTY; 4];
+    {
+        let mut t = trace.borrow_mut();
+        t.transfer_result = Some(7);
+    }
+    let mut ns = namespace(&mut r.budget, &mut count, &mut ends, trace.clone());
+    ns.import_phase = 4;
+    assert_eq!(Io::transfer(&mut &mut ns, true, &mut [1; 16]), 7);
+    for raw in [-11, 0, -32, 17] {
+        trace.borrow_mut().transfer_result = Some(raw);
+        assert_eq!(Io::transfer(&mut &mut ns, true, &mut [1; 16]), raw);
+    }
+    trace.borrow_mut().transfer_result = None;
+    assert_eq!(Io::wait(&mut &mut ns, true), -110);
+    ns.disarm();
+    assert_eq!(r.budget.credit.counts, [2, 8, 2, 8, 2, 2, 2]);
+    assert_eq!(
+        initial - r.budget.left - r.budget.credit.counts.iter().sum::<u32>(),
+        6
+    );
+    assert_eq!(r.budget.reserve, 12);
+    assert_eq!(r.budget.credit.origin, b'W');
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_first_timeout_distinguishes_refusal_observation_deadline_park_and_inherited() {
+    for (left, failed, observe, park, waiting, origin, spent) in [
+        (0, 0, (0, 10, 5), (0, 10, 5), false, b'C', 0),
+        (1, 0, (0, 10, 5), (0, 10, 5), false, b'C', 1),
+        (
+            10,
+            0,
+            (-110, u64::MAX, u64::MAX),
+            (0, 10, 5),
+            false,
+            b'O',
+            1,
+        ),
+        (10, 0, (0, 10, 20), (0, 10, 5), false, b'D', 1),
+        (2, 0, (0, 10, 5), (-110, u64::MAX, u64::MAX), true, b'K', 2),
+        (10, 0, (0, 10, 5), (0, 10, 20), true, b'W', 2),
+        (10, -110, (0, 10, 5), (0, 10, 5), false, b'I', 0),
+    ] {
+        let trace = Rc::new(RefCell::new(Transfers {
+            wait: Some(NamespaceWait {
+                deadline: 20,
+                observe_reply: Some(observe),
+                park_reply: Some(park),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        let mut k = Clock(Some(trace));
+        let mut b = namespace_budget();
+        b.left = left;
+        b.failed = failed;
+        b.tick = 5;
+        b.sequence = 10;
+        b.deadline = Deadline::after(0, 20).unwrap();
+        let got = if waiting {
+            b.park_as(&mut k, 10, CreditKind::NamespaceWait)
+        } else {
+            b.before_as(&mut k, CreditKind::NamespaceProbe)
+        };
+        assert_eq!(got, Err(-110));
+        assert_eq!(b.credit.origin, origin);
+        assert_eq!(left - b.left, spent);
+        assert_eq!(b.credit.counts.iter().sum::<u32>(), spent);
+        b.freeze(-5); // Files/cleanup may translate an earlier timeout.
+        let frozen = b.credit;
+        assert!(frozen.frozen);
+        b.failed = -5;
+        assert_eq!(b.before_as(&mut k, CreditKind::ControlScan), Err(-5));
+        b.timeout(b'F', -110);
+        assert_eq!(b.credit, frozen);
+    }
+    let trace = Rc::new(RefCell::new(Transfers {
+        transfer_result: Some(-110),
+        ..Default::default()
+    }));
+    let mut b = namespace_budget();
+    assert_eq!(
+        b.transfer(&mut Clock(Some(trace)), 72, &mut [0; 16], true, true),
+        Ok(-110)
+    );
+    assert_eq!(b.credit.origin, b'F');
+    assert_eq!(b.credit.counts, [0, 2, 0, 0, 0, 0, 0]);
+    let mut b = namespace_budget();
+    b.freeze(-110);
+    assert_eq!(b.credit.origin, b'F'); // Untagged final boundary, no inferred cause.
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_framed_poll_limit_latches_before_channel_retirement() {
+    for writing in [false, true] {
+        let trace = Rc::new(RefCell::new(Transfers {
+            wait: Some(NamespaceWait {
+                sequence: 1,
+                ready_at: 1000,
+                deadline: 6000,
+                observe_reply: Some((0, 1, 0)),
+                park_reply: Some((0, 1, 0)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }));
+        let mut b = namespace_budget();
+        b.left = 999_988;
+        let mut count = 0;
+        let mut ends = [End::EMPTY; 4];
+        let mut ns = namespace(&mut b, &mut count, &mut ends, trace);
+        ns.import_phase = 4;
+        let mut frame = directory_frame(12);
+        assert_eq!(
+            if writing {
+                ns.send(&frame)
+            } else {
+                ns.receive(&mut frame)
+            },
+            Err(-110)
+        );
+        ns.disarm();
+        assert_eq!(b.credit.origin, b'P');
+        assert_eq!(b.credit.counts, [0, 200_000, 200_000, 0, 0, 0, 0]);
+        assert_eq!(b.left, 599_988);
+        assert_eq!(b.reserve, 12);
+        if !writing {
+            assert_eq!(frame, [0; 64]);
+        }
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_codec_fallback_bounds_and_serial_failures_keep_mandatory_credits() {
+    // Independent bit-by-bit decode, including cross-field six-bit groups.
+    fn decode(row: &[u8]) -> [u32; 7] {
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        assert_eq!(row.len(), 31);
+        assert_eq!(&row[..4], b"CR1 ");
+        assert_eq!(row[30], b'\n');
+        let digits: Vec<_> = row[6..30]
+            .iter()
+            .map(|b| alphabet.iter().position(|a| a == b).unwrap() as u32)
+            .collect();
+        assert_eq!(digits[23] & 60, 0);
+        core::array::from_fn(|field| {
+            (0..20).fold(0, |v, bit| {
+                let at = field * 20 + bit;
+                v | ((digits[at / 6] >> (at % 6) & 1) << bit)
+            })
+        })
+    }
+    let mut credit = CreditTrace::new(true);
+    credit.origin = b'C';
+    for counts in [[0; 7], [1, 63, 64, 1023, 65535, 999988, (1 << 20) - 1]] {
+        credit.counts = counts;
+        let mut row = [0; 31];
+        assert_eq!(credit.row(&mut row, true), 31);
+        assert_eq!(decode(&row), counts);
+    }
+    let mut row = [0; 31];
+    assert_eq!(credit.row(&mut row, false), 6);
+    assert_eq!(&row[..6], b"CR0 C\n");
+    credit.counts[0] = 1 << 20;
+    assert_eq!(credit.row(&mut row, true), 6);
+    credit.enabled = false;
+    assert_eq!(credit.row(&mut row, true), 0);
+    let trace = Rc::new(RefCell::new(Transfers::default()));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    r.budget.credit.origin = b'C';
+    r.budget.freeze(-5);
+    for (code, legacy) in [(-110, false), (-5, true), (-32, true)] {
+        r.failure = Some(Failure {
+            code,
+            phase: RunPhase::Dispatch,
+            tick: 19622,
+            requests: 5700,
+            left: 0,
+        });
+        let mut base = [0; 96];
+        let n = r.failure.unwrap().row(&mut base).unwrap();
+        let chunks = n.div_ceil(16);
+        for spare in 0..=3 {
+            r.budget.reserve = chunks as u32 + 2 + spare;
+            *trace.borrow_mut() = Transfers::default();
+            r.failure_diagnostic();
+            let calls = trace.borrow();
+            assert!(calls.serial.starts_with(&base[..n]));
+            let diagnostic_at = n + if legacy && spare > 0 { 16 } else { 0 };
+            let remaining = spare.saturating_sub(u32::from(legacy));
+            if remaining >= 2 {
+                assert_eq!(
+                    decode(&calls.serial[diagnostic_at..]),
+                    r.budget.credit.counts
+                );
+            } else if remaining == 1 {
+                assert_eq!(&calls.serial[diagnostic_at..], b"CR0 C\n");
+            } else {
+                assert_eq!(calls.serial.len(), diagnostic_at);
+            }
+            assert!(calls.serial.len() <= 112);
+            assert!(calls.serial_calls.iter().all(|n| *n <= 16));
+            assert!(r.budget.reserve >= 2);
+        }
+        let calls = chunks + usize::from(legacy) + 2;
+        for at in 1..=calls {
+            for result in [-110, -11, -5, 0, 1, 32] {
+                r.budget.reserve = calls as u32 + 2;
+                *trace.borrow_mut() = Transfers {
+                    serial_result: Some((at, result)),
+                    ..Default::default()
+                };
+                r.failure_diagnostic();
+                assert_eq!(trace.borrow().serial_calls.len(), at);
+                assert!(r.budget.reserve >= 2);
+            }
+        }
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_credit_trace_is_silent_outside_phase4_and_before_any_timeout() {
+    for phase in 4..=8 {
+        let trace = Rc::new(RefCell::new(Transfers::default()));
+        let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+        let r = Runtime::initialize_in_place(
+            &mut storage,
+            Clock(Some(trace)),
+            import_diagnostic_payload_phase(phase),
+        )
+        .unwrap();
+        assert_eq!(r.budget.credit.enabled, phase == 4);
+        let mut row = [0; 31];
+        assert_eq!(r.budget.credit.row(&mut row, true), 0);
+        assert_eq!(
+            r.budget.before_as(&mut r.kernel, CreditKind::ControlScan),
+            Ok(())
+        );
+        r.budget.freeze(-110);
+        if phase == 4 {
+            assert_eq!(r.budget.credit.counts, [0, 0, 0, 0, 0, 0, 2]);
+            assert_eq!(r.budget.credit.origin, b'F');
+        } else {
+            assert_eq!(r.budget.credit.counts, [0; 7]);
+            assert_eq!(r.budget.credit.row(&mut row, true), 0);
+        }
+        assert_eq!(r.budget.reserve, 12);
     }
 }

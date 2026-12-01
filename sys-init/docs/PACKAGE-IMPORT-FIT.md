@@ -134,3 +134,62 @@ cached request. FS xport and FS reply distinguish a filesystem transport
 error from a remote error. An untraced row identifies the last counted opcode
 without identifying which component produced the error.
 Short diagnostic output leaves the original failure and cleanup in force.
+
+Phase 4 can also append a credit observation after a failure, using only spare
+prepaid serial calls and the existing 112-byte aggregate diagnostic ceiling.
+The first timeout observed in the instrumented Budget/event, channel-transfer,
+Runtime control/receipt, Files-return, Namespace framed-return or final-run
+boundary is retained. This is not necessarily the terminal cause: a caller can
+handle a timeout or translate it into a different error. Direct copy, exec and
+serial results handled inside child replies are not universally instrumented.
+The original failure row remains authoritative for the final errno and remaining
+ordinary credits. Successful runs and other phases emit no credit record.
+
+A complete record is exactly 31 ASCII bytes: `CR1 <origin> <data>` plus LF.
+`data` has 24 characters from `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/`.
+It encodes these seven unsigned 20-bit charged-credit counts in order:
+
+1. Namespace transfers returning a positive count within the borrowed slice.
+2. Namespace transfers without such progress, including preflight refusal,
+   EAGAIN, EOF, other errors and oversized results.
+3. Namespace event waits, including their observation and park debit.
+4. Peer transfers returning a positive count within the borrowed slice.
+5. Peer transfer/poll attempts without such progress, including preflight
+   refusal, EAGAIN, EOF, other errors and oversized results.
+6. Peer waits/yields, including their observation debit.
+7. Runtime control/receipt calls and dispatch observations/parks.
+
+Counts measure successful ordinary-credit debits, not calls or payload bytes.
+Each transfer category includes its preceding observation debit; a refusal after
+that debit still contributes one. The fields cover disjoint synchronous leaves,
+so nested namespace work is not also charged as a peer poll. The remaining
+category is `(999988 - b) - sum(fields)`, where `b` is the original failure row's
+remaining ordinary credits. It includes endpoint prepayments and other work.
+No prepaid cleanup credit is counted again. Counters freeze before containment.
+
+Pack each field least significant bit first, concatenate the seven 20-bit
+fields, and map successive six-bit groups to the alphabet above, low bit first.
+The final character's upper four bits are zero. There is no `=` padding or
+sentinel. A decoder must reject incomplete records, wrong length/alphabet,
+nonzero unused bits or a sum exceeding `999988 - b`.
+
+Origins identify the first instrumented boundary returning or detecting -110:
+`C` is insufficient ordinary credits; `O` is a raw event observation result;
+`D` is the local deadline check after a successful observation; `K` is a raw
+kernel park result; `W` is the local deadline check after a successful park;
+`I` is an inherited failed Budget. `F` is a forwarded transfer/control/Files
+result or an otherwise untagged final-run boundary, with no inferred lower
+cause. `P` is Namespace framed-loop poll exhaustion: every -110 from its
+transfer/wait leaves is observed first, so an otherwise untagged framed -110
+identifies that loop bound. Error auxiliary registers are never observations.
+
+With only one spare serial call, the Owner emits the six-byte origin-only
+record `CR0 <origin>` plus LF. It contains no counts. With no spare call, or
+insufficient remaining byte capacity, it omits the credit record. Existing
+EPIPE/dispatch-EIO IO rows take priority. Each chunk is attempted once, with no
+observation, wait or retry; short, erroneous or unknown serial results stop the
+optional output. Mandatory console-close and fault credits remain reserved.
+The existing `import-fit --runtime-host-tests` command checks charge partition,
+partial preflight refusal, all origin boundaries, framing-loop exhaustion,
+encoding, fallback and output failures. Host checks do not establish native
+credit demand, timing, export or import completion.

@@ -169,7 +169,67 @@ fn retire_import_pipe(pipe: &mut SessionPipe, pending: [bool; PEER_COUNT]) {
     // Keep one core's retirement behind a direct call so its stack is auditable.
     pipe.retire_if_idle(pending);
 }
+#[derive(Clone, Copy)]
+enum CreditKind {
+    NamespaceData,
+    NamespaceProbe,
+    NamespaceWait,
+    PeerData,
+    PeerProbe,
+    PeerWait,
+    ControlScan,
+}
+// Phase4-only, disjoint synchronous leaf charges. Unclassified debits (including
+// prepayments) remain the residual of ordinary spent credits minus these fields.
+#[cfg(native_package_import)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CreditTrace {
+    counts: [u32; 7],
+    origin: u8,
+    enabled: bool,
+    frozen: bool,
+}
+#[cfg(native_package_import)]
+impl CreditTrace {
+    const fn new(enabled: bool) -> Self {
+        Self {
+            counts: [0; 7],
+            origin: 0,
+            enabled,
+            frozen: false,
+        }
+    }
+    #[inline(never)]
+    fn row(&self, out: &mut [u8; 31], full: bool) -> usize {
+        if !self.enabled || self.origin == 0 {
+            return 0;
+        }
+        out[..6].copy_from_slice(b"CR0 ?\n");
+        out[4] = self.origin;
+        if !full || self.counts.iter().any(|n| *n >= 1 << 20) {
+            return 6;
+        }
+        out[..6].copy_from_slice(b"CR1 ? ");
+        out[4] = self.origin;
+        const BASE64: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        for i in 0..24 {
+            let bit = i * 6;
+            let field = bit / 20;
+            let shift = bit % 20;
+            let mut value = self.counts[field] >> shift;
+            if shift > 14 && field < 6 {
+                value |= self.counts[field + 1] << (20 - shift);
+            }
+            out[6 + i] = BASE64[(value & 63) as usize];
+        }
+        out[30] = b'\n';
+        31
+    }
+}
 struct Budget {
+    #[cfg(native_package_import)]
+    credit: CreditTrace,
     #[cfg(native_package_import)]
     last_namespace_op: u8,
     left: u32,
@@ -180,22 +240,51 @@ struct Budget {
     failed: i64,
 }
 impl Budget {
+    fn timeout(&mut self, origin: u8, status: i64) {
+        #[cfg(native_package_import)]
+        if self.credit.enabled && !self.credit.frozen && self.credit.origin == 0 && status == -110 {
+            self.credit.origin = origin;
+        }
+        let _ = (origin, status);
+    }
+    fn account(&mut self, start: u32, kind: CreditKind) {
+        #[cfg(native_package_import)]
+        if self.credit.enabled && !self.credit.frozen {
+            self.credit.counts[kind as usize] += start - self.left;
+        }
+        let _ = (start, kind);
+    }
+    fn freeze(&mut self, status: i64) {
+        self.timeout(b'F', status);
+        #[cfg(native_package_import)]
+        {
+            self.credit.frozen = true;
+        }
+    }
     fn spend(&mut self, count: u32) -> Result<(), i64> {
         if self.failed != 0 {
+            self.timeout(b'I', self.failed);
             return Err(self.failed);
         }
-        self.left = self.left.checked_sub(count).ok_or(-110)?;
+        let Some(left) = self.left.checked_sub(count) else {
+            self.timeout(b'C', -110);
+            return Err(-110);
+        };
+        self.left = left;
         Ok(())
     }
     fn observe(&mut self, k: &mut impl Control) -> Result<(), i64> {
         self.spend(1)?;
         let raw = k.observe_events();
+        self.timeout(b'O', raw.0);
         let seen = Observation::checked(raw)?;
         if seen.tick < self.tick || seen.sequence < self.sequence {
             return Err(-5);
         }
         self.tick = seen.tick;
-        self.sequence = self.deadline.check(raw)?;
+        let checked = self.deadline.check(raw);
+        self.timeout(b'D', checked.err().unwrap_or(0));
+        self.sequence = checked?;
         Ok(())
     }
     fn before(&mut self, k: &mut impl Control) -> Result<(), i64> {
@@ -205,13 +294,64 @@ impl Budget {
     fn park(&mut self, k: &mut impl Control, sequence: u64) -> Result<(), i64> {
         self.before(k)?;
         let raw = k.park_events(sequence, Some(self.deadline));
+        self.timeout(b'K', raw.0);
         let seen = Observation::checked(raw)?;
         if seen.tick < self.tick || seen.sequence < self.sequence || seen.sequence < sequence {
             return Err(-5);
         }
         self.tick = seen.tick;
-        self.sequence = self.deadline.check(raw)?;
+        let checked = self.deadline.check(raw);
+        self.timeout(b'W', checked.err().unwrap_or(0));
+        self.sequence = checked?;
         Ok(())
+    }
+    fn before_as(&mut self, k: &mut impl Control, kind: CreditKind) -> Result<(), i64> {
+        let start = self.left;
+        let result = self.before(k);
+        self.account(start, kind);
+        result
+    }
+    fn observe_as(&mut self, k: &mut impl Control, kind: CreditKind) -> Result<(), i64> {
+        let start = self.left;
+        let result = self.observe(k);
+        self.account(start, kind);
+        result
+    }
+    fn park_as(
+        &mut self,
+        k: &mut impl Control,
+        sequence: u64,
+        kind: CreditKind,
+    ) -> Result<(), i64> {
+        let start = self.left;
+        let result = self.park(k, sequence);
+        self.account(start, kind);
+        result
+    }
+    fn transfer(
+        &mut self,
+        k: &mut impl Control,
+        cap: u64,
+        bytes: &mut [u8],
+        writing: bool,
+        namespace: bool,
+    ) -> Result<i64, i64> {
+        let start = self.left;
+        let result = match self.before(k) {
+            Ok(()) => Ok(k.transfer(cap, bytes, writing)),
+            Err(error) => Err(error),
+        };
+        let raw = result.unwrap_or_else(|error| error);
+        let productive = result.is_ok() && raw > 0 && raw as u64 <= bytes.len() as u64;
+        let kind = match (namespace, productive) {
+            (true, true) => CreditKind::NamespaceData,
+            (true, false) => CreditKind::NamespaceProbe,
+            (false, true) => CreditKind::PeerData,
+            (false, false) => CreditKind::PeerProbe,
+        };
+        self.account(start, kind);
+        self.timeout(b'F', raw);
+        result
     }
 }
 #[derive(Clone, Copy)]
@@ -347,6 +487,15 @@ impl<K: Control> Namespace<K> {
         self.count = ptr::null_mut();
         self.ends = ptr::null_mut();
     }
+    fn frame_timeout(&mut self, result: Result<(), i64>) {
+        if !self.budget.is_null() && self.closed.is_none() && self.import_phase == 4 {
+            // SAFETY: same live armed Budget loan as before(). Io observes every
+            // returned -110 first; an untagged Framed timeout is POLLS exhaustion.
+            unsafe {
+                (&mut *self.budget).timeout(b'P', result.err().unwrap_or(0));
+            }
+        }
+    }
     fn before(&mut self) -> Result<(), i64> {
         if self.budget.is_null() || self.closed.is_some() {
             return Err(-9);
@@ -403,14 +552,21 @@ impl<K: Control> Namespace<K> {
 }
 impl<K: Control> Io for &mut Namespace<K> {
     fn transfer(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
-        if let Err(e) = self.before() {
-            return e;
+        if self.budget.is_null() || self.closed.is_some() {
+            return -9;
         }
-        self.kernel.transfer(
-            if writing { self.writer } else { self.reader },
-            bytes,
-            writing,
-        )
+        // SAFETY: same disjoint armed Budget loan as before().
+        unsafe {
+            (&mut *self.budget)
+                .transfer(
+                    &mut self.kernel,
+                    if writing { self.writer } else { self.reader },
+                    bytes,
+                    writing,
+                    true,
+                )
+                .unwrap_or_else(|error| error)
+        }
     }
     fn wait(&mut self, _: bool) -> i64 {
         if cfg!(native_package_import) && self.import_phase == 4 {
@@ -422,7 +578,7 @@ impl<K: Control> Io for &mut Namespace<K> {
             // absorb an event published between that transfer and this wait.
             let budget = unsafe { &mut *self.budget };
             let sequence = budget.sequence;
-            return match budget.park(&mut self.kernel, sequence) {
+            return match budget.park_as(&mut self.kernel, sequence, CreditKind::NamespaceWait) {
                 Ok(()) => 0,
                 Err(error) => error,
             };
@@ -448,10 +604,9 @@ impl<K: Control> Channel for Namespace<K> {
             let op = q(8);
             let query_directory =
                 op == 15 && cfg!(all(native_package_query, native_package_hash_cold));
-            let import_mutation =
-                matches!(op, 16 | 17)
-                    && cfg!(all(native_package_import, native_package_hash_cold))
-                    && self.import_phase == 4;
+            let import_mutation = matches!(op, 16 | 17)
+                && cfg!(all(native_package_import, native_package_hash_cold))
+                && self.import_phase == 4;
             if &frame[..8] != b"AFSRPC09"
                 || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation)
             {
@@ -469,7 +624,9 @@ impl<K: Control> Channel for Namespace<K> {
             #[cfg(native_package_import)]
             // SAFETY: same exclusive armed loan as before(); the header passed
             // the opcode/role and count checks. Body frames do not change it.
-            unsafe { (*self.budget).last_namespace_op = op as u8; }
+            unsafe {
+                (*self.budget).last_namespace_op = op as u8;
+            }
             let n = match op {
                 16 if import_mutation => {
                     if q(24) == 0 || q(32) & !0o777 != 0 || q(40) | q(48) | q(56) != 0 {
@@ -500,10 +657,14 @@ impl<K: Control> Channel for Namespace<K> {
             self.bodies = (n as usize).div_ceil(64);
         }
         let mut copy = *frame;
-        Framed(self).send(&mut copy)
+        let result = Framed(&mut *self).send(&mut copy);
+        self.frame_timeout(result);
+        result
     }
     fn receive(&mut self, frame: &mut Message) -> Result<(), i64> {
-        Framed(self).receive(frame)
+        let result = Framed(&mut *self).receive(frame);
+        self.frame_timeout(result);
+        result
     }
     fn close(&mut self) -> [i64; 2] {
         if let Some(value) = self.closed {
@@ -689,6 +850,8 @@ impl<K: AppControl> Runtime<K> {
                 budget,
                 Budget {
                     #[cfg(native_package_import)]
+                    credit: CreditTrace::new(payload.phase() == 4),
+                    #[cfg(native_package_import)]
                     last_namespace_op: 0,
                     left: 1_000_000 - 12,
                     reserve: 12,
@@ -737,12 +900,16 @@ impl<K: AppControl> Runtime<K> {
         }
     }
     fn ctl(&mut self, op: u64, handle: u64, value: u64) -> Result<Status, i64> {
-        self.budget.before(&mut self.kernel)?;
-        Ok(self.kernel.ctl(op, handle, value))
+        self.budget.before_as(&mut self.kernel, CreditKind::ControlScan)?;
+        let result = self.kernel.ctl(op, handle, value);
+        self.budget.timeout(b'F', result.0);
+        Ok(result)
     }
     fn receipt(&mut self, process: u64) -> Result<Status, i64> {
-        self.budget.before(&mut self.kernel)?;
-        Ok(self.kernel.receipt(process))
+        self.budget.before_as(&mut self.kernel, CreditKind::ControlScan)?;
+        let result = self.kernel.receipt(process);
+        self.budget.timeout(b'F', result.0);
+        Ok(result)
     }
     fn trace_room(&self) -> Result<(), i64> {
         if usize::from(self.trace_events) < TRACE_EVENTS {
@@ -777,14 +944,18 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_package_import)]
         if self.failure.is_none() {
             match result {
-                Err(filesystem_readonly::Error::Transport(-32)) =>
-                    self.failed_io = Some(ImportFailureSource::NamespaceTransport),
-                Err(filesystem_readonly::Error::Remote(-32)) =>
-                    self.failed_io = Some(ImportFailureSource::NamespaceReply),
+                Err(filesystem_readonly::Error::Transport(-32)) => {
+                    self.failed_io = Some(ImportFailureSource::NamespaceTransport)
+                }
+                Err(filesystem_readonly::Error::Remote(-32)) => {
+                    self.failed_io = Some(ImportFailureSource::NamespaceReply)
+                }
                 _ => {}
             }
         }
         let result = result.map_err(fs);
+        self.budget
+            .timeout(b'F', result.as_ref().err().copied().unwrap_or(0));
         let disarmed = files.configure(|io| {
             io.disarm();
             Ok(())
@@ -1008,16 +1179,17 @@ impl<K: AppControl> Runtime<K> {
         }
         impl<K: Control> stream_transport::Steps for Steps<'_, K> {
             fn transfer(&mut self, writing: bool, bytes: &mut [u8]) -> i64 {
-                if let Err(e) = self.b.before(self.k) {
-                    return e;
-                }
-                self.k.transfer(self.cap, bytes, writing)
+                self.b
+                    .transfer(self.k, self.cap, bytes, writing, false)
+                    .unwrap_or_else(|error| error)
             }
             fn wait(&mut self, _: bool) -> i64 {
-                match self.b.before(self.k) {
+                let result = match self.b.before_as(self.k, CreditKind::PeerWait) {
                     Err(e) => e,
                     Ok(()) => self.k.ctl(0x1fffe, 0, 0).0,
-                }
+                };
+                self.b.timeout(b'F', result);
+                result
             }
         }
         let cap = self.peers[i].ends[if writing { 3 } else { 0 }];
@@ -1954,12 +2126,13 @@ impl<K: AppControl> Runtime<K> {
         }
         let at = self.peers[i].at;
         if at < 16 {
-            self.budget.before(&mut self.kernel)?;
-            let raw = self.kernel.transfer(
+            let raw = self.budget.transfer(
+                &mut self.kernel,
                 self.peers[i].ends[0].cap,
                 &mut self.peers[i].frame[at..16],
                 false,
-            );
+                false,
+            )?;
             if raw == -11 {
                 return Ok(false);
             }
@@ -2057,7 +2230,7 @@ impl<K: AppControl> Runtime<K> {
     fn dispatch(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
         self.budget.deadline = Deadline::after(0, 24000)?;
         loop {
-            self.budget.observe(&mut self.kernel)?;
+            self.budget.observe_as(&mut self.kernel, CreditKind::ControlScan)?;
             let sequence = self.budget.sequence;
             let mut progress = false;
             for i in (0..PEER_COUNT).rev() {
@@ -2084,7 +2257,7 @@ impl<K: AppControl> Runtime<K> {
                     progress |= self.poll(i, work, image)?;
                 }
                 if !progress && self.root_status.is_none() {
-                    self.budget.park(&mut self.kernel, sequence)?;
+                    self.budget.park_as(&mut self.kernel, sequence, CreditKind::ControlScan)?;
                 }
             }
         }
@@ -2328,6 +2501,7 @@ impl<K: AppControl> Runtime<K> {
         self.saved.fill(0);
         self.arguments.fill(0);
         if let Err(code) = result {
+            self.budget.freeze(code);
             self.failure = Some(Failure {
                 code,
                 phase: self.phase,
@@ -2370,6 +2544,8 @@ impl<K: AppControl> Runtime<K> {
             }
         }
         #[cfg(native_package_import)]
+        let mut diagnostic_bytes = length;
+        #[cfg(native_package_import)]
         if (failure.code == -32
             || failure.code == -5 && matches!(failure.phase, RunPhase::Dispatch))
             && self.budget.reserve > mandatory
@@ -2378,9 +2554,31 @@ impl<K: AppControl> Runtime<K> {
             // Optional one-shot observation, using one spare cleanup credit.
             // Dispatch EIO proves no particular IO endpoint failed. Preserve
             // EPIPE attribution only for the original EPIPE diagnostic path.
-            let source = if failure.code == -32 { self.failed_io } else { None };
+            let source = if failure.code == -32 {
+                self.failed_io
+            } else {
+                None
+            };
             let mut row = ImportFailureSource::row(source, self.budget.last_namespace_op);
-            let _ = self.kernel.serial(true, &mut row);
+            if self.kernel.serial(true, &mut row) != row.len() as i64 {
+                return;
+            }
+            diagnostic_bytes += row.len();
+        }
+        #[cfg(native_package_import)]
+        if self.budget.reserve > mandatory && diagnostic_bytes + 6 <= 112 {
+            let full =
+                self.budget.reserve.saturating_sub(mandatory) >= 2 && diagnostic_bytes + 31 <= 112;
+            let mut row = [0; 31];
+            let length = self.budget.credit.row(&mut row, full);
+            for chunk in row[..length].chunks_mut(16) {
+                if self.reserved().is_err() {
+                    return;
+                }
+                if self.kernel.serial(true, chunk) != chunk.len() as i64 {
+                    return;
+                }
+            }
         }
     }
     pub fn contain(&mut self) -> Result<(), i64> {
