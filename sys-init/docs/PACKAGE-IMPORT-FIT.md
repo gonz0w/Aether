@@ -257,3 +257,23 @@ The existing `import-fit --runtime-host-tests` command checks charge partition,
 partial preflight refusal, all origin boundaries, framing-loop exhaustion,
 encoding, fallback and output failures. Host checks do not establish native
 credit demand, timing, export or import completion.
+
+The phase4 regular-FILE provider joins two nonempty spans totaling at most96
+bytes within one guarded write. It rechecks their captured lengths, exact total
+and disjoint valid ranges after guard entry. Larger writes keep their borrowed
+4096-byte prefix; stream/TTY writes keep16-byte behavior. Known partial results
+remain musl's responsibility, and unknown results do not permit replay.
+
+An actual-source host control of the pinned mawk string-output branch and musl
+stdout/overflow/write path, with the real FILE adapter and current package data,
+found three writes each for manifest208 bytes, build metadata689 bytes and modes77
+bytes: buffered first-line prefix, separate newline, then final flush. The first
+lines are95,18 and29 bytes. The bounded join changes those three-write sequences
+to two writes with exact bytes, removing three demonstrated engine mutations.
+The retained73-effect lower bound omitted six writes from this first-line split
+and two explicit Zsh builtin flushes. That source model predicts81 effects before
+the join and78 after it, within the unchanged80 cap. It is not a native completed
+workload count or a claim that raw ENOSPC alone proves cap exhaustion. The existing
+`query-file-controls.py --musl-source PATH` command in the filesystem README
+checks the actual provider path, guarded mutations and prior profiles; separate
+linked provider fits and reviewed native evidence remain required.

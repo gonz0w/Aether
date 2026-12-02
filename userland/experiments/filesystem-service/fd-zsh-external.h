@@ -9,9 +9,11 @@
 /* Private current-Zsh entry/scoped stdio adapter. At most two readable iovecs.
  * Terminal and legacy profiles accept a prefix of up to 16 bytes. The closed
  * operator-note FILE route admits at most 256 bytes in one exact write. Import
- * FILE writes borrow one first-nonempty prefix, at most4096 bytes, under the
- * current descriptor guard. Import validates both spans and the iovec array
- * outside the private context before effects; no internal vector retry. */
+ * FILE joins two nonempty spans totaling at most96 bytes under the current
+ * guard, after snapshotting and rechecking lengths, total and disjoint ranges.
+ * Otherwise it borrows one first-nonempty prefix, at most4096 bytes. Import
+ * validates both spans and the iovec array outside the private context before
+ * effects; no internal vector retry. */
 long aether_zsh_vector_write(int, const struct iovec *, int);
 /* Scoped pinned-musl consumers, not a public readv implementation. Read one
  * prefix of the first nonempty iovec, at most4096 bytes; validate both spans

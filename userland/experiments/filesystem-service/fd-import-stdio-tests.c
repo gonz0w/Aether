@@ -14,6 +14,8 @@ static size_t sent, received, used, requested[128];
 static unsigned calls, file_calls, stream_calls, enters, leaves, closes;
 static int64_t outcome;
 static int unknown, enter_change, leave_change, reenter, fail_enter;
+static struct iovec *enter_parts;
+static unsigned alter_parts;
 static unsigned fault_at;
 static int64_t fault;
 int live(void)
@@ -137,6 +139,31 @@ int64_t aefd_native_enter(struct aefd_native *native)
     if (fail_enter)
         return -5;
     native->active = 1;
+    if (enter_parts) {
+        switch (alter_parts) {
+        case 0:
+            enter_parts[0].iov_len = 0;
+            break;
+        case 1:
+            enter_parts[0].iov_len = 97;
+            break;
+        case 2:
+            enter_parts[1].iov_len = SIZE_MAX;
+            break;
+        case 3:
+            ++enter_parts[1].iov_len;
+            break;
+        case 4:
+            enter_parts[1].iov_base = startup.context.workspace;
+            break;
+        case 5:
+            enter_parts[1].iov_base = NULL;
+            break;
+        default:
+            enter_parts[1].iov_base = (void *)(UINTPTR_MAX - 1);
+            break;
+        }
+    }
     if (enter_change == 1)
         startup.context.map.slots[1] =
             (struct aefd_binding){AEFD_BIND_FILE, 4, 0, 0};
@@ -167,6 +194,8 @@ static void setup(unsigned kind)
         leaves = closes = 0;
     unknown = enter_change = leave_change = reenter = fail_enter = 0;
     outcome = INT64_MAX;
+    enter_parts = NULL;
+    alter_parts = 0;
     fault_at = 0;
     fault = -ENOSPC;
     struct aefd_context *c = &startup.context;
@@ -211,7 +240,7 @@ static void exact_record(const unsigned char *bytes, size_t length,
     }
     assert(used == length && !memcmp(captured, bytes, length));
 #ifdef AEFD_PACKAGE_IMPORT
-    assert(file_calls == (unsigned)(two ? 4 : 2));
+    assert(file_calls == (unsigned)(two ? 3 : 2));
 #else
     assert(file_calls == (length == 409 ? 27U : 17U));
 #endif
@@ -270,12 +299,45 @@ int main(void)
                (long)(n > 4096 ? 4096 : n));
         assert(used == (n > 4096 ? 4096 : n) && !memcmp(captured, bytes, used));
     }
+    for (unsigned change = 0; change <= 6; ++change) {
+        setup(AEFD_BIND_FILE);
+        struct iovec altered[2] = {{bytes, 3}, {bytes + 3, 20}};
+        enter_parts = altered;
+        alter_parts = change;
+        assert(aether_zsh_vector_write(1, altered, 2) == -1 &&
+               errno == (change <= 3 ? EINVAL : EFAULT) && enters == 1 &&
+               leaves == 1 && !calls);
+    }
     setup(AEFD_BIND_FILE);
     const struct iovec empty_first[2] = {{NULL, 0}, {bytes, 20}};
     assert(aether_zsh_vector_write(1, empty_first, 2) == 20 && file_calls == 1);
     setup(AEFD_BIND_FILE);
     const struct iovec parts[2] = {{bytes, 3}, {bytes + 3, 20}};
-    assert(aether_zsh_vector_write(1, parts, 2) == 3 && used == 3);
+    assert(aether_zsh_vector_write(1, parts, 2) == 23 && used == 23 &&
+           file_calls == 1 && !memcmp(captured, bytes, 23));
+    for (size_t n = 95; n <= 97; ++n) {
+        setup(AEFD_BIND_FILE);
+        const struct iovec boundary[2] = {{bytes, 3}, {bytes + 3, n - 3}};
+        size_t want = n <= 96 ? n : 3;
+        assert(aether_zsh_vector_write(1, boundary, 2) == (long)want &&
+               used == want && calls == 1 && !memcmp(captured, bytes, want));
+    }
+    for (int64_t answer = -1; answer <= 7; ++answer) {
+        setup(AEFD_BIND_FILE);
+        outcome = answer < 0 ? -ENOSPC : answer;
+        long got = aether_zsh_vector_write(1, parts, 2);
+        assert(got == (answer > 0 ? answer : -1) && calls == 1 &&
+               used == (answer > 0 ? (size_t)answer : 0));
+        assert(errno == (answer < 0 ? ENOSPC : answer == 0 ? EIO : ERANGE));
+    }
+    setup(AEFD_BIND_FILE);
+    unknown = 1;
+    assert(aether_zsh_vector_write(1, parts, 2) == -1 && errno == EIO &&
+           calls == 1 && closes == 1);
+    setup(AEFD_BIND_FILE);
+    enter_change = 2;
+    assert(aether_zsh_vector_write(1, parts, 2) == 16 && stream_calls == 1 &&
+           !file_calls);
     setup(AEFD_BIND_FILE);
     assert(aether_zsh_vector_write(1, NULL, 0) == 0 && file_calls == 1);
     setup(AEFD_BIND_FILE);
@@ -388,6 +450,7 @@ int main(void)
     assert(aefd_test_stdio_write(&file, bytes, 20) == 7 &&
            file.flags == F_ERR && calls == 2 && used == 7 && errno == ENOSPC);
     setup(AEFD_BIND_FILE);
+    outcome = 3;
     fault_at = 2;
     memcpy(buffer, bytes, 3);
     file = (FILE){.fd = 1,

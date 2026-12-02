@@ -1484,9 +1484,14 @@ nonzero-padded bodies and overflowing stat fields must not publish output.
 These controls do not qualify target ABI layout, backend metadata or a guest.
 
 The import-only private Zsh vector writer resolves the current binding inside
-one native guard. A FILE binding writes one borrowed prefix of the first
-nonempty iovec, at most4096 bytes, through the existing session and op17 route.
-Both spans and the iovec array must be outside the private descriptor context.
+one native guard. A FILE binding joins two nonempty iovecs only when their
+combined size is at most96 bytes, using96 local bytes and one op17 write. The
+measured first mawk stdout line needs at most95 bytes. After guard entry, the
+writer snapshots both spans and checks their lengths against remaining capacity,
+the exact total, and null, overflow and private-context overlap before copying.
+Larger and single-span FILE writes retain the borrowed first-nonempty prefix of
+at most4096 bytes. Both spans and the iovec array must be outside the private
+descriptor context.
 Other bindings retain the existing16-byte gather across at most two iovecs.
 Each call reports one completion; musl may continue a confirmed short write
 with a fresh guard and binding lookup. Unknown completion retires transport,
@@ -1502,9 +1507,10 @@ context, session, routed writer and FILE client are tested with controlled
 native guard and transport leaves. Compact409-byte descriptor and259-byte target
 fixtures retain the earlier control's bytes and hashes; their split flush groups
 model the selected Zsh consumer, without claiming actual Zsh printf execution.
-The controls cover exact one/two-iovec records,4096-byte boundaries, redirected
-FILE snapshots, streams, partial/error/uncertain completions, overlap refusal,
-guarded descriptor changes and unchanged query/hash behavior. Without
+The controls cover exact one/two-iovec records,95/96/97 and4096-byte boundaries,
+redirected FILE snapshots, streams, partial/error/uncertain completions, overlap
+refusal, guard-time span/length changes, descriptor changes and unchanged
+query/hash behavior. Without
 `--musl-source`, the result explicitly reports these controls as not selected.
 
 
