@@ -413,6 +413,7 @@ const FsMawk = @import("../../native_fs_package_awk.zig");
 const FsQuery = if (importEnabled()) @import("../../native_fs_package_import.zig") else @import("../../native_fs_package_query.zig");
 var query_cache_lengths: [2]usize = .{ 0, 0 };
 var import_installed_length: usize = 0;
+var import_channel_phase: u32 = 0;
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
 const FsRoles = if (importEnabled()) @import("native_import_roles.zig") else @import("native_fs_roles.zig");
@@ -2298,6 +2299,7 @@ fn mapBytecountSnapshot(s: *State) void {
 }
 fn mapQueryOwner(s: *State, reference: []const u8) void {
     const data = FsQuery.parse(reference) catch @panic("invalid package query reference");
+    if (comptime importEnabled()) import_channel_phase = data.phase;
     const query_tools = data.cold() and (!importEnabled() or data.phase != 8);
     const cache_pages = if (query_tools) (data.members[0].length + 4095) / 4096 + (data.members[4].length + 4095) / 4096 else 0;
     var file_bytes: usize = 0;
@@ -4163,7 +4165,17 @@ fn channelOperation(f: *const Frame) *const Frame {
     if (amount > 0) publishSustained();
     result(s, @intCast(amount));
     if (af09_enabled) af09Transfer(selected, reading, amount, @intCast(amount));
+    channelHandoff(selected, reading, amount);
     return select();
+}
+
+fn channelHandoff(c: *const @import("../../native_channel.zig").Channel, reading: bool, amount: usize) void {
+    if (!importEnabled()) return;
+    const peer = c.handoffPeer(import_channel_phase, active, supervisorSlot(), reading, amount) orelse return;
+    if (peer >= states.len or !states[active].admitted or states[active].terminal or !states[peer].admitted or states[peer].terminal) return;
+    // The caller's active context already holds its committed positive result.
+    // Normal rotation retains all wait, freeze and context-selection rules.
+    rotate();
 }
 
 fn ownedChannel(owner: usize, value: u64) ?*@import("../../native_channel.zig").Channel {

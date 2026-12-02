@@ -15,12 +15,14 @@ const std = @import("std");
 const C = @import("channel");
 const Page = struct { address: usize = 0, flags: u64 = 0 };
 const Frame = struct {rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
+const Context=struct {frame:Frame=.{}};
 const State = struct {
  pages:[3]Page=@splat(.{}),count:usize=3,backing:[][4096]u8=undefined,
- channel_page_hint:usize=0,
+ channel_page_hint:usize=0,admitted:bool=true,terminal:bool=false,execution:Context=.{},child:Context=.{},
  channel_wait:C.Wait=.{},on_child:bool=false,
+ fn context(s:*State)*Context {return if(s.on_child) &s.child else &s.execution;}
 };
-var states:[1]State=@splat(.{});
+var states:[2]State=@splat(.{});
 var backing:[2][3][4096]u8=@splat(@splat(@splat(0xa5)));
 var probes:usize=0;
 var channels:[1]C.Channel=@splat(.{});
@@ -29,26 +31,31 @@ var response:i64=99;
 var lookups:usize=0;
 var published:usize=0;
 var returned:Frame=.{};
+var import_channel_phase:u32=0;var import_profile=true;var rotations:usize=0;var scheduled=false;var committed=false;
+fn importEnabled() bool {return import_profile;}
+fn supervisorSlot() usize {return 1;}
 fn channelCount() usize {return channels.len;}
 fn channelInterrupted(_: *State) bool {return false;}
 fn traceStorageChannelWait(_:usize,_:[]const u8,_:i64) void {}
-fn rotate() void {}
+fn rotate() void {check(committed and response>0 and published>0,"CHANNEL_HANDOFF_COMMITTED");rotations+=1;if(scheduled)active=1-active;}
 fn select() *const Frame {return &returned;}
-fn result(_: *State, value:i64) void {response=value;}
+fn result(s: *State, value:i64) void {commitResult(s,value);response=value;committed=true;}
 fn require(ok:bool) void {if(!ok) @panic("CHANNEL_STREAM");}
 fn publishSustained() void {published+=1;}
 fn check(ok:bool, comptime message:[]const u8) void {if(!ok) @panic(message);}
 fn reset() void {
  states=@splat(.{});backing=@splat(@splat(@splat(0xa5)));
- states[0].backing=&backing[0];
+ states[0].backing=&backing[0];states[1].backing=&backing[1];
+ active=0;import_channel_phase=0;import_profile=true;rotations=0;scheduled=false;committed=false;
  channels=@splat(.{});lookups=0;probes=0;published=0;response=99;
  // Virtual neighbors use noncontiguous/reversed backing records.
  states[0].pages=.{.{.address=0x2000,.flags=7},.{.address=0x9000,.flags=7},.{.address=0x1000,.flags=7}};
+ states[1].pages=states[0].pages;
  _=channels[0].create(0);
 }
 fn invoke(reading:bool,address:usize,length:usize) void {
  const f=Frame{.rax=if(reading) 0x24001 else 0x24002,.rdi=channels[0].cap(if(reading) 0 else 1),.rsi=address,.rdx=length};
- _=transfer(&f);
+ committed=false;_=transfer(&f);
 }
 fn fill(count:usize) void {for(0..count) |i| require(channels[0].stream.push(@intCast(i))==0);}
 fn put(address:usize,value:u8) void {
@@ -159,6 +166,76 @@ test "queue short results and closure are unchanged" {
  reset();channels[0].stream.reader_closed=true;invoke(false,0x1000,16);check(response==-32,"CHANNEL_EPIPE");
  reset();invoke(false,0x1000,256);check(response==16,"CHANNEL_CAPPED_CHUNK");
 }
+
+fn split() void {
+ reset();import_channel_phase=4;check(channels[0].transfer(0,channels[0].cap(0),1),"CHANNEL_SPLIT");
+}
+test "import handoff follows committed full-write and empty-read including short progress" {
+ for([_]usize{16,30}) |before| {
+  split();fill(before);invoke(false,0x1000,16);
+  check(response==32-before and rotations==1,"CHANNEL_HANDOFF_BOUNDARY");
+  check(states[0].context().frame.rax==32-before and channels[0].stream.count==32,"CHANNEL_HANDOFF_RESULT");
+ }
+ for([_]usize{3,16}) |before| {
+  split();fill(before);active=1;invoke(true,0x1000,16);
+  check(response==before and rotations==1,"CHANNEL_HANDOFF_BOUNDARY");
+  check(states[1].context().frame.rax==before and channels[0].stream.count==0,"CHANNEL_HANDOFF_RESULT");
+ }
+ split();states[0].on_child=true;states[0].execution.frame.rax=77;fill(16);invoke(false,0x1000,16);
+ check(rotations==1 and states[0].child.frame.rax==16 and states[0].execution.frame.rax==77,"CHANNEL_HANDOFF_ACTIVE_CONTEXT");
+ split();fill(15);invoke(false,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_ONE_FREE");
+ split();fill(17);active=1;invoke(true,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_ONE_QUEUED");
+}
+test "handoff profile liveness zero errors closure and self-pairs remain isolated" {
+ for([_]u32{0,1,2,3,5,6,7,8,9}) |phase| {
+  split();import_channel_phase=phase;fill(16);invoke(false,0x1000,16);
+  check(response==16 and rotations==0,"CHANNEL_HANDOFF_PHASE");
+ }
+ split();import_profile=false;fill(16);invoke(false,0x1000,16);
+ check(response==16 and rotations==0,"CHANNEL_HANDOFF_PROFILE");
+ for(0..4) |dead| {
+  split();fill(16);if(dead==0)states[1].admitted=false else if(dead==1)states[1].terminal=true else if(dead==2)states[0].admitted=false else states[0].terminal=true;
+  invoke(false,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_LIVE");
+ }
+ reset();import_channel_phase=4;fill(16);invoke(false,0x1000,16);
+ check(response==16 and rotations==0,"CHANNEL_HANDOFF_SELF");
+ split();fill(3);_=channels[0].close(0,channels[0].cap(1));active=1;invoke(true,0x1000,16);
+ check(response==3 and rotations==0,"CHANNEL_HANDOFF_SEALED_DRAIN");
+ invoke(true,0x1000,16);check(response==0 and rotations==0,"CHANNEL_HANDOFF_EOF");
+ split();_=channels[0].close(1,channels[0].cap(0));invoke(false,0x1000,16);
+ check(response==-32 and rotations==0,"CHANNEL_HANDOFF_EPIPE");
+ split();fill(32);invoke(false,0x1000,16);check(response==-11 and rotations==0,"CHANNEL_HANDOFF_FULL");
+ split();active=1;invoke(true,0x1000,16);check(response==-11 and rotations==0,"CHANNEL_HANDOFF_EMPTY");
+ split();fill(32);invoke(false,0x1000,0);check(response==0 and rotations==0,"CHANNEL_HANDOFF_ZERO");
+ split();fill(16);invoke(false,0,16);check(response==-14 and rotations==0 and channels[0].stream.count==16,"CHANNEL_HANDOFF_FAULT");
+}
+const Counts=struct {calls:usize=0,positive:usize=0,eagain:usize=0,waits:usize=0};
+fn exchange(phase:u32) Counts {
+ split();import_channel_phase=phase;scheduled=true;
+ var counts:Counts=.{};var written:usize=0;var read:usize=0;
+ const bytes=128*1024;
+ while(read<bytes) {
+  if(active==0 and written==bytes) {active=1;continue;}
+  const caller=active;
+  if(caller==0)for(0..16)|i|put(0x1000+i,@truncate(written+i));
+  invoke(caller==1,0x1000,16);counts.calls+=1;
+  if(response==-11) {counts.eagain+=1;counts.waits+=1;active=1-active;continue;}
+  check(response==16 and states[caller].context().frame.rax==16,"CHANNEL_CONTROL_RESULT");counts.positive+=1;
+  if(caller==0)written+=16 else {
+   for(0..16)|i|check(backing[1][2][i]==@as(u8,@truncate(read+i)),"CHANNEL_CONTROL_BYTES");
+   read+=16;
+  }
+ }
+ check(written==bytes and channels[0].stream.count==0,"CHANNEL_CONTROL_COMPLETE");
+ return counts;
+}
+test "controlled128KiB FIFO removes failed probes without changing completed bytes" {
+ const previous=exchange(3);const handoff=exchange(4);
+ check(previous.positive==16384 and handoff.positive==16384,"CHANNEL_CONTROL_PROGRESS");
+ check(previous.eagain==8190 and previous.waits==8190,"CHANNEL_CONTROL_BASELINE");
+ check(handoff.eagain==0 and handoff.waits==0 and handoff.calls==16384,"CHANNEL_CONTROL_REDUCTION");
+ std.debug.print("CHANNEL_HANDOFF_CONTROL bytes=131072 positive={d} baseline_probes={d} baseline_eagain={d} baseline_waits={d} handoff_probes={d} handoff_eagain={d} handoff_waits={d}\n",.{handoff.positive,previous.calls,previous.eagain,previous.waits,handoff.calls,handoff.eagain,handoff.waits});
+}
 '''
 
 
@@ -180,9 +257,15 @@ class ChannelCopy(unittest.TestCase):
         operation = block(source, 'fn channelOperation(')
         tail = operation[operation.index('    const selected = ownedChannel'):]
         owned = block(source, 'fn ownedChannel(').replace('@import("../../native_channel.zig")', 'C')
-        function = 'fn transfer(f:*const Frame) *const Frame {const s=&states[active];\n' + tail
+        handoff = block(source, 'fn channelHandoff(').replace('@import("../../native_channel.zig")', 'C')
+        commit = block(source, 'fn result(').replace('fn result(', 'fn commitResult(', 1)
+        function = commit + '\n' + handoff + '\nfn transfer(f:*const Frame) *const Frame {const s=&states[active];\n' + tail
         variants = [
             ('actual', helper, function, hint, None),
+            ('no-handoff', helper, function.replace('    channelHandoff(selected, reading, amount);', ''), hint, 'CHANNEL_HANDOFF_BOUNDARY'),
+            ('early-handoff', helper, function.replace('    result(s, @intCast(amount));', '    channelHandoff(selected, reading, amount);\n    result(s, @intCast(amount));'), hint, 'CHANNEL_HANDOFF_COMMITTED'),
+            ('dead-peer-handoff', helper, function.replace(' or !states[peer].admitted or states[peer].terminal', ''), hint, 'CHANNEL_HANDOFF_LIVE'),
+            ('wrong-profile-handoff', helper, function.replace('    if (!importEnabled()) return;', ''), hint, 'CHANNEL_HANDOFF_PROFILE'),
             ('second-write-right', helper.replace('channelByte(s, address + length, write)', 'channelByte(s, address + length, false)'), function, hint, 'CHANNEL_READONLY_SECOND'),
             ('contiguous-backing', helper.replace('second = next[0 .. count - length];', '_ = next; second = first[length..count];'), function, hint, 'CHANNEL_BYTES'),
             ('early-effect', helper, function.replace('    const buffer = channelBuffer', '    if (reading and selected.stream.count > 0) { const p = byte(s, @intCast(f.rsi), true) orelse unreachable; p.* = @intCast(selected.stream.pop()); }\n    const buffer = channelBuffer'), hint, 'CHANNEL_QUEUE_UNCHANGED'),
@@ -211,6 +294,9 @@ class ChannelCopy(unittest.TestCase):
                     self.assertIn(oracle, run.stderr, name + run.stderr)
                 else:
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    for line in run.stderr.splitlines():
+                        if "CHANNEL_HANDOFF_CONTROL bytes=" in line:
+                            print(line[line.index("CHANNEL_HANDOFF_CONTROL bytes="):])
 
 
 if __name__ == '__main__':

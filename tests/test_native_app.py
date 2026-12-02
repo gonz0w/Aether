@@ -45,6 +45,7 @@ const State=struct{
  fn payload(s:*State)*align(4096) [128][4096]u8{return &s.backing;}
 };
 var states:[7]State=@splat(.{});var channels:[12]C.Channel=@splat(.{});
+var import_channel_phase:u32=0;
 var active:usize=6;var response:i64=99;var published:usize=0;var alias_calls:usize=0;
 var samples:usize=0;var sample_value:u64=42;var sample_error:?K.Clock.Error=null;
 var effects:usize=0;var reclaimed:usize=0;
@@ -359,7 +360,7 @@ class NativeApp(unittest.TestCase):
         native = (ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         names = ('importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'ordinaryAppEnabled', 'appLaunchOperation', 'appClockOperation', 'launchOperation', 'launchStack',
                  'imagePreflight', 'byte', 'copy', 'word', 'channelByte', 'channelBuffer', 'ownedChannel',
-                 'channelOperation', 'closeChannels', 'handle', 'lookup', 'clearTid',
+                 'channelOperation', 'channelHandoff', 'closeChannels', 'handle', 'lookup', 'clearTid',
                  'stopContexts', 'freezeOperation')
         # This fixture selects the unchanged profile; hash execution is checked separately.
         bodies = 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n' + '\n'.join(block(native, 'fn '+name+'(') for name in names)

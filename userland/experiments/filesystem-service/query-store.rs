@@ -1398,16 +1398,33 @@ impl<T: Channel> Source<T> {
         if expected.volatile {
             return Ok(self.import_meta(node));
         }
-        if let Some(index) = self.cache_nodes[..INSTALLED_RECORD].iter().position(|id| *id == node) {
+        if let Some(index) = self.cache_nodes[..INSTALLED_RECORD]
+            .iter()
+            .position(|id| *id == node)
+        {
             return Ok(self.cache_meta[index]);
         }
+        let mut raw = [0; 112];
         let lease = match held {
             Some(handle) => (handle, false),
-            None => self.import_acquire(node, 18)?,
+            None => self.import_acquire_into(node, 18, Some(&mut raw))?,
         };
-        let result = self.client.import_metadata(lease.0).map_err(error);
+        // A new non-boot lease just observed this exact held object's metadata.
+        // No persistent mutation occurs between that check and this use. A
+        // caller-held or boot handle still needs its own fresh observation.
+        let result = if held.is_none() && lease.1 {
+            Ok((expected.object, expected.generation))
+        } else {
+            self.client
+                .import_metadata(lease.0)
+                .map(|(fresh, object, generation)| {
+                    raw = fresh;
+                    (object, generation)
+                })
+                .map_err(error)
+        };
         self.import_release(lease)?;
-        let (raw, object, generation) = result?;
+        let (object, generation) = result?;
         if object != expected.object
             || generation != expected.generation
             || ((word(&raw, 1) & 0o170000) == 0o040000) != expected.directory
@@ -1451,6 +1468,17 @@ impl<T: Channel> Source<T> {
     // Boot directory handles remain held. Every other lease belongs to this
     // operation or one actual open description, never the namespace inventory.
     fn import_acquire(&mut self, id: u8, rights: u8) -> Result<(Handle, bool), i64> {
+        self.import_acquire_into(id, rights, None)
+    }
+    // Only a newly owned lease writes the optional destination, after the
+    // complete metadata reply and object/generation check. Boot grants return
+    // owned=false without a receipt; no observation is retained across calls.
+    fn import_acquire_into(
+        &mut self,
+        id: u8,
+        rights: u8,
+        metadata: Option<&mut [u8; 112]>,
+    ) -> Result<(Handle, bool), i64> {
         let expected = self.namespace.metadata(id)?;
         if expected.volatile {
             return Err(-9);
@@ -1498,6 +1526,9 @@ impl<T: Channel> Source<T> {
                 self.client.close(current).map_err(error)?;
             }
             return Err(checked.err().unwrap_or(-9));
+        }
+        if let Some(out) = metadata {
+            *out = checked?.0;
         }
         Ok((current, owned))
     }
@@ -1984,8 +2015,13 @@ impl<T: Channel> Source<T> {
         {
             return Err(Error::Protocol);
         }
-        let lease = self.import_acquire(node, 18).map_err(Error::Remote)?;
-        let (raw, _, _) = self.client.import_metadata(lease.0)?;
+        let mut raw = [0; 112];
+        let lease = self
+            .import_acquire_into(node, 18, Some(&mut raw))
+            .map_err(Error::Remote)?;
+        if !lease.1 {
+            raw = self.client.import_metadata(lease.0)?.0;
+        }
         if word(&raw, 0) != expected.length as u64
             || word(&raw, 1) != u64::from(permissions) | 0o100000
             || word(&raw, 2) != 1
@@ -2093,7 +2129,7 @@ mod import_tests {
             [0; 2]
         }
     }
-    fn source_for_phase(phase: u8) -> Box<Source<Wire>> {
+    fn test_payload_bytes(phase: u8) -> std::vec::Vec<u8> {
         let lengths = [
             4u32, 19, 0, 18531, 4, 9717, 4422, 41089, 3101, 1757, 519, 1, 1, 1, 1, 0, 4, 1286, 6,
         ];
@@ -2113,7 +2149,17 @@ mod import_tests {
                 raw[at + offset..at + offset + 4].copy_from_slice(&value.to_le_bytes());
             }
         }
-        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), phase).unwrap();
+        raw
+    }
+    fn test_payload(phase: u8) -> Payload<'static> {
+        Payload::parse(
+            Box::leak(test_payload_bytes(phase).into_boxed_slice()),
+            phase,
+        )
+        .unwrap()
+    }
+    fn source_for_phase(phase: u8) -> Box<Source<Wire>> {
+        let payload = test_payload(phase);
         let mut slot = Box::<Source<Wire>>::new_uninit();
         // SAFETY: initialize every field in final aligned storage before publication.
         unsafe {
@@ -2240,5 +2286,354 @@ mod import_tests {
             .unlink(ROOT, b"/tmp/pkg-mgr-state.Ab12Cd", true)
             .unwrap();
         assert!(source.clean_scratch());
+    }
+    // Actual Client framing and Source lease paths; only disk responses are
+    // controlled. Boot bindings and operation-local leases remain real Client
+    // entries, so request/close counts include their full lifecycle.
+    #[derive(Default)]
+    struct MetadataDisk {
+        replies: std::collections::VecDeque<Message>,
+        tokens: std::vec::Vec<u8>,
+        lookup: Option<u8>,
+        operations: std::vec::Vec<(u64, u8)>,
+        size: u64,
+        mode: u64,
+        uid: u64,
+        object: u64,
+        generation: u64,
+        fail_metadata: bool,
+        fail_close: bool,
+        bad_padding: bool,
+        closed: usize,
+    }
+    #[derive(Clone)]
+    struct MetadataWire(std::rc::Rc<std::cell::RefCell<MetadataDisk>>);
+    fn metadata_reply() -> Message {
+        let mut reply = [0; 64];
+        reply[..8].copy_from_slice(filesystem_service::MAGIC);
+        put(&mut reply, 2, 1);
+        reply
+    }
+    impl MetadataDisk {
+        fn entry(&mut self, node: u8) {
+            self.tokens.push(node);
+            let mut reply = metadata_reply();
+            put(&mut reply, 3, self.tokens.len() as u64);
+            put(&mut reply, 4, if node == 7 { 2 } else { 1 });
+            if node == 7 {
+                put(&mut reply, 5, self.size);
+            }
+            self.replies.push_back(reply);
+        }
+        fn receive_request(&mut self, request: &Message) {
+            if let Some(parent) = self.lookup.take() {
+                let end = request.iter().position(|b| *b == 0).unwrap();
+                let name = &request[..end];
+                let child = DIRS
+                    .iter()
+                    .enumerate()
+                    .skip(2)
+                    .find(|(_, (p, n))| *p == parent && *n == name)
+                    .map(|(id, _)| id as u8)
+                    .or_else(|| (parent == PACKAGES && name == b"record").then_some(7))
+                    .expect("unexpected lookup component");
+                self.entry(child);
+                return;
+            }
+            let op = word(request, 1);
+            let node = self.tokens[word(request, 3) as usize - 1];
+            self.operations.push((op, node));
+            match op {
+                1 => self.lookup = Some(node),
+                3 => {
+                    let mut reply = metadata_reply();
+                    if self.fail_close {
+                        put(&mut reply, 1, (-5i64) as u64);
+                    }
+                    self.replies.push_back(reply);
+                }
+                2 => {
+                    assert_eq!(node, 7);
+                    let data = b"abc";
+                    let start = (word(request, 4) as usize).min(data.len());
+                    let count = (word(request, 5) as usize).min(data.len() - start);
+                    let mut reply = metadata_reply();
+                    put(&mut reply, 5, count as u64);
+                    self.replies.push_back(reply);
+                    if count != 0 {
+                        let mut frame = [0; 64];
+                        frame[..count].copy_from_slice(&data[start..start + count]);
+                        self.replies.push_back(frame);
+                    }
+                }
+                12 => {
+                    let mut reply = metadata_reply();
+                    if self.fail_metadata {
+                        put(&mut reply, 1, (-5i64) as u64);
+                        self.replies.push_back(reply);
+                        return;
+                    }
+                    let mut raw = [0; 112];
+                    put(&mut raw, 0, if node == 7 { self.size } else { 0 });
+                    put(&mut raw, 1, if node == 7 { self.mode } else { 0o40700 });
+                    put(&mut raw, 2, if node == 7 { 1 } else { 2 });
+                    put(&mut raw, 3, self.uid);
+                    put(&mut raw, 4, 1000);
+                    put(&mut raw, 5, 123); // Preserve real-looking timestamp bytes.
+                    put(&mut reply, 5, 112);
+                    put(
+                        &mut reply,
+                        6,
+                        if node == 7 {
+                            self.object
+                        } else {
+                            100 + u64::from(node)
+                        },
+                    );
+                    put(&mut reply, 7, self.generation);
+                    self.replies.push_back(reply);
+                    for chunk in raw.chunks(64) {
+                        let mut frame = [0; 64];
+                        frame[..chunk.len()].copy_from_slice(chunk);
+                        if self.bad_padding && chunk.len() < 64 {
+                            frame[63] = 1;
+                        }
+                        self.replies.push_back(frame);
+                    }
+                }
+                _ => panic!("unexpected metadata fixture operation {op}"),
+            }
+        }
+    }
+    impl Channel for MetadataWire {
+        fn send(&mut self, request: &Message) -> Result<(), i64> {
+            self.0.borrow_mut().receive_request(request);
+            Ok(())
+        }
+        fn receive(&mut self, reply: &mut Message) -> Result<(), i64> {
+            *reply = self
+                .0
+                .borrow_mut()
+                .replies
+                .pop_front()
+                .expect("missing reply");
+            Ok(())
+        }
+        fn close(&mut self) -> [i64; 2] {
+            self.0.borrow_mut().closed += 1;
+            [0; 2]
+        }
+    }
+    fn metadata_source() -> (
+        Box<Source<MetadataWire>>,
+        std::rc::Rc<std::cell::RefCell<MetadataDisk>>,
+        u8,
+    ) {
+        let disk = std::rc::Rc::new(std::cell::RefCell::new(MetadataDisk {
+            size: 3,
+            mode: 0o100600,
+            uid: 1000,
+            object: 107,
+            generation: 3,
+            ..Default::default()
+        }));
+        disk.borrow_mut().entry(ROOT);
+        disk.borrow_mut().entry(PKG);
+        let mut raw = test_payload_bytes(4);
+        let record = INSTALLED_RECORD * 64;
+        raw[record + 8..record + 12].copy_from_slice(&3u32.to_le_bytes());
+        let mut digest = [0; 32];
+        // SAFETY: fixed initialized bytes and disjoint complete digest output.
+        unsafe {
+            aether_query_sha256(b"abc".as_ptr(), 3, &mut digest);
+        }
+        raw[record + 16..record + 48].copy_from_slice(&digest);
+        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap();
+        let mut slot = Box::<Source<MetadataWire>>::new_uninit();
+        // SAFETY: initialize Source and the actual Client in their final slot.
+        unsafe {
+            Source::initialize(slot.as_mut_ptr(), payload);
+            core::ptr::addr_of_mut!((*slot.as_mut_ptr()).client)
+                .write(Client::connect_home(MetadataWire(disk.clone()), 1).unwrap());
+        }
+        // SAFETY: every field was initialized before publication.
+        let mut source = unsafe { slot.assume_init() };
+        source.directories(false, 31).unwrap();
+        source
+            .namespace
+            .observe_root(import_namespace::Metadata {
+                object: 100,
+                generation: 3,
+                size: 0,
+                mode: 0o700,
+                directory: true,
+                volatile: false,
+            })
+            .unwrap();
+        for (id, (parent, name)) in DIRS.iter().enumerate().skip(1) {
+            assert_eq!(
+                source
+                    .namespace
+                    .observe(
+                        *parent,
+                        name,
+                        import_namespace::Metadata {
+                            object: 100 + id as u64,
+                            generation: 3,
+                            size: 0,
+                            mode: 0o700,
+                            directory: true,
+                            volatile: false,
+                        }
+                    )
+                    .unwrap(),
+                id as u8
+            );
+        }
+        let node = source
+            .namespace
+            .observe(
+                PACKAGES,
+                b"record",
+                import_namespace::Metadata {
+                    object: 107,
+                    generation: 3,
+                    size: 3,
+                    mode: 0o600,
+                    directory: false,
+                    volatile: false,
+                },
+            )
+            .unwrap();
+        source.ready = true;
+        disk.borrow_mut().operations.clear();
+        (source, disk, node)
+    }
+    #[test]
+    fn import_metadata_path_reuses_one_same_lease_receipt_and_closes_once() {
+        let (mut source, disk, node) = metadata_source();
+        let raw = source.raw_metadata(node, None).unwrap();
+        assert_eq!(
+            (word(&raw, 0), word(&raw, 1), word(&raw, 5)),
+            (3, 0o100600, 123)
+        );
+        assert_eq!(
+            disk.borrow().operations,
+            [(1, PACKAGES), (12, node), (3, node)]
+        );
+        assert_eq!(source.client.cleanup(), None);
+        disk.borrow_mut().size = 4;
+        disk.borrow_mut().operations.clear();
+        assert_eq!(word(&source.raw_metadata(node, None).unwrap(), 0), 4);
+        assert_eq!(source.namespace.metadata(node).unwrap().size, 4);
+        assert_eq!(
+            disk.borrow().operations,
+            [(1, PACKAGES), (12, node), (3, node)]
+        );
+    }
+    #[test]
+    fn import_metadata_held_file_and_boot_directory_still_observe_fresh_metadata() {
+        let (mut source, disk, node) = metadata_source();
+        let open = source.import_open(PACKAGES, b"record", 1, 0).unwrap();
+        let physical = open.physical.unwrap();
+        disk.borrow_mut().operations.clear();
+        disk.borrow_mut().size = 5;
+        assert_eq!(
+            word(&source.raw_metadata(node, Some(physical)).unwrap(), 0),
+            5
+        );
+        assert_eq!(disk.borrow().operations, [(12, node)]);
+        source.import_close(open).unwrap();
+        assert_eq!(disk.borrow().operations, [(12, node), (3, node)]);
+        disk.borrow_mut().operations.clear();
+        assert_eq!(
+            word(&source.raw_metadata(PACKAGES, None).unwrap(), 1),
+            0o40700
+        );
+        assert_eq!(disk.borrow().operations, [(12, PACKAGES)]);
+    }
+    #[test]
+    fn import_metadata_receipt_keeps_identity_mode_owner_and_final_close_failures() {
+        for bad in 0..7 {
+            let (mut source, disk, node) = metadata_source();
+            {
+                let mut d = disk.borrow_mut();
+                match bad {
+                    0 => d.object += 1,
+                    1 => d.generation += 1,
+                    2 => d.mode = 0o40700,
+                    3 => d.uid = 0,
+                    4 => d.fail_metadata = true,
+                    5 => d.fail_close = true,
+                    6 => d.bad_padding = true,
+                    _ => unreachable!(),
+                }
+            }
+            assert_eq!(
+                source.raw_metadata(node, None),
+                Err(if bad < 2 { -9 } else { -5 })
+            );
+            let d = disk.borrow();
+            assert_eq!(d.operations.iter().filter(|(op, _)| *op == 12).count(), 1);
+            assert_eq!(
+                d.operations.iter().filter(|(op, _)| *op == 3).count(),
+                usize::from(!matches!(bad, 4 | 6))
+            );
+            assert_eq!(source.namespace.metadata(node).unwrap().size, 3);
+            if matches!(bad, 4..=6) {
+                assert_eq!(d.closed, 1);
+            } else {
+                assert_eq!(source.client.cleanup(), None);
+            }
+        }
+    }
+
+    #[test]
+    fn import_verified_file_reuses_same_lease_receipt_and_keeps_read_hash_and_close() {
+        let (mut source, disk, node) = metadata_source();
+        assert_eq!(
+            source.verify_import_file(
+                b"/pkg/state/packages/record",
+                INSTALLED_RECORD,
+                0o600,
+                &mut [0; 4096]
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            disk.borrow().operations,
+            [(1, PACKAGES), (12, node), (2, node), (2, node), (3, node)]
+        );
+        assert_eq!(source.client.cleanup(), None);
+    }
+
+    #[test]
+    fn import_verified_file_keeps_metadata_and_final_close_failure_order() {
+        for bad in [false, true] {
+            let (mut source, disk, node) = metadata_source();
+            if bad {
+                disk.borrow_mut().fail_close = true;
+            } else {
+                disk.borrow_mut().mode = 0o100700;
+            }
+            let result = source.verify_import_file(
+                b"/pkg/state/packages/record",
+                INSTALLED_RECORD,
+                0o600,
+                &mut [0; 4096],
+            );
+            if bad {
+                assert_eq!(result, Err(Error::Remote(-5)));
+                assert_eq!(
+                    disk.borrow().operations,
+                    [(1, PACKAGES), (12, node), (2, node), (2, node), (3, node)]
+                );
+                assert!(source.client.cleanup().is_some());
+            } else {
+                assert_eq!(result, Err(Error::Protocol));
+                assert_eq!(disk.borrow().operations, [(1, PACKAGES), (12, node)]);
+                assert_eq!(source.client.cleanup(), None);
+            }
+        }
     }
 }

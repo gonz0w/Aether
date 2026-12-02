@@ -266,25 +266,35 @@ pub static LAYOUT: [u64; 2] =
 
 
 def check_query_files(args):
-    """Run the real cold filesystem client and digest against a framed host fixture."""
+    """Run the real query/import client and digest against framed host fixtures."""
     work = args.work.resolve()
     work.mkdir(mode=0o700)
-    # Size the structural ELF data at the target baseline. Actual execution
-    # admission still consumes the matched target build and its receipts.
-    members = [b'\x7fELF' + bytes(270264 - 4), b'pkg-mgr-fixture-v1\n', b'',
-               (ROOT / 'pkg-mgr/fixtures/native-bytecount-state/package.tsv').read_bytes(),
-               b'\x7fELF' + bytes(208088 - 4)]
-    members.extend((ROOT / 'pkg-mgr/mk' / name).read_bytes() for name in query.NAMES[5:])
-    (work / 'cold').write_bytes(query.pack('query-list', members)[0])
-    for index, data in enumerate(members, start=1):
-        (work / str(index)).write_bytes(data)
-    env = dict(PATH='/usr/bin:/bin', LC_ALL='C', TMPDIR=str(work), AETHER_QUERY_TEST_DATA=str(work))
-    run_tool([str(args.zig.resolve(strict=True)), 'build-obj',
+    deadline = time.monotonic() + 300
+    def run(argv, environment, log, *, timeout, cwd):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError('filesystem host check aggregate deadline')
+        return run_tool(argv, environment, log, timeout=min(timeout, remaining),
+                        limit=4 * 1024 * 1024, cwd=cwd)
+    importing = args.role == IMPORT_HOST_ROLE
+    env = dict(PATH='/usr/bin:/bin', LC_ALL='C', TMPDIR=str(work))
+    if not importing:
+        # Size the structural ELF data at the target baseline. Actual execution
+        # admission still consumes the matched target build and its receipts.
+        members = [b'\x7fELF' + bytes(270264 - 4), b'pkg-mgr-fixture-v1\n', b'',
+                   (ROOT / 'pkg-mgr/fixtures/native-bytecount-state/package.tsv').read_bytes(),
+                   b'\x7fELF' + bytes(208088 - 4)]
+        members.extend((ROOT / 'pkg-mgr/mk' / name).read_bytes() for name in query.NAMES[5:])
+        (work / 'cold').write_bytes(query.pack('query-list', members)[0])
+        for index, data in enumerate(members, start=1):
+            (work / str(index)).write_bytes(data)
+        env['AETHER_QUERY_TEST_DATA'] = str(work)
+    run([str(args.zig.resolve(strict=True)), 'build-obj',
               str(ROOT / 'sys-init/prototypes/native-filesystem-session/query_digest.zig'),
               '-O', 'ReleaseSmall', '--cache-dir', str(work / 'cache'),
               '--global-cache-dir', str(work / 'global'), '-femit-bin=' + str(work / 'digest.o')],
              env, work / 'digest.log', timeout=60, cwd=work)
-    for name, src, edition, flags, deps in owner_rows('query-list'):
+    for name, src, edition, flags, deps in owner_rows('import' if importing else 'query-list'):
         argv = [str(args.rustc.resolve(strict=True)), '--edition=' + edition, '-Dwarnings',
                 '-Dunsafe_op_in_unsafe_fn', '-Ldependency=' + str(work), '--crate-name=' + name]
         for opt in flags:
@@ -296,12 +306,14 @@ def check_query_files(args):
                      '-o', str(work / 'query-files-test')]
         else:
             argv += ['--crate-type=rlib', str(ROOT / src), '-o', str(work / ('lib' + name + '.rlib'))]
-        run_tool(argv, env, work / (name + '.log'), timeout=30, cwd=work)
+        run(argv, env, work / (name + '.log'), timeout=30, cwd=work)
         if name == 'filesystem_readonly':
             break
-    output = run_tool([str(work / 'query-files-test'), '--nocapture'],
+    output = run([str(work / 'query-files-test'), '--nocapture'],
                       env, work / 'result.log', timeout=30, cwd=work)
-    if b'verify_disk_bytes_actual_directory_entries_and_disposable_scratch ... ok' not in output or b'0 failed' not in output:
+    required = (b'import_metadata_path_reuses_one_same_lease_receipt_and_closes_once ... ok' if importing else
+                b'verify_disk_bytes_actual_directory_entries_and_disposable_scratch ... ok')
+    if required not in output or b'0 failed' not in output:
         raise ValueError('cold filesystem fixture did not execute')
     print(output.decode())
 
@@ -433,14 +445,14 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
-        if args.role == IMPORT_HOST_ROLE and not args.runtime_host_tests:
-            parser.error('import-fit selects only the linked Runtime host controls')
+        if args.role == IMPORT_HOST_ROLE and not (args.runtime_host_tests or args.host_tests):
+            parser.error('import-fit selects only Runtime or filesystem host controls')
         if args.runtime_host_tests:
             if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE) or args.role.startswith(('hash-', 'mawk-'))):
                 parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')
             check_hash_runtime(args)
         elif args.host_tests:
-            if args.role in query.ROLES:
+            if args.role in (*query.ROLES, IMPORT_HOST_ROLE):
                 if args.zig is None:
                     parser.error('--zig is required for the package query digest')
                 check_query_files(args)

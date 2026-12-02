@@ -96,10 +96,11 @@ def mapping_source():
     scaffold = scaffold.replace('/@sizeOf(State)*128+i', '/@sizeOf(State)*192+i')
     bodies = '\n'.join(file_exec.block(native, 'fn ' + name + '(') for name in
                        ('importEnabled', 'queryEnabled', 'addPage', 'byte', 'mapOwnerStack', 'mapQueryOwner'))
-    return scaffold + 'const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;\n' + bodies + r'''
+    return scaffold + 'const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;var import_channel_phase:u32=0;\n' + bodies + r'''
 pub fn main()void{
  const s=&states[6];for(0..31)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
  const raw=@embedFile("reference.bin");mapQueryOwner(s,raw);
+ check(import_channel_phase==0,"QUERY_HAS_NO_IMPORT_HANDOFF_PHASE");
  if(raw[12]==1){
   check(s.count==110 and query_cache_lengths[0]==0 and query_cache_lengths[1]==0,"SEED_ONLY_REFERENCE_PAGES");
   for([_]usize{0x910000,0x954000,0x9a0000})|base|check(byte(s,base,false)==null,"NO_SEED_CACHE_MAPPING");

@@ -40,6 +40,7 @@ const State = struct {
 };
 var states:[7]State=@splat(.{});
 var channels:[12]C.Channel=@splat(.{});
+var import_channel_phase:u32=0;
 var active:usize=6;var idle=false;var idle_ticks:usize=0;var total_ticks:usize=0;var sustained_events:Sustained.Events=.{};
 var console_closed=true;var block_closed=true;var reclaimed:usize=0;
 const supervised=true;const session_lifecycle=true;const combined_profile=true;const sustained=false;const pipeline_session=true;
@@ -364,7 +365,7 @@ class NativeAf09Drain(unittest.TestCase):
     def source(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         hooks=native[native.index('// Diagnostic hooks execute'):native.index('const elf =')]
-        functions='\n'.join(block(native,'fn '+name+'(') for name in ('importEnabled','byte','channelByte','channelBuffer','ownedChannel','channelOperation','rotate','publishSustained','refreshSustained','sustainedOperation','handle','lookup'))
+        functions='\n'.join(block(native,'fn '+name+'(') for name in ('importEnabled','byte','channelByte','channelBuffer','ownedChannel','channelOperation','channelHandoff','rotate','publishSustained','refreshSustained','sustainedOperation','handle','lookup'))
         functions=block(native,'const ChannelBuffer = struct')+';\n'+functions
         tick=block(native,'fn nativeTick(')
         functions+='\n'+tick[:tick.index('    const monotonic')]+'}\n'

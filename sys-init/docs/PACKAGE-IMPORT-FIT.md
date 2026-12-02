@@ -14,6 +14,8 @@ python3 -B -m unittest discover -s sys-init/tests -p test_package_import_image.p
 python3 -B -m unittest discover -s sys-init/tests -p test_package_import_run.py -v
 python3 -B sys-init/scripts/build-r1-zsh-owner.py import-fit --runtime-host-tests \
   --work "$work/import-controls" --rustc "$rustc"
+python3 -B sys-init/scripts/build-r1-zsh-owner.py import-fit --host-tests \
+  --work "$work/import-file-controls" --rustc "$rustc" --zig "$zig"
 python3 -B userland/experiments/filesystem-service/r1-zsh-source.py --import-only \
   --sdk "$sdk" --sources "$sources" --tools-lock "$tools" --out-dir "$work/import-zsh"
 python3 -B userland/experiments/awk-reference/build-native.py --import \
@@ -34,6 +36,24 @@ python3 -B sys-init/scripts/build-r1-zsh-owner.py "$role" --import-inputs "$asse
   --work "$owner_work" --rustc "$rustc" --linker "$lld" --objcopy "$objcopy" \
   --objdump "$objdump" --zig "$zig"
 ```
+
+For a fresh non-boot lease, path metadata and verified-file checks reuse the
+complete metadata reply that just validated that same held object's identity.
+They perform no intervening persistent mutation and keep the existing close and
+failure ordering. Caller-held files and permanent boot directories still make a
+fresh metadata request. The receipt is copied directly into the caller's current
+result buffer; it is not an object, path or handle cache.
+
+Each qualifying call removes one namespace opcode12 request and its four64-byte
+frames: the header, reply and two padded metadata body frames. At full16-byte
+transfers this removes16 successful transfers, or32 ordinary observation/transfer
+credits. Read, EOF, hash, identity and final-close checks remain. This is an exact
+per-call wire reduction, not a measured whole-import saving or completion claim.
+The `--host-tests` command above exercises actual import Source/Client code,
+including its other compiled test cases, with controlled disk replies and the
+real digest implementation. It checks exact request order/count, repeat-call
+freshness, held/boot leases, malformed metadata, identity and final-close errors.
+The existing query-list `--host-tests` command checks the unchanged query profile.
 
 The persistent backend checks both live parent directories and the exact source
 object before a rename. Package publication performs the stage and record moves

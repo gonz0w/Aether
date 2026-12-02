@@ -213,6 +213,7 @@ pub fn main()void{
  }
  check(byte(s,0x7fd000,false)==null and byte(s,0x802000,false)==null,"IMPORT_STACK_GUARDS");
  mapQueryOwner(s,@embedFile("reference.bin"));
+ check(import_channel_phase==4,"PARSED_IMPORT_HANDOFF_PHASE");
  check(query_cache_lengths[0]==278528 and query_cache_lengths[1]==278528,"IMPORT_MAX_TOOL_INTAKE");
  check(s.count==203 and s.count<=FsRoles.owner_pages,"IMPORT_PAGE_LEDGER");
  check(s.backing.len==208 and s.pages.len==208,"IMPORT_RECORD_AND_BACKING_BOUND");
@@ -253,6 +254,7 @@ pub fn main()void{
         program = scaffold + r'''pub fn main()void{
  const s=&states[10];for(0..22)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
  mapQueryOwner(s,@embedFile("reference.bin"));
+ check(import_channel_phase==8,"PARSED_RUN_PHASE");
  check(import_installed_length==27648,"EXACT_INSTALLED_LENGTH");
  check(query_cache_lengths[0]==0 and query_cache_lengths[1]==0,"RUN_HAS_NO_QUERY_TOOL_CACHE");
  check(byte(s,0x910000,false)==null and byte(s,0x954000,false)==null and byte(s,0x9a0000,false)==null,"NO_RUN_SCRIPTS_OR_TOOLS");
