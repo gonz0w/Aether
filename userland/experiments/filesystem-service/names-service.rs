@@ -372,8 +372,10 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
     let mutation_attempts = owner.mutation_attempts();
     #[cfg(fs_package_import)]
     let diagnosed = if let Some(mut record) = observation.record(stop, requests, [0; 2], false) {
-        if let Some(receipt) = removal {
-            import_diagnostic::encode_removal(&mut record, receipt, requests);
+        if filesystem_policy::IMPORT_PHASE == 4 {
+            if let Some(receipt) = removal {
+                import_diagnostic::encode_removal(&mut record, receipt, requests);
+            }
         }
         channel.failure_diagnostic(&record);
         true
