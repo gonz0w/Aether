@@ -258,7 +258,7 @@ partial preflight refusal, all origin boundaries, framing-loop exhaustion,
 encoding, fallback and output failures. Host checks do not establish native
 credit demand, timing, export or import completion.
 
-The phase4 regular-FILE provider joins two nonempty spans totaling at most96
+The import-profile regular-file provider joins two nonempty spans totaling at most 96
 bytes within one guarded write. It rechecks their captured lengths, exact total
 and disjoint valid ranges after guard entry. Larger writes keep their borrowed
 4096-byte prefix; stream/TTY writes keep16-byte behavior. Known partial results
@@ -269,11 +269,11 @@ stdout/overflow/write path, with the real FILE adapter and current package data,
 found three writes each for manifest208 bytes, build metadata689 bytes and modes77
 bytes: buffered first-line prefix, separate newline, then final flush. The first
 lines are95,18 and29 bytes. The bounded join changes those three-write sequences
-to two writes with exact bytes, removing three demonstrated engine mutations.
-The retained73-effect lower bound omitted six writes from this first-line split
-and two explicit Zsh builtin flushes. That source model predicts81 effects before
-the join and78 after it, within the unchanged80 cap. It is not a native completed
-workload count or a claim that raw ENOSPC alone proves cap exhaustion. The existing
-`query-file-controls.py --musl-source PATH` command in the filesystem README
-checks the actual provider path, guarded mutations and prior profiles; separate
-linked provider fits and reviewed native evidence remain required.
+to two writes with identical contents. That saves three FILE requests in the host
+control. The original lower bound of 73 effects omitted six writes from the three
+mawk outputs and two explicit Zsh flushes. Accounting for these raises the lower
+bound to 81 before the change and 78 after it. The actual workload must still
+finish within the 80-attempt limit on Aether. The filesystem README documents
+`query-file-controls.py --musl-source PATH` for checking the provider's handling
+of writes and its other profiles. Separate linked fits and native evidence
+qualify the workload.
