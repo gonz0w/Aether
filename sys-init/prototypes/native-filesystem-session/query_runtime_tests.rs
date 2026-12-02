@@ -9,6 +9,8 @@ use std::{cell::RefCell, rc::Rc, vec::Vec};
 #[derive(Default)]
 struct Transfers {
     transfer_result: Option<i64>,
+    #[cfg(native_package_import)]
+    reply: Option<(Vec<u8>, usize, usize, Option<usize>)>,
     wait: Option<NamespaceWait>,
     #[cfg(native_package_import)]
     fail_transfer: bool,
@@ -37,6 +39,18 @@ impl Kernel for Clock {
         #[cfg(native_package_import)]
         if trace.fail_transfer {
             return -32;
+        }
+        #[cfg(native_package_import)]
+        if !writing {
+            trace.chunks.push((cap, bytes.len(), writing));
+            let (frame, offset, split, fail_at) = trace.reply.as_mut().expect("unexpected read");
+            if fail_at.is_some_and(|at| *offset >= at) {
+                return -5;
+            }
+            let n = bytes.len().min(*split).min(frame.len() - *offset);
+            bytes[..n].copy_from_slice(&frame[*offset..*offset + n]);
+            *offset += n;
+            return n as i64;
         }
         assert!(writing);
         trace.chunks.push((cap, bytes.len(), writing));
@@ -219,6 +233,10 @@ fn namespace_budget() -> Budget {
         credit: CreditTrace::new(true),
         #[cfg(native_package_import)]
         last_namespace_op: 0,
+        #[cfg(native_package_import)]
+        rmdir_reply: [0; 6],
+        #[cfg(native_package_import)]
+        rmdir_epoch: 0,
         left: 1000,
         reserve: 12,
         deadline: Deadline::after(0, 6000).unwrap(),
@@ -1586,5 +1604,257 @@ fn import_credit_trace_is_silent_outside_phase4_and_before_any_timeout() {
             assert_eq!(r.budget.credit.row(&mut row, true), 0);
         }
         assert_eq!(r.budget.reserve, 12);
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_rmdir_raw_reply_is_visible_in_existing_failure_slot() {
+    let mut reply = [0; 64];
+    reply[..8].copy_from_slice(b"AFSRPC09");
+    reply[8..16].copy_from_slice(&(-28i64).to_le_bytes());
+    reply[16..24].copy_from_slice(&1u64.to_le_bytes());
+    let trace = Rc::new(RefCell::new(Transfers {
+        reply: Some((reply.to_vec(), 0, 7, None)),
+        ..Default::default()
+    }));
+    let mut storage = Box::new(MaybeUninit::<Runtime<Clock>>::uninit());
+    let r = Runtime::initialize_in_place(
+        &mut storage,
+        Clock(Some(trace.clone())),
+        import_diagnostic_payload(),
+    )
+    .unwrap();
+    let mut count = 0;
+    let mut ends = [End::EMPTY; 4];
+    let mut ns = namespace(&mut r.budget, &mut count, &mut ends, trace.clone());
+    ns.import_phase = 4;
+    let mut header = directory_frame(11);
+    header[40..48].copy_from_slice(&4u64.to_le_bytes());
+    ns.send(&header).unwrap();
+    ns.send(&[0; 64]).unwrap();
+    let mut actual = [0; 64];
+    ns.receive(&mut actual).unwrap();
+    assert_eq!(actual, reply);
+    ns.disarm();
+    assert!(trace.borrow().serial.is_empty()); // no success-path output
+    r.budget.freeze(-5);
+    r.failure = Some(Failure {
+        code: -5,
+        phase: RunPhase::Dispatch,
+        tick: 23574,
+        requests: 6686,
+        left: 234635,
+    });
+    r.budget.reserve = 12;
+    r.failure_diagnostic();
+    assert!(trace.borrow().serial.ends_with(b"N1 e4ffffff9f00\n"));
+    assert!(trace.borrow().serial_calls.iter().all(|n| *n <= 16));
+    assert!(trace.borrow().serial.len() <= 112);
+    assert!(r.budget.reserve >= 2);
+    let ordinary = (r.budget.left, r.budget.tick, r.budget.sequence, r.requests);
+    let mut base = [0; 96];
+    let chunks = r.failure.unwrap().row(&mut base).unwrap().div_ceil(16);
+    for result in [-11, -5, 0, 1, 32] {
+        r.budget.reserve = chunks as u32 + 3;
+        *trace.borrow_mut() = Transfers {
+            serial_result: Some((chunks + 1, result)),
+            ..Default::default()
+        };
+        r.failure_diagnostic();
+        assert_eq!(trace.borrow().serial_calls.len(), chunks + 1);
+        assert_eq!(r.budget.reserve, 2);
+    }
+    r.budget.reserve = chunks as u32 + 2;
+    *trace.borrow_mut() = Transfers::default();
+    r.failure_diagnostic();
+    assert_eq!(trace.borrow().serial_calls.len(), chunks);
+    assert_eq!(r.budget.reserve, 2);
+    r.budget.credit.origin = b'C';
+    r.budget.reserve = chunks as u32 + 4;
+    *trace.borrow_mut() = Transfers::default();
+    r.failure_diagnostic();
+    let serial = &trace.borrow().serial;
+    assert!(serial.ends_with(b"N1 e4ffffff9f00\nCR0 C\n"));
+    assert!(serial.len() <= 112);
+    assert_eq!(r.budget.reserve, 2);
+    assert_eq!(
+        (r.budget.left, r.budget.tick, r.budget.sequence, r.requests),
+        ordinary
+    );
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_rmdir_raw_reply_marks_wrong_stale_short_and_historical_observations() {
+    for case in 0..12 {
+        let mut reply = [0; 64];
+        reply[..8].copy_from_slice(b"AFSRPC09");
+        reply[8..16].copy_from_slice(&(-5i64).to_le_bytes());
+        reply[16..24].copy_from_slice(&1u64.to_le_bytes());
+        reply[32..40].copy_from_slice(&19u64.to_le_bytes());
+        reply[48..56].copy_from_slice(&2u64.to_le_bytes());
+        match case {
+            1 => reply[0] ^= 1,
+            2 => reply[16] = 2,
+            3 => reply[24] = 1,
+            4 => reply[56] = 1,
+            5 => reply[8..16].copy_from_slice(&i64::MIN.to_le_bytes()),
+            6 => reply[40] = 7,
+            7 => reply[48..56].copy_from_slice(&256u64.to_le_bytes()),
+            _ => {}
+        }
+        let trace = Rc::new(RefCell::new(Transfers {
+            reply: Some((reply.to_vec(), 0, 7, (case == 8).then_some(14))),
+            ..Default::default()
+        }));
+        let mut budget = namespace_budget();
+        let mut count = 0;
+        let mut ends = [End::EMPTY; 4];
+        let mut ns = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        ns.import_phase = if case == 9 { 5 } else { 4 };
+        ns.send(&directory_frame(11)).unwrap();
+        if case == 10 {
+            ns.send(&directory_frame(12)).unwrap();
+        }
+        if case == 11 {
+            // Frozen failure observations cannot be changed by cleanup traffic.
+            ns.disarm();
+            budget.freeze(-5);
+            ns = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+            ns.import_phase = 4;
+        }
+        let result = ns.receive(&mut [0; 64]);
+        assert_eq!(result.is_err(), case == 8);
+        ns.disarm();
+        let record = budget.rmdir_reply;
+        if case == 9 {
+            assert_eq!(record, [0; 6]);
+            continue;
+        }
+        if case == 10 {
+            assert_eq!(record, [0, 0, 0, 0, 2, 0]);
+            continue;
+        }
+        if case == 11 {
+            assert_eq!(record, [0, 0, 0, 0, 3, 0]);
+            continue;
+        }
+        if case == 8 {
+            assert_eq!(record, [0, 0, 0, 0, 131, 0]);
+            continue;
+        }
+        let flags = 131
+            | 4
+            | 32
+            | if case == 6 { 64 } else { 0 }
+            | if (1..=4).contains(&case) { 0 } else { 8 }
+            | if case == 5 { 0 } else { 16 };
+        assert_eq!(record[4], flags, "case={case}");
+        assert_eq!(record[5], if case == 7 { 255 } else { 2 });
+        assert_eq!(
+            &record[..4],
+            &(if case == 5 { 0i32 } else { -5 }).to_le_bytes()
+        );
+        // A subsequent header makes this historical; body frames cannot do so.
+        let mut ns = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        ns.import_phase = 4;
+        ns.send(&directory_frame(12)).unwrap();
+        ns.disarm();
+        assert_eq!(budget.rmdir_reply[4], flags & !1);
+        budget.freeze(-5);
+        let frozen = budget.rmdir_reply;
+        let mut ns = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        ns.import_phase = 4;
+        ns.send(&directory_frame(11)).unwrap();
+        ns.disarm();
+        assert_eq!(budget.rmdir_reply, frozen);
+    }
+}
+
+#[cfg(native_package_import)]
+#[test]
+fn import_rmdir_observation_survives_real_client_validation_and_retirement() {
+    use filesystem_client::{
+        Client, Error as ClientError, MutationOutcome, MutationProgress, NamespaceMutation,
+    };
+    for case in 0..6 {
+        let mut frames = Vec::new();
+        for token in 1u64..=2 {
+            let mut greeting = [0; 64];
+            greeting[..8].copy_from_slice(b"AFSRPC09");
+            for (word, value) in [(2, 1u64), (3, token), (4, 1)] {
+                greeting[word * 8..word * 8 + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            frames.extend_from_slice(&greeting);
+        }
+        let mut reply = [0; 64];
+        reply[..8].copy_from_slice(b"AFSRPC09");
+        reply[8..16].copy_from_slice(&(-28i64).to_le_bytes());
+        reply[16..24].copy_from_slice(&1u64.to_le_bytes());
+        match case {
+            1 => reply[16] = 2, // stale epoch
+            2 => reply[24] = 1, // wrong token
+            3 => {
+                reply[32] = 19;
+                reply[48] = 2;
+            } // validated completed failure
+            4 => reply[48] = 9, // structural header, invalid mutation state
+            _ => {}
+        }
+        frames.extend_from_slice(&reply);
+        let trace = Rc::new(RefCell::new(Transfers {
+            reply: Some((frames, 0, 7, (case == 5).then_some(142))),
+            ..Default::default()
+        }));
+        let mut budget = namespace_budget();
+        let mut count = 0;
+        let mut ends = [End::EMPTY; 4];
+        let mut ns = namespace(&mut budget, &mut count, &mut ends, trace.clone());
+        ns.import_phase = 4;
+        let mut client = Client::connect_home(ns, 1).unwrap();
+        let home = client.home().unwrap();
+        let failure = client
+            .namespace(home, NamespaceMutation::RemoveDirectory(b"gone"))
+            .unwrap_err();
+        let expected = match case {
+            0 => MutationOutcome::Reported(MutationProgress::Unassigned),
+            3 => MutationOutcome::Reported(MutationProgress::Completed {
+                txg: 19,
+                bytes_staged: 0,
+            }),
+            _ => MutationOutcome::Unknown,
+        };
+        assert_eq!(failure.outcome, expected);
+        assert_eq!(
+            failure.error,
+            match case {
+                0 | 3 => ClientError::Remote(-28),
+                5 => ClientError::Transport(-5),
+                _ => ClientError::Protocol,
+            }
+        );
+        assert_eq!(failure.cleanup, Some([-9; 2]));
+        let frozen = budget.rmdir_reply;
+        assert_eq!(frozen[4] & 4 != 0, case != 5);
+        assert_eq!(frozen[4] & 8 != 0, !matches!(case, 1 | 2 | 5));
+        assert_eq!(
+            frozen[5],
+            match case {
+                3 => 2,
+                4 => 9,
+                _ => 0,
+            }
+        );
+        assert_eq!(client.abort(), [-9; 2]);
+        assert_eq!(budget.rmdir_reply, frozen);
+        assert_eq!(
+            client
+                .namespace(home, NamespaceMutation::RemoveDirectory(b"again"))
+                .unwrap_err()
+                .outcome,
+            MutationOutcome::NotSent
+        );
+        assert_eq!(budget.rmdir_reply, frozen);
     }
 }

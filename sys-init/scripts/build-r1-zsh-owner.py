@@ -330,7 +330,7 @@ def check_hash_runtime(args):
         if remaining <= 0:
             raise ValueError('hash host check aggregate deadline')
         return run_tool(argv, environment, work / (label + '.log'), timeout=min(180, remaining), cwd=work)
-    rows = list(owner_rows(args.role))
+    rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role))
     for name, source, edition, cfg, dependencies in rows:
         if name in (None, 'owner_entry'):
             continue
@@ -355,6 +355,9 @@ def check_hash_runtime(args):
             argv.extend(('--cfg', option))
         for dep in dependencies:
             argv.extend(('--extern', dep + '=' + str(libraries[dep])))
+        if name == 'native_app_runtime' and args.role == IMPORT_HOST_ROLE:
+            # Exercise the real Client retirement against the armed Namespace.
+            argv.extend(('--extern', 'filesystem_client=' + str(libraries['filesystem_client'])))
         argv.extend((str(ROOT / source), '-o', str(binary)))
         run(name + '-tests-build', argv)
         options = []

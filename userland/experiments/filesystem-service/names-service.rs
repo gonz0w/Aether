@@ -154,6 +154,8 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
     let mut last_write = None;
     #[cfg(fs_package_import)]
     let mut observation = import_diagnostic::Observation::default();
+    #[cfg(fs_package_import)]
+    let mut removal = None;
     macro_rules! send_reply {
         ($value:expr) => {{
             let frame = $value;
@@ -187,7 +189,10 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             }
             let opcode = word(&raw, 1);
             #[cfg(fs_package_import)]
-            observation.received(opcode);
+            {
+                observation.received(opcode);
+                removal = None;
+            }
             let data = matches!(opcode, 2 | 5);
             let length = if data {
                 match data_length(&binding, &raw) {
@@ -301,8 +306,12 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     .unwrap_or_else(|error| failure(epoch, error))
             } else {
                 if let Some(lengths) = names {
-                    self::request(&mut binding, owner, &raw, &body, lengths)
-                        .unwrap_or_else(|error| failure(epoch, error))
+                    let result = self::request(&mut binding, owner, &raw, &body, lengths);
+                    #[cfg(fs_package_import)]
+                    if filesystem_policy::IMPORT_PHASE == 4 && opcode == 11 {
+                        removal = import_diagnostic::removal(owner.mutation_attempts(), &result);
+                    }
+                    result.unwrap_or_else(|error| failure(epoch, error))
                 } else {
                     binding.request(owner, &raw)
                 }
@@ -362,7 +371,10 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
     #[cfg(fs_home_native)]
     let mutation_attempts = owner.mutation_attempts();
     #[cfg(fs_package_import)]
-    let diagnosed = if let Some(record) = observation.record(stop, requests, [0; 2], false) {
+    let diagnosed = if let Some(mut record) = observation.record(stop, requests, [0; 2], false) {
+        if let Some(receipt) = removal {
+            import_diagnostic::encode_removal(&mut record, receipt, requests);
+        }
         channel.failure_diagnostic(&record);
         true
     } else { false };
@@ -466,6 +478,41 @@ mod import_wire_tests {
             assert_eq!(record[3],if lost_reply{1|2|4}else{1|2|8});
             assert_eq!(u64::from_le_bytes(record[16..24].try_into().unwrap()),if lost_reply{6}else{7});
             assert_eq!(i64::from_le_bytes(record[24..32].try_into().unwrap()),0);
+        }
+    }
+    #[test]
+    fn import_diagnostic_removal_error_survives_truncated_output_only_for_current_phase4_request() {
+        for next in [false, true] {
+            let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+            let capture = std::rc::Rc::new(std::cell::RefCell::new(DiagnosticCapture::default()));
+            let mut remove = message(9, 11);
+            put(&mut remove, 3, 1);
+            put(&mut remove, 5, 1);
+            let mut name = [0; FRAME];
+            name[0] = b'd';
+            let mut input = std::collections::VecDeque::from([remove, name]);
+            if next {
+                let mut stat = message(9, 6);
+                put(&mut stat, 3, 1);
+                input.push_back(stat);
+            }
+            let frames = DiagnosticFrames { input, sent: 0, fail_send: None, cleanup: [0; 2],
+                dropped: dropped.clone(), capture: capture.clone() };
+            let mut owner = Owner::new(DiagnosticStorage(dropped), Time, 1).unwrap();
+            let report = run_bound(&mut owner, frames, 9, |owner| {
+                Binding::new(owner, 7, Rights::ALL, 9).map(|binding| (binding, None))
+            });
+            assert_eq!(report.stop, Stop::Receive(-32));
+            let capture = capture.borrow();
+            assert_eq!(capture.records.len(), 1);
+            let (record, _, _) = capture.records[0];
+            if filesystem_policy::IMPORT_PHASE == 4 && !next {
+                assert_eq!(&record[..8], &[0xd9, 2, 1, 15, 0, 3, 1, 0]);
+                assert_eq!(u64::from_le_bytes(record[16..24].try_into().unwrap()), 11);
+                assert_eq!(i64::from_le_bytes(record[24..32].try_into().unwrap()), -13);
+            } else {
+                assert_eq!(record[1], 1);
+            }
         }
     }
     #[cfg(fs_package_hash_cold)]

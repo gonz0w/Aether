@@ -155,6 +155,50 @@ error from a remote error. An untraced row identifies the last counted opcode
 without identifying which component produced the error.
 Short diagnostic output leaves the original failure and cleanup in force.
 
+For phase4 dispatch EIO, a recorded namespace opcode11 (RemoveDirectory) attempt
+uses that same optional16-byte slot for `N1 `, twelve lowercase hexadecimal
+digits, and LF. Decode the digits into six bytes. Bytes0–3 hold the raw signed32
+reply status, little endian. Byte4 contains these bit flags:
+
+- Bit0: this op11 is still the last counted namespace header; clear means historical.
+- Bit1: an op11 attempt was recorded.
+- Bit2: its first receive completed the64-byte frame.
+- Bit3: the complete frame matches AF09 magic, request epoch, zero reply token
+  and zero reserved word7. This checks structure only.
+- Bit4: the raw status fits signed32 and bytes0–3 are available.
+- Bit5: the complete reply has a nonzero assigned TXG.
+- Bit6: the complete reply has a nonzero staged-byte length.
+- Bit7: the first receive was attempted.
+
+Byte5 is the raw mutation-state value;255 means255 or greater. Interpret status,
+state and header flags only when bit2 is set, and status only when bit4 is set.
+Flags3 mark an admitted request without a receive attempt; flags131 mark an
+incomplete receive. For example, `N1 e4ffffff9f00` plus LF records a structurally
+valid, complete unassigned −28 reply for the latest namespace header. These are
+raw header observations. The existing Client still validates semantic status,
+state, TXG and byte relationships and can retire on a malformed reply. No
+replay or continued admission follows from this record.
+
+A new op11 resets the observation. A different counted header marks it historical;
+body frames do neither. It freezes before containment and survives Client close.
+It does not identify a FILE path or claim to be the terminal cause. Other phases,
+successful runs and EPIPE retain their existing output. No additional serial
+call, authority, credit, mapping or timing allowance is introduced. The existing
+`import-fit --runtime-host-tests` command checks actual Namespace framing and
+Client validation/retirement, split and incomplete replies, stale/wrong headers,
+raw wide fields, historical/current attribution, phase/freeze gates and bounded
+failure output. Its extra direct Client link applies only to this host test.
+
+The phase4 engine emits D9 version2 only when its last named operation was a
+dispatched RemoveDirectory with a preserved policy result. Byte4 is the engine's
+actual mutation-attempt count. Byte5 records0 for success,1 WriteLimit,2 Full,
+3 Denied,4 Backend,5 WriteFailed,6 Uncertain or7 other. Bytes6–7 contain the full
+bounded request count as little-endian unsigned16. D9 stop, flags, errno, opcode
+and reply offsets retain their existing meanings. Other requests and roles use
+version1. Decode only fields whose complete bytes were received; a short prefix
+cannot supply the later errno/opcode/reply fields. Engine attempts and the Owner's
+successful nonzero-TXG mutation count are different quantities.
+
 Phase 4 can also append a credit observation after a failure, using only spare
 prepaid serial calls and the existing 112-byte aggregate diagnostic ceiling.
 The first timeout observed in the instrumented Budget/event, channel-transfer,

@@ -232,6 +232,10 @@ struct Budget {
     credit: CreditTrace,
     #[cfg(native_package_import)]
     last_namespace_op: u8,
+    #[cfg(native_package_import)]
+    rmdir_reply: [u8; 6],
+    #[cfg(native_package_import)]
+    rmdir_epoch: u64,
     left: u32,
     reserve: u32,
     deadline: Deadline,
@@ -625,7 +629,15 @@ impl<K: Control> Channel for Namespace<K> {
             // SAFETY: same exclusive armed loan as before(); the header passed
             // the opcode/role and count checks. Body frames do not change it.
             unsafe {
-                (*self.budget).last_namespace_op = op as u8;
+                let budget = &mut *self.budget;
+                budget.last_namespace_op = op as u8;
+                if self.import_phase == 4 && !budget.credit.frozen {
+                    budget.rmdir_reply[4] &= !1;
+                    if op == 11 {
+                        budget.rmdir_reply = [0, 0, 0, 0, 3, 0];
+                        budget.rmdir_epoch = q(16);
+                    }
+                }
             }
             let n = match op {
                 16 if import_mutation => {
@@ -664,6 +676,32 @@ impl<K: Control> Channel for Namespace<K> {
     fn receive(&mut self, frame: &mut Message) -> Result<(), i64> {
         let result = Framed(&mut *self).receive(frame);
         self.frame_timeout(result);
+        #[cfg(native_package_import)]
+        if !self.budget.is_null() && self.import_phase == 4 {
+            // SAFETY: the exclusive armed Budget loan is live. Record only the
+            // first receive for this op11 header; Client remains the validator.
+            let budget = unsafe { &mut *self.budget };
+            if !budget.credit.frozen && budget.rmdir_reply[4] & 131 == 3 {
+                let mut flags = 131;
+                if result.is_ok() {
+                    let q = |at: usize| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
+                    flags |= 4 | (u8::from(q(32) != 0) << 5) | (u8::from(q(40) != 0) << 6);
+                    if &frame[..8] == b"AFSRPC09"
+                        && q(16) == budget.rmdir_epoch
+                        && q(24) == 0
+                        && q(56) == 0
+                    {
+                        flags |= 8;
+                    }
+                    if let Ok(code) = i32::try_from(q(8) as i64) {
+                        budget.rmdir_reply[..4].copy_from_slice(&code.to_le_bytes());
+                        flags |= 16;
+                    }
+                    budget.rmdir_reply[5] = u8::try_from(q(48)).unwrap_or(255);
+                }
+                budget.rmdir_reply[4] = flags;
+            }
+        }
         result
     }
     fn close(&mut self) -> [i64; 2] {
@@ -853,6 +891,10 @@ impl<K: AppControl> Runtime<K> {
                     credit: CreditTrace::new(payload.phase() == 4),
                     #[cfg(native_package_import)]
                     last_namespace_op: 0,
+                    #[cfg(native_package_import)]
+                    rmdir_reply: [0; 6],
+                    #[cfg(native_package_import)]
+                    rmdir_epoch: 0,
                     left: 1_000_000 - 12,
                     reserve: 12,
                     deadline,
@@ -2560,6 +2602,23 @@ impl<K: AppControl> Runtime<K> {
                 None
             };
             let mut row = ImportFailureSource::row(source, self.budget.last_namespace_op);
+            if failure.code == -5
+                && self.payload.phase() == 4
+                && self.budget.rmdir_reply[4] & 2 != 0
+            {
+                // Raw header facts, not a second Client validator or retry grant.
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                row = *b"N1 000000000000\n";
+                for (byte, out) in self
+                    .budget
+                    .rmdir_reply
+                    .iter()
+                    .zip(row[3..15].chunks_exact_mut(2))
+                {
+                    out[0] = HEX[usize::from(byte >> 4)];
+                    out[1] = HEX[usize::from(byte & 15)];
+                }
+            }
             if self.kernel.serial(true, &mut row) != row.len() as i64 {
                 return;
             }

@@ -62,6 +62,33 @@ impl Observation {
     }
 }
 
+/// Phase 4 only. The service keeps this receipt for the current request until
+/// the next header. Preserve the policy cause before errno translation.
+pub fn removal(attempts: usize, result: &Result<Message, filesystem_policy::Error>) -> Option<[u8; 2]> {
+    use filesystem_policy::Error;
+    let reason = match result {
+        Ok(_) => 0,
+        Err(Error::WriteLimit) => 1,
+        Err(Error::Full) => 2,
+        Err(Error::Denied) => 3,
+        Err(Error::Backend(_)) => 4,
+        Err(Error::WriteFailed(_)) => 5,
+        Err(Error::Uncertain) => 6,
+        Err(_) => 7,
+    };
+    Some([u8::try_from(attempts).ok()?, reason])
+}
+
+/// D9 version 2 puts the most useful facts in the first six output bytes.
+/// The bounded request count uses two bytes. Both full errnos and opcode stay.
+pub fn encode_removal(record: &mut [u8; BYTES], receipt: [u8; 2], requests: usize) {
+    if let Ok(count) = u16::try_from(requests) {
+        record[1] = 2;
+        record[4..6].copy_from_slice(&receipt);
+        record[6..8].copy_from_slice(&count.to_le_bytes());
+    }
+}
+
 /// Existing output leaf prints byte zero only for each checked eight-byte write.
 /// One attempt per observation; a short/failed write ends the optional output.
 /// No waits, retries, additional capacity or change to the failed service result.
@@ -77,6 +104,19 @@ pub fn emit(record: &[u8; BYTES], mut output: impl FnMut(&[u8; 8]) -> i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn import_removal_preserves_distinct_causes_for_an_identical_wire_errno() {
+        use filesystem_policy::Error;
+        assert_eq!(removal(80, &Err(Error::WriteLimit)), Some([80, 1]));
+        assert_eq!(removal(79, &Err(Error::Full)), Some([79, 2]));
+        assert_eq!(removal(79, &Err(Error::Backend(28))), Some([79, 4]));
+        assert_eq!(removal(80, &Ok([0; crate::FRAME])), Some([80, 0]));
+        assert_eq!(removal(256, &Err(Error::WriteLimit)), None);
+        let mut record = [0; BYTES];
+        record[1] = 1;
+        encode_removal(&mut record, [80, 1], 65536);
+        assert_eq!(record[1], 1);
+    }
     #[test]
     fn import_diagnostic_distinguishes_previous_reply_and_current_request() {
         let mut observed = Observation::default();
