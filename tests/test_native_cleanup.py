@@ -55,7 +55,14 @@ def af09_prelude(native):
     guard = '\ncomptime { if (af09_enabled) @compileError("AF09_DEFAULT_ONLY_HARNESS"); }\n'
     sentinels = ''.join('const ' + name + ' = @compileError("AF09_DEFAULT_ONLY_HOOK ' + name + '");\n'
                         for name in hooks)
-    return prelude.replace(original, '@import("af09")') + guard + sentinels
+    # These offline roots also extract launch, close, stop and tick paths.
+    # Keep the production defaults and reject any unguarded device access.
+    network = ''.join(next(line for line in native.splitlines()
+                           if line.startswith('const ' + name + ' = ')) + '\n'
+                      for name in ('loopback', 'virtio_net'))
+    network += 'const Net = @compileError("OFFLINE_DEVICE_ACCESS");\n'
+    network += 'const networkLaunch = @compileError("OFFLINE_NETWORK_LAUNCH");\n'
+    return prelude.replace(original, '@import("af09")') + guard + sentinels + network
 
 
 def af09_command(command):
