@@ -23,7 +23,7 @@ make_evidence() {
     build=$scratch/evidence/$name/build.kv
     deps=$scratch/evidence/$name/deps
     : > "$deps"
-    if test "$name" = base; then
+    if test "$name" = base || test "$name" = spare; then
         cp fixtures/sources/hello-local/hello.txt "$root/stage/$name/usr/local/share/$name/file with spaces.txt"
     fi
     sh mk/verify-metadata.sh manifest "$root/stage/$name" "$manifest" > /dev/null
@@ -67,6 +67,7 @@ state verify > "$scratch/verified"
 grep '^verified' "$scratch/verified" > /dev/null
 
 python3 tests/cli-populated.py "$root"
+python3 -B tests/removal-model.py "$root"
 
 # Re-registration and all read-only views preserve every authoritative byte.
 cp "$root/state/packages/app.tsv" "$scratch/prior.app"
