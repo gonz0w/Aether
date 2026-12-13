@@ -173,7 +173,7 @@
     },
     {
       "id": "UD-network",
-      "surface": "Rust loopback, isolated IPv4, scoped UDP and TCP, and the combined native client",
+      "surface": "Rust loopback, isolated IPv4, scoped UDP and TCP, combined native client and offline firewall evaluator",
       "kind": "subsystem",
       "owner": "Aether-userland",
       "status": "draft",

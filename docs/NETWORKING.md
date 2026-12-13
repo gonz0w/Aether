@@ -102,35 +102,11 @@ checks exercise the boundaries for #191 and #192.
 
 ## PF-inspired policy
 
-Use a native Rust implementation. Take stateful filtering and readable rules
-from [OpenBSD PF](https://man.openbsd.org/OpenBSD-7.8/pf.conf.5). Aether
-uses **default deny** and the **first matching terminal rule** for each new
-decision. This differs from PF's usual last-match behavior. There is no PF
-syntax compatibility commitment. Treat FreeBSD PF and IPFW as distinct
-[designs](https://docs.freebsd.org/en/books/handbook/firewalls/).
-
-- Validate the complete candidate before replacing active policy atomically.
-  Reject ambiguous or unsupported input. Keep the last accepted policy on
-  failure. Without a trustworthy enforcement path, deny traffic.
-- Bind each cached decision to the owning grant, generation, flow and policy
-  revision. Check that binding before relying on established state. After
-  a policy change, reauthorize affected traffic before allowing more of it.
-  Revoked grants cannot be rescued by an old allow decision. Data already
-  handed to a device may be in flight.
-- Bound and expire connection state. Limit work, pending operations and bytes
-  per client and overall. Refuse new work on exhaustion. Never bypass checks
-  to keep processing. Keep enough counters and rate-limited diagnostics to
-  explain denials without disclosing payloads or unrelated activity.
-- Reject unsupported protocols and fragments until their validation and
-  enforcement are specified. Require policy coverage for every supported
-  path before enabling it. NAT, forwarding and programmable filters require
-  separate designs.
-
-The [Windows reauthorization model](https://learn.microsoft.com/en-us/windows/win32/fwp/ale-re-authorization)
-and [FreeBSD's restricted networking service](https://man.freebsd.org/cgi/man.cgi?query=cap_net&sektion=3)
-illustrate two complementary questions. Who may open this socket? Is this
-connection still permitted? The firewall comparison must settle the exact
-rule format, state limits, update semantics and failure cases before delivery.
+The [firewall design](FIREWALL.md) records the accepted policy and
+the limits of current enforcement. The Rust network service will require
+both a live socket grant and an allowing rule. Use first terminal match,
+default deny in both directions and atomic updates that reauthorize
+existing connections. The combined demo still uses fixed checks.
 
 ## Performance without shared mutable flow tables
 
