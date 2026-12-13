@@ -299,7 +299,11 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_coexist_small_pool", negativeOption(b, release_artifact, af09_diagnostic, "native-coexist-small-pool", "Restrict coexist channels for capacity negative test"));
     options.addOption(bool, "native_init_skip_deadline", negativeOption(b, release_artifact, af09_diagnostic, "native-init-skip-deadline", "Ignore init wait deadline for semantic negative test"));
     const native_loopback = b.option(bool, "native-loopback", "Isolated native init TCP loopback experiment") orelse false;
-    const native_virtio_net = b.option(bool, "native-virtio-net", "Isolated native VirtIO network driver") orelse false;
+    const native_ipv4 = b.option(bool, "native-ipv4", "Isolated native ARP and IPv4 echo") orelse false;
+    const driver_only = b.option(bool, "native-virtio-net", "Isolated native VirtIO network driver") orelse false;
+    if (driver_only and native_ipv4) @panic("select only one VirtIO network image");
+    const native_virtio_net = driver_only or native_ipv4;
+    options.addOption(bool, "native_ipv4", native_ipv4);
     if (native_loopback and native_virtio_net) @panic("loopback excludes device access");
     if ((native_loopback or native_virtio_net) and (release_artifact or smp or native_c_image == null or native_memory or
         native_init_sustained or native_process_freeze or native_runner_local or native_threads or native_fs_session))

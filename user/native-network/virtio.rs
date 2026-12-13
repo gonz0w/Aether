@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Isolated native driver. Packet storage stays private until the kernel copies
-//! it into dedicated DMA backing. IPC carries session control only.
-use super::{Input, Startup, call, check, close, exit, send};
+//! it into dedicated DMA backing. IPC carries bounded copied frames or control.
 #[cfg(service)]
-use super::{raw, yield_now};
+use super::raw;
+#[cfg(not(ipv4_link))]
+use super::send;
+#[cfg(all(service, not(ipv4_link)))]
+use super::yield_now;
+use super::{Input, Startup, call, check, close, exit};
+
+#[cfg(ipv4_link)]
+#[path = "ipv4.rs"]
+mod ipv4;
 
 const START: u64 = 0x2c000;
 const RX_POST: u64 = 0x2c001;
@@ -13,6 +21,7 @@ const RX_POLL: u64 = 0x2c004;
 const STOP: u64 = 0x2c005;
 const SERVICE_READER: u64 = 0xd1000101;
 
+#[cfg(not(ipv4_link))]
 fn receive(input: &mut Input, marker: u8) {
     for _ in 0..100_000 {
         if let Some(frame) = input.receive() {
@@ -25,6 +34,7 @@ fn receive(input: &mut Input, marker: u8) {
     exit(162)
 }
 
+#[cfg(not(ipv4_link))]
 fn signal(cap: u64, marker: u8) {
     let mut frame = [0; 16];
     frame[0] = marker;
@@ -38,7 +48,7 @@ fn denied(cap: u64) {
 }
 
 #[cfg(service)]
-fn driver(start: &Startup, input: &mut Input) {
+fn initialize(start: &Startup) {
     denied(start.reader ^ 3);
     // Reserved arguments are rejected before touching PCI or queue state.
     for field in 0..5 {
@@ -64,6 +74,19 @@ fn driver(start: &Startup, input: &mut Input) {
     check(call(RX_POST, start.reader, 0, 0) == 0, 167);
     check(call(RX_POST, start.reader, 0, 0) == -16, 167);
     check(call(0x20004, 0, 0, 0) == 0, 168);
+}
+
+#[cfg(service)]
+fn stop(start: &Startup) {
+    check(call(STOP, start.reader, 0, 0) == 0, 175);
+    for op in [START, RX_POST, TX_SUBMIT, TX_POLL, RX_POLL, STOP] {
+        check(call(op, start.reader, 0, 0) == -9, 176);
+    }
+}
+
+#[cfg(all(service, not(ipv4_link)))]
+fn driver(start: &Startup, input: &mut Input) {
+    initialize(start);
     // The ordinary peer checks copied device selectors while the grant is live.
     receive(input, b'G');
     for round in 0..2u8 {
@@ -119,15 +142,12 @@ fn driver(start: &Startup, input: &mut Input) {
     }
     // A posted receive belongs to the device until reset is confirmed.
     check(call(RX_POST, start.reader, 0, 0) == 0, 174);
-    check(call(STOP, start.reader, 0, 0) == 0, 175);
-    for op in [START, RX_POST, TX_SUBMIT, TX_POLL, RX_POLL, STOP] {
-        check(call(op, start.reader, 0, 0) == -9, 176);
-    }
+    stop(start);
     signal(start.writer, b'P');
     receive(input, b'A');
 }
 
-#[cfg(not(service))]
+#[cfg(all(not(service), not(ipv4_link)))]
 fn peer(start: &Startup, input: &mut Input) {
     denied(SERVICE_READER);
     denied(start.reader);
@@ -142,6 +162,10 @@ pub(super) fn run(start: Startup) -> ! {
     if start.mode == b'p' {
         check(start.reader == 0 && start.writer == 0, 178);
         denied(SERVICE_READER);
+        #[cfg(ipv4_link)]
+        for cap in [0xe001, SERVICE_READER, 0xd1010101] {
+            check(call(0x25000, cap, 0, 0) == -13, 178);
+        }
         for stale in [0xd1000101, 0xd1000102, 0xd1010101, 0xd1010102] {
             check(call(0x24003, stale, 0, 0) == -13, 178);
         }
@@ -154,14 +178,25 @@ pub(super) fn run(start: Startup) -> ! {
     #[cfg(service)]
     {
         check(start.mode == b's', 179);
+        #[cfg(not(ipv4_link))]
         driver(&start, &mut input);
+        #[cfg(ipv4_link)]
+        ipv4::driver(&start, &mut input);
     }
     #[cfg(not(service))]
     {
         check(start.mode == b'c', 179);
+        #[cfg(not(ipv4_link))]
         peer(&start, &mut input);
+        #[cfg(ipv4_link)]
+        ipv4::peer(&start, &mut input);
     }
     close(start.reader);
+    #[cfg(ipv4_link)]
+    {
+        denied(start.reader);
+        check(call(0x25000, start.reader, 0, 0) == -13, 179);
+    }
     close(start.writer);
     exit(if cfg!(service) { 17 } else { 29 });
 }

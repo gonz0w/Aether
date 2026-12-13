@@ -144,6 +144,7 @@ impl Input {
     }
 }
 
+#[cfg(not(ipv4_link))]
 fn send(cap: u64, frame: [u8; 16]) {
     let mut used = 0;
     while used < frame.len() {

@@ -1,4 +1,4 @@
-# Rust IPv4 loopback
+# Rust loopback and isolated IPv4
 
 This isolated experiment evaluates [smoltcp 0.14.0](https://docs.rs/smoltcp/0.14.0/smoltcp/)
 for [Aether networking](../../../docs/NETWORKING.md). It compiles a
@@ -6,6 +6,8 @@ for [Aether networking](../../../docs/NETWORKING.md). It compiles a
 on the build host with in-memory packets. They use no host sockets or NIC.
 The [native TCP experiment](../../../docs/NATIVE-LOOPBACK.md) links the
 client and service into separate executables for a single-use QEMU image.
+The separate [static IPv4 experiment](../../../docs/NATIVE-IPV4.md) uses
+smoltcp wire types to exchange ARP and ICMP echo with a private QEMU peer.
 The ordinary boot images stay unchanged.
 
 ## Run the experiment
@@ -41,6 +43,23 @@ The checks stop on a mismatch. Inspect the failing assertion before changing
 a bound or the lock file. Remove the owned target directory after recording
 results. The dependency cache is reusable.
 
+## Check the isolated link
+
+Use the same working directory and Cargo cache as above. Run
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/net202/cargo"
+cargo +1.98.0 test --frozen --features ipv4-link --lib ipv4
+```
+
+The [protocol checks](src/ipv4/tests.rs) exercise one expiring neighbor,
+failed resolution, invalid lengths, spoofing, replay, egress checks and
+echoing an arbitrary challenge. Each step processes at most one frame and
+returns at most one frame. The native caller waits for TX completion before
+advancing. The [guest procedure](../../../docs/NATIVE-IPV4.md) checks the
+actual queue limits, endpoint rights and independent peer. Remove the
+owned target directory after recording results.
+
 ## Why this adapter
 
 The provider's stock loopback requires allocation. Aether uses two fixed
@@ -73,14 +92,15 @@ capacity before adding a socket because inserting into a full fixed
 Before adopting this stack for a device, check native readiness and
 cancellation, resource limits, entropy quality, timer behavior under load,
 interoperability with an independent peer, congestion control, and driver
-cleanup. This configuration omits Ethernet, IPv6, fragmentation and optional
-TCP congestion algorithms. It cannot establish readiness for external traffic.
+cleanup. The loopback configuration omits Ethernet, IPv6, fragmentation and
+optional TCP congestion algorithms. It cannot establish readiness for external traffic.
 
 ## Dependency and license record
 
 [Cargo.toml](Cargo.toml) disables smoltcp defaults and selects only
 `medium-ip`, `proto-ipv4`, `socket-udp` and `socket-tcp`. Cargo enables
-the common `socket` feature. [Cargo.lock](Cargo.lock) pins the crates.io
+the common `socket` feature. The opt-in `ipv4-link` feature also enables
+`smoltcp/medium-ethernet` for its packet types. [Cargo.lock](Cargo.lock) pins the crates.io
 versions and SHA-256 checksums. The eight unmodified upstream crates retain
 their terms.
 

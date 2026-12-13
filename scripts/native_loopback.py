@@ -24,24 +24,28 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare():
-    verify()
+def build_protocol(out, *features):
+    """Compile the pinned service for the standalone network workers."""
     if any(k.startswith('SMOLTCP_') for k in os.environ):
         raise ValueError('Use the pinned default smoltcp configuration')
-    IMAGE.mkdir(mode=0o700, parents=True)
-    cargo = OUT / 'cargo'
+    cargo = out / 'cargo'
     libs = cargo / TARGET / 'release'
-    command(['cargo', '+1.98.0', 'build', '--frozen', '--release', '--target', TARGET],
+    command(['cargo', '+1.98.0', 'build', '--frozen', '--release', '--target', TARGET, *features],
             cwd=ROOT / 'userland/experiments/network',
             env={**os.environ, 'RUSTFLAGS': '-Cembed-bitcode=yes -Crelocation-model=static',
                  'CARGO_HOME': str(ROOT / '.deps/net-cargo'),
                  'CARGO_TARGET_DIR': str(cargo)})
-    build_network_image(IMAGE, '-Dnative-loopback=true', [
-        '--extern', f'aether_network={libs}/libaether_network.rlib', '-L', f'dependency={libs}/deps'])
+    return ['--extern', f'aether_network={libs}/libaether_network.rlib', '-L', f'dependency={libs}/deps']
+
+
+def prepare():
+    verify()
+    IMAGE.mkdir(mode=0o700, parents=True)
+    build_network_image(IMAGE, '-Dnative-loopback=true', build_protocol(OUT))
 
 
 def build_network_image(image, profile, worker_args):
-    """Both isolated profiles use the same supervisor, layout and loader checks."""
+    """The isolated profiles use the same supervisor, layout and loader checks."""
     cache = ['--cache-dir', image.parent / 'zig', '--global-cache-dir', image.parent / 'global']
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',

@@ -173,7 +173,7 @@
     },
     {
       "id": "UD-network",
-      "surface": "Rust IPv4 loopback experiment",
+      "surface": "Rust loopback and isolated IPv4 experiments",
       "kind": "subsystem",
       "owner": "Aether-userland",
       "status": "draft",
