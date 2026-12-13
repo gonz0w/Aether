@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-VIRTIO-NET.md": {
+      "status": "experimental-reference",
+      "validation": "Run the queue controls and one reviewed -Dnative-virtio-net=true image on a private socket pair.",
+      "gap": "Legacy QEMU only. No physical isolation, external link, IP or firewall."
+    },
     "docs/NATIVE-LOOPBACK.md": {
       "status": "experimental-reference",
       "validation": "Follow the native loopback procedure for the default-off -Dnative-loopback=true profile with a reviewed single-use image.",
@@ -230,6 +235,11 @@
     }
   },
   "tools": {
+    "scripts/native_virtio_net.py": {
+      "reference": "docs/NATIVE-VIRTIO-NET.md",
+      "manual": "excluded-internal",
+      "reason": "Build and run one isolated VirtIO Ethernet experiment."
+    },
     "scripts/native_loopback.py": {
       "reference": "docs/NATIVE-LOOPBACK.md",
       "manual": "excluded-internal",
@@ -2380,6 +2390,16 @@
       "invariants": "Explicit matched AF09 home activation; source/root/home attachment before one readiness publication, publication before first bounded-queue send, both grants before Report.ready, root3/home15, exact errors/cleanup/failure latch, no replay or new authority/resources.",
       "oracle": "Real Owner/service/Client exchange, both greeting stages and callback/malformed/loss cases, named compiling controls, old activation and home-wire regressions, strict host/no_std builds, profile/API/unmatched actual native-entry denials.",
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
+    },
+    {
+      "id": "AT-NATIVE-VIRTIO-NET",
+      "reference": "docs/NATIVE-VIRTIO-NET.md",
+      "owner": "Aether",
+      "budget_seconds": 180,
+      "command": "zig test kernel/net_queue.zig and python3 -B scripts/native_virtio_net.py prepare then python3 -B scripts/native_virtio_net.py boot SHA256 with the reviewed digest and execution authority. Guest timeout is 30 seconds.",
+      "invariants": "One authorized Rust driver, one outstanding chain per direction, 32 KiB of kernel DMA backing, no reuse on uncertain stop.",
+      "oracle": "Stale and malformed completion controls, all stop combinations, denied selectors, two exact Ethernet replies, reset with posted RX, zeroed DMA and three reclaims.",
+      "gaps": "No physical device or IOMMU evidence, IP traffic, restart or production startup."
     },
     {
       "id": "AT-NATIVE-LOOPBACK",
