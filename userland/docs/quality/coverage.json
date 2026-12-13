@@ -172,6 +172,20 @@
       "exclusion": null
     },
     {
+      "id": "UD-network",
+      "surface": "Rust IPv4 loopback experiment",
+      "kind": "subsystem",
+      "owner": "Aether-userland",
+      "status": "draft",
+      "revision": null,
+      "documents": [
+        "experiments/network/README.md"
+      ],
+      "evidence": [],
+      "reviewer": null,
+      "exclusion": null
+    },
+    {
       "id": "UD-process-reference",
       "surface": "process-reference experimental contributor subsystem",
       "kind": "subsystem",
