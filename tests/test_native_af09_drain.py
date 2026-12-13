@@ -47,6 +47,8 @@ const supervised=true;const session_lifecycle=true;const combined_profile=true;c
 const native_tick_limit:usize=6000;const io_profile=false;const channel_profile=true;
 const virtio_net = false; // AF09 has no network device.
 const Net = struct {};
+const firewall = false;
+const Firewall = @compileError("OFFLINE_FIREWALL_ENDPOINT");
 const mktemp_reader=false; // AF09 keeps its legacy256-byte output capture.
 var capture:[32768]u8=undefined;var captured:usize=0;
 const serial=struct {
