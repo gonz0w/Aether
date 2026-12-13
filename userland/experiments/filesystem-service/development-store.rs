@@ -14,7 +14,12 @@ const LIST: u8 = 6;
 const VERIFY: u8 = 7;
 const COMMAND: u8 = 8;
 const TERM_DIR: u8 = 9;
-const BASE: u8 = 10;
+pub(super) const WC_IMPORT: u8 = 10;
+const WC_LIST: u8 = 11;
+const WC_VERIFY: u8 = 12;
+const WC_COMMAND: u8 = 13;
+const ALL_LIST: u8 = 14;
+const BASE: u8 = 15;
 const LIMIT: usize = 4096;
 #[derive(Clone, Copy)]
 pub struct Open {
@@ -53,6 +58,10 @@ pub struct Source<T: Channel> {
     image: &'static mut [u8],
     workspace: [u8; 4096],
     leaves: [Leaf; 16],
+    listing: [u8; 28],
+    listing_len: usize,
+    wc_next: Option<usize>,
+    wc_published: bool,
 }
 fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     let name = if let Some(n) = path.strip_prefix(b"/home/") {
@@ -79,6 +88,9 @@ fn contents(node: u8) -> &'static [u8] {
         IMPORT => b"installed bytecount 0.1\n",
         LIST => b"bytecount 0.1\n",
         VERIFY => b"verified bytecount 0.1\n",
+        WC_IMPORT => b"installed wc 0.8.14\n",
+        WC_LIST => b"wc 0.8.14\n",
+        WC_VERIFY => b"verified wc 0.8.14\n",
         _ => b"",
     }
 }
@@ -91,10 +103,14 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).image).write(&mut []);
             core::ptr::addr_of_mut!((*p).workspace).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*p).leaves).write([Leaf::EMPTY; 16]);
+            core::ptr::addr_of_mut!((*p).listing).write([0; 28]);
+            core::ptr::addr_of_mut!((*p).listing_len).write(0);
+            core::ptr::addr_of_mut!((*p).wc_next).write(None);
+            core::ptr::addr_of_mut!((*p).wc_published).write(false);
         }
     }
     pub fn cold(&mut self, _: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
-        if self.ready || c.0.len() != self.payload.image.len() {
+        if self.ready || c.0.len() != self.payload.cache_len() {
             return Err(Error::Invalid);
         }
         self.image = c.0;
@@ -138,16 +154,24 @@ impl<T: Channel> Source<T> {
             b"/home/.terminfo/v/vt100" | b"/home/.terminfo/76/vt100" => Ok(TERM),
             b"/dev/.zshrc" => Ok(RC),
             b"/dev/pkg/import" => Ok(IMPORT),
-            b"/dev/pkg/list" => Ok(LIST),
+            b"/dev/pkg/list" => Ok(ALL_LIST),
+            b"/dev/pkg/bytecount/list" => Ok(LIST),
             b"/dev/pkg/verify" => Ok(VERIFY),
-            b"/pkg/bytecount" => {
+            b"/dev/pkg/wc/import" => Ok(WC_IMPORT),
+            b"/dev/pkg/wc/list" => Ok(WC_LIST),
+            b"/dev/pkg/wc/verify" => Ok(WC_VERIFY),
+            b"/pkg/bytecount" | b"/pkg/wc" => {
+                let wc = path == b"/pkg/wc";
                 let root = self.client.root().map_err(error)?;
-                let e = self.client.lookup(root, b"bytecount", 18).map_err(error)?;
+                let e = self
+                    .client
+                    .lookup(root, if wc { b"wc" } else { b"bytecount" }, 18)
+                    .map_err(error)?;
                 self.client.close(e.handle).map_err(error)?;
-                if e.kind != Kind::File || e.size != self.payload.installed.len() as u64 {
+                if e.kind != Kind::File || e.size != self.payload.selected(wc).1.len() as u64 {
                     return Err(-8);
                 }
-                Ok(COMMAND)
+                Ok(if wc { WC_COMMAND } else { COMMAND })
             }
             _ => {
                 if path.starts_with(b"/") && !path.starts_with(b"/home/") {
@@ -171,7 +195,9 @@ impl<T: Channel> Source<T> {
         let (mode, size) = match node {
             ROOT | PKG | TERM_DIR => (0o40500, 0),
             PM => (0o40700, 0),
-            COMMAND => (0o100500, self.image.len() as u64),
+            COMMAND => (0o100500, self.payload.image.len() as u64),
+            WC_COMMAND => (0o100500, self.payload.wc_image.len() as u64),
+            ALL_LIST => (0o100400, self.listing_len as u64),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
             _ => (0o100400, contents(node).len() as u64),
         };
@@ -238,11 +264,34 @@ impl<T: Channel> Source<T> {
             Some(entry.handle)
         } else {
             match node {
-                IMPORT => self.install().map_err(error)?,
-                VERIFY | LIST => {
-                    self.executable().map_err(error)?;
+                IMPORT => self.install_bytecount().map_err(error)?,
+                WC_IMPORT => {
+                    if self.wc_next.is_some() {
+                        return Err(-16);
+                    }
+                    self.begin_install(true).map_err(error)?;
+                    self.wc_next = Some(0);
+                    self.wc_published = false;
                 }
-                COMMAND => return Err(-13),
+                VERIFY | LIST | WC_VERIFY | WC_LIST => {
+                    self.verify(matches!(node, WC_VERIFY | WC_LIST))
+                        .map_err(error)?;
+                }
+                ALL_LIST => {
+                    self.listing_len = 0;
+                    for (wc, entry) in [(false, contents(LIST)), (true, contents(WC_LIST))] {
+                        match self.verify(wc) {
+                            Ok(()) => {
+                                let start = self.listing_len;
+                                self.listing[start..start + entry.len()].copy_from_slice(entry);
+                                self.listing_len += entry.len();
+                            }
+                            Err(Error::Remote(-2)) => (),
+                            Err(e) => return Err(error(e)),
+                        }
+                    }
+                }
+                COMMAND | WC_COMMAND => return Err(-13),
                 _ => (),
             }
             None
@@ -339,7 +388,20 @@ impl<T: Channel> Store for Source<T> {
         if self.is_directory(h.node) {
             return Err(Error::Remote(-21));
         }
-        let bytes = contents(h.node);
+        // Never return the success line until the whole staged package was
+        // verified, renamed without replacement, and reread from disk.
+        if h.node == WC_IMPORT && n > 0 && !self.wc_published {
+            self.wc_published = self.wc_progress(off)?;
+            if !self.wc_published {
+                out[0] = contents(WC_IMPORT)[off as usize];
+                return Ok(1);
+            }
+        }
+        let bytes = if h.node == ALL_LIST {
+            &self.listing[..self.listing_len]
+        } else {
+            contents(h.node)
+        };
         let at = (off as usize).min(bytes.len());
         let len = n.min(bytes.len() - at);
         out[..len].copy_from_slice(&bytes[at..at + len]);
@@ -349,6 +411,9 @@ impl<T: Channel> Store for Source<T> {
         Ok(word(&self.metadata(h.node), 0))
     }
     fn close(&mut self, h: Open) -> Result<(), Error> {
+        if h.node == WC_IMPORT {
+            self.wc_next = None;
+        }
         if let Some(handle) = h.physical {
             self.client.close(handle)?;
             let l = self.info(h.node);

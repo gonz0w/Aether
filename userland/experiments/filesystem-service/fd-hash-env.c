@@ -43,9 +43,13 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
 static int query_path(const char *path, char *const argv[])
 {
 #ifdef AEFD_DEVELOPMENT
-    return !strcmp(path, "/pkg/bytecount") &&
-           (!strcmp(argv[0], path) || !strcmp(argv[0], "bytecount")) &&
-           argv[1] && !strcmp(argv[1], "--decimal") && !argv[2];
+    if (!argv[1] || argv[2]) return 0;
+    return (!strcmp(path, "/pkg/bytecount") &&
+            (!strcmp(argv[0], path) || !strcmp(argv[0], "bytecount")) &&
+            !strcmp(argv[1], "--decimal")) ||
+           (!strcmp(path, "/pkg/wc") &&
+            (!strcmp(argv[0], path) || !strcmp(argv[0], "wc")) &&
+            !strcmp(argv[1], "-l"));
 #else
     static const char *const tools[] = {
         "awk", "cat", "dirname", "find", "id", "ls", "mktemp", "rm", "sha256sum", "sort"

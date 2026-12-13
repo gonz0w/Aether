@@ -27,17 +27,31 @@ pub const Payload = struct {
         return self.phase >= 4;
     }
 };
-// A single read-only bundle. The Owner authenticates the whole reference.
-// Reuse the installed-image slot of the import mapping, without tool caches.
+// Two complete records in fixed order. The Owner pins the entire reference
+// and rechecks the selected installed file before using the shared cache.
 pub fn parseDevelopment(raw: []const u8) Error!Payload {
-    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], "AEDEV001")) return error.InvalidPayload;
-    const size: usize = std.mem.readInt(u32, raw[8..12], .little);
-    if (size == 0 or size > 48 * 1024 or raw.len < 64 + size + 1286 or raw.len > 49152 or
-        !std.mem.allEqual(u8, raw[32..64], 0)) return error.InvalidPayload;
+    if (raw.len > 148 * 1024) return error.InvalidPayload;
     var result = std.mem.zeroes(Payload);
     result.raw = raw;
     result.phase = 8;
-    result.members[16] = .{ .length = size, .offset = 64, .digest = @splat(0) };
+    var at: usize = 0;
+    for ([_]usize{ 48 * 1024, 100 * 1024 }, 0..) |limit, index| {
+        const rest = raw[at..];
+        const tag = if (index == 0) "AEDEV001" else "AEDEVWC1";
+        const notice: usize = if (index == 0) 1286 else 666;
+        if (rest.len < 64 or !std.mem.eql(u8, rest[0..8], tag) or
+            !std.mem.allEqual(u8, rest[32..64], 0) or
+            std.mem.readInt(u32, rest[12..16], .little) != notice) return error.InvalidPayload;
+        var total: usize = 64;
+        for (0..6) |i| {
+            const length = std.mem.readInt(u32, rest[8 + i * 4 ..][0..4], .little);
+            if (length == 0 or length > @min(limit, rest.len) - total) return error.InvalidPayload;
+            if (i == 0) result.members[16 + index] = .{ .length = length, .offset = at + 64, .digest = @splat(0) };
+            total += length;
+        }
+        at += total;
+    }
+    if (at != raw.len) return error.InvalidPayload;
     return result;
 }
 
@@ -106,4 +120,30 @@ test "import descriptor validates nineteen identities and phase-specific payload
     }
     raw[12] = 1;
     try std.testing.expectError(error.InvalidPayload, parse(&raw));
+}
+
+test "development envelopes are ordered, bounded and complete" {
+    const first = 64 + 1 + 1286 + 4;
+    var raw = [_]u8{0} ** (first + 64 + 2 + 666 + 4);
+    @memcpy(raw[0..8], "AEDEV001");
+    @memcpy(raw[first..][0..8], "AEDEVWC1");
+    for ([_]usize{ 0, first }) |at| {
+        for (0..6) |i| std.mem.writeInt(u32, raw[at + 8 + i * 4 ..][0..4], 1, .little);
+    }
+    std.mem.writeInt(u32, raw[12..16], 1286, .little);
+    std.mem.writeInt(u32, raw[first + 8 ..][0..4], 2, .little);
+    std.mem.writeInt(u32, raw[first + 12 ..][0..4], 666, .little);
+    const pair = try parseDevelopment(&raw);
+    try std.testing.expectEqual(64, pair.members[16].offset);
+    try std.testing.expectEqual(first + 64, pair.members[17].offset);
+    try std.testing.expectEqual(2, pair.members[17].length);
+    for ([_]usize{ 0, first, raw.len - 1 }) |end|
+        try std.testing.expectError(error.InvalidPayload, parseDevelopment(raw[0..end]));
+    for ([_]usize{ 0, 8, 12, 16, 32, first, first + 8, first + 12, first + 20, first + 63 }) |at| {
+        raw[at] ^= 1;
+        try std.testing.expectError(error.InvalidPayload, parseDevelopment(&raw));
+        raw[at] ^= 1;
+    }
+    @memset(raw[first + 8 ..][0..4], 0xff);
+    try std.testing.expectError(error.InvalidPayload, parseDevelopment(&raw));
 }

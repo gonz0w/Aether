@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "development-image",
+      "sources": ["development_bundle.py", "development.rs", "recipes/wc/LICENSE", "tests/development_bundle_test.py"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/development_bundle_test.py"],
+      "oracle": "Check distinct bytecount and wc identities, executable, notices and v2 records",
+      "gap": "Host packing alone cannot verify installed bytes, runtime behavior or persistence"
+    },
+    {
       "id": "cli",
       "sources": [
         "bin/*",

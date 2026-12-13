@@ -52,6 +52,65 @@ class DevelopmentBundleTests(unittest.TestCase):
             subprocess.run(['/usr/bin/awk', '-v', 'mode=record', '-v', 'expected=bytecount',
                             '-f', str(ROOT / 'mk/state-schema.awk'), str(path)], check=True)
 
+    def test_wc_record_is_distinct_and_checks_input(self):
+        notice = (ROOT / 'recipes/wc/LICENSE').read_bytes()
+        binary = executable() + b'wc'
+        members = bundle._wc_members(binary, 'a' * 64, notice)
+        self.assertEqual(members[:2], (binary, notice))
+        self.assertIn(b'package\twc\t0.8.14\n', members[3])
+        self.assertNotIn(b'bytecount', b''.join(members[2:]))
+        self.assertIn(b'usr/local/bin/wc\t0755\n', members[3])
+        self.assertIn(bundle.WC_SOURCE.encode(), members[4])
+        self.assertIn(b'authenticity=not-proven\n', members[2])
+        with tempfile.TemporaryDirectory() as temporary:
+            record = Path(temporary) / 'wc.tsv'
+            record.write_bytes(members[3])
+            subprocess.run(['/usr/bin/awk', '-v', 'mode=record', '-v', 'expected=wc',
+                            '-f', str(ROOT / 'mk/state-schema.awk'), str(record)], check=True)
+        for args in [(binary, 'a' * 64, notice[:-1]), (b'x', 'a' * 64, notice),
+                     (binary, 'invalid', notice)]:
+            with self.assertRaises(ValueError):
+                bundle._wc_members(*args)
+
+    def test_wc_fit_binds_the_exact_candidate(self):
+        binary = executable() + b'wc'
+        tools = 'b' * 64
+        row = dict(effective_table='APPLET(wc)', undefined_symbols=[], syscall_instruction_sites=0,
+                   stripped=dict(bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest()))
+        recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+        fit = dict(provider_profile='development-wc', source=dict(sha256=bundle.WC_SOURCE, patches=[]),
+                   builder_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                   tools_sha256=tools, candidates={'wc': row})
+        members = bundle.wc_fit_members(binary, tools, fit)
+        self.assertEqual(members[0], binary)
+        first = bundle.pack(executable(), tools)
+        pair = bundle.pack_pair(executable(), binary, tools, fit)
+        self.assertEqual(pair[:len(first)], first)
+        self.assertEqual(pair[len(first):len(first)+8], b'AEDEVWC1')
+        self.assertEqual(pair[len(first)+64:], b''.join(members))
+        with self.assertRaises(ValueError):
+            bundle.pack_pair(binary, binary, tools, fit)
+        overhead = len(pair) - len(first) - len(binary)
+        # The larger file size adds three digits to the record size field.
+        for extra in [0, 1]:
+            sized = binary.ljust(100 * 1024 - overhead - 3 + extra, b'x')
+            new_row = dict(row, stripped=dict(bytes=len(sized), sha256=hashlib.sha256(sized).hexdigest()))
+            changed = dict(fit, candidates={'wc': new_row})
+            if extra:
+                with self.assertRaises(ValueError):
+                    bundle.pack_pair(executable(), sized, tools, changed)
+            else:
+                self.assertEqual(len(bundle.pack_pair(executable(), sized, tools, changed)),
+                                 len(first) + 100 * 1024)
+        for field, value in [('provider_profile', 'state-import'), ('source', {}),
+                             ('tools_sha256', 'a' * 64), ('builder_sha256', '0' * 64),
+                             ('candidates', {'wc': row, 'cat': row}),
+                             ('candidates', {'wc': dict(row, effective_table='APPLET(cat)')})]:
+            with self.assertRaises(ValueError):
+                bundle.wc_fit_members(binary, tools, {**fit, field: value})
+        with self.assertRaises(ValueError):
+            bundle.wc_fit_members(executable() + b'xx', tools, fit)
+
     def test_rejects_wrong_identity_and_size(self):
         for tools in ['', 'A' * 64, 'a' * 63, 'x' * 64, None]:
             with self.assertRaises(ValueError):

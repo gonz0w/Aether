@@ -3,6 +3,12 @@
 use super::*;
 use serial_tty::{Completion, Error as TtyError, ReadOutcome, Stop};
 
+// The shell maps logical stdin to an independently allocated file selector.
+// Its plan has already been checked against the live file table.
+pub(super) fn stdin_file(binding: Binding) -> Option<u8> {
+    (binding.kind == 3 && binding.cloexec == 0 && binding.selector < 16).then_some(binding.selector)
+}
+
 pub(super) fn launch_arguments(
     out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
 ) -> Result<(), i64> {
@@ -320,6 +326,26 @@ impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn development_stdin_follows_the_checked_file_selector() {
+        let mut input = Binding {
+            kind: 3,
+            selector: 7,
+            cloexec: 0,
+        };
+        assert_eq!(stdin_file(input), Some(7));
+        input.cloexec = 1;
+        assert_eq!(stdin_file(input), None);
+        input.cloexec = 0;
+        input.selector = 16;
+        assert_eq!(stdin_file(input), None);
+        input.selector = 0;
+        for kind in [0, 1, 2, 4, 5] {
+            input.kind = kind;
+            assert_eq!(stdin_file(input), None);
+        }
+    }
 
     #[test]
     fn interactive_launch_retains_rc_loading_and_has_canonical_bounded_arguments() {

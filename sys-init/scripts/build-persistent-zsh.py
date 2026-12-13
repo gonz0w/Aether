@@ -251,7 +251,7 @@ def pack_envelope(role, engine, app, expected):
         if imports:
             header, maximum = package_import_payload.HEADER, 72 * 4096
         if role == 'development':
-            header, maximum = 64, 64 + 49152 + 1286
+            header, maximum = 128, 148 * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role == 'development' and data[:8] != b'AEDEV001'
@@ -347,9 +347,11 @@ pub fn main() !void {
     var cached_pages: usize = 0;
     var file_bytes: usize = 0;
     for (reference.members, 0..) |member, index| {
-        if (index == 0 or index == 4 or index == 16) {
-            if (reference.cold() and ((reference.phase == 8) == (index == 16))) {
-                cached_pages += (member.length + 4095) / 4096;
+        const installed = index == 16 or (DEVELOPMENT and index == 17);
+        if (index == 0 or index == 4 or installed) {
+            if (reference.cold() and ((reference.phase == 8) == installed)) {
+                const count = (member.length + 4095) / 4096;
+                cached_pages = if (installed) @max(cached_pages, count) else cached_pages + count;
             }
             if (member.offset != 0) {
                 const tool = try kernel.elf.parseApplication(reference.raw[member.offset..][0..member.length]);
@@ -400,8 +402,11 @@ pub fn main() !void {
     if (owner_pages + 8 + 1 + 24 + 3 + reference.pages() > 128)
         return error.HashOwnerBacking;
     std.debug.print(''' if role.startswith('hash-') else '    std.debug.print('))
-    if role == 'development':
-        check.write_text(check.read_text().replace('kernel.package.parse(', 'kernel.package.parseDevelopment('))
+    if imports:
+        code = check.read_text().replace('DEVELOPMENT', str(role == 'development').lower())
+        if role == 'development':
+            code = code.replace('kernel.package.parse(', 'kernel.package.parseDevelopment(')
+        check.write_text(code)
     output = run_tool(
         [zig, 'run', '-OReleaseSafe', '--cache-dir', str(work / 'cache'),
          '--global-cache-dir', str(work / 'global'), '--dep', 'kernel',

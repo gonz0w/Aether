@@ -41,7 +41,10 @@ pub(super) fn exec_file_snapshot(
         0x910000 | 0x954000 => (1..=272 * 1024).contains(&length),
         // The kernel also requires phase 8 and the exact mapped member length.
         #[cfg(native_package_import)]
-        0x9c0000 => (1..=48 * 1024).contains(&length),
+        0x9c0000 => {
+            let limit = if cfg!(native_development) { 100 } else { 48 };
+            (1..=limit * 1024).contains(&length)
+        }
         _ => false,
     };
     #[cfg(native_package_mawk)]

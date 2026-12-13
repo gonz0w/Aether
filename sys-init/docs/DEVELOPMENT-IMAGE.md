@@ -3,7 +3,8 @@
 Use one x86_64 UEFI ISO with one disposable OpenZFS disk. The prompt runs
 inside Aether. A fresh session creates private home and package roots. Later
 boots reopen those roots on the same stopped disk. This is a development
-checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189).
+checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189) and
+[#222](https://github.com/gonz0w/Aether/issues/222).
 Full integration qualification remains under [#141](https://github.com/gonz0w/Aether/issues/141).
 
 ## Build
@@ -20,7 +21,9 @@ python3 -B sys-init/scripts/build-development.py "$image" \
   --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
 ```
 
-The builder compiles VT100 data, Zsh, bytecount, the filesystem engine,
+Include `toybox-0.8.14.tar.gz` in `$sources` using the
+[existing source pin](../../userland/experiments/toybox-reference/source.lock.json).
+The builder compiles VT100 data, Zsh, bytecount, standalone Toybox wc, the filesystem engine,
 the sys-init Owner and kernel. It checks the linked sizes, stack use and
 envelope geometry and writes `iso/image.json` and `iso/image/aether.iso`.
 The build machine and pinned tools are trusted. No signing or source authenticity
@@ -47,9 +50,15 @@ mv draft saved
 print temporary > spare
 rm spare
 pkg import
+pkg import wc
 pkg list
 pkg verify
+pkg verify wc
 /pkg/bytecount --decimal < /home/saved
+print one > lines
+print two >> lines
+print -rn -- tail >> lines
+/pkg/wc -l < /home/lines
 exit 0
 ```
 
@@ -61,8 +70,9 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --qemu "$(command -v qemu-system-x86_64)"
 ```
 
-`cat saved` should print `abcdef`. Run `pkg verify` and the same bytecount
-command again. It should print `6`. The launcher checks the ISO digest,
+`cat saved` should print `abcdef`. Run `pkg list`, `pkg verify` and `pkg verify wc`.
+Repeat both commands with the same input files. Expect `6` bytes and `2`
+newlines. The unterminated tail contributes no newline. The launcher checks the ISO digest,
 disk identity and stopped media hash against the previous clean export.
 A timeout, interruption or uncertain shutdown blocks automatic reuse. Retain
 the failure receipt and start a different disposable session.
@@ -87,13 +97,22 @@ the failure receipt and start a different disposable session.
   at 4 million scan and transfer credits or 64 KiB of UART output. Other
   deadlines and limits may stop it sooner. Kernel lifecycle messages appear
   between external command output and the next prompt.
-- The only external command is `/pkg/bytecount --decimal`. Use home input
-  redirection. No pipelines, background jobs, service activation, package
+- The external commands are `/pkg/bytecount --decimal` and `/pkg/wc -l`.
+  Use home input redirection. For wc, a readable home file on stdin is
+  required. Other wc flags and filename operands are denied. No pipelines, background jobs, service activation, package
   removal, fetching or general storage recovery are supported.
-- The image attaches a single read-only local bundle to the Owner. The build
+- The image attaches two ordered local bundles in one read-only reference
+  to the Owner. The development limits are 48 KiB for bytecount, 100 KiB
+  for wc and 148 KiB together. One execution buffer serves both. Each
+  install is independent. Omitted names on import and verify select bytecount.
+  Listing without a name checks all installed packages. The build
   packs the native directory records, modes, ELF and notice with no dependencies.
   The Owner pins the complete distribution independently of the mutable disk.
   A private candidate contains the ELF followed by its notice and records.
+  For wc, the shell reads one status line from its private import descriptor.
+  Each partial read stages up to five 4 KiB writes under the existing request
+  deadline. Closing early leaves an unpublished candidate. The complete
+  success line requires verified publication and installed readback.
   A single non-replacing rename publishes those bytes together. The development
   installation has its own layout and cannot be exchanged with the earlier
   multi-boot package script fixtures. A leftover candidate blocks reinstall.
