@@ -238,17 +238,21 @@ fn endpoint_and_record_denials_preserve_idle_state_and_device_pressure() {
     assert!(link.received.is_none());
 }
 
+#[cfg(feature = "filtered-link")]
+#[path = "control_tests.rs"]
+mod managed;
+
 #[cfg(feature = "demo-link")]
 mod demo {
     use super::*;
 
-    fn tagged(op: u8, generation: u8) -> [u8; 32] {
+    pub(super) fn tagged(op: u8, generation: u8) -> [u8; 32] {
         let mut request = [0; 32];
         request[..4].copy_from_slice(&[op, generation, 0, 1]);
         request
     }
 
-    fn bind() -> [u8; 32] {
+    pub(super) fn bind() -> [u8; 32] {
         let mut request = tagged(1, 0);
         request[4..8].copy_from_slice(&LOCAL_IP.octets());
         request[8..10].copy_from_slice(&42000u16.to_le_bytes());
@@ -294,6 +298,7 @@ mod demo {
         let result = super::run(
             17,
             Control {
+                channels: None,
                 binding: BINDING,
                 initial: &DEMO[..3],
                 update: Some(&mut |revision| {

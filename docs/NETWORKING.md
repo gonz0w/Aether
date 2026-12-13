@@ -16,8 +16,9 @@ closes one connection gracefully and revokes a second one.
 The [combined demo](NATIVE-NETWORK-DEMO.md) runs both protocols in one
 image. A single native client exchanges UDP datagrams during an established
 TCP connection with one private QEMU peer. The Zsh development image
-stays offline. No image enables external networking or a configurable
-firewall. [Networking](https://github.com/gonz0w/Aether/issues/190),
+stays offline. The [firewall build](NATIVE-FIREWALL.md) adds separate
+local administration and observation grants. Its guest exercise is pending.
+No image enables external networking. [Networking](https://github.com/gonz0w/Aether/issues/190),
 [firewall design](https://github.com/gonz0w/Aether/issues/191) and
 [firewall delivery](https://github.com/gonz0w/Aether/issues/192) own the
 scope, dependencies and evidence. This direction grants no device access,
@@ -103,7 +104,7 @@ checks exercise the boundaries for #191 and #192.
 ## PF-inspired policy
 
 The [firewall design](FIREWALL.md) records the accepted policy and
-the limits of current enforcement. The Rust network service will require
+the limits of current enforcement. The filtered Rust service requires
 both a live socket grant and an allowing rule. Use first terminal match,
 default deny in both directions and atomic updates that reauthorize
 existing connections. The combined demo still uses fixed checks.

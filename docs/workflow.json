@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-FIREWALL.md": {
+      "status": "experimental-reference",
+      "validation": "Run the control host checks and prepare the five-worker -Dnative-firewall=true build for loader admission.",
+      "gap": "Guest control and device operation remain unverified."
+    },
     "docs/NATIVE-NETWORK-DEMO.md": {
       "status": "experimental-reference",
       "validation": "Check one tagged client, run the reviewed isolated demo, then verify NIC-free Zsh and package execution across a cold boot.",
@@ -258,7 +263,7 @@
     "scripts/native_tcp.py": {
       "reference": "docs/NATIVE-TCP.md",
       "manual": "excluded-internal",
-      "reason": "Build the isolated TCP image or the combined UDP and TCP demo in docs/NATIVE-NETWORK-DEMO.md and verify the private peer exchange."
+      "reason": "Build the isolated TCP image or combined demo and verify the private peer exchange. The separate firewall prepare command in docs/NATIVE-FIREWALL.md only builds and checks admission."
     },
     "scripts/native_udp.py": {
       "reference": "docs/NATIVE-UDP.md",
@@ -2435,6 +2440,16 @@
       "invariants": "One fixed link and peer, immutable candidate of at most 16 rules, default deny, one TCP flow and one UDP binding.",
       "oracle": "Verify ordered decisions, bounded endpoints, rejected updates, selective revocation, preserved queues, stale handles, expiry, exhaustion and clock failure.",
       "gaps": "Offline service state only. No guest grant authentication, packet enforcement, control IPC or device execution."
+    },
+    {
+      "id": "AT-FIREWALL-CONTROL",
+      "reference": "docs/NATIVE-FIREWALL.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the documented scoped Zig and Rust checks and python3 -B scripts/native_tcp.py firewall prepare.",
+      "invariants": "Five workers, eight channels, three isolated client roles, 128 pages per worker, 32 KiB DMA and 16 rules at most.",
+      "oracle": "Check role isolation, complete policy publication, revision recovery, exact saturating counters and bounded worker admission.",
+      "gaps": "No guest run, restart or external interface."
     },
     {
       "id": "AT-FIREWALL-LINK",

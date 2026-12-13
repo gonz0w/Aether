@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Isolated firewall control (2026-12-13)
+
+For [#218](https://github.com/gonz0w/Aether/issues/218#issuecomment-7680542412)
+the maintainer approved the [measured layout](https://github.com/gonz0w/Aether/issues/218#issuecomment-7680531396)
+with five workers and eight channels. Separate application, administrator
+and observer grants in the [default-off profile](docs/NATIVE-FIREWALL.md).
+Keep each worker within 128 pages and DMA within 32 KiB. Verify admission
+and focused host checks, separate review and required CI before merge.
+No guest execution follows from this decision.
+
 ## Combined network demonstration (2026-12-13)
 
 For [#205](https://github.com/gonz0w/Aether/issues/205#issuecomment-7678948074)

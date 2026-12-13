@@ -409,6 +409,7 @@ fn exchange(changes: bool) {
         17,
         #[cfg(feature = "filtered-link")]
         Control {
+            channels: None,
             binding,
             initial: &DEMO,
             update: Some(&mut change),

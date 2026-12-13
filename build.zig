@@ -303,7 +303,11 @@ pub fn build(b: *std.Build) void {
     const driver_only = b.option(bool, "native-virtio-net", "Isolated native VirtIO network driver") orelse false;
     const native_udp = b.option(bool, "native-udp", "Isolated native UDP client and service") orelse false;
     const native_tcp = b.option(bool, "native-tcp", "Isolated native TCP client and service") orelse false;
-    const network_demo = b.option(bool, "native-network-demo", "One isolated UDP and TCP client") orelse false;
+    const native_firewall = b.option(bool, "native-firewall", "Isolated firewall application, administrator and observer") orelse false;
+    const demo_requested = b.option(bool, "native-network-demo", "One isolated UDP and TCP client") orelse false;
+    if (native_firewall and demo_requested) @panic("select firewall or network demo");
+    const network_demo = demo_requested or native_firewall;
+    options.addOption(bool, "native_firewall", native_firewall);
     if (network_demo and (native_udp or native_tcp)) @panic("network demo selects both protocols itself");
     const socket_link = native_udp or native_tcp or network_demo;
     options.addOption(bool, "native_network_demo", network_demo);

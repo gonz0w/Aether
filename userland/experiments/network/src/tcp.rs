@@ -11,9 +11,13 @@ use smoltcp::wire::{
 };
 
 #[cfg(feature = "filtered-link")]
+pub mod control;
+#[cfg(feature = "filtered-link")]
 pub mod filter;
 #[cfg(feature = "filtered-link")]
 use crate::firewall::state::Protocol;
+#[cfg(feature = "filtered-link")]
+use crate::firewall::state::counters::Reason;
 #[cfg(feature = "filtered-link")]
 type Request = (filter::Binding, [u8; 32]);
 #[cfg(not(feature = "filtered-link"))]
@@ -409,10 +413,26 @@ pub fn run(
                     && sockets.get::<Socket>(handle).state() == State::Established,
             )?;
             #[cfg(feature = "filtered-link")]
-            if session.gate.udp_reply(tick, &frame) {
-                demo.ingress(tick, &frame, true)?;
+            if frame[12..14] != [8, 0] || frame[23] != 6 {
+                if session.gate.udp_reply(tick, &frame) {
+                    if demo
+                        .udp
+                        .as_ref()
+                        .is_some_and(crate::udp::Socket::receive_pending)
+                    {
+                        session.gate.count(Reason::Pressure);
+                    }
+                    demo.ingress(tick, &frame, true)?;
+                }
+            } else if !active {
+                session.gate.count(Reason::Denied);
             }
-            if active && let Some(len) = validate(&frame, true, session.port()) {
+            let validated = validate(&frame, true, session.port());
+            #[cfg(feature = "filtered-link")]
+            if active && frame[12..14] == [8, 0] && frame[23] == 6 && validated.is_none() {
+                session.gate.count(Reason::Malformed);
+            }
+            if active && let Some(len) = validated {
                 let packet = TcpPacket::new_unchecked(&frame[34..14 + len]);
                 #[cfg(feature = "filtered-link")]
                 let allowed = match sockets.get::<Socket>(handle).state() {
@@ -422,6 +442,10 @@ pub fn run(
                 } && session.gate.tcp_reply(tick, session.port());
                 #[cfg(not(feature = "filtered-link"))]
                 let allowed = true;
+                #[cfg(feature = "filtered-link")]
+                if !allowed {
+                    session.gate.count(Reason::Denied);
+                }
                 if allowed {
                     reset = packet.rst();
                     device.incoming[..len].copy_from_slice(&frame[14..14 + len]);
@@ -502,6 +526,7 @@ pub fn run(
             .gate
             .authenticate(tick, caller, request[3], needs_handle)
         {
+            session.gate.count(Reason::Denied);
             let mut denied = [0; 32];
             denied[..4].copy_from_slice(&(-13i32).to_le_bytes());
             reply(denied);
@@ -526,16 +551,22 @@ pub fn run(
                     #[cfg(not(feature = "filtered-link"))]
                     transmit(&output);
                 }
+                #[cfg(feature = "filtered-link")]
+                session.gate.socket_result(&request, &response);
                 reply(response);
                 continue;
             }
             if request[3] == 0 && matches!(request[0], 6 | 8) && demo.bound {
+                #[cfg(feature = "filtered-link")]
+                session.gate.count(Reason::Pressure);
                 reply(session.response(-16, &[]));
                 continue;
             }
         }
         let (response, stop) =
             session.request(request, tick, &mut iface, sockets.get_mut::<Socket>(handle))?;
+        #[cfg(feature = "filtered-link")]
+        session.gate.socket_result(&request, &response);
         reply(response);
         if stop {
             return Ok(());

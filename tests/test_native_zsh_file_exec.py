@@ -83,7 +83,7 @@ def checker_source(native, omission=None):
             bodies = bodies.replace(old, 'if (false)')
     extra = '''
 const FsHash=K.FsHash;const FsMawk=K.FsMawk;const FsQuery=K.FsQuery;var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;
-const loopback=false;const virtio_net=false;
+const loopback=false;const virtio_net=false;const firewall=false;
 const networkLaunch=@compileError("OFFLINE_NETWORK_LAUNCH");
 const af09_enabled=false;const af09=struct{const engine_bound=false;};
 fn af09Fail(_:usize,_:i64)void{unreachable;}

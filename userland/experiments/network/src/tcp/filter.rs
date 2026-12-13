@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The opt-in combined service owns all policy and transport effects.
+use super::control::{Channels, Management};
 use super::{Demo, FRAME, LOCAL_IP, LOCAL_PORTS, PEER_IP, PEER_PORT};
+use crate::firewall::state::counters::Reason;
 use crate::firewall::state::{Grant, Handle, Instance, Owner, Protocol, Revision};
 use crate::firewall::{Action, Endpoints, Operation::*, Rule};
 use crate::ipv4::arp_reply;
@@ -36,22 +38,33 @@ pub const DEMO: [Rule; 9] = [
     allow(9, ArpReply),
 ];
 
-/// Trusted in-process input only. The native build installs a fixed policy.
-/// The copied-frame peer supplies synthetic candidates between service turns.
+/// The native control profile starts denied. Fixed and synthetic inputs
+/// remain separate from channel administration.
 pub struct Control<'a> {
     pub binding: Binding,
     pub initial: &'a [Rule],
     pub update: Option<&'a mut Update<'a>>,
+    pub channels: Option<&'a mut dyn Channels>,
 }
 
 pub type Update<'a> = dyn FnMut(Revision) -> Option<(Revision, &'a [Rule])> + 'a;
 
-impl Control<'_> {
+impl<'a> Control<'a> {
+    pub fn managed(binding: Binding, channels: &'a mut dyn Channels) -> Self {
+        Self {
+            binding,
+            initial: &[],
+            update: None,
+            channels: Some(channels),
+        }
+    }
+
     pub fn fixed(binding: Binding) -> Self {
         Self {
             binding,
             initial: &DEMO,
             update: None,
+            channels: None,
         }
     }
 }
@@ -70,6 +83,7 @@ fn pair(port: u16) -> Endpoints {
 // just one validated frame, consumed within the same exclusive service turn.
 pub(super) struct Gate {
     owner: Owner<()>,
+    management: Management,
     binding: Binding,
     start: u64,
     tcp: Option<Handle>,
@@ -81,11 +95,22 @@ impl Gate {
         let binding = control.binding;
         let mut owner =
             Owner::new(binding.instance, binding.reader, binding.reader, now).map_err(|_| 207u8)?;
-        owner
-            .replace(now, owner.revision(), control.initial)
-            .map_err(|_| 207u8)?;
+        if control.channels.is_some() {
+            if binding.reader != 0xd1020101
+                || binding.instance.link != 0xd1010101
+                || control.update.is_some()
+                || !control.initial.is_empty()
+            {
+                return Err(207);
+            }
+        } else {
+            owner
+                .replace(now, owner.revision(), control.initial)
+                .map_err(|_| 207u8)?;
+        }
         Ok(Self {
             owner,
+            management: Management::default(),
             binding,
             start: now,
             tcp: None,
@@ -103,7 +128,9 @@ impl Gate {
         demo: &mut Demo,
     ) -> Result<bool, u8> {
         self.owner.advance(now).map_err(|_| 200u8)?;
-        if let Some(update) = &mut control.update
+        if let Some(io) = &mut control.channels {
+            self.management.turn(now, &mut self.owner, *io);
+        } else if let Some(update) = &mut control.update
             && let Some((expected, rules)) = update(self.owner.revision())
         {
             let _ = self.owner.replace(now, expected, rules);
@@ -137,6 +164,23 @@ impl Gate {
             self.udp = None;
             demo.udp = None;
             demo.bound = false;
+        }
+    }
+
+    pub(super) fn count(&mut self, reason: Reason) {
+        self.owner.counters.count(reason);
+    }
+
+    pub(super) fn socket_result(&mut self, request: &[u8; 32], reply: &[u8; 32]) {
+        let code = i32::from_le_bytes(reply[..4].try_into().unwrap());
+        match code {
+            -9 | -13 => self.count(Reason::Denied),
+            -22 | -38 | -90 => self.count(Reason::Malformed),
+            -16 | -28 => self.count(Reason::Pressure),
+            -11 if matches!((request[3], request[0]), (0, 3) | (1, 2)) => {
+                self.count(Reason::Pressure)
+            }
+            _ => (),
         }
     }
 
@@ -183,6 +227,14 @@ impl Gate {
         }
         // A previously admitted binding survives a TCP-only hard block.
         let result = demo.request(now, request, established || demo.bound)?;
+        if request[0] == 2 && i32::from_le_bytes(result.0[..4].try_into().unwrap()) >= 0 {
+            let approval = self
+                .owner
+                .approval(now, self.udp.ok_or(207u8)?)
+                .map_err(|_| 207u8)?;
+            self.owner
+                .hit(approval.udp.ok_or(207u8)?.send, request[2] as usize);
+        }
         if self.udp.is_some() && !demo.bound {
             self.close(Protocol::Udp)?;
         }
@@ -217,26 +269,52 @@ impl Gate {
     /// TCP already passed the exact link, IP, port and checksum checks.
     pub(super) fn tcp_reply(&mut self, now: u64, port: u16) -> bool {
         let Some(h) = self.tcp else { return false };
-        self.owner.queue(now, h, TcpReply, pair(port), ()).is_ok()
+        let Ok(approval) = self.owner.approval(now, h) else {
+            return false;
+        };
+        if self.owner.queue(now, h, TcpReply, pair(port), ()).is_ok()
             && self.owner.receive(now, h) == Ok(Some(()))
+        {
+            self.owner.hit(approval.reply, FRAME);
+            return true;
+        }
+        false
     }
 
     pub(super) fn udp_reply(&mut self, now: u64, frame: &[u8; FRAME]) -> bool {
-        let Some(h) = self.udp else { return false };
-        if frame[60..].iter().any(|&b| b != 0) {
+        let bytes = &frame[..60];
+        let arp = arp_reply(bytes, true) == Some(true);
+        if frame[60..].iter().any(|&b| b != 0) || (!arp && crate::udp::parse(bytes, true).is_none())
+        {
+            self.count(Reason::Malformed);
             return false;
         }
-        let bytes = &frame[..60];
-        if arp_reply(bytes, true) == Some(true) {
+        let Some(h) = self.udp else {
+            self.count(Reason::Denied);
+            return false;
+        };
+        let Ok(approval) = self.owner.approval(now, h) else {
+            return false;
+        };
+        if arp {
             let link = Endpoints::Link {
                 local: LOCAL_IP,
                 peer: PEER_IP,
             };
-            return self.owner.learn(now, h, link).is_ok();
-        }
-        crate::udp::parse(bytes, true).is_some()
-            && self.owner.queue(now, h, UdpReply, pair(UDP), ()).is_ok()
+            if let Some(rules) = approval.udp
+                && self.owner.learn(now, h, link).is_ok()
+            {
+                self.owner.hit(rules.reply_arp, FRAME);
+                return true;
+            }
+        } else if self.owner.queue(now, h, UdpReply, pair(UDP), ()).is_ok()
             && self.owner.receive(now, h) == Ok(Some(()))
+        {
+            self.owner.hit(approval.reply, FRAME);
+            return true;
+        }
+        self.count(Reason::Denied);
+        false
     }
 
     /// The driver callback must settle submission or terminate the service.
@@ -260,8 +338,17 @@ impl Gate {
                 return Err(203);
             }
             if arp_reply(bytes, false) == Some(false) {
+                let rules = self
+                    .owner
+                    .approval(now, h)
+                    .map_err(|_| 207u8)?
+                    .udp
+                    .ok_or(207u8)?;
                 return match self.owner.solicit(now, h, send) {
-                    Ok(true) => Ok(()),
+                    Ok(true) => {
+                        self.owner.hit(rules.request_arp, FRAME);
+                        Ok(())
+                    }
                     _ => Err(207),
                 };
             }
@@ -273,8 +360,12 @@ impl Gate {
         self.owner
             .queue(now, handle, op, pair(port), ())
             .map_err(|_| 207u8)?;
+        let approval = self.owner.approval(now, handle).map_err(|_| 207u8)?;
         match self.owner.transmit(now, handle, |()| send()) {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.owner.hit(approval.transmit, FRAME);
+                Ok(())
+            }
             _ => Err(207),
         }
     }
