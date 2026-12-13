@@ -170,6 +170,23 @@ pub extern "C" fn _start(
             && channels == 0xd001,
         601,
     );
+    for generation in 1..=if cfg!(firewall_restart) { 2 } else { 1 } {
+        run_generation(factory, service, client, channels, _third, generation);
+    }
+    #[cfg(firewall_restart)]
+    check(ctl(0x24000, channels).0 == -13, 627);
+    end(100)
+}
+
+fn run_generation(
+    factory: u64,
+    service: u64,
+    client: u64,
+    channels: u64,
+    _third: u64,
+    generation: u64,
+) {
+    let delta = (generation - 1) << 8;
     let server_args = args(b"service");
     check(
         call(
@@ -191,7 +208,9 @@ pub extern "C" fn _start(
         let a = ctl(0x24000, channels);
         let b = ctl(0x24000, channels);
         check(
-            _third == 0xc003 && a.0 == 0xd1020101 && b.0 == 0xd1030101,
+            _third == 0xc003
+                && a.0 == 0xd1020101 + delta as i64
+                && b.0 == 0xd1030101 + delta as i64,
             619,
         );
         (a, b)
@@ -205,12 +224,17 @@ pub extern "C" fn _start(
             ctl(0x24000, channels),
         ];
         for (index, pair) in pairs.iter().enumerate() {
-            check(pair.0 == 0xd1040101 + ((index as i64) << 16), 623);
+            check(
+                pair.0 == 0xd1040101 + delta as i64 + ((index as i64) << 16),
+                623,
+            );
         }
         (pairs[0], pairs[1], pairs[2], pairs[3])
     };
     check(
-        request.0 == 0xd1000101 && response.0 == 0xd1010101 && ctl(0x24000, channels).0 == -16,
+        request.0 == 0xd1000101 + delta as i64
+            && response.0 == 0xd1010101 + delta as i64
+            && ctl(0x24000, channels).0 == -16,
         603,
     );
     let server = call(
@@ -224,7 +248,7 @@ pub extern "C" fn _start(
     )
     .0 as u64;
     check(
-        server == 0xb0000101
+        server == 0xb0000101 + delta
             && ctl(0x24003, request.0 as u64).0 == -13
             && ctl(0x24003, response.1).0 == -13,
         604,
@@ -242,7 +266,7 @@ pub extern "C" fn _start(
     )
     .0 as u64;
     check(
-        user == 0xb0000102
+        user == 0xb0000102 + delta
             && ctl(0x24003, response.0 as u64).0 == -13
             && ctl(0x24003, request.1).0 == -13,
         605,
@@ -308,7 +332,7 @@ pub extern "C" fn _start(
             b"admin",
             admin_reply.0 as u64,
             admin_request.1,
-            1,
+            generation,
             3,
         );
         let observer_handle = launch_client(
@@ -317,7 +341,7 @@ pub extern "C" fn _start(
             b"observer",
             observer_reply.0 as u64,
             observer_request.1,
-            1,
+            generation,
             4,
         );
         let user_handle = launch_client(
@@ -326,16 +350,32 @@ pub extern "C" fn _start(
             b"user",
             socket_reply.0 as u64,
             socket_request.1,
-            1,
+            generation,
             2,
         );
+        if generation == 2 {
+            // All five slots have new holders. Prior process handles cannot
+            // inspect or reclaim even a worker in exactly the same slot.
+            for old in 0xb0000101..=0xb0000105 {
+                check(ctl(0x20001, old).0 == -9 && ctl(0x20002, old).0 == -9, 626);
+            }
+        }
         collect(admin_handle, 46);
         collect(observer_handle, 47);
         collect(user_handle, 41);
     }
     // The demo's protocol worker exits without a stop request. The driver
     // must observe EOF and confirm device revocation before it can exit.
-    terminal(user, if cfg!(network_demo) { 42 } else { 29 });
+    terminal(
+        user,
+        if cfg!(firewall_restart) && generation == 1 {
+            44
+        } else if cfg!(network_demo) {
+            42
+        } else {
+            29
+        },
+    );
     terminal(server, if cfg!(network_demo) { 45 } else { 17 });
     check(
         ctl(0x20002, user).0 == 0 && ctl(0x20002, server).0 == 0,
@@ -360,7 +400,6 @@ pub extern "C" fn _start(
         terminal(probe, 33);
         check(ctl(0x20002, probe).0 == 0, 608);
     }
-    end(100)
 }
 
 #[panic_handler]

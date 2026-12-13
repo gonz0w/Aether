@@ -77,7 +77,7 @@ fn serve(
     challenge: [u8; 24],
     #[cfg(feature = "demo-link")] udp_challenge: [u8; 18],
     #[cfg(feature = "filtered-link")] block_reset: bool,
-    #[cfg(feature = "filtered-link")] live: bool,
+    #[cfg(feature = "filtered-link")] live_port: Option<u16>,
     mut read: impl FnMut() -> Frame,
     mut write: impl FnMut(Frame),
 ) {
@@ -117,7 +117,11 @@ fn serve(
     #[cfg(feature = "filtered-link")]
     let mut next_ack = None;
     let start = Clock::now();
-    for port in [42000, 42002] {
+    #[cfg(not(feature = "filtered-link"))]
+    let live_port: Option<u16> = None;
+    #[cfg(feature = "filtered-link")]
+    let live = live_port.is_some();
+    for port in [live_port.unwrap_or(42000), 42002] {
         sockets
             .get_mut::<Socket>(handle)
             .listen((PEER, 42001))
@@ -143,13 +147,13 @@ fn serve(
             assert_eq!((tcp.src_port(), tcp.dst_port()), (port, 42001));
             if sockets.get::<Socket>(handle).state() == State::Listen {
                 assert!(tcp.syn() && !tcp.ack());
-                if port == 42000 {
+                if port == 42000 || live_port.is_some() {
                     first = Some(Clock::now());
                 }
             }
             #[cfg(feature = "filtered-link")]
             if live {
-                assert_eq!(port, 42000);
+                assert_eq!(Some(port), live_port);
                 assert!(!tcp.fin() && !tcp.rst());
                 if let Some(sequence) = next_sequence {
                     assert!(!tcp.syn() && tcp.ack());
@@ -171,7 +175,7 @@ fn serve(
                     return;
                 }
             }
-            if port == 42000 {
+            if port == 42000 || live_port.is_some() {
                 assert!(!tcp.rst());
                 if !tcp.payload().is_empty() && !retried {
                     assert_eq!(tcp.payload(), &[0, 1, 2, 3, 4, 5, 6, 7]);
@@ -241,7 +245,7 @@ fn serve(
             }
             peak = peak.max(socket.recv_queue());
             if socket.can_recv() {
-                assert!(port == 42000 && connected);
+                assert!((port == 42000 || live_port.is_some()) && connected);
                 let mut data = [0; 64];
                 let n = socket.recv_slice(&mut data).unwrap();
                 for &byte in &data[..n] {
@@ -292,6 +296,23 @@ fn serve(
 }
 
 fn main() {
+    #[cfg(feature = "filtered-link")]
+    let restart = std::env::args().nth(1).as_deref() == Some("--restart");
+    exchange_peer(
+        #[cfg(feature = "filtered-link")]
+        42000,
+    );
+    #[cfg(feature = "filtered-link")]
+    if restart {
+        // Keep the very same input stream across loss. Even one trailing
+        // old frame fails the new tuple and initial SYN checks.
+        exchange_peer(42002);
+        eprintln!("FIREWALL RESTART PASS ports=42000,42002");
+    }
+    eprintln!("TCP PEER PASS");
+}
+
+fn exchange_peer(#[cfg(feature = "filtered-link")] port: u16) {
     let mut random = [0; if cfg!(feature = "demo-link") { 50 } else { 32 }];
     std::fs::File::open("/dev/urandom")
         .unwrap()
@@ -310,7 +331,7 @@ fn main() {
         #[cfg(feature = "filtered-link")]
         false,
         #[cfg(feature = "filtered-link")]
-        true,
+        Some(port),
         || {
             let mut packet = [0; 132];
             input.read_exact(&mut packet).unwrap();
@@ -323,7 +344,6 @@ fn main() {
             output.flush().unwrap();
         },
     );
-    eprintln!("TCP PEER PASS");
 }
 
 // A synchronous rendezvous lets the guest's simulated clock advance through
@@ -366,7 +386,7 @@ fn exchange_mode(changes: bool, live: bool) {
             #[cfg(feature = "filtered-link")]
             changes,
             #[cfg(feature = "filtered-link")]
-            live,
+            live.then_some(42000),
             || {
                 output.send(None).unwrap();
                 input.recv().unwrap()

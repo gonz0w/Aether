@@ -411,6 +411,7 @@ const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @
 const Net = @import("virtio_net.zig");
 const Firewall = @import("../../native_firewall.zig");
 const firewall = @hasDecl(@import("build_options"), "native_firewall") and @import("build_options").native_firewall;
+const firewall_restart = @hasDecl(@import("build_options"), "native_firewall_restart") and @import("build_options").native_firewall_restart;
 const socket_link = @hasDecl(@import("build_options"), "native_socket_link") and @import("build_options").native_socket_link;
 const ipv4_link = @hasDecl(@import("build_options"), "native_ipv4") and @import("build_options").native_ipv4;
 const loopback = @hasDecl(@import("build_options"), "native_loopback") and @import("build_options").native_loopback;
@@ -806,7 +807,7 @@ var pipeline_session = false;
 var session_observations: u8 = 0;
 var session_report_reclaimed: usize = 0;
 fn lifetimeLimit() u64 {
-    return if (firewall) 1 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
+    return if (firewall_restart) 2 else if (firewall) 1 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
 }
 var console_profile = false;
 var console_closed = false;
@@ -827,7 +828,7 @@ var engine_bytes: [if (combined_profile) 8 * 1024 * 1024 else 0]u8 = undefined;
 var engine_len: usize = 0;
 var engine_image: elf.Image = undefined;
 var engine_entropy: [32]u8 = undefined;
-var bootstrap: [if (importEnabled()) (FsRoles.domain_count - 1) * 16 else if (firewall or pipeline_capacity) 80 else 48]u8 = undefined;
+var bootstrap: [if (importEnabled()) (FsRoles.domain_count - 1) * 16 else if (firewall_restart) 160 else if (firewall or pipeline_capacity) 80 else 48]u8 = undefined;
 var reclaimed: usize = 0;
 var total_ticks: usize = 0;
 var physical: u64 = 0;
@@ -991,7 +992,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         _ = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
-    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (firewall) "AENFW001" else if (socket_link) "AENPG001" else "AENIN001"));
+    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (firewall_restart) "AENFW002" else if (firewall) "AENFW001" else if (socket_link) "AENPG001" else "AENIN001"));
     if (socket_link) require(!@import("build_options").native_coexist_small_pool and !@import("build_options").native_exec_denial);
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
@@ -2440,7 +2441,7 @@ fn startSupervised(envelope: []const u8) noreturn {
         supervisor_code = bundle.session.supervisor;
         hash_reference = bundle.boot_reference;
     } else if (launch_profile) {
-        const bundle = (if (firewall) launch.firewallBundle(envelope) else if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
+        const bundle = (if (firewall_restart) launch.firewallRestartBundle(envelope) else if (firewall) launch.firewallBundle(envelope) else if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
         service_len = bundle.images[0].len;
         second_len = bundle.images[1].len;
         @memcpy(service_bytes[0..service_len], bundle.images[0]);
@@ -2581,7 +2582,7 @@ fn control(frame: *const Frame) *const Frame {
         if (virtio_net) require(Net.cleaned());
         if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
-        } else require(reclaimed == (if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
+        } else require(reclaimed == (if (firewall_restart) @as(usize, 10) else if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
         for (states[0..workerCount()]) |*worker| require(!worker.admitted);
         if (channel_profile) for (channels[0..channelCount()]) |*c| {
             require(c.owners[0] == null and c.owners[1] == null);
@@ -4041,8 +4042,9 @@ fn appClockOperation(f: *const Frame) *const Frame {
 
 // Complete user record copy and validation precede any slot/generation mutation.
 // Request then reply. Caller ownership has already been checked and both
-// transfers commit with interrupts masked. Never reuse the seed-bearing slot.
+// transfers commit with interrupts masked. Restart uses its next private seed.
 fn networkLaunch(f: *const Frame) bool {
+    if (firewall_restart) return Firewall.restartLaunchAllowed(&channels, &states, .{ .op = f.rax, .image = f.rsi, .slot = @intCast(f.rdx), .reader = f.r8, .writer = f.r9 }, reclaimed, Net.restartReady());
     if (firewall) return Firewall.launchAllowed(&channels, &states, .{ .op = f.rax, .image = f.rsi, .slot = @intCast(f.rdx), .reader = f.r8, .writer = f.r9 });
     if (socket_link and f.rdx == 2) {
         if (f.rsi != 0xc003) return false;
@@ -4073,7 +4075,7 @@ fn networkLaunch(f: *const Frame) bool {
 // the writer of the opposite channel. Either close withdraws the binding.
 fn networkOwner(comptime slot: usize) bool {
     const s = &states[slot];
-    return s.admitted and !s.terminal and s.generation == 1 and
+    return s.admitted and !s.terminal and s.generation >= 1 and s.generation <= (if (firewall_restart) @as(u64, 2) else 1) and
         channels[slot].lookup(slot, s.channel_cap) == 0 and
         channels[1 - slot].lookup(slot, s.channel_reply_cap) == 1;
 }
@@ -4127,9 +4129,14 @@ fn launchOperation(f: *const Frame) *const Frame {
         return select();
     }
     const generation = s.generation + 1;
+    if (firewall_restart and slot == 0 and generation == 2 and !Net.rearm()) {
+        result(caller, -5);
+        return select();
+    }
     resetState(s);
     s.generation = generation;
-    load(s, if (third) third_bytes[0..third_len] else if (second) second_bytes[0..second_len] else service_bytes[0..service_len], image, &bootstrap, slot);
+    const entropy: []const u8 = if (firewall_restart) bootstrap[(generation - 1) * 80 ..][0..80] else &bootstrap;
+    load(s, if (third) third_bytes[0..third_len] else if (second) second_bytes[0..second_len] else service_bytes[0..service_len], image, entropy, slot);
     if (transferring) {
         require(ownedChannel(active, f.r8).?.transfer(active, f.r8, slot));
         s.channel_cap = f.r8;
@@ -4141,8 +4148,8 @@ fn launchOperation(f: *const Frame) *const Frame {
     // Commit the preflighted socket client pair in the same trap as the
     // service's driver endpoints. No device selector reaches the client.
     if (virtio_net and @import("build_options").native_socket_link and slot == 1) {
-        require(channels[2].transfer(active, 0xd1020101, slot));
-        require(channels[3].transfer(active, 0xd1030102, slot));
+        require(channels[2].transfer(active, channels[2].cap(0), slot));
+        require(channels[3].transfer(active, channels[3].cap(1), slot));
         if (firewall) for ([_]usize{ 4, 6 }) |first| {
             require(channels[first].transfer(active, channels[first].cap(0), slot));
             require(channels[first + 1].transfer(active, channels[first + 1].cap(1), slot));
@@ -4192,6 +4199,10 @@ fn channelOperation(f: *const Frame) *const Frame {
         }
         if (f.rsi != 0 or f.rdx != 0 or f.r10 != 0 or f.r8 != 0 or f.r9 != 0) {
             result(s, -22);
+            return select();
+        }
+        if (firewall_restart and !Firewall.createAllowed(&channels, &states, reclaimed, Net.restartReady())) {
+            result(s, -13);
             return select();
         }
         var free: ?*@import("../../native_channel.zig").Channel = null;
@@ -4248,7 +4259,7 @@ fn channelOperation(f: *const Frame) *const Frame {
     if (f.rax == 0x24003) {
         // The demo also depends on the protocol service retaining its grants.
         if (virtio_net and (active == 0 or (@import("build_options").native_network_demo and active == 1 and
-            (!firewall or Firewall.serviceDriverEndpoint(f.rdi))))) _ = Net.stop();
+            (!firewall or Firewall.serviceDriverEndpointAt(f.rdi, states[active].generation))))) _ = Net.stop();
         const queued_before_close = selected.stream.count;
         const closed = selected.close(active, f.rdi);
         if (af09_enabled) af09Closed(selected, queued_before_close, closed);

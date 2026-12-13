@@ -15,6 +15,7 @@ type Word = [u8; 16];
 const DENIED: u8 = 1;
 const INVALID: u8 = 2;
 const STALE: u8 = 3;
+const INCARNATION: u64 = 1 << 63;
 const OPERATIONS: [Operation; 9] = [
     Operation::TcpConnect,
     Operation::TcpTransmit,
@@ -103,6 +104,7 @@ pub(super) struct Management {
     admin: Lane,
     observer: Lane,
     staged: Option<Candidate>,
+    restarted: bool,
 }
 
 fn status(owner: &Owner<()>, code: u8) -> Word {
@@ -117,8 +119,52 @@ fn revision(request: Word) -> u64 {
 }
 
 impl Management {
+    pub(super) fn new(restarted: bool) -> Self {
+        Self {
+            restarted,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn restarted(&self) -> bool {
+        self.restarted
+    }
+
+    fn status(&self, owner: &Owner<()>, code: u8) -> Word {
+        let mut reply = status(owner, code);
+        if self.restarted {
+            reply[15] |= 0x80;
+        }
+        reply
+    }
+
+    fn request(&self, mut word: Word) -> Option<Word> {
+        if (word[15] & 0x80 != 0) != self.restarted {
+            return None;
+        }
+        word[15] &= 0x7f;
+        Some(word)
+    }
+
+    fn observe(&self, owner: &Owner<()>, word: Word) -> Word {
+        let Some(request) = self.request(word) else {
+            return self.status(owner, STALE);
+        };
+        let mut reply = observe(owner, request);
+        // Totals carry an independent full-width count. Only successful count
+        // replies omit the incarnation bit, which was checked on the request.
+        if self.restarted && (reply[0] != 0 || !matches!(word[0], 6 | 7)) {
+            reply[15] |= 0x80;
+        }
+        reply
+    }
+
     pub(super) fn turn(&mut self, now: u64, owner: &mut Owner<()>, io: &mut dyn Channels) {
-        match self.admin.step(io, 0xd1040101, 0xd1050102) {
+        let generation = if self.restarted { 0x200 } else { 0x100 };
+        match self
+            .admin
+            .step(io, 0xd1040001 | generation, 0xd1050002 | generation)
+        {
             Ok(Some(request)) => {
                 let result = self.administer(now, owner, request);
                 if result != 0 {
@@ -130,7 +176,7 @@ impl Management {
                         owner.counters.count(Reason::Denied);
                     }
                 }
-                self.admin.word = status(owner, result);
+                self.admin.word = self.status(owner, result);
             }
             Err(()) => {
                 self.staged = None;
@@ -138,9 +184,12 @@ impl Management {
             }
             Ok(None) => (),
         }
-        match self.observer.step(io, 0xd1060101, 0xd1070102) {
+        match self
+            .observer
+            .step(io, 0xd1060001 | generation, 0xd1070002 | generation)
+        {
             Ok(Some(request)) => {
-                let reply = observe(owner, request);
+                let reply = self.observe(owner, request);
                 match reply[0] {
                     DENIED => owner.counters.count(Reason::Denied),
                     INVALID => owner.counters.count(Reason::Malformed),
@@ -154,6 +203,10 @@ impl Management {
     }
 
     fn administer(&mut self, now: u64, owner: &mut Owner<()>, word: Word) -> u8 {
+        let Some(word) = self.request(word) else {
+            self.staged = None;
+            return STALE;
+        };
         match word[0] {
             1 if word[2..8] == [0; 6] && word[1] as usize <= MAX_RULES => {
                 if revision(word) != owner.revision().number {
@@ -188,7 +241,7 @@ impl Management {
                 let Some(candidate) = self.staged.take() else {
                     return INVALID;
                 };
-                if candidate.used != candidate.count {
+                if candidate.used != candidate.count || candidate.base >= INCARNATION - 1 {
                     return INVALID;
                 }
                 let mut expected = owner.revision();
@@ -377,5 +430,140 @@ mod tests {
             size_of::<Candidate>(),
             size_of::<Management>()
         );
+    }
+    fn word(op: u8, index: u8, number: u64, restarted: bool) -> Word {
+        let mut word = [0; 16];
+        word[..2].copy_from_slice(&[op, index]);
+        word[8..]
+            .copy_from_slice(&(number | if restarted { INCARNATION } else { 0 }).to_le_bytes());
+        word
+    }
+
+    fn complete(m: &mut Management, owner: &mut Owner<()>, request: Word) -> Word {
+        struct One {
+            request: Option<Word>,
+            reply: Option<Word>,
+        }
+        impl Channels for One {
+            fn read(&mut self, cap: u64, dst: &mut [u8]) -> i64 {
+                if cap == 0xd1060201 {
+                    return -11;
+                }
+                assert_eq!(cap, 0xd1040201);
+                dst.copy_from_slice(&self.request.take().unwrap());
+                16
+            }
+            fn write(&mut self, cap: u64, src: &[u8]) -> i64 {
+                assert_eq!(cap, 0xd1050202);
+                self.reply = Some(src.try_into().unwrap());
+                16
+            }
+        }
+        let mut io = One {
+            request: Some(request),
+            reply: None,
+        };
+        m.turn(0, owner, &mut io);
+        m.turn(0, owner, &mut io);
+        io.reply.unwrap()
+    }
+
+    #[test]
+    fn restart_rejects_old_records_and_discards_each_interrupted_candidate() {
+        let mut owner = Owner::<()>::new(INSTANCE, 2, 2, 0).unwrap();
+        let mut m = Management::new(true);
+        let mut rule = word(2, 0, 0, true);
+        rule[2..6].copy_from_slice(&[1, 0, 1, 1]);
+        for opcode in 1..=3 {
+            assert_eq!(
+                complete(&mut m, &mut owner, word(1, 1, 0, true)),
+                word(0, 0, 0, true)
+            );
+            assert_eq!(complete(&mut m, &mut owner, rule), word(0, 0, 0, true));
+            let stale = word(opcode, 0, 0, false);
+            assert_eq!(complete(&mut m, &mut owner, stale), word(STALE, 0, 0, true));
+            assert!(m.staged.is_none());
+            assert_eq!(
+                complete(&mut m, &mut owner, word(3, 0, 0, true)),
+                word(INVALID, 0, 0, true)
+            );
+            assert!(owner.rules().is_empty());
+        }
+        assert_eq!(owner.counters.reasons[Reason::Rejected as usize], 6);
+        assert_eq!(owner.counters.reasons[Reason::Malformed as usize], 3);
+        assert_eq!(owner.revision().number, 0);
+        assert_eq!(
+            complete(&mut m, &mut owner, word(4, 0, 0, false)),
+            word(STALE, 0, 0, true)
+        );
+        assert_eq!(
+            complete(&mut m, &mut owner, word(1, 1, 0, true)),
+            word(0, 0, 0, true)
+        );
+        assert_eq!(complete(&mut m, &mut owner, rule), word(0, 0, 0, true));
+        assert_eq!(
+            complete(&mut m, &mut owner, word(3, 0, 0, true)),
+            word(0, 0, 1, true)
+        );
+        assert_eq!(owner.rules(), &DEMO[..1]);
+        let mut first = Management::default();
+        assert_eq!(first.administer(0, &mut owner, word(1, 0, 1, true)), STALE);
+        assert!(first.staged.is_none());
+    }
+
+    #[test]
+    fn restart_inspection_tags_revisions_and_preserves_full_width_counts() {
+        let mut owner = Owner::<()>::new(INSTANCE, 2, 2, 0).unwrap();
+        owner.replace(0, owner.revision(), &DEMO[..3]).unwrap();
+        owner.counters.rules[0] = (u32::MAX, u64::MAX);
+        owner.counters.reasons[0] = u64::MAX;
+        let m = Management::new(true);
+        let query = m.observe(&owner, word(4, 0, 0, true));
+        assert_eq!(query, word(0, 3, 1, true));
+        let rule = m.observe(&owner, word(5, 0, 1, true));
+        assert_eq!(rule[0], 0);
+        assert_eq!(&rule[2..6], &[1, 0, 1, 1]);
+        assert_eq!(&rule[8..], &(INCARNATION | 1).to_le_bytes());
+        let totals = m.observe(&owner, word(6, 0, 1, true));
+        assert_eq!(&totals[4..8], &u32::MAX.to_le_bytes());
+        assert_eq!(&totals[8..], &u64::MAX.to_le_bytes());
+        assert_eq!(
+            &m.observe(&owner, word(7, 0, 1, true))[8..],
+            &u64::MAX.to_le_bytes()
+        );
+        for op in 4..=7 {
+            assert_eq!(
+                m.observe(&owner, word(op, 0, 1, false)),
+                word(STALE, 0, 1, true)
+            );
+        }
+        assert_eq!(
+            m.observe(&owner, word(5, 15, 1, true)),
+            word(INVALID, 0, 1, true)
+        );
+        assert_eq!(
+            m.observe(&owner, word(1, 0, 0, true)),
+            word(DENIED, 0, 1, true)
+        );
+    }
+
+    #[test]
+    fn control_revision_cannot_cross_the_incarnation_bit() {
+        let mut owner = Owner::<()>::new(INSTANCE, 2, 2, 0).unwrap();
+        for restarted in [false, true] {
+            let mut m = Management::new(restarted);
+            m.staged = Some(Candidate {
+                base: INCARNATION - 1,
+                count: 0,
+                used: 0,
+                rules: [DEMO[0]; MAX_RULES],
+            });
+            assert_eq!(
+                m.administer(0, &mut owner, word(3, 0, 0, restarted)),
+                INVALID
+            );
+            assert!(m.staged.is_none());
+            assert_eq!(owner.revision().number, 0);
+        }
     }
 }

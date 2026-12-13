@@ -50,13 +50,16 @@ def build_network_image(image, profile, worker_args):
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
-    firewall = profile == '-Dnative-firewall=true'
+    restart = profile == '-Dnative-firewall-restart=true'
+    firewall = restart or profile == '-Dnative-firewall=true'
     demo = firewall or profile == '-Dnative-network-demo=true'
     tcp = demo or profile == '-Dnative-tcp=true'
     sockets = tcp or profile == '-Dnative-udp=true'
     shared = ['--cfg', 'socket_link'] if sockets else []
     if demo:
         shared += ['--cfg', 'network_demo']
+    if restart:
+        shared += ['--cfg', 'firewall_restart']
     if firewall:
         shared += ['--cfg', 'firewall_control']
     command([*rust, *shared, *(['--cfg', 'tcp_link'] if tcp else []),
@@ -72,12 +75,12 @@ def build_network_image(image, profile, worker_args):
     parts = [path.read_bytes() for path in files]
     bundle = image / 'init.bin'
     if firewall:
-        header = struct.pack('<8sIIIIQ', b'AENFW001', *map(len, parts), 0)
+        header = struct.pack('<8sIIIIQ', b'AENFW002' if restart else b'AENFW001', *map(len, parts), 0)
     elif sockets:
         header = struct.pack('<8sIIIIQ', b'AENPG001', *map(len, parts), 0)
     else:
         header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
-    bundle.write_bytes(header + os.urandom(16 * (5 if firewall else len(workers))) + b''.join(parts))
+    bundle.write_bytes(header + os.urandom(16 * (10 if restart else 5 if firewall else len(workers))) + b''.join(parts))
     command(['zig', 'test', '--test-filter', 'native loopback admission', '--dep', 'bundle',
              '-Mroot=kernel/native_loopback_fit.zig', f'-Mbundle={bundle}', *cache])
     command(['zig', 'build', '-Dsmp=false', profile,

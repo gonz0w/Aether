@@ -96,9 +96,10 @@ impl Gate {
         let mut owner =
             Owner::new(binding.instance, binding.reader, binding.reader, now).map_err(|_| 207u8)?;
         if control.channels.is_some() {
-            if binding.reader != 0xd1020101
-                || binding.instance.link != 0xd1010101
-                || control.update.is_some()
+            if !matches!(
+                (binding.reader, binding.instance.link),
+                (0xd1020101, 0xd1010101) | (0xd1020201, 0xd1010201)
+            ) || control.update.is_some()
                 || !control.initial.is_empty()
             {
                 return Err(207);
@@ -110,12 +111,16 @@ impl Gate {
         }
         Ok(Self {
             owner,
-            management: Management::default(),
+            management: Management::new(control.channels.is_some() && binding.reader == 0xd1020201),
             binding,
             start: now,
             tcp: None,
             udp: None,
         })
+    }
+
+    pub(super) fn restarted(&self) -> bool {
+        self.management.restarted()
     }
 
     // All previous callbacks have settled. Only a committed revision or
@@ -210,6 +215,13 @@ impl Gate {
         request: [u8; 32],
         established: bool,
     ) -> Result<([u8; 32], Option<[u8; FRAME]>), u8> {
+        if self.restarted() {
+            // The first incarnation owns the pilot's only UDP tuple. A fresh
+            // policy cannot turn delayed packets on it into new authority.
+            let mut denied = [0; 32];
+            denied[..4].copy_from_slice(&(-9i32).to_le_bytes());
+            return Ok((denied, None));
+        }
         if request[0] == 1 && !demo.bound {
             // Validate the complete bind on a private value. Neither the new
             // socket nor its ARP request can escape before policy admission.

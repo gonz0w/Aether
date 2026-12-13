@@ -267,7 +267,7 @@ Use the frozen cache above from this directory. Run
 
 ```sh
 export CARGO_TARGET_DIR="$PWD/../../build/firewall218/cargo"
-cargo +1.98.0 test --frozen --features filtered-link --lib -- tcp::control:: tcp::tests::managed firewall::state::
+cargo +1.98.0 test --frozen --features filtered-link --lib -- tcp:: firewall::state::
 cargo +1.98.0 test --frozen --features filtered-link --example tcp_peer
 cargo +1.98.0 clippy --frozen --features filtered-link --lib --tests --example tcp_peer --no-deps -- -D warnings
 ```
@@ -277,7 +277,11 @@ socket requests and copied frames together. It checks all nine effective
 rule totals and reason counts, including a lost acknowledgement, a stale
 update and administrator loss. The [record tests](src/tcp/control.rs)
 cover malformed candidates, interrupted input, saturation and revision
-isolation. The [native build](../../../docs/NATIVE-FIREWALL.md#build-and-check)
+isolation. The [restart checks](src/tcp/restart_tests.rs) cover fresh
+bindings, stale sockets, default denial, clock failure and the second
+TCP port. For the [restart image](../../../docs/NATIVE-FIREWALL.md#restart-in-one-boot),
+use `firewall220` in place of `firewall218` in the target directory.
+The [native build](../../../docs/NATIVE-FIREWALL.md#build-and-check)
 checks the kernel grant matrix and loader fit separately. Remove the
 owned target directory after recording results.
 

@@ -158,8 +158,14 @@ pub(super) fn begin(start: &Startup) -> Client {
         }
         exit(if start.mode == b'p' { 33 } else { 43 });
     }
+    #[cfg(firewall_control)]
+    let offset = super::generation_offset(start);
+    #[cfg(not(firewall_control))]
+    let offset = 0;
     check(
-        start.mode == b'u' && start.reader == REPLY_READER && start.writer == REQUEST_WRITER,
+        start.mode == b'u'
+            && start.reader == REPLY_READER + offset
+            && start.writer == REQUEST_WRITER + offset,
         143,
     );
     for cap in [
@@ -203,27 +209,32 @@ impl Client {
 #[cfg(all(socket_client, network_demo))]
 impl Client {
     pub(super) fn expect_service_loss(&mut self) {
-        let mut closed = false;
-        for _ in 0..10_000_000 {
-            match self.input.receive_or_eof() {
-                Ok(None) => (),
-                Ok(Some(_)) => exit(136),
-                Err(()) => {
-                    closed = true;
-                    break;
-                }
+        expect_loss(&mut self.input, self.writer);
+    }
+}
+
+#[cfg(all(socket_client, network_demo))]
+pub(super) fn expect_loss(input: &mut Input, writer: u64) {
+    let mut closed = false;
+    for _ in 0..10_000_000 {
+        match input.receive_or_eof() {
+            Ok(None) => (),
+            Ok(Some(_)) => exit(136),
+            Err(()) => {
+                closed = true;
+                break;
             }
         }
-        check(closed, 136);
-        let message = [0; 16];
-        check(
-            call(
-                0x24002,
-                self.writer,
-                message.as_ptr() as u64,
-                message.len() as u64,
-            ) == -32,
-            136,
-        );
     }
+    check(closed, 136);
+    let message = [0; 16];
+    check(
+        call(
+            0x24002,
+            writer,
+            message.as_ptr() as u64,
+            message.len() as u64,
+        ) == -32,
+        136,
+    );
 }

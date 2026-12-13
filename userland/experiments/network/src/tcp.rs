@@ -145,10 +145,14 @@ impl Demo {
 
 impl Session {
     fn new(#[cfg(feature = "filtered-link")] gate: filter::Gate) -> Self {
+        #[cfg(feature = "filtered-link")]
+        let generation = u8::from(gate.restarted());
+        #[cfg(not(feature = "filtered-link"))]
+        let generation = 0;
         Self {
             #[cfg(feature = "filtered-link")]
             gate,
-            generation: 0,
+            generation,
             phase: Phase::Idle,
             tx_peak: 0,
             rx_peak: 0,

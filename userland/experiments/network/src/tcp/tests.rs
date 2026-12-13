@@ -242,6 +242,10 @@ fn endpoint_and_record_denials_preserve_idle_state_and_device_pressure() {
 #[path = "control_tests.rs"]
 mod managed;
 
+#[cfg(feature = "filtered-link")]
+#[path = "restart_tests.rs"]
+mod restarted;
+
 #[cfg(feature = "demo-link")]
 mod demo {
     use super::*;

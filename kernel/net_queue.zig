@@ -49,6 +49,14 @@ pub const Lifetime = struct {
         return true;
     }
 
+    // Only a separately authorized transport can call this after verifying
+    // hardware quiescence and zeroed backing. Retained state is irreversible.
+    pub fn rearm(l: *Lifetime) bool {
+        if (l.phase != .cleaned) return false;
+        l.phase = .cold;
+        return true;
+    }
+
     pub fn retain(l: *Lifetime) void {
         l.phase = .retained;
     }
@@ -120,4 +128,20 @@ test "reset, bus master and queues jointly gate cleanup" {
     poisoned.retain();
     try std.testing.expect(!poisoned.stop());
     try std.testing.expect(!poisoned.confirm(true, true, true));
+}
+
+test "confirmed cleanup alone permits explicit rearm while uncertainty is permanent" {
+    var l = Lifetime{};
+    try std.testing.expect(!l.rearm());
+    try std.testing.expect(l.begin());
+    try std.testing.expect(!l.rearm());
+    try std.testing.expect(l.stop());
+    try std.testing.expect(!l.rearm());
+    try std.testing.expect(l.confirm(true, true, true));
+    try std.testing.expect(l.rearm());
+    try std.testing.expect(l.begin());
+    try std.testing.expect(l.stop());
+    try std.testing.expect(!l.confirm(true, false, true));
+    try std.testing.expect(!l.rearm());
+    try std.testing.expect(!l.begin());
 }
