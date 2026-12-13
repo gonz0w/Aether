@@ -14,7 +14,6 @@ IMAGE = OUT / 'image'
 ISO = IMAGE / 'aether.iso'
 TARGET = 'x86_64-unknown-none'
 PASS = b'AETHER NATIVE INIT PASS'
-CACHE = ['--cache-dir', OUT / 'zig', '--global-cache-dir', OUT / 'global']
 
 
 def command(args, cwd=ROOT, env=None):
@@ -37,26 +36,32 @@ def prepare():
             env={**os.environ, 'RUSTFLAGS': '-Cembed-bitcode=yes -Crelocation-model=static',
                  'CARGO_HOME': str(ROOT / '.deps/net-cargo'),
                  'CARGO_TARGET_DIR': str(cargo)})
+    build_network_image(IMAGE, '-Dnative-loopback=true', [
+        '--extern', f'aether_network={libs}/libaether_network.rlib', '-L', f'dependency={libs}/deps'])
+
+
+def build_network_image(image, profile, worker_args):
+    """Both isolated profiles use the same supervisor, layout and loader checks."""
+    cache = ['--cache-dir', image.parent / 'zig', '--global-cache-dir', image.parent / 'global']
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
     command([*rust, '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
-             'user/native-network/supervisor.rs', '-o', IMAGE / 'supervisor.raw'])
+             'user/native-network/supervisor.rs', '-o', image / 'supervisor.raw'])
     for name in ('service', 'client'):
         command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld',
-                 '--extern', f'aether_network={libs}/libaether_network.rlib',
-                 '-L', f'dependency={libs}/deps', *(['--cfg', 'service'] if name == 'service' else []),
-                 'user/native-network/worker.rs', '-o', IMAGE / f'{name}.elf'])
-    files = [IMAGE / name for name in ('service.elf', 'client.elf', 'supervisor.raw')]
+                 *worker_args, *(['--cfg', 'service'] if name == 'service' else []),
+                 'user/native-network/worker.rs', '-o', image / f'{name}.elf'])
+    files = [image / name for name in ('service.elf', 'client.elf', 'supervisor.raw')]
     parts = [path.read_bytes() for path in files]
-    bundle = IMAGE / 'init.bin'
+    bundle = image / 'init.bin'
     header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
     bundle.write_bytes(header + os.urandom(32) + b''.join(parts))
     command(['zig', 'test', '--test-filter', 'native loopback admission', '--dep', 'bundle',
-             '-Mroot=kernel/native_loopback_fit.zig', f'-Mbundle={bundle}', *CACHE])
-    command(['zig', 'build', '-Dsmp=false', '-Dnative-loopback=true',
-             f'-Dnative-c-image={bundle}', '-p', IMAGE, *CACHE])
-    for path in [*files, bundle, ISO]:
+             '-Mroot=kernel/native_loopback_fit.zig', f'-Mbundle={bundle}', *cache])
+    command(['zig', 'build', '-Dsmp=false', profile,
+             f'-Dnative-c-image={bundle}', '-p', image, *cache])
+    for path in [*files, bundle, image / 'aether.iso']:
         print(digest(path), path.name, path.stat().st_size)
 
 

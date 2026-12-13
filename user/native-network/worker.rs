@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! Native entry and copied channel transport for the bounded loopback profile.
+//! Native entry and copied transport for the opt-in network experiments.
 #![no_std]
 #![no_main]
 
 use core::arch::{asm, global_asm};
+
+#[cfg(virtio_net)]
+mod virtio;
 
 global_asm!(
     ".section .text.entry,\"ax\"",
@@ -17,8 +20,8 @@ global_asm!(
 
 fn raw(op: u64, cap: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> i64 {
     let result;
-    // The synchronous trap copies at most sixteen bytes. Rust references and
-    // local buffers stay live until return. Do not use nomem or readonly here.
+    // The synchronous trap copies bounded bytes. Rust references and local
+    // buffers stay live until return. Do not use nomem or readonly here.
     unsafe {
         asm!("int 0x81", inlateout("rax") op => result, in("rdi") cap,
              in("rsi") a, inlateout("rdx") b => _, in("r10") c,
@@ -52,7 +55,7 @@ struct Startup {
     mode: u8,
     reader: u64,
     writer: u64,
-    #[cfg(service)]
+    #[cfg(all(service, not(virtio_net)))]
     seed: u64,
 }
 
@@ -98,7 +101,7 @@ fn startup(stack: *const u64) -> Startup {
             mode,
             reader,
             writer,
-            #[cfg(service)]
+            #[cfg(all(service, not(virtio_net)))]
             seed: u64::from_le_bytes(*(random as *const [u8; 8])),
         }
     }
@@ -164,6 +167,7 @@ fn close(cap: u64) {
     check(call(0x24003, cap, 0, 0) == -13, 184);
 }
 
+#[cfg(not(virtio_net))]
 fn denied_clock() {
     check(call(0x25000, 0xe001, 0, 0) == -13, 185);
     check(call(0x25000, 0xd1000101, 0, 0) == -13, 185);
@@ -172,6 +176,14 @@ fn denied_clock() {
 #[unsafe(no_mangle)]
 pub extern "C" fn worker(stack: *const u64) -> ! {
     let start = startup(stack);
+    #[cfg(virtio_net)]
+    virtio::run(start);
+    #[cfg(not(virtio_net))]
+    loopback(start)
+}
+
+#[cfg(not(virtio_net))]
+fn loopback(start: Startup) -> ! {
     if start.mode == b'p' {
         check(start.reader == 0 && start.writer == 0, 186);
         denied_clock();

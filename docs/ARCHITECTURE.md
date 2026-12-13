@@ -313,8 +313,11 @@ The [networking and firewall design](NETWORKING.md) assigns connections and
 packet policy to a Rust service. One driver owns the device queues. Socket,
 listener, raw traffic, observer and administrative rights remain distinct.
 The [native loopback experiment](NATIVE-LOOPBACK.md) gives one client a
-connection to one service over authenticated channels. There is no NIC.
-The default image stays offline.
+connection to one service over authenticated channels without a NIC.
+The separate [VirtIO experiment](NATIVE-VIRTIO-NET.md) grants one Rust
+driver exclusive use of a QEMU queue pair. The kernel keeps the DMA
+addresses private and requires confirmed device shutdown before clearing
+the buffers. The default image stays offline.
 
 ## Capability and lifetime contract
 

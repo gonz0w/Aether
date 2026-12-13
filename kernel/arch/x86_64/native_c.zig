@@ -407,6 +407,8 @@ extern fn restore_context(u64, *const Frame) callconv(.c) noreturn;
 const memory = @import("../../native_memory.zig");
 const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
+const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @import("build_options").native_virtio_net;
+const Net = @import("virtio_net.zig");
 const loopback = @hasDecl(@import("build_options"), "native_loopback") and @import("build_options").native_loopback;
 const mktemp_reader = @hasDecl(@import("build_options"), "native_mktemp_reader") and @import("build_options").native_mktemp_reader;
 const FsHash = @import("../../native_fs_package_hash.zig");
@@ -683,6 +685,7 @@ fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
         if (total_ticks >= native_tick_limit) {
+            if (virtio_net) _ = Net.stop();
             var note: [96]u8 = undefined;
             serial.write(std.fmt.bufPrint(&note, "NATIVE assertion id=tick-budget ticks={d} limit={d}\n", .{ total_ticks, native_tick_limit }) catch "NATIVE assertion id=tick-budget\n");
         }
@@ -983,7 +986,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         _ = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
-    if (loopback) require(std.mem.eql(u8, envelope[0..8], "AENIN001"));
+    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], "AENIN001"));
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
     const service_channel = @import("build_options").native_service_channel;
@@ -1131,6 +1134,10 @@ pub fn exception(frame: *const Frame) *const Frame {
         var b: [128]u8 = undefined;
         serial.write(std.fmt.bufPrint(&b, "NATIVE fault vector={d} rip={x} error={x}\n", .{ frame.vector, frame.rip, frame.error_code }) catch "native fault\n");
         return finish(128 + frame.vector, 2);
+    }
+    if (virtio_net and frame.rax >= 0x2c000 and frame.rax <= 0x2c005) {
+        result(s, networkOperation(frame));
+        return select();
     }
     if (@import("build_options").native_entropy and frame.rax >= 0x2b000 and frame.rax <= 0x2b001) return entropyOperation(frame);
     if (block_profile and frame.rax >= 0x27000 and frame.rax <= (if (block_regions) @as(u64, 0x27006) else 0x27004)) return blockOperation(frame);
@@ -1975,6 +1982,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         rotate();
         return select();
     }
+    if (virtio_net and (active == 0 or active == supervisorSlot())) _ = Net.stop();
     if (supervised and active == supervisorSlot()) {
         if (init_profile) closeInit();
         @panic("native supervisor terminated");
@@ -2543,6 +2551,7 @@ fn control(frame: *const Frame) *const Frame {
         require(!@import("build_options").native_runner_local or connections_profile);
         if (@import("build_options").native_exec_denial) require(connections_profile and states[0].generation == 1 and states[1].generation == 1 and states[2].generation == 2);
         require(frame.rdi == 100);
+        if (virtio_net) require(Net.cleaned());
         if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
         } else require(reclaimed == (if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
@@ -2672,6 +2681,7 @@ fn control(frame: *const Frame) *const Frame {
         },
         0x20007 => {
             if (!s.terminal) {
+                if (virtio_net and slot == 0) _ = Net.stop();
                 if (channel_profile) closeChannels(slot);
                 s.terminal = true;
                 s.revision += 1;
@@ -2700,6 +2710,42 @@ fn control(frame: *const Frame) *const Frame {
         else => result(caller, -38),
     }
     return select();
+}
+
+// BSP interrupt gates keep the checked owner and both mapping fragments
+// stable for this call. No caller pointer or physical address crosses the ABI.
+fn networkOperation(f: *const Frame) i64 {
+    const s = &states[active];
+    if (active != 0 or f.rdi != s.channel_cap or !networkOwner()) return -13;
+    if (Net.cleaned()) return -9;
+    if (f.r10 | f.r8 | f.r9 != 0) return -22;
+    if (f.rax != 0x2c002 and f.rax != 0x2c004) {
+        if (f.rsi | f.rdx != 0) return -22;
+        return switch (f.rax) {
+            0x2c000 => Net.start(physical, virtual),
+            0x2c001 => Net.postRx(),
+            0x2c003 => Net.pollTx(),
+            0x2c005 => Net.stop(),
+            else => unreachable,
+        };
+    }
+
+    var frame: [1514]u8 = undefined;
+    if (f.rax == 0x2c002) {
+        if (f.rdx < 60 or f.rdx > frame.len) return -22;
+        const payload = frame[0..@intCast(f.rdx)];
+        if (!readUserBytes(s, @intCast(f.rsi), payload)) return -14;
+        return Net.submitTx(payload);
+    }
+    if (f.rdx != frame.len) return -22;
+    const address: usize = @intCast(f.rsi);
+    if (address > std.math.maxInt(usize) - (frame.len - 1)) return -14;
+    // The receive window is shorter than a page. Check both ends before
+    // consuming a completion, including when it straddles a page boundary.
+    if (byte(s, address, true) == null or byte(s, address + frame.len - 1, true) == null) return -14;
+    const received = Net.pollRx(&frame);
+    if (received > 0) copy(s, address, frame[0..@intCast(received)]);
+    return received;
 }
 
 fn entropyError(s: *State, err: @import("../../native_entropy.zig").Failure) void {
@@ -3969,7 +4015,7 @@ fn appClockOperation(f: *const Frame) *const Frame {
 // Complete user record copy and validation precede any slot/generation mutation.
 // Request then reply. Caller ownership has already been checked and both
 // transfers commit with interrupts masked. Never reuse the seed-bearing slot.
-fn loopbackLaunch(f: *const Frame) bool {
+fn networkLaunch(f: *const Frame) bool {
     if (f.rdx == 1 and states[1].generation == 1)
         return f.rax == 0x23000 and f.rsi == 0xc002 and reclaimed == 2;
     if (f.rax != 0x23002 or states[@intCast(f.rdx)].generation != 0) return false;
@@ -3977,10 +4023,10 @@ fn loopbackLaunch(f: *const Frame) bool {
         return f.rsi == 0xc001 and f.r8 == channels[0].cap(0) and f.r9 == channels[1].cap(1) and
             @import("../../native_channel.zig").connectionPair(channels[0..2], active, f.r8, f.r9) != null;
     return f.rdx == 1 and f.rsi == 0xc002 and f.r8 == channels[1].cap(0) and f.r9 == channels[0].cap(1) and
-        loopbackOwner();
+        networkOwner();
 }
 
-fn loopbackOwner() bool {
+fn networkOwner() bool {
     const s = &states[0];
     return s.admitted and !s.terminal and s.generation == 1 and
         channels[0].lookup(0, s.channel_cap) == 0 and channels[1].lookup(0, s.channel_reply_cap) == 1;
@@ -4004,7 +4050,7 @@ fn launchOperation(f: *const Frame) *const Frame {
     } else if (states[@intCast(f.rdx)].generation >= lifetimeLimit()) {
         failure = -28;
     }
-    if (loopback and failure == 0 and !loopbackLaunch(f)) failure = -13;
+    if ((loopback or virtio_net) and failure == 0 and !networkLaunch(f)) failure = -13;
     var raw: [launch.record_size]u8 = undefined;
     if (failure == 0) {
         if (f.r10 > std.math.maxInt(u64) - raw.len) {
@@ -4144,6 +4190,8 @@ fn channelOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x24003) {
+        // Losing either driver endpoint withdraws the device binding.
+        if (virtio_net and active == 0) _ = Net.stop();
         const queued_before_close = selected.stream.count;
         const closed = selected.close(active, f.rdi);
         if (af09_enabled) af09Closed(selected, queued_before_close, closed);
@@ -4255,7 +4303,7 @@ fn waitOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
     // A live service channel permits a tick sample only. No observation,
     // registration or control over other domains follows from this grant.
-    if (loopback and active == 0 and f.rax == 0x25000 and f.rdi == caller.channel_cap and loopbackOwner()) {
+    if (loopback and active == 0 and f.rax == 0x25000 and f.rdi == caller.channel_cap and networkOwner()) {
         if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {
             result(caller, -22);
         } else result(caller, @intCast(total_ticks));

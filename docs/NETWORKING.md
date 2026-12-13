@@ -4,7 +4,9 @@ The maintainer selected this direction on 2026-12-13. Aether boots offline.
 A separate [native loopback image](NATIVE-LOOPBACK.md) runs two isolated
 Rust programs in QEMU. A connect-only client exchanges TCP data with a
 service on 127.0.0.1. The [host checks](../userland/experiments/network/README.md)
-also exercise UDP. The development image has no network interface or firewall.
+also exercise UDP. A separate [VirtIO image](NATIVE-VIRTIO-NET.md) exchanges
+Ethernet frames with a private QEMU peer and verifies DMA cleanup. The
+development image has no network interface or firewall.
 
 The goal is a native client exchanging UDP datagrams and TCP streams with one
 controlled QEMU peer. The experiment must remain isolated from external
@@ -48,8 +50,8 @@ specific application requires one.
 
 | Owner | Responsibility |
 | --- | --- |
-| Per-core Zig kernel | Capabilities, protected memory, IPC, interrupts, scheduling and device access |
-| Isolated network driver | One VirtIO receive/transmit queue pair and its DMA buffers |
+| Per-core Zig kernel | Capabilities, protected memory, IPC, interrupts, scheduling, device access and DMA backing |
+| Isolated network driver | Exclusive use of one VirtIO receive/transmit queue pair through bounded copies |
 | Rust network service | IPv4, ARP, scoped ICMP, UDP, TCP, socket checks, packet policy and flow state |
 | Firewall administrator | Validate a candidate policy and request atomic activation through a separate grant |
 | Observer | Read authorized counters and bounded diagnostics without changing policy |

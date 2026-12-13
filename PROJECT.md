@@ -7,6 +7,17 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## VirtIO network decision (2026-12-13)
+
+For [#201](https://github.com/gonz0w/Aether/issues/201#issuecomment-7677785534)
+the maintainer approved one default-off QEMU VirtIO network device, an isolated
+Rust driver and a Zig transport with 32 KiB of dedicated DMA backing. Mask
+interrupts and poll one RX/TX pair. Confirm reset and bus-master shutdown
+before clearing memory. Retain uncertain backing permanently.
+Use an inherited local socket pair only, without a host network, bridge or disk.
+Use focused checks, separate review, one boot per reviewed build and required
+CI. Diagnose, correct and review before any new attempt. #141 remains open.
+
 ## Native loopback decision (2026-12-13)
 
 For [#200](https://github.com/gonz0w/Aether/issues/200#issuecomment-7677542928)
