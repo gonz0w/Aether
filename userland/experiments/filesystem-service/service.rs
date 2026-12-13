@@ -34,6 +34,14 @@ compile_error!("AF09 drain requires the complete HOME feature closure");
 
 pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 16;
+#[cfg(fs_package_import)]
+pub const REQUESTS: usize = match filesystem_policy::IMPORT_PHASE {
+    4 => 8192,
+    5 | 6 => 512,
+    7 => 2048,
+    _ => 256,
+};
+#[cfg(not(fs_package_import))]
 pub const REQUESTS: usize = if cfg!(fs_package_hash) {
     256
 } else if cfg!(fs_home_native) {
@@ -59,11 +67,17 @@ compile_error!("fs_runtime requires the separate bulk wait selection");
 compile_error!("fs_bulk requires the separate mixed-wait selection");
 pub type Message = [u8; FRAME];
 pub mod channel;
+#[cfg(fs_package_import)]
+#[path = "import-diagnostic.rs"]
+pub mod import_diagnostic;
 
 /// Complete-frame operations only. An error may follow partial transfer. The
 /// implementation must discard partial input, never replay output, and return
 /// boundedly. close attempts BOTH endpoint closes, preserving both outcomes.
 pub trait Channel {
+    /// Optional private failure observation, never a service frame or retry.
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, _record: &[u8; import_diagnostic::BYTES]) {}
     /// Actual selected disconnect counters, before ACK; never a protocol frame.
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64>;

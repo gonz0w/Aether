@@ -5,6 +5,9 @@
 #include "zpl-write.c"
 #include "zpl-mutate.h"
 #include <sys/zfs_acl.h>
+#ifdef AETHER_FS_PACKAGE_IMPORT
+#include "zpl-import-acl.inc"
+#endif
 
 struct mutation_node {
     aether_zpl_node node;
@@ -306,7 +309,10 @@ int aether_zpl_create_hash_executable(aether_zpl_view *view, uint64_t directory,
     if (created) memset(created, 0, sizeof(*created));
     if (out) memset(out, 0, sizeof(*out));
     if (!name || !created || !out || uid != 1000 || gid != 1000 ||
-#ifdef AETHER_FS_PACKAGE_QUERY
+#ifdef AETHER_FS_PACKAGE_IMPORT
+        !((AETHER_PACKAGE_IMPORT_PHASE == 1 && phase == 9 && length == 3 && !memcmp(name, "awk", 3)) ||
+          (AETHER_PACKAGE_IMPORT_PHASE == 2 && phase == 1 && length == 6 && !memcmp(name, "toybox", 6))))
+#elif defined(AETHER_FS_PACKAGE_QUERY)
 #ifdef AETHER_FS_PACKAGE_QUERY_SECOND
         !(phase == 1 && length == 6 && !memcmp(name, "toybox", 6)))
 #else
@@ -463,3 +469,7 @@ done:
     mutation_release(&parent);
     return error;
 }
+
+#ifdef AETHER_FS_PACKAGE_IMPORT
+#include "zpl-import.inc"
+#endif

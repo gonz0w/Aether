@@ -494,6 +494,7 @@ fn hash_namespace_attempts_reserve_shutdown_and_close_both_once_on_error() {
         ends: &mut ends,
         bodies: 0,
         cleanup: false,
+        import_phase: 0,
         closed: None,
     };
     let mut frame = [0; 64];

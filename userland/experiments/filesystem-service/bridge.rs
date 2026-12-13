@@ -217,6 +217,11 @@ impl policy::CreatingBackend for Zpl<'_> {
 }
 
 impl Backend for Zpl<'_> {
+    #[cfg(fs_package_import)]
+    fn import_mutation(&mut self, operation: policy::ImportMutation<'_>, utc: Utc)
+        -> Result<Completion, Lost> {
+        self.import_mutation_inner(operation, utc)
+    }
     #[cfg(fs_package_query)]
     fn directory_entries(
         &mut self,

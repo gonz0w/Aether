@@ -50,6 +50,22 @@ pub fn decodeQuery(raw: *const [query_record_size]u8) Error!QueryRecord {
     };
 }
 
+pub const import_record_size = 1200;
+pub const ImportRecord = struct { args: launch.ImportArguments, engine: u64, reader: u64, writer: u64 };
+/// Selected query root retains namespace custody in its Rust Owner.
+pub fn decodeImport(raw: *const [import_record_size]u8) Error!ImportRecord {
+    if (!std.mem.eql(u8, raw[0..8], "AENAP004") or
+        std.mem.readInt(u64, raw[8..16], .little) != import_record_size or
+        std.mem.readInt(u16, raw[24..26], .little) != 0 or
+        !std.mem.allEqual(u8, raw[1192..1200], 0)) return error.InvalidLaunch;
+    return .{
+        .args = launch.importArguments(raw[16..1168]) catch return error.InvalidLaunch,
+        .engine = std.mem.readInt(u64, raw[1168..1176], .little),
+        .reader = std.mem.readInt(u64, raw[1176..1184], .little),
+        .writer = std.mem.readInt(u64, raw[1184..1192], .little),
+    };
+}
+
 // Exactly one local binding per app lifetime. No global registry or retained view.
 pub const Binding = struct {
     clock: u64 = 0,
@@ -58,7 +74,13 @@ pub const Binding = struct {
     epoch: u64 = 0,
 
     pub fn init(slot: usize, generation: u64, reader: u64, writer: u64, epoch: u64) ?Binding {
-        if (slot == 0 or slot >= 6 or generation == 0 or generation > 15 or reader == 0 or writer == 0 or epoch == 0) return null;
+        return initProfile(slot, generation, reader, writer, epoch, false);
+    }
+    pub fn initImport(slot: usize, generation: u64, reader: u64, writer: u64, epoch: u64) ?Binding {
+        return initProfile(slot, generation, reader, writer, epoch, true);
+    }
+    fn initProfile(slot: usize, generation: u64, reader: u64, writer: u64, epoch: u64, import: bool) ?Binding {
+        if (slot == 0 or slot >= (if (import) @as(usize, 10) else 6) or generation == 0 or generation > (if (import) @as(u64, 48) else 15) or reader == 0 or writer == 0 or epoch == 0) return null;
         return .{ .clock = Sustained.identity(.clock, @intCast(slot), @intCast(generation)) catch return null, .reader = reader, .writer = writer, .epoch = epoch };
     }
     pub fn bound(b: *const Binding) bool {
@@ -67,6 +89,11 @@ pub const Binding = struct {
     pub fn valid(b: *const Binding, slot: usize, generation: u64, admitted: bool, terminal: bool, value: u64) bool {
         if (!admitted or terminal or !b.bound() or value != b.clock) return false;
         const expected = init(slot, generation, b.reader, b.writer, b.epoch) orelse return false;
+        return value == expected.clock;
+    }
+    pub fn validImport(b: *const Binding, slot: usize, generation: u64, admitted: bool, terminal: bool, value: u64) bool {
+        if (!admitted or terminal or !b.bound() or value != b.clock) return false;
+        const expected = initImport(slot, generation, b.reader, b.writer, b.epoch) orelse return false;
         return value == expected.clock;
     }
     pub fn revoke(b: *Binding) void {
@@ -105,22 +132,27 @@ fn open(c: *const Channel) bool {
 // Caller resolves the exact retained engine handle first. Validate the actual
 // engine counterparts too; token equality alone cannot establish their holder.
 pub fn preflight(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64) ?Plan {
-    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, false);
+    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, false, false);
 }
 
 // Closed hash admission only: authenticated Owner has already consumed storage
 // greetings/validation. Namespace custody stays with Owner and both queues must
 // be drained; a fresh, never-used process pair remains mandatory.
 pub fn preflightHashRetained(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64) ?Plan {
-    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, true);
+    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, true, false);
 }
 
-fn preflightSelected(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64, hash_retained: bool) ?Plan {
-    if (owner != 6 or engine.slot != 0 or !engine.admitted or engine.terminal) return null;
-    const pr = endpoint(channels, 0, 10, owner, reader, 0) orelse return null;
-    const pw = endpoint(channels, 0, 10, owner, writer, 1) orelse return null;
-    const nr = endpoint(channels, 10, 12, owner, ns_reader, 0) orelse return null;
-    const nw = endpoint(channels, 10, 12, owner, ns_writer, 1) orelse return null;
+pub fn preflightImport(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64) ?Plan {
+    return preflightSelected(channels, owner, engine, reader, writer, ns_reader, ns_writer, true, true);
+}
+
+fn preflightSelected(channels: []Channel, owner: usize, engine: Engine, reader: u64, writer: u64, ns_reader: u64, ns_writer: u64, hash_retained: bool, import: bool) ?Plan {
+    const process_end: usize = if (import) 18 else 10;
+    if (owner != (if (import) @as(usize, 10) else 6) or engine.slot != 0 or !engine.admitted or engine.terminal) return null;
+    const pr = endpoint(channels, 0, process_end, owner, reader, 0) orelse return null;
+    const pw = endpoint(channels, 0, process_end, owner, writer, 1) orelse return null;
+    const nr = endpoint(channels, process_end, if (import) 20 else 12, owner, ns_reader, 0) orelse return null;
+    const nw = endpoint(channels, process_end, if (import) 20 else 12, owner, ns_writer, 1) orelse return null;
     const all = [_]*Channel{ pr, pw, nr, nw };
     for (all, 0..) |c, i| {
         if (!open(c)) return null;

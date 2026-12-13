@@ -270,12 +270,8 @@ static int metadata(const char *path, int fd, struct stat *out, int directory, i
             const unsigned char *raw = boot->context.workspace;
             uint64_t mode = aefd_word(raw, 1), uid = aefd_word(raw, 3),
                      gid = aefd_word(raw, 4);
-            if (reply.body != 112 || reply.result < 1 || reply.result >
-#ifdef AEFD_PACKAGE_QUERY
-                35 ||
-#else
-                8 ||
-#endif
+            if (reply.body != 112 || reply.result < 1 ||
+                reply.result > AEFD_METADATA_INODE_MAX ||
                 aefd_word(raw, 0) > INT64_MAX || mode > UINT_MAX ||
                 uid > UINT_MAX || gid > UINT_MAX)
                 status = -EIO;

@@ -2,7 +2,7 @@
 #ifndef AETHER_FD_CONTEXT_H
 #define AETHER_FD_CONTEXT_H
 #include "fd-native.h"
-#ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
 #include <sys/uio.h>
 #endif
 /* Place outside the small init stack: this object contains4096 workspace bytes.
@@ -104,8 +104,12 @@ int64_t aefd_context_getcwd(struct aefd_context *, unsigned char[256]);
 int64_t aefd_context_read(struct aefd_context *, int, unsigned char *, size_t);
 int64_t aefd_context_write(struct aefd_context *, int, const unsigned char *,
                            size_t);
-#ifdef AEFD_ZSH_OPERATOR_NOTE_BINDINGS
-/* Validated disjoint iovecs and their checked sum from the private Zsh adapter. */
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
+/* Validated disjoint iovecs and their checked sum from the private Zsh adapter.
+ * Import resolves FILE/stream under this guard. Two nonempty FILE spans with
+ * total <=96 are snapshotted/revalidated under the guard and joined in96 local
+ * bytes. Larger/single spans borrow one <=4096-byte prefix; streams gather
+ * <=16. No retry or binding survives end/unmask. */
 int64_t aefd_context_zsh_vector_write(struct aefd_context *, int,
                                      const struct iovec *, int, size_t);
 #endif

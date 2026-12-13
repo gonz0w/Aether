@@ -308,8 +308,8 @@ long __aether_waitpid(int pid, int *status, int options)
     long result = -EINVAL;
     if (shell.phase != 2 || shell.context.state != 1 ||
 #ifdef AEFD_PACKAGE_HASH
-        shell.hash_role != 1 || shell.identity.slot < 1 ||
-#if defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY)
+        !AEFD_HASH_PROCESS_ROLE(shell.hash_role) || shell.identity.slot < 1 ||
+#if defined(AEFD_PACKAGE_IMPORT) || (defined(AEFD_PACKAGE_QUERY) && !defined(AEFD_ZSH_HELPER_ENTRY))
         shell.identity.slot > AEFD_PEER_COUNT ||
 #else
         shell.identity.slot > 4 ||

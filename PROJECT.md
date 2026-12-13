@@ -324,3 +324,68 @@ offline writer boots and runs one direct cold Zsh session per query. The
 and scoped delivery gates are recorded with the decision.
 [Runtime design](https://github.com/gonz0w/Aether/issues/17#issuecomment-7257951388).
 [Owner decision](https://github.com/gonz0w/Aether/issues/17#issuecomment-7258023483).
+
+## Native bytecount import and reboot
+
+Cam approved the two checked find-to-Zsh callbacks and the Rust filesystem
+Owner's confined publication of bytecount. Bind callback execution to the
+pinned applet and exact invocation, the enumerated entries of its held stage
+subtree, the live caller generation and the named output bindings. The Owner
+may apply the recorded ordinary modes and publish the stage and package record
+by separate same-filesystem moves inside the dedicated package root. Refuse
+occupied destinations. Preserve and report an unregistered stage after a
+crash between the moves. The batch covers import, list, files, verification,
+installed bytecount execution and the repeat checks after same-disk reboot.
+Establish target workload fit before any guest execution. Resource changes
+require the owner's measured decision.
+[Approved design](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259352808).
+[Owner decision](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259480581).
+
+Cam approved nine application slots with 48 generations each, seven pipes
+with 64 generations each, and 18 process channels with 96 generations each.
+The engine retains its two channels. Apply the limits to one direct command
+per fresh Owner lifetime. The import launch record holds 20 arguments and
+12 environment entries, with 1,024 bytes shared by their strings. The
+execution path field holds 64 bytes. Use the existing 64 MiB pool and prove
+the matched storage, cleanup, timing and workload fits before execution.
+[Measured limits](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259623615).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259709925).
+
+Cam approved a ceiling of 512 attempted namespace calls only for the phase 4
+importer. Other roles retain 256. Count attempts before transport effects and
+preserve the existing shutdown reserve, mutation, timing and authority limits.
+This authorizes focused implementation and fit. Measure the complete selected
+workload before choosing a guest run.
+[Measured request floor](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260142494).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260161481).
+
+Cam approved 132 KiB of Owner RX and 208 Owner pages for the closed #18
+profile inside the existing 64 MiB pool. The other profiles, runtime, stack,
+process, namespace, mutation, timing and authority contracts retain their
+limits. Establish the complete linked and workload fits before guest selection.
+[Measured memory proposal](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260544701).
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791).
+
+Cam approved a 16 KiB guarded Owner stack only for the closed import
+profile within the existing 208 pages. Preserve the approved stack top and
+all other limits. Require fresh linked fit and focused mapping controls.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289).
+
+Cam approved reviewed offline sizing followed by one bounded diagnostic
+cohort for the remaining #18 workload evidence. The diagnostic uses the
+pinned scripts and disposable offline media, with strict first-failure stop,
+export, host cleanup and same-disk lineage. This covers the evidence method.
+Any numeric resource change and selection of exact image and guest inputs
+still require a concrete reviewed disposition.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662).
+
+Cam approved 8,192 attempted namespace requests for #18 import, 512 for
+list/files and 2,048 for verify, including the reopened commands. Seed and
+run retain 256. Host stdout capture is capped at 512 KiB for import and
+128 KiB for verify, with the existing limits for other stages. Preserve the
+shutdown reserve and timing, mutation and authority limits. The approved
+same-disk cohort allows one boot per stage and stops on its first unexpected
+result. Review exact artifacts and media before execution. Focused checkpoint
+delivery follows complete success, separate review and required CI while
+full-root coverage stays open in issue141.
+[Owner approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340).

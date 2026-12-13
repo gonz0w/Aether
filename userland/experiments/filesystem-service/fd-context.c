@@ -258,6 +258,8 @@ static int64_t write_note(struct aefd_context *c, struct aefd_binding binding,
     note_refresh(c);
     return result;
 }
+#endif
+#if defined(AEFD_ZSH_OPERATOR_NOTE_BINDINGS) || defined(AEFD_PACKAGE_IMPORT)
 int64_t aefd_context_zsh_vector_write(struct aefd_context *c, int fd,
                                       const struct iovec *parts, int count,
                                       size_t total)
@@ -270,10 +272,57 @@ int64_t aefd_context_zsh_vector_write(struct aefd_context *c, int fd,
     if (result)
         return end(c, result);
     int file = binding.kind == AEFD_BIND_FILE;
+#ifdef AEFD_PACKAGE_IMPORT
+    if (file) {
+        /* Join the measured first stdout line (at most95 bytes) within96.
+         * Recheck the guarded descriptors: the caller's total predates entry.
+         */
+        if (count == 2 && total <= 96) {
+            const struct iovec spans[2] = {parts[0], parts[1]};
+            size_t remaining = 96;
+            for (unsigned i = 0; i < 2; ++i) {
+                size_t n = spans[i].iov_len;
+                uintptr_t address = (uintptr_t)spans[i].iov_base;
+                if (n > remaining)
+                    return end(c, -EINVAL);
+                remaining -= n;
+                if ((n && !address) || n > UINTPTR_MAX - address ||
+                    (n && address < (uintptr_t)c + sizeof(*c) &&
+                     address + n > (uintptr_t)c))
+                    return end(c, -EFAULT);
+            }
+            if (96 - remaining != total)
+                return end(c, -EINVAL);
+            if (spans[0].iov_len && spans[1].iov_len) {
+                unsigned char joined[96];
+                memcpy(joined, spans[0].iov_base, spans[0].iov_len);
+                memcpy(joined + spans[0].iov_len, spans[1].iov_base,
+                       spans[1].iov_len);
+                result = aefd_session_write(&c->session, fd, joined, total);
+                return end(c, !result && total ? -EIO : result);
+            }
+        }
+        const unsigned char *input = NULL;
+        size_t length = 0;
+        for (int i = 0; i < count; ++i)
+            if (parts[i].iov_len) {
+                input = parts[i].iov_base;
+                length = parts[i].iov_len < AEFD_READ_MAX ? parts[i].iov_len : AEFD_READ_MAX;
+                break;
+            }
+        /* One borrowed prefix under this guard. Musl owns any confirmed-short
+         * continuation and must resolve the descriptor again on its next call. */
+        result = aefd_session_write(&c->session, fd, input, length);
+        return end(c, !result && length ? -EIO : result);
+    }
+    size_t limit = total > 16 ? 16 : total;
+    unsigned char bytes[16];
+#else
     if (file && total > AEFD_NOTE_WRITE_MAX)
         return end(c, -EINVAL);
     size_t limit = !file && total > 16 ? 16 : total;
     unsigned char bytes[AEFD_NOTE_WRITE_MAX];
+#endif
     size_t used = 0;
     for (int i = 0; i < count && used < limit; ++i) {
         size_t n =
@@ -282,8 +331,12 @@ int64_t aefd_context_zsh_vector_write(struct aefd_context *c, int fd,
             memcpy(bytes + used, parts[i].iov_base, n);
         used += n;
     }
+#ifdef AEFD_PACKAGE_IMPORT
+    result = aefd_session_write(&c->session, fd, bytes, limit);
+#else
     result = file ? write_note(c, binding, bytes, limit)
                   : aefd_session_write(&c->session, fd, bytes, limit);
+#endif
     return end(c, !result && limit ? -EIO : result);
 }
 #endif

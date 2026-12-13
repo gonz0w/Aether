@@ -5,6 +5,8 @@ use crate::{Channel, Message, FRAME};
 pub const POLLS: usize = 100_000;
 
 pub trait Io {
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, _record: &[u8; crate::import_diagnostic::BYTES]) {}
     /// Synchronously report the selected actual disconnect counters.
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64>;
@@ -56,6 +58,10 @@ impl<I: Io> Framed<I> {
 }
 
 impl<I: Io> Channel for Framed<I> {
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, record: &[u8; crate::import_diagnostic::BYTES]) {
+        self.0.failure_diagnostic(record);
+    }
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64> {
         self.0.af09_counts(mutations, requests)

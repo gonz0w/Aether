@@ -5,33 +5,50 @@ use abi29_dispatch_core::startup::Identity;
 use fd_startup::{
     Binding, FACTORY_OFFSET, HISTORY_OFFSET, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source,
 };
-pub const STARTUP: usize = if cfg!(native_package_query) { 408 } else { 336 };
+pub const STARTUP: usize = if cfg!(native_package_import) {
+    516
+} else if cfg!(native_package_query) {
+    408
+} else {
+    336
+};
 pub const FORK: usize = STARTUP + 32;
 pub const PATH_OFFSET: usize = FORK;
-pub const ARGUMENT_OFFSET: usize = PATH_OFFSET + 32;
-pub const FORK_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+pub const PATH_BYTES: usize = if cfg!(native_package_import) { 64 } else { 32 };
+pub const ARGUMENT_OFFSET: usize = PATH_OFFSET + PATH_BYTES;
+pub const FORK_MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEZFK003"
+} else if cfg!(native_package_query) {
     b"AEZFK002"
 } else {
     b"AEZFK001"
 };
-const STARTUP_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+const STARTUP_MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEFDB012"
+} else if cfg!(native_package_query) {
     b"AEFDB011"
 } else {
     b"AEFDB010"
 };
-const MAP_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+const MAP_MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEFDT012"
+} else if cfg!(native_package_query) {
     b"AEFDT011"
 } else {
     b"AEFDT010"
 };
-pub const EXEC: usize = if cfg!(native_package_query) {
+pub const EXEC: usize = if cfg!(native_package_import) {
+    1764
+} else if cfg!(native_package_query) {
     984
 } else if cfg!(native_package_mawk) {
     800
 } else {
     672
 };
-pub const EXEC_MAGIC: &[u8; 8] = if cfg!(native_package_query) {
+pub const EXEC_MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEZEX004"
+} else if cfg!(native_package_query) {
     b"AEZEX003"
 } else if cfg!(native_package_mawk) {
     b"AEZEX002"
@@ -54,12 +71,24 @@ fn q(raw: &[u8], at: usize) -> u64 {
 fn p(raw: &mut [u8], at: usize, value: u32) {
     raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
+fn role_number(role: Role) -> u32 {
+    match role {
+        Role::Shell => 1,
+        Role::Tool => 2,
+        #[cfg(native_package_import)]
+        Role::Find => 3,
+    }
+}
+fn may_request(role: Role) -> bool {
+    role.may_request()
+}
 fn valid_parent(pid: u32) -> bool {
-    if pid == 9 {
+    if pid == fd_startup::ROOT_PID {
         return true;
     }
     let suffix = pid.saturating_sub(1);
-    (2..=PEER_COUNT as u32).contains(&(suffix % 7)) && (1..=15).contains(&(suffix / 7))
+    (2..=PEER_COUNT as u32).contains(&(suffix % fd_startup::PID_STRIDE))
+        && (1..=fd_startup::PROCESS_GENERATIONS).contains(&(suffix / fd_startup::PID_STRIDE))
 }
 pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
     let id = expected.identity;
@@ -71,7 +100,7 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         || w(raw, 12) != STARTUP as u32
         || &raw[16..24] != b"AEFSH002"
         || w(raw, 24) != 29
-        || w(raw, 28) != 7
+        || w(raw, 28) != fd_startup::SUPERVISOR_PID
         || w(raw, 32) != id.slot
         || w(raw, 36) != id.epoch
         || w(raw, 40) != expected.parent
@@ -95,10 +124,12 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         ]
         .iter()
         .any(|at| w(raw, *at) != 1000)
-        || w(raw, FACTORY_OFFSET + 24) != if expected.role == Role::Shell { 1 } else { 2 }
+        || w(raw, FACTORY_OFFSET + 24) != role_number(expected.role)
         || raw[FACTORY_OFFSET + 28..].iter().any(|b| *b != 0)
         || if id.slot == 1 {
-            expected.parent != 7 || id.epoch != 1 || expected.role != Role::Shell
+            expected.parent != fd_startup::SUPERVISOR_PID
+                || id.epoch != 1
+                || expected.role != Role::Shell
         } else {
             !valid_parent(expected.parent) || expected.parent == id.pid
         }
@@ -134,10 +165,7 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
         };
     }
     let history: [u32; PIPE_COUNT] = core::array::from_fn(|i| w(raw, HISTORY_OFFSET + i * 4));
-    if history
-        .iter()
-        .any(|v| *v > if cfg!(native_package_query) { 15 } else { 9 })
-    {
+    if history.iter().any(|v| *v > fd_startup::PIPE_GENERATIONS) {
         return Err(-22);
     }
     for index in 0..SOURCE_COUNT {
@@ -195,7 +223,7 @@ pub fn rebind(raw: &mut [u8; STARTUP], expected: Expected) {
     raw[16..48].fill(0);
     raw[16..24].copy_from_slice(b"AEFSH002");
     p(raw, 24, 29);
-    p(raw, 28, 7);
+    p(raw, 28, fd_startup::SUPERVISOR_PID);
     p(raw, 32, expected.identity.slot);
     p(raw, 36, expected.identity.epoch);
     p(raw, 40, expected.parent);
@@ -221,11 +249,7 @@ pub fn rebind(raw: &mut [u8; STARTUP], expected: Expected) {
     ] {
         p(raw, at, 1000);
     }
-    p(
-        raw,
-        FACTORY_OFFSET + 24,
-        if expected.role == Role::Shell { 1 } else { 2 },
-    );
+    p(raw, FACTORY_OFFSET + 24, role_number(expected.role));
     raw[FACTORY_OFFSET + 28..].fill(0);
 }
 pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; STARTUP]) -> Result<(), i64> {
@@ -279,7 +303,7 @@ pub fn request(raw: &[u8], magic: &[u8; 8], expected: Expected) -> Result<(Plan,
         || q(raw, 16) == 0
         || q(raw, 16) == u64::MAX
         || q(raw, 24) != 0
-        || expected.role != Role::Shell
+        || !may_request(expected.role)
     {
         return Err(-22);
     }
@@ -321,9 +345,11 @@ fn valid_receipt(magic: &[u8; 8], value: i64) -> bool {
     let pid = value as u32;
     let suffix = pid.saturating_sub(1);
     let child = value > 0
-        && value <= if cfg!(native_package_query) { 111 } else { 110 }
-        && (2..=PEER_COUNT as u32).contains(&(suffix % 7))
-        && (1..=15).contains(&(suffix / 7));
+        && value
+            <= (fd_startup::PROCESS_GENERATIONS * fd_startup::PID_STRIDE + PEER_COUNT as u32 + 1)
+                as i64
+        && (2..=PEER_COUNT as u32).contains(&(suffix % fd_startup::PID_STRIDE))
+        && (1..=fd_startup::PROCESS_GENERATIONS).contains(&(suffix / fd_startup::PID_STRIDE));
     let error = (-4095..=-1).contains(&value);
     match magic {
         b"AEZFR001" => child || error,

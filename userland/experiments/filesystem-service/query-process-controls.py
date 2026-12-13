@@ -32,7 +32,12 @@ def main():
             parser.error(name + ' identity changed')
     evidence = args.evidence.resolve()
     evidence.mkdir(parents=True)
-    report = {'scope': 'host process and wire controls', 'commands': [], 'native_run': False}
+    report = {'scope': 'host process, wire and actual package entry controls',
+              'commands': [], 'native_run': False,
+              'entry_sources': {str(FILES / name): hashlib.sha256((FILES / name).read_bytes()).hexdigest()
+                                for name in ('fd-zsh-external.c', 'fd-package-entry-tests.c',
+                                             'query-process-controls.py', 'fd-hash-env.c',
+                                             'fd-query-process-tests.c')}}
     deadline = time.monotonic() + 180
 
     def save():
@@ -87,9 +92,12 @@ def main():
                            '-DAEFD_ZSH_FILESYSTEM_BINDINGS', '-ffunction-sections', '-fdata-sections',
                            '-Wl,-dead_strip']
                 units = ('fd-query-process-tests', 'fd-zsh-process', 'fd-native', 'fd-hash-env')
-                run([*command, *(FILES / (unit + '.c') for unit in units), '-o', work / 'c-check'],
-                    'query-c-build')
-                print(run([work / 'c-check'], 'query-c-tests').decode(), end='')
+                for profile in ('query', 'import'):
+                    flags = ['-DAEFD_PACKAGE_IMPORT'] if profile == 'import' else []
+                    binary = work / (profile + '-c-check')
+                    run([*command, *flags, *(FILES / (unit + '.c') for unit in units), '-o', binary],
+                        profile + '-c-build')
+                    print(run([binary], profile + '-c-tests').decode(), end='')
             bridge = work / 'libquery_lifetime_owner.a'
             run([tools['rustc']['path'], '--edition=2024', '-Dwarnings',
                  '-Dunsafe_op_in_unsafe_fn', '--crate-type=staticlib',
@@ -119,6 +127,26 @@ def main():
                               '-o', work / 'helper-check']
             run(helper_command, 'query-helper-lifetime-build')
             print(run([work / 'helper-check'], 'query-helper-lifetime-tests').decode(), end='')
+
+            if not args.lifetime_only:
+                sdk = run(['/usr/bin/xcrun', '--show-sdk-path'], 'entry-host-sdk').decode().strip().splitlines()[-1]
+                for profile in ('hash', 'mawk', 'query', 'import'):
+                    flags = ['-DAEFD_PACKAGE_HASH']
+                    if profile in ('query', 'import'):
+                        flags.append('-DAEFD_PACKAGE_QUERY')
+                    if profile == 'import':
+                        flags.append('-DAEFD_PACKAGE_IMPORT')
+                    if profile == 'mawk':
+                        flags.append('-DAEFD_PACKAGE_MAWK')
+                    binary = work / ('entry-' + profile)
+                    run([tools['clang']['path'], '--no-default-config', '-std=c17',
+                         '-O2', '-Wall', '-Wextra', '-Werror', '-isysroot', sdk, *flags,
+                         '-DAEFD_ZSH_PROCESS_BINDINGS', '-DAEFD_EXTERNAL_STARTUP',
+                         '-DO_LARGEFILE=0', '-DAEFD_TERMINAL_CANONICAL_BINDINGS', '-ffunction-sections',
+                         '-fdata-sections', '-Wl,-dead_strip',
+                         FILES / 'fd-package-entry-tests.c', '-o', binary],
+                        'entry-' + profile + '-build')
+                    print(run([binary], 'entry-' + profile).decode(), end='')
 
             report['status'] = 'passed'
         except Exception as error:

@@ -46,7 +46,9 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
         value = value * 10 + (bytes[at] - b'0') as u64;
         at += 1;
     }
-    assert!(if cfg!(fs_package_mawk) || cfg!(fs_package_query) {
+    assert!(if cfg!(fs_package_import) {
+        value <= 80 && matches!(import_phase(), 1..=8)
+    } else if cfg!(fs_package_mawk) || cfg!(fs_package_query) {
         value >= 13 && value <= 80
     } else {
         value >= 20 && value <= 67
@@ -57,8 +59,33 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
 pub(crate) const fn hash_seed_mutations() -> u64 {
     0
 }
+#[cfg(fs_package_import)]
+pub(crate) const fn import_phase() -> u64 {
+    let bytes = env!("AETHER_PACKAGE_IMPORT_PHASE").as_bytes();
+    assert!(bytes.len() == 1 && bytes[0] >= b'1' && bytes[0] <= b'8');
+    (bytes[0] - b'0') as u64
+}
+#[cfg(not(fs_package_import))]
+pub(crate) const fn import_phase() -> u64 { 0 }
 const fn request_limit() -> u64 {
-    if cfg!(fs_package_hash) { 256 } else { 96 }
+    if cfg!(fs_package_import) {
+        match import_phase() {
+            4 => 8192,
+            5 | 6 => 512,
+            7 => 2048,
+            _ => 256,
+        }
+    }
+    else if cfg!(fs_package_hash) { 256 } else { 96 }
+}
+
+#[cfg(all(test, fs_package_import))]
+mod import_request_tests {
+    #[test]
+    fn selected_import_request_ceiling_is_exact() {
+        let expected = [256, 256, 256, 8192, 512, 512, 2048, 256];
+        assert_eq!(super::request_limit(), expected[(super::import_phase() - 1) as usize]);
+    }
 }
 
 #[repr(C)]
@@ -357,7 +384,8 @@ impl HomeResult {
             fs_home_cold_note,
             fs_package_bytecount_cold,
             fs_package_hash_cold,
-            fs_package_query_second
+            fs_package_query_second,
+            fs_package_import_later
         )) && (!self.mkdir.is_zero() || !self.create.is_zero())
         {
             return false;
@@ -400,7 +428,8 @@ impl HomeResult {
             fs_home_cold_note,
             fs_package_bytecount_cold,
             fs_package_hash_cold,
-            fs_package_query_second
+            fs_package_query_second,
+            fs_package_import_later
         )) {
             match self.phase {
                 0 => active && self.service.stop != 4,
@@ -444,7 +473,8 @@ impl HomeResult {
                 fs_home_cold_note,
                 fs_package_bytecount_cold,
                 fs_package_hash_cold,
-                fs_package_query_second
+                fs_package_query_second,
+            fs_package_import_later
             )) && (self.mkdir.returned != 1
                 || (!cfg!(any(fs_package_bytecount, fs_package_hash))
                     && self.create.returned != 1)))

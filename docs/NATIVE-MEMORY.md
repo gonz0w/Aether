@@ -73,6 +73,119 @@ transaction model. Host tests independently restrict backing, records, arena,
 table availability and precommit selection to exercise failure without mutations.
 Some production bounds coincide; one quota failure is not claimed to test them all.
 
+The closed package-import profile reports only slot0's first map ENOMEM, before
+any mapping commit. Its one ASCII line is:
+
+```text
+NATIVE IMPORT MMAP v=1 slot=0 bytes=<requested> backing_free=<pages> records_free=<pages> cause=<cause>
+```
+
+`bytes` is the original request length. Free counts describe slots in that
+engine's existing allocation, using its authoritative nonempty page records;
+one record owns the corresponding backing slot. They do not report free pages
+in the global pool. `cause=quota` means the rounded request exceeds the free
+slots under the actual default map limits. `cause=arena` means sufficient slots
+remain but no contiguous virtual range fits. `cause=tables` identifies the
+subsequent pure page-table reservation refusal. These distinctions apply to the
+unchanged default planners, not injected nondefault test limits.
+
+Only an exhausted map planner or table reservation can emit the line. Invalid
+arguments, denied authority/permissions, query, protect, unmap, successful maps,
+other slots and other profiles are silent. A single latch suppresses later
+events for the rest of the boot, including later engine generations; the fixed
+formatter holds at most160 bytes. No success-path scan, retry,
+mapping mutation, errno change, new authority or expanded limit is introduced.
+The diagnostic is not a success/export witness. Existing boot markers remain
+exact.
+
+The phase4 source-built import engine selects existing OpenZFS linear ABDs for
+ordinary data and metadata buffer requests through 128 KiB inclusive. Its pinned
+libzpool `abd_size_alloc_linear` predicate uses `size <= 128 * 1024`. Direct
+ordinary requests above that cap keep the original scatter choice. Other engine roles retain
+the original `size < 1536` predicate and exact generated source bytes.
+
+The source renderer selects this one-return adaptation only for the `import`
+role and preserves source line numbers. Existing linear-buffer ownership,
+metadata flags, cache alignment and borrowed-buffer lifetime rules continue to
+apply. Explicit linear/raw allocations retain their existing paths. Sametype
+allocation uses explicit linear allocation for a linear source without the
+linear-page flag. Its other sources use the ordinary size predicate. The explicit shared
+zero scatter allocation and gang construction retain their original bodies.
+All existing engine memory, namespace, timing and shutdown limits apply.
+
+The focused host comparison uses actual ordinary ABD allocation, iterator,
+borrow/copy/return and pinned mallocng allocation/free bodies with controlled
+VM and metadata leaves. It checks exact data and metadata bytes, alignment,
+partial offset copies, dirty copyback, read return, no-copy borrowing, zero
+sharing and error outcomes. Host logical page counts describe those controlled
+calls. Native allocation pressure and import completion require matched native
+evidence. Run the focused predicate checks for the compiled thresholds, role
+selection, strict pinned-source anchor and line-number preservation controls.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_openzfs_import_buffers.py -v
+```
+
+Source-built engine fits and separate source/image review precede a native trial.
+
+Run `python3 -B -m unittest discover -s tests -p test_native_mmap_diagnostic.py -v`
+from the system root. The host fixture executes the actual syscall and diagnostic
+bodies with the pure memory planners. Hardware mapping leaves are substitutes.
+It checks cause distinctions, failed mapping nonmutation, unchanged errno,
+profile/slot/error gates, first-event suppression and output bounds; compiling
+semantic omissions must fail those checks. It does not start a guest or qualify
+native execution timing.
+
+The phase4 import engine also appends one version1 ARC record after its first
+valid stage15 `-12` runtime denial. The existing ten denial cells precede this
+fifteen-cell record. A later seven-cell pthread receipt still fits the existing
+32-cell/256-byte stdout capacity. Every cell uses the original eight-byte
+numeric observation, with its value in byte zero. Other import phases and
+profiles preserve their existing output.
+
+| Record byte | Encoding | Observation |
+| --- | --- | --- |
+| 0 | `0xdb` | Version1 ARC record |
+| 1 | little-endian u16 | ARC size lower bound in pages, rounded down |
+| 3 | little-endian u16 | ARC size upper bound in pages, rounded up |
+| 5 | little-endian u16 | MRU plus MFU evictable bytes in pages, rounded down |
+| 7 | little-endian u16 | Anonymous-state bytes in pages, rounded down |
+| 9 | little-endian u16 | Current ARC target in pages, rounded down |
+| 11 | little-endian u16 | ARC minimum target in pages, rounded down |
+| 13 | little-endian u16 | ARC maximum target in pages, rounded down |
+
+One page is4096 bytes. The value65535 means unavailable or unrepresentable.
+Usable values range from0 through65534. A negative signed lower bound becomes
+zero, preserving a conservative lower bound. A negative refcount invalidates
+its summed gauge. Overflow and unsigned upper values beyond the representable
+range produce the sentinel. A floored gauge `p` describes bytes from `4096*p`
+through `4096*p+4095`; the ARC upper bound uses the inclusive ceiling `4096*p`.
+
+The flag authorizing counter reads is published only after the actual `arc_init`
+body completes and is cleared before `arc_fini` begins. Before initialization,
+all seven fields carry the sentinel. The sampler uses atomic aggregate bounds,
+atomic state refcounts and atomic scalar target reads. These are independently
+timed observations. Anonymous state is a raw ARC accounting category. Exact
+dirty, pinned and native thread-stack byte counts remain unavailable. Kernel
+charged/free-page counts continue to come from the map-refusal row.
+
+The optional sampler latches the first qualifying runtime denial, independently
+of the kernel's first map-refusal latch. It performs no dynamic allocation, takes no lock,
+queries no resources and performs no retry. Short, failed or unexpected output
+ends its bounded emission. The host must reject incomplete, repeated, foreign
+or interleaved payloads. It must correlate the original denial and kernel row
+before attributing the sampled pressure. A host deadline without this denial
+leaves engine memory attribution unavailable. Successful requests emit no ARC
+record, preserving the complete existing32-cell service-error diagnostic.
+On a path that already emitted the ten-cell runtime denial, a subsequent full
+32-cell D9 record exceeds the existing stdout capacity. The ARC record preserves
+this preexisting limitation and leaves space for the original pthread receipt.
+
+Run `python3 -B -m unittest discover -s tests -p test_openzfs_import_memory.py -v`
+for the actual sampler, payload, sentinel, first-event, output-bound and
+initialization-order controls. Fresh engine target compilation and separate
+review remain required before a native diagnostic.
+
 NONE installs an absent user PTE. R is present/readable and not writable; RW is
 present/writable. All anonymous pages are NX. Page metadata and kernel buffer-copy
 validation enforce the same read/write permissions; a kernel alias cannot make a

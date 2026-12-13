@@ -359,16 +359,27 @@ impl<T: Channel> Client<T> {
     /// No bytes publish before the complete112-byte body and padding validate.
     #[cfg(fs_package_hash)]
     pub fn hash_metadata(&mut self, handle: Handle) -> Result<[u8; 112]> {
+        self.metadata_receipt(handle).map(|(metadata, _, _)| metadata)
+    }
+    #[cfg(fs_package_import)]
+    pub fn import_metadata(&mut self, handle: Handle) -> Result<([u8; 112], u64, u64)> {
+        self.metadata_receipt(handle)
+    }
+    #[cfg(fs_package_hash)]
+    fn metadata_receipt(&mut self, handle: Handle) -> Result<([u8; 112], u64, u64)> {
         let (_, binding) = self.binding(handle)?;
         if binding.rights & 16 == 0 {
             return Err(Error::Invalid);
         }
         let reply = self.exchange(&self.request(12, handle.token))?;
-        if word(&reply, 5) != 112
-            || reply[24..40]
-                .iter()
-                .chain(reply[48..].iter())
-                .any(|b| *b != 0)
+        let (object, generation) = (word(&reply, 6), word(&reply, 7));
+        let identity_valid = if cfg!(fs_package_import) {
+            object != 0 && generation != 0
+        } else {
+            object == 0 && generation == 0
+        };
+        if word(&reply, 5) != 112 || !identity_valid
+            || reply[24..40].iter().any(|b| *b != 0)
         {
             return self.fatal(Error::Protocol);
         }
@@ -381,7 +392,7 @@ impl<T: Channel> Client<T> {
             }
             out[at..at + n].copy_from_slice(&frame[..n]);
         }
-        Ok(out)
+        Ok((out, object, generation))
     }
     /// Copy the complete listing of a held package directory after the engine
     /// observed EOF. A partial reply never becomes a usable directory listing.

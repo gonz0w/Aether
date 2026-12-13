@@ -29,7 +29,7 @@ const State = struct {
  generation:u64=1, admitted:bool=false,terminal:bool=false,terminal_kind:u64=0,status:u64=0,ready:bool=false,revision:u64=0,yields:usize=0,
  frozen:bool=false,on_child:bool=false,selected_child:usize=0,execution:Execution=.{},children:[1]Child=@splat(.{}),
  channel_cap:u64=0,channel_reply_cap:u64=0,channel_wait:C.Wait=.{},
- pages:[2]Page=.{.{.address=0x1000,.flags=7},.{.address=0x2000,.flags=7}},count:usize=2,backing:[2][4096]u8 align(4096)=@splat(@splat(0)),
+ pages:[2]Page=.{.{.address=0x1000,.flags=7},.{.address=0x2000,.flags=7}},count:usize=2,channel_page_hint:usize=0,backing:[2][4096]u8 align(4096)=@splat(@splat(0)),
  root:[1]u64=.{1},memory_cap:u64=0,entropy_grant:struct{selector:u64=0}=.{},
  output:[256]u8=@splat(0),output_count:usize=0,
  fn payload(s:*State)*align(4096) [2][4096]u8{return &s.backing;}
@@ -40,6 +40,7 @@ const State = struct {
 };
 var states:[7]State=@splat(.{});
 var channels:[12]C.Channel=@splat(.{});
+var import_channel_phase:u32=0;
 var active:usize=6;var idle=false;var idle_ticks:usize=0;var total_ticks:usize=0;var sustained_events:Sustained.Events=.{};
 var console_closed=true;var block_closed=true;var reclaimed:usize=0;
 const supervised=true;const session_lifecycle=true;const combined_profile=true;const sustained=false;const pipeline_session=true;
@@ -364,7 +365,7 @@ class NativeAf09Drain(unittest.TestCase):
     def source(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         hooks=native[native.index('// Diagnostic hooks execute'):native.index('const elf =')]
-        functions='\n'.join(block(native,'fn '+name+'(') for name in ('byte','channelBuffer','ownedChannel','channelOperation','rotate','publishSustained','refreshSustained','sustainedOperation','handle','lookup'))
+        functions='\n'.join(block(native,'fn '+name+'(') for name in ('importEnabled','byte','channelByte','channelBuffer','ownedChannel','channelOperation','channelHandoff','rotate','publishSustained','refreshSustained','sustainedOperation','handle','lookup'))
         functions=block(native,'const ChannelBuffer = struct')+';\n'+functions
         tick=block(native,'fn nativeTick(')
         functions+='\n'+tick[:tick.index('    const monotonic')]+'}\n'

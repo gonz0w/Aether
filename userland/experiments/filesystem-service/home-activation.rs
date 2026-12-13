@@ -23,6 +23,10 @@ impl<T: Channel, P: FnMut() -> i64> HomeActivated<T, P> {
     }
 }
 impl<T: Channel, P: FnMut() -> i64> Channel for HomeActivated<T, P> {
+    #[cfg(fs_package_import)]
+    fn failure_diagnostic(&mut self, record: &[u8; filesystem_service::import_diagnostic::BYTES]) {
+        self.inner.failure_diagnostic(record);
+    }
     #[cfg(fs_af09_drain)]
     fn af09_counts(&mut self, mutations: u64, requests: u64) -> Result<(), i64> {
         if !matches!(self.stage, Stage::Ready) {
@@ -85,7 +89,7 @@ impl<T: Channel, P: FnMut() -> i64> Channel for HomeActivated<T, P> {
 // Mirror the existing seven producer parameters plus its readiness callback.
 #[allow(clippy::too_many_arguments)]
 pub fn run_home<B: Backend, C: Clock, T: Channel, P: FnMut() -> i64>(
-    owner: Owner<B, C>,
+    owner: impl core::borrow::BorrowMut<Owner<B, C>>,
     channel: T,
     source_peer: u64,
     source_session: Session,

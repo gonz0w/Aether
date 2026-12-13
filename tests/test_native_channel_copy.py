@@ -15,35 +15,47 @@ const std = @import("std");
 const C = @import("channel");
 const Page = struct { address: usize = 0, flags: u64 = 0 };
 const Frame = struct {rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
+const Context=struct {frame:Frame=.{}};
 const State = struct {
- pages:[3]Page=@splat(.{}),count:usize=3,backing:[3][4096]u8=@splat(@splat(0xa5)),
+ pages:[3]Page=@splat(.{}),count:usize=3,backing:[][4096]u8=undefined,
+ channel_page_hint:usize=0,admitted:bool=true,terminal:bool=false,execution:Context=.{},child:Context=.{},
  channel_wait:C.Wait=.{},on_child:bool=false,
+ fn context(s:*State)*Context {return if(s.on_child) &s.child else &s.execution;}
 };
-var states:[1]State=@splat(.{});
+var states:[2]State=@splat(.{});
+var backing:[2][3][4096]u8=@splat(@splat(@splat(0xa5)));
+var probes:usize=0;
 var channels:[1]C.Channel=@splat(.{});
 var active:usize=0;
 var response:i64=99;
 var lookups:usize=0;
 var published:usize=0;
 var returned:Frame=.{};
+var import_channel_phase:u32=0;var import_profile=true;var rotations:usize=0;var scheduled=false;var committed=false;
+fn importEnabled() bool {return import_profile;}
+fn supervisorSlot() usize {return 1;}
 fn channelCount() usize {return channels.len;}
 fn channelInterrupted(_: *State) bool {return false;}
 fn traceStorageChannelWait(_:usize,_:[]const u8,_:i64) void {}
-fn rotate() void {}
+fn rotate() void {check(committed and response>0 and published>0,"CHANNEL_HANDOFF_COMMITTED");rotations+=1;if(scheduled)active=1-active;}
 fn select() *const Frame {return &returned;}
-fn result(_: *State, value:i64) void {response=value;}
+fn result(s: *State, value:i64) void {commitResult(s,value);response=value;committed=true;}
 fn require(ok:bool) void {if(!ok) @panic("CHANNEL_STREAM");}
 fn publishSustained() void {published+=1;}
 fn check(ok:bool, comptime message:[]const u8) void {if(!ok) @panic(message);}
 fn reset() void {
- states=@splat(.{});channels=@splat(.{});lookups=0;published=0;response=99;
+ states=@splat(.{});backing=@splat(@splat(@splat(0xa5)));
+ states[0].backing=&backing[0];states[1].backing=&backing[1];
+ active=0;import_channel_phase=0;import_profile=true;rotations=0;scheduled=false;committed=false;
+ channels=@splat(.{});lookups=0;probes=0;published=0;response=99;
  // Virtual neighbors use noncontiguous/reversed backing records.
  states[0].pages=.{.{.address=0x2000,.flags=7},.{.address=0x9000,.flags=7},.{.address=0x1000,.flags=7}};
+ states[1].pages=states[0].pages;
  _=channels[0].create(0);
 }
 fn invoke(reading:bool,address:usize,length:usize) void {
  const f=Frame{.rax=if(reading) 0x24001 else 0x24002,.rdi=channels[0].cap(if(reading) 0 else 1),.rsi=address,.rdx=length};
- _=transfer(&f);
+ committed=false;_=transfer(&f);
 }
 fn fill(count:usize) void {for(0..count) |i| require(channels[0].stream.push(@intCast(i))==0);}
 fn put(address:usize,value:u8) void {
@@ -74,11 +86,11 @@ test "entire requested chunk validates before any short empty closed or full res
   if(mode==1) channels[0].stream.sealed=true;
   if(mode==2) channels[0].stream.reader_closed=true;
   if(mode==3) fill(32);
-  const stream=channels[0].stream;const before=states[0].backing;
+  const stream=channels[0].stream;const before=states[0].backing[0..3].*;
   invoke(reading,0x1ff8,16);
   check(response==-14,"CHANNEL_PREFLIGHT");
   check(std.meta.eql(stream,channels[0].stream),"CHANNEL_QUEUE_UNCHANGED");
-  check(std.meta.eql(before,states[0].backing),"CHANNEL_BUFFER_UNCHANGED");
+  check(std.meta.eql(before,states[0].backing[0..3].*),"CHANNEL_BUFFER_UNCHANGED");
   check(published==0,"CHANNEL_NO_PUBLICATION");
  };
  reset();states[0].pages[0].address=0;fill(3);invoke(true,0x1ff8,16);
@@ -99,6 +111,51 @@ test "authority reserved direction zero and overflow retain precedence" {
  reset();invoke(true,0,1);check(response==-14,"CHANNEL_NULL");
  reset();channels[0].closeOwner(0);invoke(true,0x1000,16);check(response==-13 and lookups==0,"CHANNEL_STALE");
 }
+test "revalidated channel hint bounds repeated authoritative ledger probes" {
+ reset();
+ for(0..256) |_| {_=channelBuffer(&states[0],0x1080,16,true).?;}
+ check(probes<=260,"CHANNEL_HINT_SCAN_BOUND");
+ check(states[0].channel_page_hint==2,"CHANNEL_HINT_INDEX");
+}
+test "channel hint rechecks count flags address and current backing on every hit" {
+ for([_]u64{0,1,3,4,5}) |flags| {
+  reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+  states[0].pages[2].flags=flags;
+  check(channelBuffer(&states[0],0x1080,16,true)==null,"CHANNEL_HINT_FLAGS");
+ }
+ reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+ states[0].pages[2].address=0;
+ check(channelBuffer(&states[0],0x1080,16,true)==null,"CHANNEL_HINT_ADDRESS");
+ reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+ states[0].count=2;
+ check(channelBuffer(&states[0],0x1080,16,true)==null,"CHANNEL_HINT_COUNT");
+ reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+ states[0].backing=&backing[1];
+ const current=channelBuffer(&states[0],0x1080,16,true).?;
+ check(@intFromPtr(current.first.ptr)==@intFromPtr(&backing[1][2][128]),"CHANNEL_CURRENT_BACKING");
+ states[0].backing=backing[1][0..2];
+ check(channelBuffer(&states[0],0x1080,16,true)==null,"CHANNEL_HINT_BACKING_BOUND");
+ reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+ const old=states[0].pages[2];states[0].pages[2]=states[0].pages[0];states[0].pages[0]=old;
+ const remapped=channelBuffer(&states[0],0x1080,16,true).?;
+ check(@intFromPtr(remapped.first.ptr)==@intFromPtr(&backing[0][0][128]),"CHANNEL_HINT_REMAP");
+ reset();states[0].channel_page_hint=std.math.maxInt(usize);
+ const missed=channelBuffer(&states[0],0x1080,16,true).?;
+ check(@intFromPtr(missed.first.ptr)==@intFromPtr(&backing[0][2][128]),"CHANNEL_HINT_MISS_SCAN");
+}
+test "channel hint belongs to one State and crossing preflight remains complete when warm" {
+ reset();_=channelBuffer(&states[0],0x2080,16,true).?;
+ var peer=State{.pages=states[0].pages,.backing=&backing[1]};
+ _=channelBuffer(&peer,0x1080,16,true).?;
+ check(states[0].channel_page_hint==0 and peer.channel_page_hint==2,"CHANNEL_HINT_STATE_OWNER");
+ reset();_=channelBuffer(&states[0],0x1080,16,true).?;
+ states[0].pages[0].flags=5;fill(3);
+ const stream=channels[0].stream;const before=states[0].backing[0..3].*;
+ invoke(true,0x1ff8,16);
+ check(response==-14,"CHANNEL_WARM_SECOND_PAGE");
+ check(std.meta.eql(stream,channels[0].stream),"CHANNEL_WARM_QUEUE_UNCHANGED");
+ check(std.meta.eql(before,states[0].backing[0..3].*),"CHANNEL_WARM_BUFFER_UNCHANGED");
+}
 test "queue short results and closure are unchanged" {
  reset();fill(3);invoke(true,0x1ff8,16);check(response==3 and channels[0].stream.count==0,"CHANNEL_SHORT_READ");
  check(get(0x1ffb)==0xa5,"CHANNEL_SHORT_GUARD");
@@ -109,6 +166,76 @@ test "queue short results and closure are unchanged" {
  reset();channels[0].stream.reader_closed=true;invoke(false,0x1000,16);check(response==-32,"CHANNEL_EPIPE");
  reset();invoke(false,0x1000,256);check(response==16,"CHANNEL_CAPPED_CHUNK");
 }
+
+fn split() void {
+ reset();import_channel_phase=4;check(channels[0].transfer(0,channels[0].cap(0),1),"CHANNEL_SPLIT");
+}
+test "import handoff follows committed full-write and empty-read including short progress" {
+ for([_]usize{16,30}) |before| {
+  split();fill(before);invoke(false,0x1000,16);
+  check(response==32-before and rotations==1,"CHANNEL_HANDOFF_BOUNDARY");
+  check(states[0].context().frame.rax==32-before and channels[0].stream.count==32,"CHANNEL_HANDOFF_RESULT");
+ }
+ for([_]usize{3,16}) |before| {
+  split();fill(before);active=1;invoke(true,0x1000,16);
+  check(response==before and rotations==1,"CHANNEL_HANDOFF_BOUNDARY");
+  check(states[1].context().frame.rax==before and channels[0].stream.count==0,"CHANNEL_HANDOFF_RESULT");
+ }
+ split();states[0].on_child=true;states[0].execution.frame.rax=77;fill(16);invoke(false,0x1000,16);
+ check(rotations==1 and states[0].child.frame.rax==16 and states[0].execution.frame.rax==77,"CHANNEL_HANDOFF_ACTIVE_CONTEXT");
+ split();fill(15);invoke(false,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_ONE_FREE");
+ split();fill(17);active=1;invoke(true,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_ONE_QUEUED");
+}
+test "handoff profile liveness zero errors closure and self-pairs remain isolated" {
+ for([_]u32{0,1,2,3,5,6,7,8,9}) |phase| {
+  split();import_channel_phase=phase;fill(16);invoke(false,0x1000,16);
+  check(response==16 and rotations==0,"CHANNEL_HANDOFF_PHASE");
+ }
+ split();import_profile=false;fill(16);invoke(false,0x1000,16);
+ check(response==16 and rotations==0,"CHANNEL_HANDOFF_PROFILE");
+ for(0..4) |dead| {
+  split();fill(16);if(dead==0)states[1].admitted=false else if(dead==1)states[1].terminal=true else if(dead==2)states[0].admitted=false else states[0].terminal=true;
+  invoke(false,0x1000,16);check(response==16 and rotations==0,"CHANNEL_HANDOFF_LIVE");
+ }
+ reset();import_channel_phase=4;fill(16);invoke(false,0x1000,16);
+ check(response==16 and rotations==0,"CHANNEL_HANDOFF_SELF");
+ split();fill(3);_=channels[0].close(0,channels[0].cap(1));active=1;invoke(true,0x1000,16);
+ check(response==3 and rotations==0,"CHANNEL_HANDOFF_SEALED_DRAIN");
+ invoke(true,0x1000,16);check(response==0 and rotations==0,"CHANNEL_HANDOFF_EOF");
+ split();_=channels[0].close(1,channels[0].cap(0));invoke(false,0x1000,16);
+ check(response==-32 and rotations==0,"CHANNEL_HANDOFF_EPIPE");
+ split();fill(32);invoke(false,0x1000,16);check(response==-11 and rotations==0,"CHANNEL_HANDOFF_FULL");
+ split();active=1;invoke(true,0x1000,16);check(response==-11 and rotations==0,"CHANNEL_HANDOFF_EMPTY");
+ split();fill(32);invoke(false,0x1000,0);check(response==0 and rotations==0,"CHANNEL_HANDOFF_ZERO");
+ split();fill(16);invoke(false,0,16);check(response==-14 and rotations==0 and channels[0].stream.count==16,"CHANNEL_HANDOFF_FAULT");
+}
+const Counts=struct {calls:usize=0,positive:usize=0,eagain:usize=0,waits:usize=0};
+fn exchange(phase:u32) Counts {
+ split();import_channel_phase=phase;scheduled=true;
+ var counts:Counts=.{};var written:usize=0;var read:usize=0;
+ const bytes=128*1024;
+ while(read<bytes) {
+  if(active==0 and written==bytes) {active=1;continue;}
+  const caller=active;
+  if(caller==0)for(0..16)|i|put(0x1000+i,@truncate(written+i));
+  invoke(caller==1,0x1000,16);counts.calls+=1;
+  if(response==-11) {counts.eagain+=1;counts.waits+=1;active=1-active;continue;}
+  check(response==16 and states[caller].context().frame.rax==16,"CHANNEL_CONTROL_RESULT");counts.positive+=1;
+  if(caller==0)written+=16 else {
+   for(0..16)|i|check(backing[1][2][i]==@as(u8,@truncate(read+i)),"CHANNEL_CONTROL_BYTES");
+   read+=16;
+  }
+ }
+ check(written==bytes and channels[0].stream.count==0,"CHANNEL_CONTROL_COMPLETE");
+ return counts;
+}
+test "controlled128KiB FIFO removes failed probes without changing completed bytes" {
+ const previous=exchange(3);const handoff=exchange(4);
+ check(previous.positive==16384 and handoff.positive==16384,"CHANNEL_CONTROL_PROGRESS");
+ check(previous.eagain==8190 and previous.waits==8190,"CHANNEL_CONTROL_BASELINE");
+ check(handoff.eagain==0 and handoff.waits==0 and handoff.calls==16384,"CHANNEL_CONTROL_REDUCTION");
+ std.debug.print("CHANNEL_HANDOFF_CONTROL bytes=131072 positive={d} baseline_probes={d} baseline_eagain={d} baseline_waits={d} handoff_probes={d} handoff_eagain={d} handoff_waits={d}\n",.{handoff.positive,previous.calls,previous.eagain,previous.waits,handoff.calls,handoff.eagain,handoff.waits});
+}
 '''
 
 
@@ -117,24 +244,44 @@ class ChannelCopy(unittest.TestCase):
         source = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         helper = block(source, 'const ChannelBuffer = struct') + ';\n' + block(source, 'fn channelBuffer(')
         lookup = block(source, 'fn byte(').replace('    for (s.pages', '    lookups += 1;\n    for (s.pages', 1)
+        condition = 'p.address != 0 and p.flags & 5 == 5 and address >= p.address and address - p.address < 4096'
+        self.assertIn('if (' + condition + ')', lookup)
+        lookup = lookup.replace('if (' + condition + ')', 'if (blk: { probes += 1; break :blk ' + condition + '; })')
+        hint = ''
+        if 'fn channelByte(' in source:
+            hint = block(source, 'fn channelByte(').replace('{\n', '{\n    lookups += 1;\n', 1)
+            self.assertIn('const page = s.pages[hint];', hint)
+            self.assertIn('if (' + condition + ')', hint)
+            hint = hint.replace('const page = s.pages[hint];', 'probes += 1; const page = s.pages[hint];')
+            hint = hint.replace('if (' + condition + ')', 'if (blk: { probes += 1; break :blk ' + condition + '; })')
         operation = block(source, 'fn channelOperation(')
         tail = operation[operation.index('    const selected = ownedChannel'):]
         owned = block(source, 'fn ownedChannel(').replace('@import("../../native_channel.zig")', 'C')
-        function = 'fn transfer(f:*const Frame) *const Frame {const s=&states[active];\n' + tail
+        handoff = block(source, 'fn channelHandoff(').replace('@import("../../native_channel.zig")', 'C')
+        commit = block(source, 'fn result(').replace('fn result(', 'fn commitResult(', 1)
+        function = commit + '\n' + handoff + '\nfn transfer(f:*const Frame) *const Frame {const s=&states[active];\n' + tail
         variants = [
-            ('actual', helper, function, None),
-            ('second-write-right', helper.replace('byte(s, address + length, write)', 'byte(s, address + length, false)'), function, 'CHANNEL_READONLY_SECOND'),
-            ('contiguous-backing', helper.replace('second = next[0 .. count - length];', '_ = next; second = first[length..count];'), function, 'CHANNEL_BYTES'),
-            ('early-effect', helper, function.replace('    const buffer = channelBuffer', '    if (reading and selected.stream.count > 0) { const p = byte(s, @intCast(f.rsi), true) orelse unreachable; p.* = @intCast(selected.stream.pop()); }\n    const buffer = channelBuffer'), 'CHANNEL_QUEUE_UNCHANGED'),
-            ('repeated-lookup', helper, function.replace('const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];', '_ = buffer; const p = byte(s, @intCast(f.rsi + i), reading).?;'), 'CHANNEL_LOOKUP_BOUND'),
+            ('actual', helper, function, hint, None),
+            ('no-handoff', helper, function.replace('    channelHandoff(selected, reading, amount);', ''), hint, 'CHANNEL_HANDOFF_BOUNDARY'),
+            ('early-handoff', helper, function.replace('    result(s, @intCast(amount));', '    channelHandoff(selected, reading, amount);\n    result(s, @intCast(amount));'), hint, 'CHANNEL_HANDOFF_COMMITTED'),
+            ('dead-peer-handoff', helper, function.replace(' or !states[peer].admitted or states[peer].terminal', ''), hint, 'CHANNEL_HANDOFF_LIVE'),
+            ('wrong-profile-handoff', helper, function.replace('    if (!importEnabled()) return;', ''), hint, 'CHANNEL_HANDOFF_PROFILE'),
+            ('second-write-right', helper.replace('channelByte(s, address + length, write)', 'channelByte(s, address + length, false)'), function, hint, 'CHANNEL_READONLY_SECOND'),
+            ('contiguous-backing', helper.replace('second = next[0 .. count - length];', '_ = next; second = first[length..count];'), function, hint, 'CHANNEL_BYTES'),
+            ('early-effect', helper, function.replace('    const buffer = channelBuffer', '    if (reading and selected.stream.count > 0) { const p = byte(s, @intCast(f.rsi), true) orelse unreachable; p.* = @intCast(selected.stream.pop()); }\n    const buffer = channelBuffer'), hint, 'CHANNEL_QUEUE_UNCHANGED'),
+            ('repeated-lookup', helper, function.replace('const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];', '_ = buffer; const p = byte(s, @intCast(f.rsi + i), reading).?;'), hint, 'CHANNEL_LOOKUP_BOUND'),
+            ('unchecked-hit-flags', helper, function, hint.replace('page.flags & 5 == 5', 'true'), 'CHANNEL_HINT_FLAGS'),
+            ('unchecked-hit-write', helper, function, hint.replace('if (write and page.flags & 2 == 0) return null;', ''), 'CHANNEL_HINT_FLAGS'),
+            ('unchecked-hit-count', helper, function, hint.replace('hint < s.count and hint < s.backing.len', 'hint < s.pages.len and hint < s.backing.len'), 'CHANNEL_HINT_COUNT'),
+            ('old-backing-hit', helper, function, hint.replace('return &s.backing[hint][address - page.address];', 'return &backing[0][hint][address - page.address];'), 'CHANNEL_CURRENT_BACKING'),
         ]
         with tempfile.TemporaryDirectory(prefix='aether-channel-copy-') as directory:
             out = Path(directory)
             options = out / 'options.zig'
             options.write_text('pub const native_service_channel_wait=false;')
-            for name, view, transfer, oracle in variants:
+            for name, view, transfer, hinted, oracle in variants:
                 path = out / (name + '.zig')
-                path.write_text(SCAFFOLD + af09_prelude(source) + lookup + '\n' + view + '\n' + owned + '\n' + transfer + CASES)
+                path.write_text(SCAFFOLD + af09_prelude(source) + lookup + '\n' + hinted + '\n' + view + '\n' + owned + '\n' + transfer + CASES)
                 command = ['zig', 'test', '--cache-dir', str(ROOT / '.zig-cache'), '--global-cache-dir', str(ROOT / '.zig-cache/global'),
                            '--dep', 'channel', '--dep', 'build_options', '-Mroot=' + str(path),
                            '-Mchannel=' + str(ROOT / 'kernel/native_channel.zig'), '-Mbuild_options=' + str(options)]
@@ -147,6 +294,9 @@ class ChannelCopy(unittest.TestCase):
                     self.assertIn(oracle, run.stderr, name + run.stderr)
                 else:
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                    for line in run.stderr.splitlines():
+                        if "CHANNEL_HANDOFF_CONTROL bytes=" in line:
+                            print(line[line.index("CHANNEL_HANDOFF_CONTROL bytes="):])
 
 
 if __name__ == '__main__':

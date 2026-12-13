@@ -1,0 +1,289 @@
+# Native bytecount import fit
+
+The selected profile supports one direct command under a fresh Rust filesystem
+Owner. The importer and cold validation use the pinned package scripts. The
+approved limits cover nine applications, seven pipes, a fixed 64 MiB native
+pool and a 1,152-byte launch record. [Issue 18 design and decision](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259709925)
+
+For both installed runs, the root shell redirects bytecount's input and output
+and follows the command with `exit $?`. This keeps Zsh from replacing the
+shell with its final command and passes the child's status back to the Owner.
+Only a child can exec. The import startup check accepts this exact command.
+
+The installed executable uses the Owner's separate 48 KiB cache at `0x9c0000`.
+Only the import profile can pass this address to the kernel. The kernel requires
+the exact mapped length for phase 8. The import and query `--runtime-host-tests`
+exercise the Owner call and check that invalid spans never reach the kernel.
+
+From the system root, use the existing pinned SDK, tool lock and offline
+archives. The source builds and host controls do not start a guest.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_native_package_import.py -v
+python3 -B -m unittest discover -s sys-init/tests -p test_package_import_image.py -v
+python3 -B -m unittest discover -s sys-init/tests -p test_package_import_run.py -v
+python3 -B sys-init/scripts/build-r1-zsh-owner.py import-fit --runtime-host-tests \
+  --work "$work/import-controls" --rustc "$rustc"
+python3 -B sys-init/scripts/build-r1-zsh-owner.py import-fit --host-tests \
+  --work "$work/import-file-controls" --rustc "$rustc" --zig "$zig"
+python3 -B userland/experiments/filesystem-service/r1-zsh-source.py --import-only \
+  --sdk "$sdk" --sources "$sources" --tools-lock "$tools" --out-dir "$work/import-zsh"
+python3 -B userland/experiments/awk-reference/build-native.py --import \
+  --sdk "$sdk" --archive "$mawk_archive" --tools-lock "$tools" --out-dir "$work/import-mawk"
+python3 -B userland/experiments/package-hash-fit/build.py --profile state-import \
+  --sdk "$sdk" --archive "$toybox_archive" --tools-lock "$tools" --work "$work/import-toybox"
+```
+
+The AEPQ0002 reference carries 19 source members. The three seed roles publish
+mawk and the base directories, Toybox, then the pinned scripts, bundle and
+input. The workspace needs all 19 original filenames from
+`package_import_payload.py`. The independently checked bundle descriptor and
+target digests are required by the Rust Owner builder.
+
+```sh
+python3 -B sys-init/scripts/build-r1-zsh-owner.py "$role" --import-inputs "$assets" \
+  --import-descriptor-sha256 "$descriptor_sha" --import-target-sha256 "$target_sha" \
+  --work "$owner_work" --rustc "$rustc" --linker "$lld" --objcopy "$objcopy" \
+  --objdump "$objdump" --zig "$zig"
+```
+
+For a fresh non-boot lease, path metadata and verified-file checks reuse the
+complete metadata reply that just validated that same held object's identity.
+They perform no intervening persistent mutation and keep the existing close and
+failure ordering. Caller-held files and permanent boot directories still make a
+fresh metadata request. The receipt is copied directly into the caller's current
+result buffer; it is not an object, path or handle cache.
+
+Each qualifying call removes one namespace opcode12 request and its four64-byte
+frames: the header, reply and two padded metadata body frames. At full16-byte
+transfers this removes16 successful transfers, or32 ordinary observation/transfer
+credits. Read, EOF, hash, identity and final-close checks remain. This is an exact
+per-call wire reduction, not a measured whole-import saving or completion claim.
+The `--host-tests` command above exercises actual import Source/Client code,
+including its other compiled test cases, with controlled disk replies and the
+real digest implementation. It checks exact request order/count, repeat-call
+freshness, held/boot leases, malformed metadata, identity and final-close errors.
+The existing query-list `--host-tests` command checks the unchanged query profile.
+
+The persistent backend checks both live parent directories and the exact source
+object before a rename. Package publication performs the stage and record moves
+separately. Crash recovery can therefore encounter an unregistered stage.
+The focused control entry point is described in the [filesystem service
+README](../../userland/experiments/filesystem-service/README.md).
+
+The source image builder binds each phase to an adjacent reviewed `artifacts.json`
+whose member hashes cover the same 19 files plus that phase's engine, Owner and
+Zsh. It verifies the two independent bundle pins and the composed envelope
+digest. After matching and reviewing the component fits, its arguments are
+`build-persistent-zsh.py "$role" "$image_work" --source-inputs "$role_inputs"`
+along with the reviewed `--source-artifact-lock-sha256`, both import bundle pins,
+and the pinned `--zig`, `--rustc` and `--xorriso` tools.
+
+The guarded `run-package-import.py` runner uses one original disposable disk.
+After the three seed stages it selects import, list, files, verify and run in
+that order. The `reboot-import-list`, `reboot-import-files`,
+`reboot-import-verify` and `reboot-import-run` stages reuse the matching source
+images on the stopped disk. Each stage requires a passing predecessor, matching
+input identity, confirmed export and host stop, and the previous whole-disk
+hash. The first run creates and writes `/pkg/output`. The repeated run checks the
+held two-byte preimage and writes exactly `6` plus LF at offset zero.
+
+Phase 4 needs at least 592 namespace requests for startup, necessary mutation
+work and shutdown. Adding the first pass of each required Find scan raises the
+current source-derived floor to 1,048. Ordinary reads, stats and further
+directory requests are additional. Verify has a partial floor of 332
+including its first state and stage scans and shutdown. Read-only phases
+reuse complete directory snapshots and load the verified installed record
+into the otherwise unused binary.sh cache while the session holds the disk
+read-only.
+
+The approved diagnostic uses 8,192 requests and 512 KiB of host stdout
+capture for import, 2,048 requests and 128 KiB for verify, and 512 requests
+for list and files. Seed and installed bytecount run stay at 256 requests.
+Remaining stages retain 64 KiB of stdout capture. The guest deadlines,
+mutation limits and six-request shutdown reserve apply to every stage.
+[Diagnostic approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7261028340)
+
+Only the phase 4 importer waits for namespace transport progress through the
+existing event park under its original absolute deadline. It preserves the
+sequence observed before the transfer that returned EAGAIN, so an event between
+that transfer and park registration causes an immediate recheck. Unrelated or
+spurious events are hints; the original framed transfer must still complete.
+Partial frames, errors and deadline expiry keep their existing behavior. Other
+import phases, query/hash profiles and peer waits retain their existing yield
+path. The `import-fit --runtime-host-tests` command above checks both transfer
+directions, the event race, delayed and partial progress, deadline and budget
+refusals, malformed observations and phase isolation using controlled kernel
+leaves. These host counts do not establish native timing or complete import fit.
+
+Only the `import` stage adds host receipt timing to its transport record. The
+`uart_host_timing` object uses schema `aether-import-uart-host-timing-v1`, with
+`fields` equal to `["line_start", "line_end", "elapsed_us"]` and `units` equal
+to `["bytes", "bytes", "microseconds"]`. Each `events` row holds those three
+integers. Offsets select the original half-open byte range in `uart.bin`,
+including LF; the line itself identifies admission, terminal or cleanup.
+`clock` is `host-monotonic-elapsed`, `origin` is `capture-start`, and `timestamp`
+is `read-completing-line`. The timestamp belongs to the host read that receives
+the line's LF. Lines completed in one read share a timestamp, including during
+stop/drain. Host scheduling and buffering are included; these are not guest
+execution times.
+
+The parser recognizes the existing `NATIVE MEMORY admitted slot=`,
+`NATIVE terminal slot=` and `NATIVE CLEANUP v=1 slot=` prefixes. It scans only
+newly retained stdout bytes and stores offsets rather than another UART copy.
+The existing stdout byte cap also bounds the event count. A cap-cut or
+unterminated line has no event; `stdout_truncated` records stdout overflow and
+`last_complete_line_offset` identifies the retained complete-line extent.
+Prefix timing is diagnostic and does not validate the line. The exact UART,
+its digest, deadlines, capture limits and all success/failure acceptance checks
+remain unchanged. Seeds, list, files, verify, installed execution and other
+runner profiles do not enable timing. The focused `test_package_import_run.py`
+command above checks split reads, actual stop/drain, truncation, role isolation
+and the maximum event count under the existing capture cap, without a guest.
+[Host timing discussion](https://github.com/gonz0w/Aether/issues/18#issuecomment-7264699182)
+
+The closed import profile allows 132 KiB of Owner RX and 208 Owner pages
+within the existing 64 MiB pool. The approved 16 KiB stack leaves 16,376
+usable bytes at the existing stack top. The matched importer and verify Owners
+link at 129,968 RX bytes and 30,776 Runtime bytes, and both pass the linked
+14,472-byte stack audit. Reviewed offline sizing and an exact run disposition
+precede the approved bounded diagnostic approach for namespace usage and timing.
+[Code and backing approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260732791)
+[Stack approval](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260859289)
+[Evidence approach](https://github.com/gonz0w/Aether/issues/18#issuecomment-7260937662)
+
+On an import-profile EPIPE failure or a dispatch EIO (−5), the Owner can append a
+16-byte ASCII observation after its existing failure row using one spare
+cleanup credit. The last field, N plus two hexadecimal digits, names the
+last counted namespace request header. Zero means none. Body frames keep
+the header's opcode. A peer observation gives the slot, transfer direction
+and cached request family (F for FILE, S for stream, X for exec, K for fork,
+C for child-ready, ? for an incomplete header). The next two digits hold the
+low opcode byte for FILE or stream requests. A startup write can have no
+cached request. FS xport and FS reply distinguish a filesystem transport
+error from a remote error. An untraced row identifies the last counted opcode
+without identifying which component produced the error.
+Short diagnostic output leaves the original failure and cleanup in force.
+
+For phase4 dispatch EIO, a recorded namespace opcode11 (RemoveDirectory) attempt
+uses that same optional16-byte slot for `N1 `, twelve lowercase hexadecimal
+digits, and LF. Decode the digits into six bytes. Bytes0–3 hold the raw signed32
+reply status, little endian. Byte4 contains these bit flags:
+
+- Bit0: this op11 is still the last counted namespace header; clear means historical.
+- Bit1: an op11 attempt was recorded.
+- Bit2: its first receive completed the64-byte frame.
+- Bit3: the complete frame matches AF09 magic, request epoch, zero reply token
+  and zero reserved word7. This checks structure only.
+- Bit4: the raw status fits signed32 and bytes0–3 are available.
+- Bit5: the complete reply has a nonzero assigned TXG.
+- Bit6: the complete reply has a nonzero staged-byte length.
+- Bit7: the first receive was attempted.
+
+Byte5 is the raw mutation-state value;255 means255 or greater. Interpret status,
+state and header flags only when bit2 is set, and status only when bit4 is set.
+Flags3 mark an admitted request without a receive attempt; flags131 mark an
+incomplete receive. For example, `N1 e4ffffff9f00` plus LF records a structurally
+valid, complete unassigned −28 reply for the latest namespace header. These are
+raw header observations. The existing Client still validates semantic status,
+state, TXG and byte relationships and can retire on a malformed reply. No
+replay or continued admission follows from this record.
+
+A new op11 resets the observation. A different counted header marks it historical;
+body frames do neither. It freezes before containment and survives Client close.
+It does not identify a FILE path or claim to be the terminal cause. Other phases,
+successful runs and EPIPE retain their existing output. No additional serial
+call, authority, credit, mapping or timing allowance is introduced. The existing
+`import-fit --runtime-host-tests` command checks actual Namespace framing and
+Client validation/retirement, split and incomplete replies, stale/wrong headers,
+raw wide fields, historical/current attribution, phase/freeze gates and bounded
+failure output. Its extra direct Client link applies only to this host test.
+
+The phase4 engine emits D9 version2 only when its last named operation was a
+dispatched RemoveDirectory with a preserved policy result. Byte4 is the engine's
+actual mutation-attempt count. Byte5 records0 for success,1 WriteLimit,2 Full,
+3 Denied,4 Backend,5 WriteFailed,6 Uncertain or7 other. Bytes6–7 contain the full
+bounded request count as little-endian unsigned16. D9 stop, flags, errno, opcode
+and reply offsets retain their existing meanings. Other requests and roles use
+version1. Decode only fields whose complete bytes were received; a short prefix
+cannot supply the later errno/opcode/reply fields. Engine attempts and the Owner's
+successful nonzero-TXG mutation count are different quantities.
+
+Phase 4 can also append a credit observation after a failure, using only spare
+prepaid serial calls and the existing 112-byte aggregate diagnostic ceiling.
+The first timeout observed in the instrumented Budget/event, channel-transfer,
+Runtime control/receipt, Files-return, Namespace framed-return or final-run
+boundary is retained. This is not necessarily the terminal cause: a caller can
+handle a timeout or translate it into a different error. Direct copy, exec and
+serial results handled inside child replies are not universally instrumented.
+The original failure row remains authoritative for the final errno and remaining
+ordinary credits. Successful runs and other phases emit no credit record.
+
+A complete record is exactly 31 ASCII bytes: `CR1 <origin> <data>` plus LF.
+`data` has 24 characters from `ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/`.
+It encodes these seven unsigned 20-bit charged-credit counts in order:
+
+1. Namespace transfers returning a positive count within the borrowed slice.
+2. Namespace transfers without such progress, including preflight refusal,
+   EAGAIN, EOF, other errors and oversized results.
+3. Namespace event waits, including their observation and park debit.
+4. Peer transfers returning a positive count within the borrowed slice.
+5. Peer transfer/poll attempts without such progress, including preflight
+   refusal, EAGAIN, EOF, other errors and oversized results.
+6. Peer waits/yields, including their observation debit.
+7. Runtime control/receipt calls and dispatch observations/parks.
+
+Counts measure successful ordinary-credit debits, not calls or payload bytes.
+Each transfer category includes its preceding observation debit; a refusal after
+that debit still contributes one. The fields cover disjoint synchronous leaves,
+so nested namespace work is not also charged as a peer poll. The remaining
+category is `(999988 - b) - sum(fields)`, where `b` is the original failure row's
+remaining ordinary credits. It includes endpoint prepayments and other work.
+No prepaid cleanup credit is counted again. Counters freeze before containment.
+
+Pack each field least significant bit first, concatenate the seven 20-bit
+fields, and map successive six-bit groups to the alphabet above, low bit first.
+The final character's upper four bits are zero. There is no `=` padding or
+sentinel. A decoder must reject incomplete records, wrong length/alphabet,
+nonzero unused bits or a sum exceeding `999988 - b`.
+
+Origins identify the first instrumented boundary returning or detecting -110:
+`C` is insufficient ordinary credits; `O` is a raw event observation result;
+`D` is the local deadline check after a successful observation; `K` is a raw
+kernel park result; `W` is the local deadline check after a successful park;
+`I` is an inherited failed Budget. `F` is a forwarded transfer/control/Files
+result or an otherwise untagged final-run boundary, with no inferred lower
+cause. `P` is Namespace framed-loop poll exhaustion: every -110 from its
+transfer/wait leaves is observed first, so an otherwise untagged framed -110
+identifies that loop bound. Error auxiliary registers are never observations.
+
+With only one spare serial call, the Owner emits the six-byte origin-only
+record `CR0 <origin>` plus LF. It contains no counts. With no spare call, or
+insufficient remaining byte capacity, it omits the credit record. Existing
+EPIPE/dispatch-EIO IO rows take priority. Each chunk is attempted once, with no
+observation, wait or retry; short, erroneous or unknown serial results stop the
+optional output. Mandatory console-close and fault credits remain reserved.
+The existing `import-fit --runtime-host-tests` command checks charge partition,
+partial preflight refusal, all origin boundaries, framing-loop exhaustion,
+encoding, fallback and output failures. Host checks do not establish native
+credit demand, timing, export or import completion.
+
+The import-profile regular-file provider joins two nonempty spans totaling at most 96
+bytes within one guarded write. It rechecks their captured lengths, exact total
+and disjoint valid ranges after guard entry. Larger writes keep their borrowed
+4096-byte prefix; stream/TTY writes keep16-byte behavior. Known partial results
+remain musl's responsibility, and unknown results do not permit replay.
+
+An actual-source host control of the pinned mawk string-output branch and musl
+stdout/overflow/write path, with the real FILE adapter and current package data,
+found three writes each for manifest208 bytes, build metadata689 bytes and modes77
+bytes: buffered first-line prefix, separate newline, then final flush. The first
+lines are95,18 and29 bytes. The bounded join changes those three-write sequences
+to two writes with identical contents. That saves three FILE requests in the host
+control. The original lower bound of 73 effects omitted six writes from the three
+mawk outputs and two explicit Zsh flushes. Accounting for these raises the lower
+bound to 81 before the change and 78 after it. The actual workload must still
+finish within the 80-attempt limit on Aether. The filesystem README documents
+`query-file-controls.py --musl-source PATH` for checking the provider's handling
+of writes and its other profiles. Separate linked fits and native evidence
+qualify the workload.

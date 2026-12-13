@@ -10,6 +10,9 @@ static int hash_private_acl(uint64_t mode, uint64_t flags, uint64_t uid,
                             uint64_t gid, uint64_t count, int bytes,
                             const zfs_ace_hdr_t acl[3])
 {
+#ifdef AETHER_FS_PACKAGE_IMPORT
+    return import_acl_matches(mode, flags, uid, gid, count, bytes, acl);
+#else
     int directory = mode == (S_IFDIR | 0700);
     int executable = mode == (S_IFREG | 0700);
     if ((!directory && !executable && mode != (S_IFREG | 0600)) ||
@@ -26,6 +29,7 @@ static int hash_private_acl(uint64_t mode, uint64_t flags, uint64_t uid,
         {ACE_ACCESS_ALLOWED_ACE_TYPE, ACE_GROUP | ACE_IDENTIFIER_GROUP, common},
         {ACE_ACCESS_ALLOWED_ACE_TYPE, ACE_EVERYONE, common}};
     return memcmp(acl, expected, sizeof(expected)) ? EACCES : 0;
+#endif
 }
 static int hash_checked_acl(aether_zpl_view *view, sa_handle_t *handle,
                             const aether_zpl_metadata *metadata)

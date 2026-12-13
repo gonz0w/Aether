@@ -73,6 +73,47 @@ pub fn queryArguments(raw: *const [query_record_size]u8) Error!QueryArguments {
     if (next != used) return error.InvalidLaunch;
     return result;
 }
+pub const import_record_size = 1152;
+pub const ImportArguments = struct {
+    argc: usize,
+    envc: usize,
+    used: usize,
+    role: u16,
+    offsets: [32]u16,
+    strings: [1024]u8,
+};
+/// Closed package queries use a canonical packed vector. Offsets must describe
+/// every active string exactly once, with no aliases or unvalidated gaps.
+pub fn importArguments(raw: *const [import_record_size]u8) Error!ImportArguments {
+    const argc = std.mem.readInt(u16, raw[0..2], .little);
+    const envc = std.mem.readInt(u16, raw[2..4], .little);
+    const used = std.mem.readInt(u16, raw[4..6], .little);
+    const role = std.mem.readInt(u16, raw[8..10], .little);
+    if ((role != 0 and role != 3) or argc == 0 or argc > 20 or envc > 12 or used > 1024 or
+        std.mem.readInt(u16, raw[6..8], .little) != 1 or
+        !std.mem.allEqual(u8, raw[10..16], 0) or
+        !std.mem.allEqual(u8, raw[80..128], 0) or
+        !std.mem.allEqual(u8, raw[128 + @as(usize, used) ..], 0))
+        return error.InvalidLaunch;
+    var result = ImportArguments{ .argc = argc, .envc = envc, .used = used, .role = role, .offsets = undefined, .strings = undefined };
+    @memcpy(&result.strings, raw[128..1152]);
+    var next: usize = 0;
+    for (&result.offsets, 0..) |*offset, i| {
+        offset.* = std.mem.readInt(u16, raw[16 + i * 2 ..][0..2], .little);
+        const active = i < argc or (i >= 20 and i - 20 < envc);
+        if (!active) {
+            if (offset.* != 0) return error.InvalidLaunch;
+            continue;
+        }
+        if (offset.* != next or next >= used) return error.InvalidLaunch;
+        const length = std.mem.indexOfScalar(u8, result.strings[next..used], 0) orelse return error.InvalidLaunch;
+        if ((i == 0 and length == 0) or length + 1 > (if (i < 20) @as(usize, 160) else 80))
+            return error.InvalidLaunch;
+        next += length + 1;
+    }
+    if (next != used) return error.InvalidLaunch;
+    return result;
+}
 pub const launch_stack_pointer = 0x0800c000;
 pub const launch_data_address = 0x0800e000;
 pub const launch_strings_address = launch_data_address + 256;
@@ -104,6 +145,17 @@ pub fn packageStack(args: *const PackageArguments, image: *const elf.Image, auxi
 }
 pub fn queryStack(args: *const QueryArguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
     if (args.argc == 0 or args.argc > 20 or args.envc > 10) return error.InvalidLaunch;
+    var result = StackWords{};
+    result.append(args.argc);
+    for (0..args.argc) |i| result.append(package_launch_strings_address + @as(usize, args.offsets[i]));
+    result.append(0);
+    for (0..args.envc) |i| result.append(package_launch_strings_address + @as(usize, args.offsets[20 + i]));
+    result.append(0);
+    appendAuxiliary(&result, image, auxiliary, package_launch_strings_address);
+    return result;
+}
+pub fn importStack(args: *const ImportArguments, image: *const elf.Image, auxiliary: StackAuxiliary) Error!StackWords {
+    if (args.argc == 0 or args.argc > 20 or args.envc > 12) return error.InvalidLaunch;
     var result = StackWords{};
     result.append(args.argc);
     for (0..args.argc) |i| result.append(package_launch_strings_address + @as(usize, args.offsets[i]));
@@ -185,6 +237,11 @@ pub fn operatorNoteApplicationBundle(raw: []const u8) Error!Bundle {
 pub fn bytecountApplicationBundle(raw: []const u8) Error!Bundle {
     if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX011")) return error.InvalidLaunch;
     return threeImageBundleLimit(raw, 112, @import("arch/x86_64/native_fs_roles.zig").bytecount_owner_code_limit, elf.application_limits.file_bytes);
+}
+/// Kernel-selected import composition reserves entropy for all ten non-engine domains.
+pub fn importApplicationBundle(raw: []const u8) Error!Bundle {
+    if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX012")) return error.InvalidLaunch;
+    return threeImageBundleLimit(raw, 192, @import("arch/x86_64/native_import_roles.zig").owner_code_limit, elf.application_limits.file_bytes);
 }
 fn threeImageBundleLimit(raw: []const u8, header: usize, limit: usize, image_limit: usize) Error!Bundle {
     if (raw.len < header) return error.InvalidLaunch;
@@ -653,4 +710,63 @@ test "query packed arguments preserve long argv and reject noncanonical records"
     // Removing the last terminator cannot read the unused zero tail.
     raw[293] = 'x';
     try std.testing.expectError(error.InvalidLaunch, queryArguments(&raw));
+}
+
+test "import packed arguments retain canonical ownership and larger environment" {
+    var raw: [import_record_size]u8 = @splat(0);
+    std.mem.writeInt(u16, raw[0..2], 1, .little);
+    std.mem.writeInt(u16, raw[2..4], 1, .little);
+    std.mem.writeInt(u16, raw[4..6], 75, .little);
+    std.mem.writeInt(u16, raw[6..8], 1, .little);
+    std.mem.writeInt(u16, raw[56..58], 3, .little);
+    @memcpy(raw[128..131], "sh\x00");
+    @memcpy(raw[131..138], "DIGEST=");
+    @memset(raw[138..202], 'a');
+    try std.testing.expectEqual(@as(usize, 75), (try importArguments(&raw)).used);
+    raw[8] = 3;
+    try std.testing.expectEqual(@as(u16, 3), (try importArguments(&raw)).role);
+    raw[8] = 2;
+    try std.testing.expectError(error.InvalidLaunch, importArguments(&raw));
+    raw[8] = 0;
+    raw[80] = 1;
+    try std.testing.expectError(error.InvalidLaunch, importArguments(&raw));
+    raw[80] = 0;
+    raw[56] = 2;
+    try std.testing.expectError(error.InvalidLaunch, importArguments(&raw));
+    raw[56] = 3;
+    raw[4] = 0xff;
+    raw[5] = 0xff;
+    try std.testing.expectError(error.InvalidLaunch, importArguments(&raw));
+}
+
+test "import envelope reserves ten entropy blocks and rejects old framing" {
+    var raw: [196]u8 = @splat(0);
+    @memcpy(raw[0..8], "AENMX012");
+    for ([_]usize{ 8, 12, 16, 20 }) |offset| std.mem.writeInt(u32, raw[offset..][0..4], 1, .little);
+    const parsed = try importApplicationBundle(&raw);
+    try std.testing.expectEqual(@as(usize, 160), parsed.entropy.len);
+    try std.testing.expectEqual(@as(usize, 1), parsed.supervisor.len);
+    try std.testing.expectError(error.InvalidLaunch, bytecountApplicationBundle(&raw));
+    @memcpy(raw[0..8], "AENMX011");
+    try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(&raw));
+}
+
+test "import Owner code limit applies only to its selected bundle" {
+    const limit = @import("arch/x86_64/native_import_roles.zig").owner_code_limit;
+    const raw = try std.testing.allocator.alloc(u8, 192 + 3 + limit + 1);
+    defer std.testing.allocator.free(raw);
+    @memset(raw, 0);
+    @memcpy(raw[0..8], "AENMX012");
+    for ([_]usize{ 8, 12, 16 }) |offset| std.mem.writeInt(u32, raw[offset..][0..4], 1, .little);
+    std.mem.writeInt(u32, raw[20..24], limit, .little);
+    const exact = raw[0 .. raw.len - 1];
+    try std.testing.expectEqual(@as(usize, 132 * 1024), (try importApplicationBundle(exact)).supervisor.len);
+    std.mem.writeInt(u32, raw[20..24], limit + 1, .little);
+    try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(raw));
+
+    @memcpy(raw[0..8], "AENMX011");
+    std.mem.writeInt(u32, raw[20..24], 124 * 1024, .little);
+    _ = try bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024]);
+    std.mem.writeInt(u32, raw[20..24], 124 * 1024 + 1, .little);
+    try std.testing.expectError(error.InvalidLaunch, bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024 + 1]));
 }

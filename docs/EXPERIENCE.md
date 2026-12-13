@@ -68,3 +68,21 @@ command to stderr, monitors the original processes and writes final JSON to
 stdout. The foreground display disables Screen host command escapes. The
 operator exits Zsh with `exit 0`; timeout, detach and unknown cleanup are
 reported as failures. Existing capture and emergency diagnostic conventions apply.
+
+Issue18's closed import profile can emit one bounded plain ASCII mmap ENOMEM
+row from native engine slot0, as specified in [native memory](NATIVE-MEMORY.md).
+It reports numeric request and free-slot counts plus a fixed cause name before
+mapping effects. Other profiles and successful operations remain silent. This
+internal failure observation preserves all existing boot/emergency markers and
+adds no renderer or release-conformance claim.
+
+On a package-import engine mmap refusal, the existing numeric observation
+channel can also report ARC page counts. The import Owner can include the last
+counted namespace opcode in its existing optional failure row on dispatch EIO.
+These internal records use the current serial format and output budgets.
+
+Phase4 dispatch EIO can use that same optional16-byte slot for the raw numeric
+RemoveDirectory reply observation specified in
+[the import fit guide](../sys-init/docs/PACKAGE-IMPORT-FIT.md). It retains plain
+ASCII, existing boot markers, failure/output budgets and mandatory cleanup.
+This internal diagnostic adds no installed presentation or conformance claim.

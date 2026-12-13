@@ -29,7 +29,32 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def render(upstream, sdk, work):
+def import_linear_abd(text):
+    """Keep ordinary import I/O buffers through 128 KiB linear."""
+    original = ('boolean_t\nabd_size_alloc_linear(size_t size)\n{\n'
+                '\treturn (size < ABD_SCATTER_MIN_SIZE);\n}')
+    require(text.count(original) == 1, 'import ABD size predicate context changed')
+    selected = original.replace('size < ABD_SCATTER_MIN_SIZE', 'size <= 128U * 1024U')
+    return text.replace(original, selected, 1)
+
+
+def import_memory_arc(text):
+    """Bind import-only observations to completed ARC initialization."""
+    init = elapsed.function(text, 'arc_init')
+    fini = elapsed.function(text, 'arc_fini')
+    begin = ('#if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4\n'
+             'static unsigned aether_import_arc_ready;\n#endif\n')
+    ready = ('\n#if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4\n'
+             '    __atomic_store_n(&aether_import_arc_ready, 1U, __ATOMIC_RELEASE);\n#endif\n')
+    clear = ('\n#if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4\n'
+             '    __atomic_store_n(&aether_import_arc_ready, 0U, __ATOMIC_RELEASE);\n#endif\n')
+    text = text.replace(init, begin + init[:-1] + ready + '}', 1)
+    opening = fini.index('{') + 1
+    text = text.replace(fini, fini[:opening] + clear + fini[opening:], 1)
+    return text + '\n#include "import-memory.inc"\n'
+
+
+def render(upstream, sdk, work, *, linear_import_buffers=False):
     """Use pinned upstream and tracked adapters to render a fresh engine tree."""
     sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
     from bounded_tools import run_tool
@@ -62,7 +87,8 @@ def render(upstream, sdk, work):
         path.write_bytes(data)
         generated[name] = digest(data)
 
-    write('base/port/abd_os.c', originals['abd'])
+    write('base/port/abd_os.c', import_linear_abd(originals['abd'])
+          if linear_import_buffers else originals['abd'])
     write('base/port/backtrace-native.c', originals['backtrace'])
     write('base/port/native-diagnostics.h',
           '/* SPDX-License-Identifier: BSD-2-Clause */\n'
@@ -96,7 +122,8 @@ def render(upstream, sdk, work):
     arc = (upstream / 'lib/libzpool/arc_os.c').read_text()
     write('base/port/resources/arc_os.c', failure.instrument(elapsed.patch_arc_adapter(arc)[0], 'arc')[0])
     write('base/port/resources/arc.c',
-          elapsed.patch_arc_initializer((upstream / 'module/zfs/arc.c').read_text())[0])
+          import_memory_arc(elapsed.patch_arc_initializer((upstream / 'module/zfs/arc.c').read_text())[0]))
+    write('base/port/resources/import-memory.inc', (VOLUME / 'import-memory.inc').read_bytes())
     write('base/port/resources/resources.c', failure.instrument((ELAPSED / 'resources.c').read_text(), 'resources')[0])
     write('base/port/startup-provider.c', failure.instrument((ELAPSED / 'startup.c').read_text(), 'startup')[0])
     write('base/port/vdev_file.c', volume.patch_vdev(pool.patch_pool_vdev(originals['vdev']), write=False))

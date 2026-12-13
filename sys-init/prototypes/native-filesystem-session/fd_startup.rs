@@ -3,6 +3,11 @@
 //! Proposed AEFDB001 producer. Labels require actual owner admission/delegation.
 use abi29_dispatch_core::startup::{Identity, greeting};
 #[cfg(all(
+    native_package_import,
+    not(all(native_package_hash, native_package_query))
+))]
+compile_error!("native package import requires its matched hash/query composition");
+#[cfg(all(
     any(
         native_tty_descriptor_probe,
         any(native_tty_duplex_probe, native_tty_mode_probe)
@@ -29,12 +34,37 @@ pub const TERMINAL_BINDINGS: bool = cfg!(any(
     ))
 ))]
 compile_error!("Zsh filesystem startup requires the matched canonical MODE/SIGINT selection");
-pub const PIPE_COUNT: usize = if cfg!(native_package_query) { 4 } else { 2 };
+pub const PIPE_COUNT: usize = if cfg!(native_package_import) {
+    7
+} else if cfg!(native_package_query) {
+    4
+} else {
+    2
+};
+pub const PIPE_GENERATIONS: u32 = if cfg!(native_package_import) {
+    64
+} else if cfg!(native_package_query) {
+    15
+} else {
+    9
+};
+pub const PROCESS_GENERATIONS: u32 = if cfg!(native_package_import) { 48 } else { 15 };
+pub const PID_STRIDE: u32 = if cfg!(native_package_import) { 11 } else { 7 };
+pub const SUPERVISOR_PID: u32 = if cfg!(native_package_import) { 11 } else { 7 };
+pub const ROOT_PID: u32 = PID_STRIDE + 2;
 pub const SOURCE_COUNT: usize = 3 + PIPE_COUNT * 2;
-pub const PEER_COUNT: usize = if cfg!(native_package_query) { 5 } else { 4 };
+pub const PEER_COUNT: usize = if cfg!(native_package_import) {
+    9
+} else if cfg!(native_package_query) {
+    5
+} else {
+    4
+};
 pub const HISTORY_OFFSET: usize = 176 + SOURCE_COUNT * 16;
 pub const FACTORY_OFFSET: usize = HISTORY_OFFSET + PIPE_COUNT * 4;
-pub const BYTES: usize = if cfg!(native_package_query) {
+pub const BYTES: usize = if cfg!(native_package_import) {
+    516
+} else if cfg!(native_package_query) {
     408
 } else if cfg!(native_zsh_filesystem) {
     336
@@ -43,7 +73,9 @@ pub const BYTES: usize = if cfg!(native_package_query) {
 };
 pub const FILE_SLOTS_16: bool = cfg!(fs_file16);
 pub const FIRST_FILE_FD: u8 = if FILE_SLOTS_16 { 0 } else { 3 };
-pub const MAGIC: &[u8; 8] = if cfg!(native_zsh_process) {
+pub const MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEFDB012"
+} else if cfg!(native_zsh_process) {
     b"AEFDB009"
 } else if cfg!(native_zsh_filesystem) {
     b"AEFDB008"
@@ -62,7 +94,9 @@ pub const MAGIC: &[u8; 8] = if cfg!(native_zsh_process) {
 } else {
     b"AEFDB001"
 };
-pub const MAP_MAGIC: &[u8; 8] = if cfg!(native_zsh_process) {
+pub const MAP_MAGIC: &[u8; 8] = if cfg!(native_package_import) {
+    b"AEFDT012"
+} else if cfg!(native_zsh_process) {
     b"AEFDT009"
 } else if cfg!(native_zsh_filesystem) {
     b"AEFDT008"
@@ -114,12 +148,7 @@ pub trait ForkStreams {
 /// On any error output remains unchanged. Delivery/partial failure is external.
 pub fn encode(plan: &Plan, output: &mut [u8; BYTES]) -> Result<(), i32> {
     let identity = greeting(plan.identity, plan.shell, plan.parent)?;
-    if plan.generation == 0
-        || plan
-            .history
-            .iter()
-            .any(|g| *g > if cfg!(native_package_query) { 15 } else { 9 })
-    {
+    if plan.generation == 0 || plan.history.iter().any(|g| *g > PIPE_GENERATIONS) {
         return Err(-22);
     }
     if cfg!(native_zsh_process) && !matches!(plan.identity.slot, 1 | 2) {

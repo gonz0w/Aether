@@ -35,11 +35,11 @@ def checker_source(native,omission=None):
     scaffold=scaffold.replace('const elf=@import("elf");','const K=@import("kernel");const elf=K.elf;const launch=K.launch;')
     scaffold=scaffold.replace('const memory=@import("memory");','const memory=K.memory;').replace('const FsRoles=@import("roles");','const FsRoles=K.roles;')
     scaffold=scaffold.replace('app_binding:struct{clock:u64=0,fn bound(b:*const @This())bool{return b.clock!=0;}}=.{},',
-        'app_binding:K.App.Binding=.{},tty_signal_owner_generation:?u64=null,signal_actions:K.Pending.State=.{},')
+        'app_binding:K.App.Binding=.{},import_find:bool=false,import_callback:bool=false,tty_signal_owner_generation:?u64=null,signal_actions:K.Pending.State=.{},')
     scaffold=scaffold.replace('fn payloadBytes(s:*State)', 'fn context(s:*State)*Execution{return &s.execution;}\n fn payloadBytes(s:*State)')
     scaffold=scaffold.replace('fn result(_: *State,value:i64)void{response=value;}', 'fn result(s:*State,value:i64)void{response=value;s.execution.frame.rax=@bitCast(value);}')
     scaffold=scaffold.replace('s.admitted=false;s.execution=.{};', 's.admitted=false;s.ready=false;s.freeze_sequence=0;s.image_commit=.{};s.app_binding=.{};s.tty_signal_owner_generation=null;s.signal_actions=.{};s.execution=.{};')
-    bodies='\n'.join(block(native,'fn '+name+'(') for name in ('hashEnabled','hashRootValid','hashParentSlot','hashProcessValid','imagePreflight','copyPreflight','freezeOperation','copyOperation','execOperation','notifyParent'))
+    bodies='\n'.join(block(native,'fn '+name+'(') for name in ('importEnabled','appBindingValid','queryEnabled','hashLastSlot','hashEnabled','hashRootValid','hashParentSlot','hashProcessValid','imagePreflight','copyPreflight','freezeOperation','copyOperation','execOperation','notifyParent'))
     aliases=block(native,'fn aliases(');bodies+='\n'+aliases[:aliases.index('    asm volatile')]+'}\n'
     if omission=='clock':
         old='child.app_binding = child_binding;';assert bodies.count(old)==1;bodies=bodies.replace(old,'child.app_binding = source.app_binding;')

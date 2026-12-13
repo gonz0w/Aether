@@ -99,7 +99,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('archive', 'sdk', 'tools-lock', 'out-dir'):
         parser.add_argument('--' + name, type=Path, required=True)
-    parser.add_argument('--query', action='store_true', help='bind the full package query file transport')
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument('--query', action='store_true', help='bind the full package query file transport')
+    profile.add_argument('--import', dest='package_import', action='store_true',
+                         help='bind the selected native package import file transport')
     args = parser.parse_args()
     archive, sdk, output = args.archive.resolve(), args.sdk.resolve(), args.out_dir.resolve()
     if not output.is_relative_to(ROOT / 'userland/build') or output.exists():
@@ -180,9 +183,14 @@ def main():
         providers.BUILD,providers.SDK,providers.TOOLS = output,sdk,tools
         providers.LLVM,providers.LLD,providers.run = tools['clang'].parent,tools['lld'],run
         lib,inc = sdk / 'stage/usr/lib',sdk / 'stage/usr/include'
-        selector = 'build_query_providers' if args.query else 'build_mawk_providers'
-        bound = getattr(providers, selector)('mawk-query' if args.query else 'mawk',
-                                           sdk / 'musl-1.2.6',work,lib,inc)
+        if args.query or args.package_import:
+            selector = 'build_query_providers'
+            label = 'mawk-import' if args.package_import else 'mawk-query'
+            bound = providers.build_query_providers(
+                label, sdk / 'musl-1.2.6', work, lib, inc, package_import=args.package_import)
+        else:
+            selector = 'build_mawk_providers'
+            bound = providers.build_mawk_providers('mawk', sdk / 'musl-1.2.6', work, lib, inc)
         objects = ordered_providers(bound,work)
         report['provider'] = dict(selector=selector,
                                 flags=[identifiers(flag,locations) for flag in bound['flags']],wraps=bound['wraps'],

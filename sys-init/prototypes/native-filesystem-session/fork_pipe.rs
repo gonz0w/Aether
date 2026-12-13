@@ -38,7 +38,13 @@ enum Child {
 }
 
 /// Owner-selected SESSION profile; never selected by an application request.
-pub const SESSION_PEERS: usize = if cfg!(native_package_query) { 5 } else { 4 };
+pub const SESSION_PEERS: usize = if cfg!(native_package_import) {
+    9
+} else if cfg!(native_package_query) {
+    5
+} else {
+    4
+};
 pub type SessionPipe = SharedPipe<SESSION_PEERS, true>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,18 +76,33 @@ fn reply(result: i32) -> Outcome {
 impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
     pub(crate) const fn creation_limit() -> u32 {
         if SESSION {
-            if cfg!(native_package_query) { 15 } else { 9 }
+            if cfg!(native_package_import) {
+                64
+            } else if cfg!(native_package_query) {
+                15
+            } else {
+                9
+            }
         } else {
             3
         }
     }
 
     const fn participant_limit() -> u32 {
-        if SESSION { 15 } else { 3 }
+        if SESSION {
+            if cfg!(native_package_import) { 48 } else { 15 }
+        } else {
+            3
+        }
     }
 
     pub const fn new() -> Self {
-        assert!(PEERS == 2 || PEERS == 4 || cfg!(native_package_query) && PEERS == 5);
+        assert!(
+            PEERS == 2
+                || PEERS == 4
+                || cfg!(native_package_query) && PEERS == 5
+                || cfg!(native_package_import) && PEERS == 9
+        );
         assert!(!SESSION || PEERS == SESSION_PEERS);
         let mut peers = [Child::Absent; PEERS];
         peers[0] = Child::Ready(0);

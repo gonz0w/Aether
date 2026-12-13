@@ -11,6 +11,44 @@ mod metadata_service;
 #[path = "query-directory-service.rs"]
 mod query_directory_service;
 
+#[cfg(fs_package_import)]
+fn import_header(binding: &Binding, raw: &Message) -> Result<usize, Error> {
+    if raw[..8] != MAGIC[..] || raw[48..].iter().any(|v| *v != 0) {
+        return Err(Error::Invalid);
+    }
+    if word(raw, 2) != binding.epoch { return Err(Error::Stale); }
+    if word(raw, 1) == 16 {
+        if word(raw, 5) != 0 { return Err(Error::Invalid); }
+        return Ok(0);
+    }
+    let first = word(raw, 5) as u32 as usize;
+    let second = (word(raw, 5) >> 32) as usize;
+    if !(1..=255).contains(&first) || !(1..=255).contains(&second) {
+        return Err(Error::Invalid);
+    }
+    Ok(8 + first + second)
+}
+
+#[cfg(fs_package_import)]
+fn import_request<B: Backend, C: Clock>(binding: &Binding, owner: &mut Owner<B,C>,
+    raw: &Message, body: &[u8;MAX_READ]) -> Result<Message,Error> {
+    let handle = |id| binding.tokens.iter().flatten().find(|token|token.id==id)
+        .map(|token|token.handle).ok_or(Error::Stale);
+    let source = handle(word(raw,3))?;
+    let completion = if word(raw,1)==16 {
+        owner.import_mode(binding.peer,binding.attachment.session,source,word(raw,4))?
+    } else {
+        let first=word(raw,5) as u32 as usize;
+        let second=(word(raw,5)>>32) as usize;
+        let child=u64::from_le_bytes(body[..8].try_into().unwrap());
+        if child==0 { return Err(Error::Invalid); }
+        owner.import_rename(binding.peer,binding.attachment.session,(source,
+            handle(word(raw,4))?),handle(child)?,&body[8..8+first],&body[8+first..8+first+second])?
+    };
+    let mut reply=message(binding.epoch,0);
+    put(&mut reply,4,completion.txg);put(&mut reply,6,completion.state);Ok(reply)
+}
+
 pub(super) fn lengths(binding: &Binding, raw: &Message) -> Result<(usize, usize), Error> {
     if raw[..8] != MAGIC[..] || raw[48..].iter().any(|byte| *byte != 0) {
         return Err(Error::Invalid);
@@ -105,17 +143,33 @@ pub fn run<B: Backend, C: Clock, T: Channel>(
 }
 
 pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
-    mut owner: Owner<B, C>,
+    mut owner: impl core::borrow::BorrowMut<Owner<B, C>>,
     mut channel: T,
     epoch: u64,
     provision: impl FnOnce(&mut Owner<B, C>) -> Result<(Binding, Option<Entry>), Error>,
 ) -> Report {
+    let owner = owner.borrow_mut();
     let mut ready = false;
     let mut requests = 0usize;
     let mut last_write = None;
+    #[cfg(fs_package_import)]
+    let mut observation = import_diagnostic::Observation::default();
+    #[cfg(fs_package_import)]
+    let mut removal = None;
+    macro_rules! send_reply {
+        ($value:expr) => {{
+            let frame = $value;
+            #[cfg(fs_package_import)]
+            observation.reply(frame);
+            let status = channel.send(frame);
+            #[cfg(fs_package_import)]
+            if status.is_ok() { observation.delivered(); }
+            status
+        }};
+    }
     let mut body = [0; MAX_READ];
     let stop = (|| {
-        let (mut binding, home) = match provision(&mut owner) {
+        let (mut binding, home) = match provision(owner) {
             Ok(value) => value,
             Err(error) => return Stop::Provision(error),
         };
@@ -134,13 +188,18 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 return Stop::Receive(code);
             }
             let opcode = word(&raw, 1);
+            #[cfg(fs_package_import)]
+            {
+                observation.received(opcode);
+                removal = None;
+            }
             let data = matches!(opcode, 2 | 5);
             let length = if data {
                 match data_length(&binding, &raw) {
                     Ok(length) => length,
                     Err(error) => {
                         let rejection = failure(epoch, error);
-                        if let Err(code) = channel.send(&rejection) {
+                        if let Err(code) = send_reply!(&rejection) {
                             return Stop::ReplyLost(code);
                         }
                         return Stop::Receive(word(&rejection, 1) as i64);
@@ -151,10 +210,11 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_metadata) && opcode == 12)
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
                 || (cfg!(fs_package_query) && opcode == 15)
+                || (cfg!(fs_package_import) && matches!(opcode,16|17))
             {
                 0
             } else {
-                if let Err(code) = channel.send(&failure(epoch, Error::Invalid)) {
+                if let Err(code) = send_reply!(&failure(epoch, Error::Invalid)) {
                     return Stop::ReplyLost(code);
                 }
                 return Stop::Receive(-22);
@@ -166,7 +226,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     Ok(lengths) => Some(lengths),
                     Err(error) => {
                         let rejection = failure(epoch, error);
-                        if let Err(code) = channel.send(&rejection) {
+                        if let Err(code) = send_reply!(&rejection) {
                             return Stop::ReplyLost(code);
                         }
                         return Stop::Receive(word(&rejection, 1) as i64);
@@ -185,6 +245,20 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     return Stop::Receive(code);
                 }
             }
+            #[cfg(fs_package_import)]
+            if matches!(opcode,16|17) {
+                let length=match import_header(&binding,&raw) {
+                    Ok(length)=>length,
+                    Err(error)=>{
+                        let reply=failure(epoch,error);
+                        if let Err(code)=send_reply!(&reply){return Stop::ReplyLost(code)}
+                        return Stop::Receive(word(&reply,1) as i64)
+                    }
+                };
+                if length!=0 {
+                    if let Err(code)=receive_body(&mut channel,&mut body,length){return Stop::Receive(code)}
+                }
+            }
             // Check before provider effects; no report/counter can wrap even at
             // representation exhaustion in the separately selected runtime.
             requests = match requests.checked_add(1) {
@@ -192,10 +266,15 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 None => return Stop::Limit,
             };
             let before = owner.mutation_attempts();
-            let reply = if cfg!(fs_package_query) && opcode == 15 {
+            let reply = if cfg!(fs_package_import) && matches!(opcode,16|17) {
+                #[cfg(fs_package_import)]
+                { import_request(&binding,owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
+                #[cfg(not(fs_package_import))]
+                { failure(epoch,Error::Invalid) }
+            } else if cfg!(fs_package_query) && opcode == 15 {
                 #[cfg(fs_package_query)]
                 {
-                    query_directory_service::request(&binding, &mut owner, &raw, &mut body)
+                    query_directory_service::request(&binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_package_query))]
@@ -205,7 +284,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             } else if cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14) {
                 #[cfg(fs_directory_contexts)]
                 {
-                    directory_context_service::request(&mut binding, &mut owner, &raw, &mut body)
+                    directory_context_service::request(&mut binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_directory_contexts))]
@@ -215,7 +294,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             } else if cfg!(fs_metadata) && opcode == 12 {
                 #[cfg(fs_metadata)]
                 {
-                    metadata_service::request(&binding, &mut owner, &raw, &mut body)
+                    metadata_service::request(&binding, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_metadata))]
@@ -223,14 +302,18 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     failure(epoch, Error::Invalid)
                 }
             } else if data {
-                data_request(&binding, &mut owner, &raw, &mut body, length)
+                data_request(&binding, owner, &raw, &mut body, length)
                     .unwrap_or_else(|error| failure(epoch, error))
             } else {
                 if let Some(lengths) = names {
-                    self::request(&mut binding, &mut owner, &raw, &body, lengths)
-                        .unwrap_or_else(|error| failure(epoch, error))
+                    let result = self::request(&mut binding, owner, &raw, &body, lengths);
+                    #[cfg(fs_package_import)]
+                    if filesystem_policy::IMPORT_PHASE == 4 && opcode == 11 {
+                        removal = import_diagnostic::removal(owner.mutation_attempts(), &result);
+                    }
+                    result.unwrap_or_else(|error| failure(epoch, error))
                 } else {
-                    binding.request(&mut owner, &raw)
+                    binding.request(owner, &raw)
                 }
             };
             let dispatched = owner.mutation_attempts() != before;
@@ -254,7 +337,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     return Stop::ReplyLost(code);
                 }
             }
-            if let Err(code) = channel.send(&reply) {
+            if let Err(code) = send_reply!(&reply) {
                 return Stop::ReplyLost(code);
             }
             if (opcode == 2
@@ -287,14 +370,207 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
     body.fill(0);
     #[cfg(fs_home_native)]
     let mutation_attempts = owner.mutation_attempts();
+    #[cfg(fs_package_import)]
+    let diagnosed = if let Some(mut record) = observation.record(stop, requests, [0; 2], false) {
+        if filesystem_policy::IMPORT_PHASE == 4 {
+            if let Some(receipt) = removal {
+                import_diagnostic::encode_removal(&mut record, receipt, requests);
+            }
+        }
+        channel.failure_diagnostic(&record);
+        true
+    } else { false };
     owner.shutdown();
+    let cleanup = channel.close();
+    #[cfg(fs_package_import)]
+    if !diagnosed {
+        if let Some(record) = observation.record(stop, requests, cleanup, true) {
+            channel.failure_diagnostic(&record);
+        }
+    }
     Report {
         stop,
         ready,
         requests,
-        cleanup: channel.close(),
+        cleanup,
         last_write,
         #[cfg(fs_home_native)]
         mutation_attempts,
+    }
+}
+
+#[cfg(all(test,fs_package_import))]
+mod import_wire_tests {
+    use super::*;
+    struct Storage;
+    impl Backend for Storage {
+        fn root(&mut self)->Result<filesystem_policy::Node,Error>{Ok(filesystem_policy::Node::new(1,1,2,Kind::Directory))}
+        fn lookup(&mut self,_:filesystem_policy::Node,_:&[u8])->Result<filesystem_policy::Node,Error>{panic!("unexpected lookup")}
+        fn read(&mut self,_:filesystem_policy::Node,_:u64,_:&mut[u8])->Result<usize,Error>{panic!("unexpected read")}
+        fn write(&mut self,_:filesystem_policy::Node,_:u64,_:&[u8],_:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{panic!("unexpected write")}
+        fn mutate(&mut self,_:filesystem_policy::Node,_:filesystem_policy::Namespace<'_>,_:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{panic!("unexpected mutation")}
+    }
+    struct Time;
+    impl Clock for Time {fn utc(&mut self)->Result<filesystem_policy::Utc,Error>{panic!("unexpected clock")}}
+    struct Frames { first:Message }
+    impl Channel for Frames {
+        fn receive(&mut self,raw:&mut Message)->Result<(),i64>{*raw=self.first;Ok(())}
+        fn send(&mut self,_:&Message)->Result<(),i64>{Ok(())}
+        fn close(&mut self)->[i64;2]{[0,0]}
+    }
+    #[derive(Default)]
+    struct DiagnosticCapture {
+        records: std::vec::Vec<([u8; import_diagnostic::BYTES], bool, bool)>,
+        closed: bool,
+    }
+    struct DiagnosticStorage(std::rc::Rc<std::cell::Cell<bool>>);
+    impl Drop for DiagnosticStorage {
+        fn drop(&mut self) { self.0.set(true); }
+    }
+    impl Backend for DiagnosticStorage {
+        fn root(&mut self)->Result<filesystem_policy::Node,Error>{Storage.root()}
+        fn lookup(&mut self,n:filesystem_policy::Node,p:&[u8])->Result<filesystem_policy::Node,Error>{Storage.lookup(n,p)}
+        fn read(&mut self,n:filesystem_policy::Node,o:u64,b:&mut[u8])->Result<usize,Error>{Storage.read(n,o,b)}
+        fn write(&mut self,n:filesystem_policy::Node,o:u64,b:&[u8],t:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{Storage.write(n,o,b,t)}
+        fn mutate(&mut self,n:filesystem_policy::Node,p:filesystem_policy::Namespace<'_>,t:filesystem_policy::Utc)->Result<filesystem_policy::Completion,filesystem_policy::Lost>{Storage.mutate(n,p,t)}
+    }
+    struct DiagnosticFrames {
+        input: std::collections::VecDeque<Message>,
+        sent: usize,
+        fail_send: Option<usize>,
+        cleanup: [i64; 2],
+        dropped: std::rc::Rc<std::cell::Cell<bool>>,
+        capture: std::rc::Rc<std::cell::RefCell<DiagnosticCapture>>,
+    }
+    impl Channel for DiagnosticFrames {
+        fn receive(&mut self,raw:&mut Message)->Result<(),i64>{
+            *raw=self.input.pop_front().ok_or(-32)?;Ok(())
+        }
+        fn send(&mut self,_:&Message)->Result<(),i64>{
+            self.sent+=1;if self.fail_send==Some(self.sent){Err(-77)}else{Ok(())}
+        }
+        fn close(&mut self)->[i64;2]{
+            assert!(self.dropped.get());self.capture.borrow_mut().closed=true;self.cleanup
+        }
+        fn failure_diagnostic(&mut self,record:&[u8;import_diagnostic::BYTES]){
+            let mut capture=self.capture.borrow_mut();let closed=capture.closed;
+            capture.records.push((*record,self.dropped.get(),closed));
+        }
+    }
+    #[test]
+    fn import_diagnostic_actual_server_captures_cause_before_owner_and_channel_cleanup(){
+        for lost_reply in [false,true] {
+            let dropped=std::rc::Rc::new(std::cell::Cell::new(false));
+            let capture=std::rc::Rc::new(std::cell::RefCell::new(DiagnosticCapture::default()));
+            let mut stat=message(9,6);put(&mut stat,3,1);
+            let mut create=message(9,7);put(&mut create,3,1);put(&mut create,5,3);
+            let frames=DiagnosticFrames{input:[stat,create].into_iter().collect(),sent:0,
+                fail_send:lost_reply.then_some(2),cleanup:[0,0],dropped:dropped.clone(),capture:capture.clone()};
+            let mut owner=Owner::new(DiagnosticStorage(dropped.clone()),Time,1).unwrap();
+            let report=run_bound(&mut owner,frames,9,|owner|{
+                Binding::new(owner,7,Rights::ALL,9).map(|binding|(binding,None))
+            });
+            assert_eq!(report.requests,1);
+            assert_eq!(report.stop,if lost_reply{Stop::ReplyLost(-77)}else{Stop::Receive(-32)});
+            assert_eq!(report.cleanup,[0,0]);assert!(dropped.get());
+            let capture=capture.borrow();assert!(capture.closed);assert_eq!(capture.records.len(),1);
+            let (record,owner_closed,channel_closed)=capture.records[0];
+            assert!(!owner_closed&&!channel_closed);
+            assert_eq!(record[2],if lost_reply{2}else{1});
+            assert_eq!(record[3],if lost_reply{1|2|4}else{1|2|8});
+            assert_eq!(u64::from_le_bytes(record[16..24].try_into().unwrap()),if lost_reply{6}else{7});
+            assert_eq!(i64::from_le_bytes(record[24..32].try_into().unwrap()),0);
+        }
+    }
+    #[test]
+    fn import_diagnostic_removal_error_survives_truncated_output_only_for_current_phase4_request() {
+        for next in [false, true] {
+            let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+            let capture = std::rc::Rc::new(std::cell::RefCell::new(DiagnosticCapture::default()));
+            let mut remove = message(9, 11);
+            put(&mut remove, 3, 1);
+            put(&mut remove, 5, 1);
+            let mut name = [0; FRAME];
+            name[0] = b'd';
+            let mut input = std::collections::VecDeque::from([remove, name]);
+            if next {
+                let mut stat = message(9, 6);
+                put(&mut stat, 3, 1);
+                input.push_back(stat);
+            }
+            let frames = DiagnosticFrames { input, sent: 0, fail_send: None, cleanup: [0; 2],
+                dropped: dropped.clone(), capture: capture.clone() };
+            let mut owner = Owner::new(DiagnosticStorage(dropped), Time, 1).unwrap();
+            let report = run_bound(&mut owner, frames, 9, |owner| {
+                Binding::new(owner, 7, Rights::ALL, 9).map(|binding| (binding, None))
+            });
+            assert_eq!(report.stop, Stop::Receive(-32));
+            let capture = capture.borrow();
+            assert_eq!(capture.records.len(), 1);
+            let (record, _, _) = capture.records[0];
+            if filesystem_policy::IMPORT_PHASE == 4 && !next {
+                assert_eq!(&record[..8], &[0xd9, 2, 1, 15, 0, 3, 1, 0]);
+                assert_eq!(u64::from_le_bytes(record[16..24].try_into().unwrap()), 11);
+                assert_eq!(i64::from_le_bytes(record[24..32].try_into().unwrap()), -13);
+            } else {
+                assert_eq!(record[1], 1);
+            }
+        }
+    }
+    #[cfg(fs_package_hash_cold)]
+    #[test]
+    fn import_diagnostic_clean_shutdown_is_silent_but_close_error_is_post_cleanup(){
+        for error in [0,-9] {
+            let dropped=std::rc::Rc::new(std::cell::Cell::new(false));
+            let capture=std::rc::Rc::new(std::cell::RefCell::new(DiagnosticCapture::default()));
+            let frames=DiagnosticFrames{input:[message(9,4)].into_iter().collect(),sent:0,
+                fail_send:None,cleanup:[error,0],dropped:dropped.clone(),capture:capture.clone()};
+            let mut owner=Owner::new(DiagnosticStorage(dropped),Time,1).unwrap();
+            let report=run_bound(&mut owner,frames,9,|owner|{
+                Binding::new(owner,7,Rights::ALL,9).map(|binding|(binding,None))
+            });
+            assert_eq!(report.stop,Stop::Disconnected);assert_eq!(report.cleanup,[error,0]);
+            let capture=capture.borrow();
+            if error==0 {assert!(capture.records.is_empty());} else {
+                assert_eq!(capture.records.len(),1);
+                let(record,owner_closed,channel_closed)=capture.records[0];
+                assert!(owner_closed&&channel_closed);assert_eq!(record[3],1|2|4|8|16);
+                assert_eq!(i64::from_le_bytes(record[8..16].try_into().unwrap()),-9);
+            }
+        }
+    }
+    #[test]
+    fn import_wire_header_and_padded_body_are_fail_closed(){
+        let mut owner=Owner::new(Storage,Time,1).unwrap();
+        let binding=Binding::new(&mut owner,7,Rights::ALL,9).unwrap();
+        let mut raw=message(9,16);put(&mut raw,3,1);put(&mut raw,4,0o755);
+        assert_eq!(import_header(&binding,&raw),Ok(0));
+        put(&mut raw,5,1);assert_eq!(import_header(&binding,&raw),Err(Error::Invalid));
+        let mut raw=message(9,17);put(&mut raw,3,1);put(&mut raw,4,2);put(&mut raw,5,3|(3<<32));
+        assert_eq!(import_header(&binding,&raw),Ok(14));
+        put(&mut raw,6,1);assert_eq!(import_header(&binding,&raw),Err(Error::Invalid));put(&mut raw,6,0);
+        put(&mut raw,2,8);assert_eq!(import_header(&binding,&raw),Err(Error::Stale));put(&mut raw,2,9);
+        let mut body=[0;MAX_READ];let mut frame=[0;FRAME];frame[..8].copy_from_slice(&3u64.to_le_bytes());frame[8..14].copy_from_slice(b"oldnew");
+        assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Ok(()));
+        assert_eq!(import_request(&binding,&mut owner,&raw,&body),Err(Error::Stale));
+        frame[14]=1;assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Err(-22));assert!(body.iter().all(|v|*v==0));
+    }
+    #[test]
+    fn import_wire_actual_server_enforces_selected_complete_request_fence(){
+        let expected=match filesystem_policy::IMPORT_PHASE {
+            4 => 8192,
+            5 | 6 => 512,
+            7 => 2048,
+            _ => 256,
+        };
+        assert_eq!(REQUESTS,expected);
+        let mut owner=Owner::new(Storage,Time,1).unwrap();
+        let mut request=message(9,6);put(&mut request,3,1);
+        let report=run_bound(&mut owner,Frames{first:request},9,|owner|{
+            Binding::new(owner,7,Rights::ALL,9).map(|binding|(binding,None))
+        });
+        assert_eq!(report.requests,expected);assert_eq!(report.stop,Stop::Limit);
+        assert!(report.ready);assert_eq!(report.mutation_attempts,0);assert_eq!(report.cleanup,[0,0]);
+        assert!(matches!(owner.attach(7,Rights::ALL),Err(Error::Closed)));
     }
 }

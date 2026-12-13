@@ -74,6 +74,7 @@ impl<T: Channel> Client<T> {
         reply: &Message,
         expected: usize,
         namespace: bool,
+        mode_no_op_allowed: bool,
     ) -> core::result::Result<MutationCompletion, MutationFailure> {
         let invalid =
             |client: &mut Self| client.mutation_failure(Error::Protocol, MutationOutcome::Unknown);
@@ -89,6 +90,9 @@ impl<T: Channel> Client<T> {
         let staged = word(reply, 5);
         let state = word(reply, 6);
         if code == 0 {
+            if mode_no_op_allowed && txg == 0 && staged == 0 && state == 0 {
+                return Ok(MutationCompletion { txg: 0, bytes: 0 });
+            }
             if txg == 0 || staged != expected as u64 || state != 2 {
                 return Err(invalid(self));
             }
@@ -130,8 +134,7 @@ impl<T: Channel> Client<T> {
     fn mutation_exchange(
         &mut self,
         header: &Message,
-        first: &[u8],
-        second: &[u8],
+        parts: &[&[u8]],
         expected: usize,
         namespace: bool,
     ) -> core::result::Result<MutationCompletion, MutationFailure> {
@@ -140,7 +143,7 @@ impl<T: Channel> Client<T> {
         let mut frame = [0; FRAME];
         let mut filled = 0;
         // Rename names are one body: padding between names would change meaning.
-        for byte in first.iter().chain(second) {
+        for byte in parts.iter().flat_map(|part| part.iter()) {
             frame[filled] = *byte;
             filled += 1;
             if filled == FRAME {
@@ -157,7 +160,12 @@ impl<T: Channel> Client<T> {
         let reply = self
             .receive()
             .map_err(|error| self.mutation_failure(error, MutationOutcome::Unknown))?;
-        self.mutation_reply(&reply, expected, namespace)
+        self.mutation_reply(
+            &reply,
+            expected,
+            namespace,
+            cfg!(fs_package_import) && word(header, 1) == 16,
+        )
     }
 
     /// Existing files, explicit offset, nonempty bounded data. Server owns EOF/
@@ -184,7 +192,7 @@ impl<T: Channel> Client<T> {
         let mut header = self.request(5, handle.token);
         put(&mut header, 4, offset);
         put(&mut header, 5, bytes.len() as u64);
-        self.mutation_exchange(&header, bytes, &[], bytes.len(), false)
+        self.mutation_exchange(&header, &[bytes], bytes.len(), false)
     }
 
     pub fn namespace(
@@ -215,6 +223,60 @@ impl<T: Channel> Client<T> {
             5,
             first.len() as u64 | ((second.len() as u64) << 32),
         );
-        self.mutation_exchange(&header, first, second, 0, true)
+        self.mutation_exchange(&header, &[first, second], 0, true)
+    }
+
+    #[cfg(fs_package_import)]
+    pub fn import_mode(
+        &mut self,
+        file: Handle,
+        permissions: u16,
+    ) -> core::result::Result<MutationCompletion, MutationFailure> {
+        let (_, binding) = self
+            .binding(file)
+            .map_err(|error| self.mutation_failure(error, MutationOutcome::NotSent))?;
+        if binding.entry.kind != Kind::File
+            || binding.rights & 4 == 0
+            || !matches!(permissions, 0o644 | 0o755)
+        {
+            return Err(self.mutation_failure(Error::Invalid, MutationOutcome::NotSent));
+        }
+        let mut request = self.request(16, file.token);
+        put(&mut request, 4, u64::from(permissions));
+        self.mutation_exchange(&request, &[], 0, true)
+    }
+
+    #[cfg(fs_package_import)]
+    pub fn import_rename(
+        &mut self,
+        source: Handle,
+        from: &[u8],
+        destination: Handle,
+        to: &[u8],
+        child: Handle,
+    ) -> core::result::Result<MutationCompletion, MutationFailure> {
+        for directory in [source, destination] {
+            let (_, binding) = self
+                .binding(directory)
+                .map_err(|error| self.mutation_failure(error, MutationOutcome::NotSent))?;
+            if binding.entry.kind != Kind::Directory || binding.rights & 9 != 9 {
+                return Err(self.mutation_failure(Error::Invalid, MutationOutcome::NotSent));
+            }
+        }
+        if self.binding(child).is_err()
+            || !valid_name(from)
+            || !valid_name(to)
+            || (source == destination && from == to)
+        {
+            return Err(self.mutation_failure(Error::Invalid, MutationOutcome::NotSent));
+        }
+        let mut request = self.request(17, source.token);
+        put(&mut request, 4, destination.token);
+        put(
+            &mut request,
+            5,
+            from.len() as u64 | ((to.len() as u64) << 32),
+        );
+        self.mutation_exchange(&request, &[&child.token.to_le_bytes(), from, to], 0, true)
     }
 }

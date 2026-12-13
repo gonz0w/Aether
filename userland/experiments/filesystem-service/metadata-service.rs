@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! AF07 copied metadata, explicit little-endian fields, no backend identities.
+//! AF07 copied metadata; selected import also observes its held identity labels.
 use super::*;
 
 pub(super) fn request<B: Backend, C: Clock>(
@@ -44,5 +44,10 @@ pub(super) fn request<B: Backend, C: Clock>(
     }
     let mut reply = message(binding.epoch, 0);
     put(&mut reply, 5, 112);
+    #[cfg(fs_package_import)]
+    {
+        put(&mut reply, 6, value.node.object);
+        put(&mut reply, 7, value.node.generation);
+    }
     Ok(reply)
 }

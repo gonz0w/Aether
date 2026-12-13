@@ -1,3 +1,41 @@
+## Native import backend controls
+
+From the system root, run
+`python3 userland/experiments/filesystem-service/import-backend-controls.py --tools-lock userland/experiments/awk-reference/tools.lock.json --evidence /absolute/new/evidence-directory`.
+This bounded host check compiles the actual import-only OpenZFS mutation and ACL
+comparison bodies with controlled SA/ZAP/transaction leaves. It checks legacy
+mode rejection, exact ordinary ACLs, held identities, no-replace directory moves,
+parent accounting and partial-effect failure classification under UBSan. It does
+not qualify a real pool, native execution, export or reboot. Temporary binaries
+are removed; commands, source hashes and short logs remain in the chosen directory.
+
+`python3 userland/experiments/filesystem-service/import-engine-controls.py --tools-lock /absolute/source-tools.json --evidence /absolute/new/evidence-directory`
+compiles the eight selected engine roles, exercises held-token and publication
+refusals on the host, and checks the mutating bridge with Clippy. Compile-only
+member lengths select branches; actual engine fits use the nineteen pinned input
+files and independently supplied descriptor/target pins. These controls retain no
+engine image and do not qualify stack peak, export, reboot or the complete import
+workload's request budget. The approved request ceilings are8,192 for import,
+512 each for list and files,2,048 for verify, and256 for the three seeds and
+installed run. Mutation and shutdown reservations remain separate and unchanged.
+
+The [native bytecount import](https://github.com/gonz0w/Aether/issues/18) engine
+keeps object/generation/parent provenance for fixed inputs and one invocation's
+created candidate. Namespace opcode16 sets an ordinary mode through a held child
+token; opcode17 takes held source/destination directory tokens and a held child
+token, followed by the two names. The64-byte header uses the existing epoch and
+completion fields; the rename body begins with the little-endian child token.
+Both use existing padded body framing. Import metadata replies additionally
+observe the held object/generation in words6/7; those labels grant no authority.
+
+The engine publishes the complete bytecount stage before its package record,
+using no-replace moves, and retains assigned-failure progress without replay or
+export. The installed run may create `/pkg/output` or overwrite its held
+ordinary0600 two-byte predecessor only after reading its exact `6\n` preimage.
+One offset-zero two-byte write and exact metadata/content readback are required.
+The fresh case consumes two mutation attempts and the reboot repeat consumes one;
+other overwrite and truncation operations are outside this profile.
+
 ## Boot-session lifetime contract
 
 [FS-SERVICE-LIFETIME](../../docs/proposals/FS-SERVICE-LIFETIME.md) specifies one
@@ -1436,3 +1474,106 @@ Run python3 -B userland/experiments/filesystem-service/query-file-controls.py
 with --tools-lock .deps/source-tools.json and a fresh --evidence directory for
 the focused FILE and status flag controls. These controls use the actual
 codec/table/write code and F_GETFL/F_SETFL dispatch with host leaf observations.
+The same command checks metadata headers, padded client transport and the actual
+stat publication body for import, query and hash selections. Import metadata
+uses Owner node identities 1 through 108; query and hash retain ceilings 35 and
+8. A host Rust fixture observes actual import Namespace nodes and uses the
+production metadata encoder for records above the query ceiling. Zero and
+out-of-profile identities, wrong body lengths, malformed headers, truncated or
+nonzero-padded bodies and overflowing stat fields must not publish output.
+These controls do not qualify target ABI layout, backend metadata or a guest.
+
+The import-only private Zsh vector writer resolves the current binding inside
+one native guard. A FILE binding joins two nonempty iovecs only when their
+combined size is at most96 bytes, using96 local bytes and one op17 write. The
+measured first mawk stdout line needs at most95 bytes. After guard entry, the
+writer snapshots both spans and checks their lengths against remaining capacity,
+the exact total, and null, overflow and private-context overlap before copying.
+Larger and single-span FILE writes retain the borrowed first-nonempty prefix of
+at most4096 bytes. Both spans and the iovec array must be outside the private
+descriptor context.
+Other bindings retain the existing16-byte gather across at most two iovecs.
+Each call reports one completion; musl may continue a confirmed short write
+with a fresh guard and binding lookup. Unknown completion retires transport,
+and a nonempty zero completion returns EIO. No4096-byte gather buffer, retry,
+new wire operation, write permission or resource allowance is introduced.
+Other profiles, including the bounded operator-note writer, keep their contracts.
+
+Add `--musl-source PATH` (the pinned musl1.2.6 source tree) to the existing
+`query-file-controls.py` command to select the stdio regression controls. The
+runner checks the exact upstream `__stdio_write.c` digest and compiles its
+actual loop with the production adapter-call substitution. The actual adapter,
+context, session, routed writer and FILE client are tested with controlled
+native guard and transport leaves. Compact409-byte descriptor and259-byte target
+fixtures retain the earlier control's bytes and hashes; their split flush groups
+model the selected Zsh consumer, without claiming actual Zsh printf execution.
+The controls cover exact one/two-iovec records,95/96/97 and4096-byte boundaries,
+redirected FILE snapshots, streams, partial/error/uncertain completions, overlap
+refusal, guard-time span/length changes, descriptor changes and unchanged
+query/hash behavior. Without
+`--musl-source`, the result explicitly reports these controls as not selected.
+
+
+The package shell entry validates the closed import profile's root commands and
+nested script/callback argument shapes before actual Zsh main. The Rust Owner
+retains held-object, digest, invocation and enumeration validation; an accepted
+entry shape grants no namespace or execution authority. Earlier hash, mawk and
+query profiles keep their own startup forms.
+
+From the system root, run `python3 -B
+userland/experiments/filesystem-service/query-process-controls.py
+--tools-lock .deps/source-tools.json --evidence OUTPUT` with a fresh output
+directory. In addition to process and pipe controls, this compiles the actual
+package `__wrap_main` for hash, mawk, query and import. Controlled startup and
+readiness leaves check admitted root and callback forms, malformed arguments,
+substituted paths/tokens, identity/role rejection and failure before real main.
+The C process codec is also built with the import selection. Its installed
+bytecount contract requires exactly the installed path and `--decimal`, matching
+the Rust Owner. Omitted, changed or extra arguments and substituted paths reject
+without modifying the outgoing record.
+These are host controls; target fit and same-disk execution remain separate.
+
+
+The import creation bindings accept the optional regular-file type tag supplied
+by pinned Toybox cp only with `O_CREAT`, and the optional directory tag supplied
+by recursive cp only for directory creation. They remove that expected tag
+before the existing ordinary-permission and umask checks. Wrong types, special
+permission bits and unknown bits reject before channel entry. The query-only
+profile is unchanged. The Rust Owner still restricts created files to 0600 and
+directories to 0700.
+
+The existing `query-file-controls.py` command above also checks the actual
+creation entry bodies in query and import selections. It compares typed and
+plain cp modes and masked outgoing arguments, and verifies refusal without
+entry or channel effects. The host fixture uses the target's 32-bit mode width
+for those extracted signatures so high unknown bits cannot truncate on the
+16-bit-mode development host; it makes no host ABI or native runtime claim.
+
+
+The import engine retains numeric failure observations from the actual namespace
+loop. A failed service emits them before Owner shutdown and channel close; a
+clean disconnect with a close error emits after cleanup. Successful service
+output is unchanged. The record distinguishes the last complete request header
+from a reply belonging to the preceding request, and distinguishes an attempted
+reply header from a delivered header. Following data-body delivery is not
+asserted by that flag. Bodies, paths and client payloads are excluded.
+
+The existing AENFS012 engine output leaf (`0x10001`, stdout 1) admits at most
+16 bytes per call into its existing 256-byte retained output. With the selected
+block profile, an exact eight-byte write prints only byte zero as a numeric
+`NATIVE observation` row. The diagnostic emits 32 such writes, each containing
+one diagnostic byte followed by seven zero bytes. This uses at most 256 existing
+output bytes. Each write has one attempt; a short or failed result stops optional
+output without waiting, retrying or changing service failure/export handling.
+No direct UART, new grant, namespace frame, result-carrier field or bound is added.
+
+Decode the observed first bytes in offset order as: marker 0xd9, version 1,
+service stop code, flags, little-endian request count u32, service error i64,
+last complete namespace opcode u64 and last attempted reply status i64. Flag
+bits 0/1 indicate opcode/reply presence; bit 2 says the reply belongs to the
+current request; bit 3 says its fixed reply header was delivered; bit 4 means observation
+followed cleanup. Stop and error codes match the existing native service report.
+A partial record is incomplete evidence. Earlier profiles emit none of these
+observations. Run the existing `import-engine-controls.py --tools-lock
+.deps/source-tools.json --evidence OUTPUT` from the system root for actual-loop,
+encoding and bounded-output controls plus all eight import compilation profiles.

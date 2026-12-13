@@ -20,7 +20,11 @@ int __wrap_main(int argc, char **argv)
     if (aefd_shell_start() ||
 #ifdef AEFD_PACKAGE_HASH
         aefd_shell_role() < 2 || aefd_shell_role() > AEFD_PEER_COUNT ||
-        aefd_shell_hash_role() != 2 ||
+        (aefd_shell_hash_role() != 2
+#ifdef AEFD_PACKAGE_IMPORT
+         && aefd_shell_hash_role() != 3
+#endif
+        ) ||
 #else
         aefd_shell_role() != 2 ||
 #endif

@@ -1055,7 +1055,7 @@
       "id": "AT-MEMORY-PLANS",
       "reference": "docs/NATIVE-BACKING.md",
       "invariants": "Constant-size validated descriptors; IF-clear authoritative metadata borrowed only through commit; virtual order under fragmentation, visited-record publication/clearing, whole-request rejection; unchanged default128/large2048 quotas.",
-      "command": "zig test kernel/native_memory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global; run both existing memory and pair/pthread lifecycle profiles with pinned SDK inputs",
+      "command": "zig test kernel/native_memory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global; python3 -B -m unittest discover -s tests -p test_native_mmap_diagnostic.py -v for the first import-engine mmap failure and its silent gates; run both existing memory and pair/pthread lifecycle profiles with pinned SDK inputs",
       "oracle": "Exact size and fragmented/committed traversal tests; nonadvancing cursor mutant fails the exact quota/order oracle; complete source-matched native suites with their semantic rejection markers.",
       "gaps": "No larger native binding, linear allocator claim, whole-engine admission, independent reader or SDK adoption.",
       "budget_seconds": 1800,
@@ -2034,10 +2034,10 @@
     {
       "id": "AT-NATIVE-CHANNEL-COPY",
       "reference": "docs/NATIVE-CHANNEL.md",
-      "invariants": "Same holder/direction/buffer rights and full-request preflight before effects. Fixed16 bytes span<=2 checked pages; noncontiguous backing, IF=0, ephemeral slices, no cache/static/ABI/quota change.",
+      "invariants": "Same holder/direction/buffer rights and full-request preflight before effects. Fixed16 bytes span<=2 checked pages; noncontiguous backing, IF=0 and ephemeral slices. One per-State page-record index hint rechecks current count, address, readable/user flags, write right and backing on every hit; misses scan the authoritative ledger. No cached pointer/permission, new authority, ABI or quota.",
       "command": "python3 -B -m unittest discover -s tests -p test_native_channel_copy.py -v; zig test kernel/native_channel.zig; affected storage waits/native cleanup and full host checkpoint; original four-case launch_smoke.py --channel with pinned SDK/tools before lifetime storage qualification",
-      "oracle": "Actual syscall/helper/byte and real channel/stream: boundaries, flags/holes, no partial effect, precedence, queue closure/short transfers and exactly1/2 lookups. Four compiling omissions fail exact named invariants. Old native channel controls remain required.",
-      "gaps": "Actual host cases/four compiling omissions, full757-method checkpoint plus Zig/pins/workflow, four legacy native channel cases and complete7-image/12-guest lifetime storage matrix pass. Same rights/semantics, limits and engine/controller bytes. Compact failures retained; joined outputs disposed. No full-stack/peak-memory, uptime/release or independent acceptance claim.",
+      "oracle": "Actual syscall/channelByte/two-fragment helper and real channel/stream: boundaries, flags/holes, no partial effect, precedence, queue closure/short transfers and exactly1/2 page lookups. Warm hint count/address/rights/backing changes, State isolation and bounded ledger probes are checked. Eight compiling omissions fail exact named invariants, including four original copy omissions and four hint revalidation omissions. Old native channel controls remain required.",
+      "gaps": "Historical page-fragment checkpoint: actual host cases/four compiling omissions, full757-method checkpoint plus Zig/pins/workflow, four legacy native channel cases and complete7-image/12-guest lifetime storage matrix passed on its recorded source. Same rights/semantics, limits and engine/controller bytes at that checkpoint; compact failures retained and joined outputs disposed. The current revalidated index hint has its own focused host controls; those do not renew historical native qualification or prove target timing. No full-stack/peak-memory, uptime/release or independent acceptance claim.",
       "owner": "Aether kernel/channel mechanism",
       "budget_seconds": 300
     },
@@ -2870,6 +2870,16 @@
       "invariants": "Exact bytecount, one direct child, seventeen seed mutations and one cold output overwrite, Owner namespace custody, no network, stopped media lineage.",
       "oracle": "Exact six-byte input and 6 plus LF output, child exit0, complete reclaims, terminal restoration, export and host stop.",
       "gaps": "Full package scripts, native tool closure and import remain open in issues17/18."
+    },
+    {
+      "id": "native-bytecount-import-fit",
+      "reference": "sys-init/docs/PACKAGE-IMPORT-FIT.md",
+      "owner": "sys-init, userland and pkg-mgr, issues17/18",
+      "budget_seconds": 300,
+      "command": "Use the focused commands in the reference for the import kernel, Rust Owner, source-built payload, envelope and OpenZFS backend and engine controls. Run query-file-controls.py with --tools-lock and --evidence for actual import/query/hash metadata codec, client and publication controls using observed import namespace nodes; add --musl-source with pinned musl1.2.6 to check guarded import FILE vector writes and the actual stdio retry loop. Run the focused test_openzfs_import_memory.py and test_openzfs_import_buffers.py checks documented in docs/NATIVE-MEMORY.md for the import engine ARC failure record and bounded linear I/O buffer selection. The existing import-fit --runtime-host-tests also checks the phase4 failure-only credit partition, first instrumented timeout boundary, compact CR1/CR0 observations and preserved cleanup/output limits.",
+      "invariants": "One direct command per Owner lifetime. Confined find callbacks, independent bundle pins, no-replace stage and record moves, and one retained namespace budget.",
+      "oracle": "Exact profile fits and scoped operation results, including no callback or publication authority for other applets or unheld objects.",
+      "gaps": "Phase 4 has an 8192-request ceiling. Complete matched request, memory and timing fits, then qualify native publication, verification and installed execution across reboot."
     },
     {
       "id": "native-package-state-queries",

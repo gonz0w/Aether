@@ -44,12 +44,25 @@ pub const Channel = struct {
         const ready = if (end == 0) c.stream.count != 0 or c.stream.sealed else c.stream.count < c.stream.bytes.len or c.stream.reader_closed;
         return if (ready) 0 else null;
     }
+    // A successful transfer may make only the peer able to advance this FIFO.
+    pub fn handoffPeer(c: *const Channel, phase: u32, caller: usize, owner: usize, reading: bool, amount: usize) ?usize {
+        if (phase != 4 or amount == 0 or c.stream.sealed or c.stream.reader_closed) return null;
+        const end: usize = if (reading) 0 else 1;
+        if (c.owners[end] != caller) return null;
+        const peer = c.owners[1 - end] orelse return null;
+        if (peer == caller or (caller != owner and peer != owner)) return null;
+        return if (if (reading) c.stream.count == 0 else c.stream.count == c.stream.bytes.len) peer else null;
+    }
     pub fn create(c: *Channel, owner: usize) i64 {
         if (c.sustained) return -22;
         return c.createBounded(owner, 3);
     }
     // Kernel-profile selection only; no wire request may choose its lifetime cap.
     // Not reachable from native admission until the session profile is enabled.
+    pub fn createImport(c: *Channel, owner: usize) i64 {
+        if (c.sustained) return -22;
+        return c.createBounded(owner, 96);
+    }
     pub fn createSession(c: *Channel, owner: usize) i64 {
         if (c.sustained) return -22;
         return c.createBounded(owner, 15);
@@ -86,6 +99,36 @@ pub const Channel = struct {
         };
     }
 };
+test "import FIFO handoff is positive boundary progress between distinct open Owner peers" {
+    var c: Channel = .{};
+    const reader: u64 = @intCast(c.createImport(6));
+    try std.testing.expect(c.transfer(6, c.cap(1), 0));
+    for (0..32) |_| _ = c.stream.push(7);
+    const full = c;
+    try std.testing.expectEqual(@as(?usize, 6), c.handoffPeer(4, 0, 6, false, 16));
+    try std.testing.expectEqualDeep(full, c);
+    for ([_]u32{ 0, 1, 2, 3, 5, 6, 7, 8, 9, std.math.maxInt(u32) }) |phase|
+        try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(phase, 0, 6, false, 16));
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 0, 6, false, 0));
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 6, 6, false, 16));
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 0, 5, false, 16));
+    _ = c.stream.pop();
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 0, 6, false, 1));
+    while (c.stream.count > 0) _ = c.stream.pop();
+    try std.testing.expectEqual(@as(?usize, 0), c.handoffPeer(4, 6, 6, true, 1));
+    _ = c.stream.push(7);
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 6, 6, true, 1));
+    _ = c.close(0, c.cap(1));
+    _ = c.stream.pop(); // A positive final sealed drain must not hand off.
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 6, 6, true, 1));
+    _ = c.close(6, reader);
+    _ = c.createImport(6);
+    for (0..32) |_| _ = c.stream.push(7);
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 6, 6, false, 16));
+    try std.testing.expect(c.transfer(6, c.cap(1), 0));
+    _ = c.close(6, c.cap(0));
+    try std.testing.expectEqual(@as(?usize, null), c.handoffPeer(4, 0, 6, false, 1));
+}
 // One single-context domain registration. The kernel serializes begin/poll with
 // channel ownership and stream mutation; no pointer or borrowed grant is stored.
 pub const Wait = struct {
@@ -414,4 +457,19 @@ test "service connection preflight preserves every rejected endpoint" {
     const retired = channels;
     for (&channels) |*c| try std.testing.expectEqual(-28, c.create(2));
     try std.testing.expectEqualDeep(retired, channels);
+}
+
+test "import channel lifetime is explicit and preserves legacy limits" {
+    var channel = Channel{ .identity = 17 };
+    for (1..97) |generation| {
+        try std.testing.expect(channel.createImport(10) > 0);
+        try std.testing.expectEqual(@as(u64, generation), channel.generation);
+        const reader = channel.cap(0);
+        const writer = channel.cap(1);
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, reader));
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, writer));
+    }
+    try std.testing.expectEqual(@as(i64, -28), channel.createImport(10));
+    try std.testing.expectEqual(@as(i64, -28), channel.create(10));
+    try std.testing.expectEqual(@as(i64, -28), channel.createSession(10));
 }

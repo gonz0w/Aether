@@ -120,6 +120,39 @@ builds of mawk and Toybox were 272,232 and 211,520 bytes respectively.
 
 ## Native bytecount admission
 
+### Selected local-bundle tool closure
+
+The closed import profile selects the following providers. This accounts for
+the operations above; it does not qualify the complete import workload. The
+owning [issue 18](https://github.com/gonz0w/Aether/issues/18) records actual native
+results and the remaining same-disk acceptance.
+
+| Operations | Selected provider and boundary |
+| --- | --- |
+| `sh`, shell syntax, builtins and nested script execution | Pinned Zsh 5.9.2 through the existing native adapters and the closed startup argument forms. The Owner validates each committed script and find callback. |
+| `awk` record, manifest and view processing | Pinned mawk 1.3.4-20260302 with the selected native FILE/process bindings. |
+| Path, read and comparison tools | Toybox 0.8.14: `basename`, `dirname`, `cat`, `cmp`. |
+| Enumeration and identity/mode observations | The same Toybox build: `find`, `id`, `ls`, `stat`; observations use the Owner's held objects and supported numeric identity/mode contract. |
+| Scratch, candidate construction and publication tools | The same Toybox build: `chmod`, `cp`, `mkdir`, `mktemp`, `mv`, `rm`; the Owner confines operations to the selected package, candidate and scratch objects. |
+| Text and size processing | The same Toybox build: `sed`, `sort`, `tr`, `wc`. |
+| File digests | The same Toybox build's `sha256sum`. A selected-provider error rejects; no alternate hash-provider success is substituted. |
+| `/dev/null`, file descriptors and byte streams | The existing explicit native descriptor/stream bindings, with retained Owner custody and checked cleanup. |
+| `make` and source compilation | Outside this local-bundle profile. The bounded seeds prepare the granted root and package inputs; they do not run `make`, a compiler or a source recipe on Aether. Native source-build acceptance remains separate. |
+
+The nineteen Toybox applets are selected by
+[miniconfig-state-import](../../userland/experiments/package-hash-fit/miniconfig-state-import).
+Its source archive and selected corrections follow the existing
+[provider build](../../userland/experiments/package-hash-fit/README.md).
+Zsh's archive pins remain in
+[zsh-consumer-v1.json](../../userland/docs/zsh-consumer-v1.json).
+Mawk's archive identity remains in its
+[source lock](../../userland/experiments/awk-reference/source.lock.json).
+Keep each provider's upstream notices and the bytecount payload license with
+the selected artifacts. This inventory selects no replacement, removal, fetch,
+general command execution or crash-recovery campaign.
+
+### Admission contract
+
 The package owner supplies the expected descriptor and native target SHA-256
 digests separately from the bundle. The descriptor format
 `local-native-directory-v1` binds the package record, target record, modes and

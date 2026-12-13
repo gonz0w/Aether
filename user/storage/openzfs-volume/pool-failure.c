@@ -10,7 +10,7 @@ unsigned aether_pool_failure_tid(void) {
   return (unsigned)__pthread_self()->tid;
 }
 
-void aether_pool_failure_site(unsigned site) {
+long aether_pool_failure_record_byte(unsigned site) {
   unsigned char row[8] = {(unsigned char)site, 0, 0, 0, 0, 0, 0, 0};
   unsigned long operation = 0x10000 + 1;
   register unsigned long r10 __asm__("r10") = 0;
@@ -20,6 +20,11 @@ void aether_pool_failure_site(unsigned site) {
                        : "+a"(operation), "+r"(r10), "+r"(r8), "+r"(r9)
                        : "D"(1UL), "S"((uintptr_t)row), "d"(sizeof(row))
                        : "rcx", "r11", "cc", "memory");
+  return (long)operation;
+}
+
+void aether_pool_failure_site(unsigned site) {
+  (void)aether_pool_failure_record_byte(site);
 }
 
 void aether_pool_failure_allocation(unsigned site, unsigned long long size,
@@ -59,6 +64,13 @@ void aether_pool_failure_denial(unsigned stage, long error, unsigned value,
     aether_pool_failure_site((value >> (8 * i)) & 255);
   for (unsigned i = 0; i < 4; ++i)
     aether_pool_failure_site((tid >> (8 * i)) & 255);
+#if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4
+  /* Preserve the original denial before the optional first map-pressure record. */
+  if (valid && stage == 15 && error == -12 && value == 0) {
+    extern void aether_pool_import_memory_denial(void);
+    aether_pool_import_memory_denial();
+  }
+#endif
 }
 
 void aether_pool_failure_pthread(unsigned long long error, unsigned tid) {
