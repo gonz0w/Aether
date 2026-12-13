@@ -15,10 +15,13 @@ implements truncation by closing all references, unlinking and creating a new
 file. The extended rename operation requires the actual held child and both
 directory handles and refuses an occupied destination.
 
-The package grant admits only `candidate` and `bytecount`, each at most 49152
-bytes. Only `candidate` admits writes. Publication moves `candidate` to the
-unoccupied `bytecount` name. The package Owner must verify its artifact and
-persisted bytes before publication and execution. The storage engine enforces
+The package grant admits `candidate` and `bytecount` with a 49152-byte staging
+limit, and `wc-candidate` and `wc` with a 102400-byte staging limit. Only the two
+candidate names admit writes. Publication moves `candidate` to the unoccupied
+`bytecount` name or `wc-candidate` to the unoccupied `wc` name. Cross-publication,
+replacement and writes or removal of either installed package are refused.
+The package Owner must verify its artifact and persisted bytes before publication
+and execution. The storage engine enforces
 object identity and authority. Installation grants no service or device access.
 
 The per-boot ledger permits at most 80 mutation attempts, including first-boot
@@ -50,7 +53,8 @@ python3 -B scripts/r1_openzfs_engine.py development \
 ```
 
 The focused host controls exercise grant confinement, escape rejection, append
-and write bounds, mutation exhaustion, package publication, stale provenance,
+and separate package write bounds, mutation exhaustion, independent package
+publication, cross-publication rejection, stale provenance,
 uncertain-write retirement and both Rust and C shutdown result consumers.
 
 ```sh

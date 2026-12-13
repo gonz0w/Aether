@@ -1,5 +1,20 @@
 # Change review outline
 
+2026-12-13 [#222](https://github.com/gonz0w/Aether/issues/222) development image.
+The existing package command selects bytecount or standalone Toybox wc. Only
+`wc -l` with an open home file on stdin is admitted. Keep the existing records
+and one execution buffer. Two fixed names need no general catalog. Bounded writes
+fit the existing deadline and a single non-replacing rename publishes the checked
+file. The approved limits are 48 KiB for bytecount, 100 KiB for wc and 148 KiB
+combined, within the existing 64 MiB pool. The first guest exposed an import
+failure and the next exposed a closed stdin. Both traces are retained alongside
+the passing first and cold boots in local wc222 evidence. Duplicate imports,
+invalid flags and missing input were denied. Both packages verified on the same
+disk after reboot and bytecount returned 6 before and after wc returned 2 and 0.
+Separate agent review covered the runtime corrections. Source authentication
+and full release acceptance remain open.
+
+
 2026-10-23 UL-007/081/082 canonical root paths: requirement, authority/resource/
 cleanup/simplicity review and test selection precede code in
 [FS-ROOT-PATHS](../proposals/FS-ROOT-PATHS.md). Actual Client/Remote consume the

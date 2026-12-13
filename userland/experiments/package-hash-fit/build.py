@@ -62,9 +62,12 @@ def main():
     for name in ('sdk', 'archive', 'tools-lock', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--applet', choices=('dirname', 'sha256sum'), help='build only the affected provider')
-    parser.add_argument('--profile', choices=('bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
+    parser.add_argument('--profile', choices=('development-wc', 'bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
     args = parser.parse_args()
+    development = args.profile == 'development-wc'
+    if development and args.applet is not None:
+        parser.error('development-wc builds only standalone wc')
     import_role = args.profile == 'state-import'
     multicall = args.profile in ('state-query-fit', 'state-query', 'state-import')
     if multicall and args.applet is not None:
@@ -129,7 +132,14 @@ def main():
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
         report['provider_profile'] = args.profile
-        if args.profile == 'state-query' or import_role:
+        if development:
+            bound = r1._package_providers('development-wc', sdk / 'musl-1.2.6', work,
+                                          sdk / 'stage/usr/lib', sdk / 'stage/usr/include',
+                                          tool=True, mawk=False, query=True,
+                                          package_import=True, development=True)
+            provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
+            report['provider_flags'] = bound['flags']
+        elif args.profile == 'state-query' or import_role:
             bound = r1.build_query_providers('query-tool', sdk / 'musl-1.2.6', work,
                                             sdk / 'stage/usr/lib', sdk / 'stage/usr/include',
                                             package_import=import_role)
@@ -175,6 +185,8 @@ def main():
                                        'pub const launch=@import("native_launch.zig");\n')
         state_tools = ('cat', 'dirname', 'find', 'id', 'ls', 'mktemp', 'rm', 'sha256sum', 'sort')
         selected_applets = (args.applet,) if args.applet else ('dirname', 'sha256sum')
+        if development:
+            selected_applets = ('wc',)
         if multicall:
             selected_applets = ('state-import' if import_role else 'state-query',)
         if import_role:
@@ -190,7 +202,10 @@ def main():
                 report['sha256_read_error_patch'] = apply_hash_patch(tree, run)
             if multicall:
                 report['id_numeric_uid_patch'] = apply_id_patch(tree, run)
-            config = HERE / ('miniconfig-' + applet)
+            config = (HERE.parent / 'toybox-reference/miniconfig-wc' if development
+                      else HERE / ('miniconfig-' + applet))
+            if development and sha(config) != '9bf90c55c72b9db6b0c048c5aabb6fc768bff889f8ba14a4f875e4483fa78eac':
+                raise ValueError('standalone wc configuration changed')
             selected = dict(env, CC=str(targetcc), HOSTCC=str(hostcc), CPUS='2',
                             SED=gsed['path'], VERSION=source['version'], NOSTRIP='1', NOBUILD='1',
                             KCONFIG_ALLCONFIG=str(config), KCONFIG_CONFIG='.config',
@@ -208,6 +223,12 @@ def main():
                 generated.write_text(text.replace('CONFIG_TOYBOX=y', '# CONFIG_TOYBOX is not set'))
             run(['/bin/bash', 'scripts/make.sh'], tree, selected)
             active = [line for line in generated.read_text().splitlines() if line.endswith('=y')]
+            if development:
+                required = {'CONFIG_WC=y', 'CONFIG_TOYBOX_FLOAT=y', 'CONFIG_TOYBOX_HELP=y',
+                            'CONFIG_TOYBOX_HELP_DASHDASH=y'}
+                if not required.issubset(active) or set(active) - required - {
+                        'CONFIG_TOYBOX_FORK=y', 'CONFIG_TOYBOX_LSM_NONE=y'}:
+                    raise ValueError('unexpected standalone wc settings')
             if 'CONFIG_TOYBOX_LIBCRYPTO=y' in active:
                 raise ValueError('selected SHA patch requires the builtin hash implementation')
             allowed = tuple('CONFIG_' + name.upper() + '=' for name in
@@ -232,6 +253,8 @@ def main():
                     applet_sources.extend(tree / ('toys/posix/' + name + '.c') for name in
                                           ('basename', 'chmod', 'cmp', 'cp', 'mkdir', 'sed', 'wc'))
                     applet_sources.extend((tree / 'toys/other/stat.c', tree / 'toys/pending/tr.c'))
+            elif development:
+                applet_sources = [tree / 'toys/posix/wc.c']
             else:
                 applet_sources = [tree / ('toys/posix/dirname.c' if applet == 'dirname' else 'toys/lsb/md5sum.c')]
             source_files = [tree / 'main.c', *applet_sources, *sorted((tree / 'lib').glob('*.c'))]
@@ -310,11 +333,22 @@ pub fn main() !void {
                                    program_headers_identical=True, tls_bytes_identical=True,
                                    load_byte_changes_only_section_metadata_at=changed)
             report['candidates'][applet] = row
+            if development:
+                sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+                import development_bundle as bundle
+                report['tools_sha256'] = sha(args.tools_lock)
+                members = bundle.wc_fit_members(after, report['tools_sha256'], report)
+                (case / 'package.tsv').write_bytes(members[3])
+                report['wc_package'] = dict(
+                    member_sizes=list(map(len, members)),
+                    envelope_bytes=bundle.HEADER.size + sum(map(len, members)),
+                    record_sha256=sha(case / 'package.tsv'))
             save()
         if args.profile == 'hash-leaf' and any(
                 not row['stripped']['intake_96k_fits'] for row in report['candidates'].values()):
             raise ValueError('matched hash tool exceeds the approved 96 KiB intake')
         report['status'] = {
+            'development-wc': 'linked; development bundle and guest checks required',
             'state-query-fit': 'linked; state query command authority and native APIs require integration',
             'state-query': 'linked; full package query workload requires matched native qualification',
             'state-import': 'linked; native import requires matched Owner and storage qualification',

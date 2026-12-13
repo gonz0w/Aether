@@ -892,8 +892,13 @@ impl<T: Channel> Files<T> {
     #[cfg(fs_development)]
     pub fn fork_allowed(&mut self, b: Binding) -> Result<(), Error> {
         let i = self.view(b)?;
-        if i == 0 && self.shell[i] && !self.pending[i] && self.ticket.is_none()
-            && self.views[1..].iter().all(Option::is_none) {
+        if i == 0
+            && self.shell[i]
+            && !self.pending[i]
+            && self.ticket.is_none()
+            && !self.open_node(source::WC_IMPORT)
+            && self.views[1..].iter().all(Option::is_none)
+        {
             Ok(())
         } else {
             Err(Error::Remote(-11))
@@ -905,6 +910,7 @@ impl<T: Channel> Files<T> {
         b: Binding,
         path: &[u8],
         raw: &[u8; ARG_BYTES],
+        #[cfg(fs_development)] stdin: Option<u8>,
     ) -> Result<Exec, Error> {
         #[cfg(all(fs_package_import, not(fs_development)))]
         return self.validate_import_exec(b, path, raw);
@@ -912,18 +918,51 @@ impl<T: Channel> Files<T> {
         {
             let i = self.view(b)?;
             let a = Arguments::parse(raw)?;
-            if i == 0 || !self.shell[i] || self.pending[i] || self.ticket.is_some()
-                || path != b"/pkg/bytecount" || a.argc != 2
-                || !matches!(a.args[0], b"bytecount" | b"/pkg/bytecount")
-                || a.args[1] != b"--decimal"
+            if i == 0
+                || !self.shell[i]
+                || self.pending[i]
+                || self.ticket.is_some()
+                || a.argc != 2
+                || !(path == b"/pkg/bytecount"
+                    && matches!(a.args[0], b"bytecount" | b"/pkg/bytecount")
+                    && a.args[1] == b"--decimal"
+                    || path == b"/pkg/wc"
+                        && matches!(a.args[0], b"wc" | b"/pkg/wc")
+                        && a.args[1] == b"-l")
                 || a.envc != 6
-                || ![b"PATH=/pkg".as_slice(), b"LC_ALL=C", b"HOME=/home", b"PWD=/home",
-                    b"ROOT=/pkg", b"TMPDIR=/home"].iter().all(|v| a.env[..a.envc].contains(v))
+                || ![
+                    b"PATH=/pkg".as_slice(),
+                    b"LC_ALL=C",
+                    b"HOME=/home",
+                    b"PWD=/home",
+                    b"ROOT=/pkg",
+                    b"TMPDIR=/home",
+                ]
+                .iter()
+                .all(|v| a.env[..a.envc].contains(v))
             {
                 return Err(Error::Remote(-13));
             }
-            let image = self.descriptions.source.executable()?;
-            let exec = Exec::Tool { address: image.as_ptr() as usize, length: image.len() };
+            if path == b"/pkg/wc" {
+                let selector = stdin.filter(|&v| v < 16).ok_or(Error::Remote(-13))?;
+                let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
+                let (_, cloexec) = self.file_view(b)?;
+                if !input.read
+                    || input.write
+                    || input.physical.is_none()
+                    || cloexec & (1 << selector) != 0
+                {
+                    return Err(Error::Remote(-13));
+                }
+            }
+            let image = self
+                .descriptions
+                .source
+                .executable_for(path == b"/pkg/wc")?;
+            let exec = Exec::Tool {
+                address: image.as_ptr() as usize,
+                length: image.len(),
+            };
             self.ticket = Some((b, exec));
             Ok(exec)
         }
@@ -1191,10 +1230,18 @@ impl<T: Channel> Files<T> {
                     #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_open(i, dir, &workspace[..b as usize], flags)?;
                     #[cfg(fs_development)]
+                    if &workspace[..b as usize] == b"/dev/pkg/wc/import"
+                        && self.open_node(source::WC_IMPORT)
+                    {
+                        return Err(-16);
+                    }
+                    #[cfg(fs_development)]
                     if flags & 16 != 0 {
                         let path = &workspace[..b as usize];
                         if let Ok(node) = self.descriptions.source.resolve(dir, path) {
-                            if self.open_node(node) { return Err(-16); }
+                            if self.open_node(node) {
+                                return Err(-16);
+                            }
                         }
                     }
                     self.descriptions
@@ -1217,6 +1264,10 @@ impl<T: Channel> Files<T> {
                         .map_err(failure)
                 }
                 3 => {
+                    #[cfg(fs_development)]
+                    if self.handle(i, a)?.1.node == source::WC_IMPORT {
+                        return Err(-29);
+                    }
                     #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, self.handle(i, a)?.1.node)?;
                     let seek = match c {

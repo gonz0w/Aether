@@ -3,21 +3,39 @@
 zmodload -F zsh/files b:zf_mv b:zf_rm
 alias mv=zf_mv rm=zf_rm
 pkg() {
-    local result
-    if (( $# != 1 )); then
-        print -u2 -r -- 'usage: pkg import|list|verify'
+    local result operation package
+    if (( $# < 1 || $# > 2 )); then
+        print -u2 -r -- 'usage: pkg import|list|verify [bytecount|wc]'
         return 64
     fi
-    case $1 in
-        import|list|verify)
-            IFS= read -r result < /dev/pkg/$1 || return $?
-            print -r -- "$result"
-            ;;
-        *)
-            print -u2 -r -- 'usage: pkg import|list|verify'
-            return 64
-            ;;
+    operation=$1
+    package=${2-bytecount}
+    case $operation in
+        import|list|verify) ;;
+        *) return 64 ;;
     esac
+    case $package in
+        bytecount|wc) ;;
+        *) return 64 ;;
+    esac
+    if [[ $operation == list && $# == 1 ]]; then
+        local descriptor result_status
+        exec {descriptor}< /dev/pkg/list || return $?
+        IFS= read -r -u "$descriptor" -d '' result
+        result_status=$?
+        exec {descriptor}<&- || return $?
+        (( result_status <= 1 )) || return $result_status
+        print -rn -- "$result"
+        return 0
+    fi
+    if [[ $package == wc ]]; then
+        IFS= read -r result < /dev/pkg/wc/$operation || return $?
+    elif [[ $operation == list ]]; then
+        IFS= read -r result < /dev/pkg/bytecount/list || return $?
+    else
+        IFS= read -r result < /dev/pkg/$operation || return $?
+    fi
+    print -r -- "$result"
 }
 # Bounded text-file display preserves trailing LF and avoids a helper process.
 cat() {

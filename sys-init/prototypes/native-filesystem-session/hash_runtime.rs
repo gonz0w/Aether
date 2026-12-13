@@ -1671,8 +1671,17 @@ impl<K: AppControl> Runtime<K> {
         binding: FileBinding,
         path: &[u8],
         arguments: &[u8; owner_control::FILE_ARGUMENT_BYTES],
+        #[cfg(native_development)] stdin: Binding,
     ) -> Result<filesystem_readonly::Exec, i64> {
-        self.files(|f| f.validate_exec(binding, path, arguments))
+        self.files(|f| {
+            f.validate_exec(
+                binding,
+                path,
+                arguments,
+                #[cfg(native_development)]
+                development::stdin_file(stdin),
+            )
+        })
     }
 
     #[cfg(native_package_query)]
@@ -1706,7 +1715,13 @@ impl<K: AppControl> Runtime<K> {
         // Validation owns argument views and path scratch only until it returns.
         // Its frame must not overlap the later irreversible commit/close path.
         #[cfg(native_package_import)]
-        let checked = self.validate_import_exec(b, &path[..n], arguments);
+        let checked = self.validate_import_exec(
+            b,
+            &path[..n],
+            arguments,
+            #[cfg(native_development)]
+            plan.bindings[0],
+        );
         #[cfg(not(native_package_import))]
         let checked = self.files(|f| f.validate_exec(b, &path[..n], &arguments));
         let freeze = self.frozen(e.identity)?;
