@@ -97,16 +97,15 @@ fn terminal(handle: u64, expected: i64) {
 }
 
 #[cfg(socket_link)]
-fn run_client(
+fn launch_client(
     factory: u64,
     image: u64,
     mode: &[u8],
     reader: u64,
     writer: u64,
     generation: u64,
-    status: i64,
     #[cfg(firewall_control)] slot: u64,
-) {
+) -> u64 {
     #[cfg(not(firewall_control))]
     let slot = 2;
     let record = args(mode);
@@ -128,8 +127,29 @@ fn run_client(
         );
         ready(handle);
     }
+    handle
+}
+
+#[cfg(socket_link)]
+fn collect(handle: u64, status: i64) {
     terminal(handle, status);
     check(ctl(0x20002, handle).0 == 0, 618);
+}
+
+#[cfg(all(socket_link, not(firewall_control)))]
+fn run_client(
+    factory: u64,
+    image: u64,
+    mode: &[u8],
+    reader: u64,
+    writer: u64,
+    generation: u64,
+    status: i64,
+) {
+    collect(
+        launch_client(factory, image, mode, reader, writer, generation),
+        status,
+    );
 }
 
 #[unsafe(no_mangle)]
@@ -282,36 +302,36 @@ pub extern "C" fn _start(
         for pair in [socket_reply, admin_reply, observer_reply] {
             check(ctl(0x24001, pair.0 as u64).0 == -13, 625);
         }
-        run_client(
+        let admin_handle = launch_client(
             factory,
             _third,
             b"admin",
             admin_reply.0 as u64,
             admin_request.1,
             1,
-            46,
             3,
         );
-        run_client(
+        let observer_handle = launch_client(
             factory,
             _third,
             b"observer",
             observer_reply.0 as u64,
             observer_request.1,
             1,
-            47,
             4,
         );
-        run_client(
+        let user_handle = launch_client(
             factory,
             _third,
             b"user",
             socket_reply.0 as u64,
             socket_request.1,
             1,
-            41,
             2,
         );
+        collect(admin_handle, 46);
+        collect(observer_handle, 47);
+        collect(user_handle, 41);
     }
     // The demo's protocol worker exits without a stop request. The driver
     // must observe EOF and confirm device revocation before it can exit.

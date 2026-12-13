@@ -77,6 +77,7 @@ fn serve(
     challenge: [u8; 24],
     #[cfg(feature = "demo-link")] udp_challenge: [u8; 18],
     #[cfg(feature = "filtered-link")] block_reset: bool,
+    #[cfg(feature = "filtered-link")] live: bool,
     mut read: impl FnMut() -> Frame,
     mut write: impl FnMut(Frame),
 ) {
@@ -109,6 +110,12 @@ fn serve(
     let mut round_trip = None;
     let mut peak = 0;
     let mut frames = 0;
+    #[cfg(feature = "filtered-link")]
+    let mut replies = 0;
+    #[cfg(feature = "filtered-link")]
+    let mut next_sequence = None;
+    #[cfg(feature = "filtered-link")]
+    let mut next_ack = None;
     let start = Clock::now();
     for port in [42000, 42002] {
         sockets
@@ -140,6 +147,30 @@ fn serve(
                     first = Some(Clock::now());
                 }
             }
+            #[cfg(feature = "filtered-link")]
+            if live {
+                assert_eq!(port, 42000);
+                assert!(!tcp.fin() && !tcp.rst());
+                if let Some(sequence) = next_sequence {
+                    assert!(!tcp.syn() && tcp.ack());
+                    assert_eq!(tcp.seq_number(), sequence);
+                    assert_eq!(Some(tcp.ack_number()), next_ack);
+                } else {
+                    assert!(tcp.syn() && !tcp.ack() && tcp.payload().is_empty());
+                    next_sequence = Some(tcp.seq_number() + 1);
+                }
+                if used == 48 && !tcp.payload().is_empty() {
+                    assert!(tcp.ack() && !tcp.syn() && retried && sent);
+                    assert_eq!(tcp.payload(), b"pending!");
+                    // SYN-ACK, two data ACKs, challenge with the third ACK,
+                    // and three ACKs of the echoed challenge.
+                    assert_eq!((frames, replies), (11, 7));
+                    // Deliberately leave these bytes unacknowledged. Returning
+                    // leaves any retry, reset or reconnect for the outer oracle.
+                    eprintln!("FIREWALL TCP PASS tx=11 rx=7 echo=24 unacked=8");
+                    return;
+                }
+            }
             if port == 42000 {
                 assert!(!tcp.rst());
                 if !tcp.payload().is_empty() && !retried {
@@ -155,15 +186,40 @@ fn serve(
             } else {
                 assert!(tcp.payload().is_empty() && !tcp.fin());
             }
+            #[cfg(feature = "filtered-link")]
+            if live && !tcp.payload().is_empty() {
+                next_sequence = Some(tcp.seq_number() + tcp.payload().len());
+            }
             let now = Instant::from_millis(start.elapsed().as_millis() as i64);
             let mut link = Link {
                 input: Some(&frame[14..end]),
                 output: None,
             };
+            #[cfg(not(feature = "filtered-link"))]
+            let send = |output: Frame, write: &mut dyn FnMut(Frame)| write(output);
+            #[cfg(feature = "filtered-link")]
+            let mut send = |output: Frame, write: &mut dyn FnMut(Frame)| {
+                replies += 1;
+                if live {
+                    let ip = Ipv4Packet::new_checked(&output[14..]).unwrap();
+                    let packet = TcpPacket::new_checked(ip.payload()).unwrap();
+                    if !packet.payload().is_empty() {
+                        assert_eq!(packet.payload(), challenge);
+                        assert_eq!(packet.ack_number(), next_sequence.unwrap());
+                    }
+                    next_ack = Some(
+                        packet.seq_number()
+                            + packet.payload().len()
+                            + usize::from(packet.syn())
+                            + usize::from(packet.fin()),
+                    );
+                }
+                write(output);
+            };
             iface.poll_maintenance(now);
             iface.poll_ingress_single(now, &mut link, &mut sockets);
             if let Some(output) = link.output.take() {
-                write(output);
+                send(output, &mut write);
             }
             let socket = sockets.get_mut::<Socket>(handle);
             if !connected && socket.state() == State::Established {
@@ -225,7 +281,7 @@ fn serve(
             }
             iface.poll_egress(now, &mut link, &mut sockets);
             if let Some(output) = link.output {
-                write(output);
+                send(output, &mut write);
             }
         }
     }
@@ -253,6 +309,8 @@ fn main() {
         random[32..].try_into().unwrap(),
         #[cfg(feature = "filtered-link")]
         false,
+        #[cfg(feature = "filtered-link")]
+        true,
         || {
             let mut packet = [0; 132];
             input.read_exact(&mut packet).unwrap();
@@ -283,6 +341,17 @@ fn selective_blocks_over_copied_frames() {
 
 #[cfg(test)]
 fn exchange(changes: bool) {
+    exchange_mode(changes, false);
+}
+
+#[cfg(feature = "filtered-link")]
+#[test]
+fn live_block_with_unacknowledged_bytes_over_copied_frames() {
+    exchange_mode(true, true);
+}
+
+#[cfg(test)]
+fn exchange_mode(changes: bool, live: bool) {
     #[cfg(not(feature = "filtered-link"))]
     assert!(!changes);
     use std::sync::mpsc::sync_channel;
@@ -296,6 +365,8 @@ fn exchange(changes: bool) {
             [0xb3; 18],
             #[cfg(feature = "filtered-link")]
             changes,
+            #[cfg(feature = "filtered-link")]
+            live,
             || {
                 output.send(None).unwrap();
                 input.recv().unwrap()
@@ -365,14 +436,25 @@ fn exchange(changes: bool) {
         }
         queue.push_back((write, 8));
     }
-    queue.extend([
-        (op(6, 1, 0), 0),
-        (op(5, 1, 0), 3),
-        (connect, 0),
-        (op(5, 2, 0), 1),
-        (op(7, 2, 0), 0),
-        (op(8, 0, 0), 0),
-    ]);
+    if live {
+        let mut pending = op(3, 1, 8);
+        pending[10..18].copy_from_slice(b"pending!");
+        queue.extend([
+            (pending, 8),
+            (op(5, 1, 0), 1),
+            (op(4, 1, 8), -9),
+            (op(8, 0, 0), 0),
+        ]);
+    } else {
+        queue.extend([
+            (op(6, 1, 0), 0),
+            (op(5, 1, 0), 3),
+            (connect, 0),
+            (op(5, 2, 0), 1),
+            (op(7, 2, 0), 0),
+            (op(8, 0, 0), 0),
+        ]);
+    }
     let queue = std::cell::RefCell::new(queue);
     let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
     let mut full = false;
@@ -397,10 +479,11 @@ fn exchange(changes: bool) {
         let (req, expected) = *queue.borrow().front().unwrap();
         let rules: &[aether_network::firewall::Rule] =
             match (revision.number, req[3], req[0], expected) {
-                (1, 1, 3, -9) => &DEMO[..3], // remove UDP
-                (2, 1, 5, -9) => &DEMO,      // rollback cannot resurrect it
-                (3, 0, 5, 3) => &DEMO[..3],  // preserve FIN and TIME-WAIT
-                (4, 0, 8, 0) => &[],         // suppress the pending authorized reset
+                (1, 1, 3, -9) => &DEMO[..3],  // remove UDP
+                (2, 1, 5, -9) => &DEMO,       // rollback cannot resurrect it
+                (3, 0, 4, -9) if live => &[], // suppress the unacknowledged retry
+                (3, 0, 5, 3) => &DEMO[..3],   // preserve FIN and TIME-WAIT
+                (4, 0, 8, 0) => &[],          // suppress the pending authorized reset
                 _ => return None,
             };
         Some((revision, rules))
@@ -460,7 +543,7 @@ fn exchange(changes: bool) {
                 return;
             }
             assert_eq!(result, expected, "request {req:?}");
-            if req[0] == 4 {
+            if req[0] == 4 && result > 0 {
                 assert_eq!(reply[10..18], [0xaf; 8]);
             }
             if req[0] == 8 {

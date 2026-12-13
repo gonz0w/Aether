@@ -1,10 +1,13 @@
 # Isolated firewall control
 
-The [#218 profile](https://github.com/gonz0w/Aether/issues/218) builds the
+The [isolated profile](https://github.com/gonz0w/Aether/issues/218) runs the
 [filtered Rust service](../userland/experiments/network/README.md#check-the-filtered-service)
 with dedicated control channels. It starts at revision zero with no rules.
-The host tests exercise the service. The image has passed loader admission.
-[Guest verification](https://github.com/gonz0w/Aether/issues/219) is still pending.
+The [live demonstration](https://github.com/gonz0w/Aether/issues/219)
+removes UDP while TCP carries on, then blocks that same TCP connection.
+An independent Rust listener uses the same pinned smoltcp provider on
+the other end of an unnamed socket pair. The guest has no route to a
+host IP interface or external network.
 Ordinary boot stays offline. The [original demo](NATIVE-NETWORK-DEMO.md)
 continues to use its fixed checks.
 
@@ -22,11 +25,59 @@ python3 -B scripts/native_tcp.py firewall prepare
 
 The [builder](../scripts/native_loopback.py) checks dependencies, compiles
 the three Rust executables and supervisor, measures each worker with
-the Zig loader and selects `-Dsmp=false -Dnative-firewall=true`. It has
-no firewall boot command. Keep the printed sizes and hashes and remove
-the owned `userland/build/firewall218` outputs when finished. The
+the Zig loader and selects `-Dsmp=false -Dnative-firewall=true`. The
 [host control checks](../userland/experiments/network/README.md#check-control-and-counters)
-also use that directory.
+use the same Cargo directory. Review the measured image, worker grants,
+[peer](../userland/experiments/network/examples/tcp_peer.rs) and
+[runner](../scripts/native_tcp.py) before execution. With authority for
+one isolated run, supply both printed SHA-256 values.
+
+```sh
+python3 -B scripts/native_tcp.py firewall boot ISO_SHA256 PEER_SHA256
+```
+
+The runner rejects changed inputs and consumes one attempt, with a
+30-second deadline. It starts QEMU with one CPU, one VirtIO NIC and
+no data disk. Inspect `peer.log`, `native-serial.log`, `qemu.json` and
+`qemu.log` in `userland/build/firewall218/image`. Require both peer
+passes, all five worker results, supervisor success with five reclaims,
+`AETHER NATIVE PROGRAM PASS` and confirmed process stop. Keep compact
+measurements, hashes and any failure excerpt. Remove the owned
+`userland/build/firewall218` output after stop. Diagnose and correct
+any failure before fresh review and a new authorized attempt.
+
+## What the exchange proves
+
+The [supervisor](../user/native-network/supervisor.rs) starts all three
+clients before collecting any of them. The private
+[demonstration schedule](../user/native-network/live.rs) selects which
+request channel the adapter reads next. It waits for complete records.
+Reply writes, timer processing and eligible packet work continue. The
+schedule can delay a request. Only the administrator can supply a policy.
+This fixed order is for repeatable inspection, with no claim about
+arbitrary client scheduling or a general-purpose management interface.
+
+| Revision | Change and application result | Independent checks |
+| --- | --- | --- |
+| 0 | A correct connect is denied. The application cannot write the administrator channel. | The observer cannot begin, append or commit. Both defaults deny, with no rules or live flows. |
+| 1 | Install nine rules, connect and bind. Reject an incomplete replacement with both flows active. Exchange UDP challenges. | Both flows survive. Three sends accept 30 bytes. Only two datagrams carrying 23 bytes reach the peer. The 7-byte send and the 3-byte reply are pending. |
+| 2 | Keep only TCP rules. Flushing and reading the old UDP socket fail with no payload. | Only TCP remains. The original stream recovers a deliberate loss, sends 24 bytes and echoes a fresh 24-byte challenge. The peer withholds the ACK for eight more bytes. |
+| 3 | Publish no rules. The old TCP handle fails on write, read and status. Another connect is denied. | Two revocations, three commits, one rejected update and no active flows. No retry, FIN, reset, reconnect or late UDP frame reaches the peer. |
+
+Each observer snapshot checks effective rule fields, hits and bytes before
+the next publication resets them. The handshake accounts for two outbound
+and one inbound TCP frame. Revision two adds nine outbound and six inbound
+frames. The peer checks sequence and acknowledgement continuity, checksums
+and the resulting 11/7 totals. ARP and UDP each have separate counters.
+The service runs for another 350 delivered ticks after the final inspection,
+past its three-second TCP timeout. The runner checks for extra bytes on the
+socket through guest cleanup.
+
+The administrator and observer exit with 46 and 47. Service exit 42
+stops the device before channel loss. The driver (45) checks revocation
+and the application (41) checks EOF and broken pipe. Kernel success
+requires confirmed device cleanup, empty channels and all workers reclaimed.
+Restart and stale authority across launches are outside this exercise.
 
 ## Capability layout
 
@@ -59,12 +110,6 @@ in payload order and eight zero bytes. Each worker retains its own
 128-page budget including a 16-page stack. Eight 32-byte FIFOs carry
 copied bytes. Frame size, the single queue pair, 32 KiB DMA reservation
 and 2500-tick service lifetime retain their previous bounds.
-
-The current fixture installs the nine pilot permissions, reclaims the
-administrator, inspects policy and initial counters, reclaims the observer,
-then starts the existing application. Closing a control pair leaves the
-committed policy intact. Loss of the service still stops the device.
-This fixture supplies no public management endpoint or restart protocol.
 
 ## Control records
 
