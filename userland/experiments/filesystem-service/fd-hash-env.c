@@ -42,6 +42,11 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
 }
 static int query_path(const char *path, char *const argv[])
 {
+#ifdef AEFD_DEVELOPMENT
+    return !strcmp(path, "/pkg/bytecount") &&
+           (!strcmp(argv[0], path) || !strcmp(argv[0], "bytecount")) &&
+           argv[1] && !strcmp(argv[1], "--decimal") && !argv[2];
+#else
     static const char *const tools[] = {
         "awk", "cat", "dirname", "find", "id", "ls", "mktemp", "rm", "sha256sum", "sort"
 #ifdef AEFD_PACKAGE_IMPORT
@@ -80,6 +85,7 @@ static int query_path(const char *path, char *const argv[])
 #endif
     }
     return name && (!strcmp(argv[0], name) || !strcmp(argv[0], path));
+#endif
 }
 int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path,
                         char *const argv[], char *const envp[])
@@ -104,6 +110,21 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
         , "KEY=", "DIGEST="
 #endif
     };
+#ifdef AEFD_DEVELOPMENT
+    /* Keep the actual six service-scoped values. Interactive TERM/PS1 and
+     * Zsh's own exported bookkeeping confer no executable authority. */
+    char *filtered[7] = {0};
+    unsigned count = 0;
+    for (unsigned i = 0; envp[i]; ++i) {
+        if (i == 64) return 0;
+        for (unsigned kind = 0; kind < 6; ++kind)
+            if (!strncmp(envp[i], names[kind], strlen(names[kind]))) {
+                if (count == 6) return 0;
+                filtered[count++] = envp[i];
+            }
+    }
+    envp = filtered;
+#endif
     while (envc < AEFD_TOOL_ENV_COUNT && envp[envc]) {
         const char *entry = envp[envc];
         size_t length = strnlen(entry, AEFD_TOOL_ENV_BYTES);
@@ -113,6 +134,15 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
             if (!strncmp(entry, names[kind], strlen(names[kind]))) break;
         if (kind == AEFD_TOOL_ENV_COUNT || (seen & (1U << kind))) return 0;
         const char *value = entry + strlen(names[kind]);
+#ifdef AEFD_DEVELOPMENT
+        if ((kind == 0 && strcmp(value, "/pkg")) ||
+            (kind == 1 && strcmp(value, "C")) ||
+            (kind == 2 && strcmp(value, "/home")) ||
+            (kind == 3 && strcmp(value, "/home")) ||
+            (kind == 4 && strcmp(value, "/pkg")) ||
+            (kind == 5 && strcmp(value, "/home")))
+            return 0;
+#else
         if ((kind == 0 && strcmp(value, "/pm/bin")) ||
             (kind == 1 && strcmp(value, "C")) ||
             (kind == 2 && strcmp(value, "/pm")) ||
@@ -127,6 +157,7 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
 #endif
             )
             return 0;
+#endif
 #ifdef AEFD_PACKAGE_IMPORT
         if ((kind == 3 || kind == 4 || kind == 7) && value[0] != '/')
             return 0;

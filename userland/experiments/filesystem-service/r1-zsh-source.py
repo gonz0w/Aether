@@ -94,8 +94,10 @@ def zsh_exec_frames(zsh, *, hash_leaf=False):
     return selected
 
 
-def build_modules(text):
+def build_modules(text, *, development=False):
     selected = {"zsh/main", "zsh/zle", "zsh/complete", "zsh/compctl"}
+    if development:
+        selected.add("zsh/files")
     result = []
     for line in text.splitlines():
         if not line.startswith("name="):
@@ -136,6 +138,8 @@ def provider_flags(base, profile, helper=False):
         flags += ["-DAEFD_PACKAGE_QUERY"]
     if profile.get("package_import"):
         flags += ["-DAEFD_PACKAGE_IMPORT"]
+    if profile.get("development"):
+        flags += ["-DAEFD_DEVELOPMENT"]
     if helper:
         flags = [x for x in flags if x not in ("-DAEFD_ZSH_DIAGNOSTIC", "-DAEFD_ZSH_OPERATOR_NOTE_BINDINGS")]
         flags += ["-DAEFD_ZSH_HELPER_ENTRY"]
@@ -339,7 +343,7 @@ if [ "$link" = yes ]; then
               "--disable-gdbm", "--disable-cap", "--enable-etcdir=no", "--enable-libc-musl",
               "--build=aarch64-apple-darwin", "--host=x86_64-linux-musl", "--prefix=/usr"]
     run(["/bin/sh", roots["zsh"] / "configure", *zflags], zsh, env)
-    modules = build_modules((zsh / "config.modules").read_text())
+    modules = build_modules((zsh / "config.modules").read_text(), development=profile.get("development", False))
     (zsh / "config.modules").write_text("\n".join(modules) + "\n")
     run([TOOLS["make"], "-j2", "CFLAGS=" + build_cflags, "headers", "stamp-modobjs", "main.o"], zsh / "Src", env)
     names = (zsh / "Src/stamp-modobjs").read_text().split()
@@ -391,7 +395,7 @@ def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
     return _package_providers(label, musl, work, sdk_lib, sdk_inc, tool=tool, mawk=False)
 
 
-def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False):
+def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False, development=False):
     """Real closed hash bindings, without an application or bytecount rebinding.
 
     The caller links its actual payload beside objects exactly once; wraps are
@@ -402,7 +406,7 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     provider.mkdir(parents=True)
     profile = dict(filesystem=True, external=True, home_redirection=False, login_startup=False,
                    home_cwd=False, home_cwd_exec=False, operator_note=False, hash_leaf=True, mawk=mawk, query=query,
-                   package_import=package_import)
+                   package_import=package_import, development=development)
     base = ["--no-default-config", "--target=x86_64-unknown-none", "-std=c17", "-O2", "-Wall", "-Wextra", "-Werror",
             "-ffreestanding", "-fno-builtin", "-fstack-protector-strong", "-ffunction-sections", "-fdata-sections",
             "-ffile-prefix-map=" + str(ROOT) + "=/src/aether", "-ffile-prefix-map=" + str(BUILD) + "=/build/aether",
@@ -542,7 +546,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False):
+def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -689,8 +693,8 @@ fi
                      home_cwd=True, home_cwd_exec=True, operator_note=True),
     }
     if hash_leaf:
-        profiles = {("import" if package_import else "query" if query else "mawk" if mawk else "hash"): dict(
-                                 mawk=mawk, query=query, package_import=package_import,
+        profiles = {("development" if development else "import" if package_import else "query" if query else "mawk" if mawk else "hash"): dict(
+                                 mawk=mawk, query=query, package_import=package_import, development=development,
                                  filesystem=True, external=True, home_redirection=False,
                                  login_startup=False, home_cwd=False, home_cwd_exec=False,
                                  operator_note=False, hash_leaf=True)}
@@ -717,6 +721,8 @@ fi
         outputs[label + "-zsh.elf"] = shell
         if not hash_leaf:
             outputs[label + "-helper.elf"] = build_helper_profile(label, profile, roots["musl"], work, sdk_lib, sdk_inc)
+    if development:
+        outputs["development-bytecount.elf"] = build_development_bytecount(roots["musl"], work, sdk_lib, sdk_inc)
     members = {}
     for name, source in outputs.items():
         target = BUILD / name
@@ -728,6 +734,24 @@ fi
     shutil.rmtree(src)
     shutil.rmtree(work)
     print(f"Retained {len(outputs)} linked ELF inputs under {BUILD}; no runtime claim.")
+
+
+def build_development_bytecount(musl, work, sdk_lib, sdk_inc):
+    selected = _package_providers("development-bytecount", musl, work, sdk_lib, sdk_inc,
+                                  tool=True, mawk=False, query=True, package_import=True,
+                                  development=True)
+    directory = selected["directory"]
+    payload = ROOT / "pkg-mgr/recipes/bytecount/bytecount.c"
+    if digest(payload) != "257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e":
+        raise SystemExit("pinned bytecount source changed")
+    obj = directory / "bytecount.o"
+    compile_provider("bytecount", payload, obj, selected["flags"])
+    binary = directory / "bytecount.elf"
+    run([LLD, "-static", "--no-undefined", "--gc-sections", "-z", "noexecstack",
+         *selected["wraps"], sdk_lib / "crt1.o", sdk_lib / "crti.o", obj,
+         *selected["objects"], sdk_lib / "libc.a", sdk_lib / "crtn.o", "-o", binary],
+        directory, {"PATH": f"{LLVM}:/usr/bin:/bin", "LC_ALL": "C"})
+    return binary
 
 
 def build_bytecount():
@@ -772,10 +796,12 @@ def main():
     selected.add_argument("--hash-leaf-only", action="store_true")
     selected.add_argument("--mawk-only", action="store_true")
     selected.add_argument("--query-only", action="store_true")
+    selected.add_argument("--development-only", action="store_true",
+                          help="link the interactive development shell and bytecount")
     selected.add_argument("--import-only", action="store_true",
                           help="link the selected native import shell for target fit")
     args = parser.parse_args()
-    if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only) and args.out_dir is None:
+    if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")
     SDK = args.sdk.resolve()
     SOURCE_ARCHIVES = args.sources.resolve()
@@ -806,9 +832,9 @@ def main():
         if args.bytecount_only:
             build_bytecount()
         else:
-            _main(hash_leaf=args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only,
-                  mawk=args.mawk_only, query=args.query_only or args.import_only,
-                  package_import=args.import_only)
+            _main(hash_leaf=args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only,
+                  mawk=args.mawk_only, query=args.query_only or args.import_only or args.development_only,
+                  package_import=args.import_only or args.development_only, development=args.development_only)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

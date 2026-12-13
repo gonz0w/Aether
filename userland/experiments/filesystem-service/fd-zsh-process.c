@@ -45,7 +45,11 @@ int aefd_zsh_snapshot_decode(const unsigned char *raw, size_t size,
 #endif
         aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
 #ifdef AEFD_PACKAGE_HASH
+#ifdef AEFD_DEVELOPMENT
+            (identity.slot == 1 ? AEFD_MODE_CONTROL : 0) ||
+#else
             0 ||
+#endif
         (aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) < 1 ||
          aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) > AEFD_HASH_ROLE_MAX) ||
         (identity.slot == 1 && aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1) ||

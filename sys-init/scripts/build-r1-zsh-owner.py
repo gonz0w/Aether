@@ -28,6 +28,7 @@ CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'packag
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
 CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
+CODE_LIMITS['development'] = package_import.OWNER_CODE_CAP
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
@@ -48,6 +49,11 @@ def digest(data):
 
 def load_inputs(args):
     result = {}
+    if args.role == 'development':
+        term = args.terminfo.resolve(strict=True)
+        if (term.stat().st_size, digest(term.read_bytes())) != INPUTS['terminfo']:
+            raise ValueError('unexpected development terminal database')
+        return {'terminfo': term}
     if args.role in package_import.ROLES:
         members = package_import.read_inputs(args.import_inputs)
         package_import.pack(args.role, members, pins=(args.import_descriptor_sha256, args.import_target_sha256))
@@ -101,9 +107,10 @@ def owner_rows(role):
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
     mawk_leaf = role.startswith('mawk-')
-    import_role = role in (*package_import.ROLES, IMPORT_HOST_ROLE)
+    development = role == 'development'
+    import_role = development or role in (*package_import.ROLES, IMPORT_HOST_ROLE)
     query_role = role in query.ROLES or import_role
-    cold = role.endswith('-cold') or role in query.ROLES[2:] or role in package_import.ROLES[3:] or role == IMPORT_HOST_ROLE
+    cold = development or role.endswith('-cold') or role in query.ROLES[2:] or role in package_import.ROLES[3:] or role == IMPORT_HOST_ROLE
     hash_leaf = mawk_leaf or role.startswith('hash-') or query_role
     for row in profiles['roles']['seed' if package or hash_leaf else role]:
         name, source, edition, cfg, dependencies = shared[row] if isinstance(row, str) else row
@@ -144,6 +151,12 @@ def owner_rows(role):
             cfg.extend(('native_zsh_cold_reopen', 'native_filesystem_runner', 'native_package_bytecount'))
             if role == 'package-cold':
                 cfg.append('native_package_bytecount_cold')
+        if development:
+            cfg.append('native_development')
+            if name in ('filesystem_readonly', 'filesystem_client'):
+                cfg.extend(('fs_development', 'fs_package_import_write'))
+            if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
+                cfg.extend(('native_tty_mode_probe','native_tty_signal_probe','native_tty_canonical_probe'))
         yield name, source, edition, cfg, dependencies
 
 
@@ -163,9 +176,21 @@ def build(args):
         'AETHER_ZSH_FILE_EXEC_ELF': str(work / 'probe'),
     }
     libraries = {}
-    hash_leaf = args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
-    if args.role in (*query.ROLES, *package_import.ROLES):
-        if args.role in package_import.ROLES:
+    hash_leaf = args.role == 'development' or args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
+    if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
+        if args.role == 'development':
+            binary = args.probe.read_bytes()
+            if not binary.startswith(b'\x7fELF') or len(binary) > 49152:
+                raise ValueError('invalid bytecount application')
+            sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+            import development_bundle
+            reference = development_bundle.pack(binary, digest(args.tools_lock.read_bytes()))
+            (work / 'boot-data.bin').write_bytes(reference)
+            pin = work / 'development.sha256'
+            pin.write_bytes(hashlib.sha256(reference).digest())
+            environment['AETHER_DEVELOPMENT_PIN'] = str(pin)
+            phase = 8
+        elif args.role in package_import.ROLES:
             reference, _ = package_import.pack(
                 args.role, package_import.read_inputs(args.import_inputs),
                 pins=(args.import_descriptor_sha256, args.import_target_sha256))
@@ -209,7 +234,7 @@ def build(args):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
-            if args.role in (*query.ROLES, *package_import.ROLES):
+            if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
                 argv.append('-Clink-arg=' + str(digest_object))
         argv.extend((str(ROOT / source), '-o', str(output)))
         run_tool(argv, environment, work / f'{name or "owner"}.log', timeout=30, cwd=work)
@@ -218,7 +243,7 @@ def build(args):
     disassembly = run_tool([str(args.objdump.resolve(strict=True)), '-d', '--no-show-raw-insn',
                             '--x86-asm-syntax=intel', str(elf)], environment,
                            work / 'stack.log', timeout=30, cwd=work)
-    stack_bytes = package_import.OWNER_STACK_BYTES if args.role in package_import.ROLES else 12288
+    stack_bytes = package_import.OWNER_STACK_BYTES if args.role in (*package_import.ROLES, 'development') else 12288
     stack = inspect(disassembly.decode('ascii'), elf=elf, stack_bytes=stack_bytes)
     layout = work / 'runtime-layout.rs'
     layout.write_text('''#![no_std]
@@ -251,11 +276,11 @@ pub static LAYOUT: [u64; 2] =
                                         sha256=digest(path.read_bytes())) for name, path in inputs.items()},
                       owner_abi=32, runtime_region_bytes=32768, workspace_address=0x909000,
                       snapshot_address=0x910000, snapshot_bytes=mawk.TOOL_BYTES_MAX if args.role.startswith('mawk-') else 98304)
-    if args.role in (*query.ROLES, *package_import.ROLES):
+    if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
         result.pop('snapshot_bytes')
         result.pop('snapshot_address')
         result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
-                      cache_addresses=([0x9c0000] if args.role == 'import-run' else
+                      cache_addresses=([0x9c0000] if args.role in ('import-run', 'development') else
                                        [0x910000, 0x954000, 0x9a0000]
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
     if args.role in package_import.ROLES:
@@ -330,6 +355,9 @@ def check_hash_runtime(args):
         if remaining <= 0:
             raise ValueError('hash host check aggregate deadline')
         return run_tool(argv, environment, work / (label + '.log'), timeout=min(180, remaining), cwd=work)
+    if args.role == 'development':
+        environment.update(AETHER_ZSH_TERMINFO=str(args.terminfo.resolve(strict=True)),
+                           AETHER_DEVELOPMENT_PIN=str(args.probe.resolve(strict=True)))
     rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role))
     for name, source, edition, cfg, dependencies in rows:
         if name in (None, 'owner_entry'):
@@ -347,6 +375,8 @@ def check_hash_runtime(args):
     selections = ('native_app_runtime', 'owner_control')
     if args.role not in (*query.ROLES, IMPORT_HOST_ROLE):
         selections += ('owner_region',)
+    if args.role == 'development':
+        selections = ('native_app_runtime',)
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -366,7 +396,11 @@ def check_hash_runtime(args):
         if name == 'native_app_runtime':
             options = ['query_tests::' if args.role in (*query.ROLES, IMPORT_HOST_ROLE) else
                        'mawk_' if args.role.startswith('mawk-') else 'hash_']
+        if args.role == 'development':
+            options = ['development']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
+        if args.role == 'development' and (b'mode_grant_is_attached_only_to_original_shell_identity ... ok' not in result or b'0 failed' not in result):
+            raise ValueError('development Runtime controls missing')
         if args.role in query.ROLES and name == 'native_app_runtime':
             required = b'query_namespace_directory_request_has_exact_transfer_and_one_request_credit ... ok'
             if required not in result or b'0 failed' not in result:
@@ -446,6 +480,7 @@ def main():
     parser.add_argument('--import-descriptor-sha256')
     parser.add_argument('--import-target-sha256')
     parser.add_argument('--zig', type=Path)
+    parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
@@ -453,7 +488,7 @@ def main():
         if args.role == IMPORT_HOST_ROLE and not (args.runtime_host_tests or args.host_tests):
             parser.error('import-fit selects only Runtime or filesystem host controls')
         if args.runtime_host_tests:
-            if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE) or args.role.startswith(('hash-', 'mawk-'))):
+            if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE, 'development') or args.role.startswith(('hash-', 'mawk-'))):
                 parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')
             check_hash_runtime(args)
         elif args.host_tests:
@@ -467,7 +502,9 @@ def main():
                 check_package_files(args)
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
-            if args.role in query.ROLES:
+            if args.role == 'development':
+                required = (*required, 'zig', 'tools_lock')
+            elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')
             elif args.role in package_import.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'import_inputs',

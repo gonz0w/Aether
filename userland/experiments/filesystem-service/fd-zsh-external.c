@@ -11,6 +11,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <signal.h>
+#ifdef AEFD_DEVELOPMENT
+#include <sys/stat.h>
+#endif
 #include <string.h>
 #ifdef AEFD_ZSH_FILESYSTEM_BINDINGS
 #include <stdlib.h>
@@ -153,6 +156,18 @@ mode_t aether_zsh_umask(mode_t requested)
 #endif
 int aether_zsh_open(const char *path, int flags, mode_t mode)
 {
+#ifdef AEFD_DEVELOPMENT
+    /* The controlling terminal aliases the held input and output pair.
+     * Never forward its name to the package or home grant. */
+    if (path && !strcmp(path, "/dev/tty")) {
+        int saved = errno;
+        int64_t result = live() && startup.identity.slot == 1
+                             ? aefd_libc_open(&startup.context, path,
+                                              flags & ~O_LARGEFILE)
+                             : -EACCES;
+        return (int)libc_result(result, saved);
+    }
+#endif
 #ifdef AEFD_PACKAGE_HASH
     return aefd_hash_open(path, flags, mode);
 #endif
@@ -500,6 +515,19 @@ int aether_zsh_directory_probe(const char *path,
                                struct aether_tinfo_directory_view *out)
 {
     int saved = errno;
+#ifdef AEFD_DEVELOPMENT
+    if (!out || !path || strcmp(path, "/home/.terminfo"))
+        return (int)libc_result(-ENOENT, saved);
+    struct stat value;
+    if (stat(path, &value))
+        return -1;
+    if (!S_ISDIR(value.st_mode) || !value.st_ino)
+        return (int)libc_result(-ENOTDIR, saved);
+    *out = (struct aether_tinfo_directory_view){
+        .kind = 2, .key = value.st_ino, .epoch = startup.identity.epoch};
+    errno = saved;
+    return 0;
+#else
     size_t n = path_length(path);
     int64_t result =
         !out || !outside_context(out, sizeof(*out)) || !path || !n ? -EFAULT
@@ -509,6 +537,7 @@ int aether_zsh_directory_probe(const char *path,
                   : aefd_context_directory(&startup.context,
                                            (const unsigned char *)path, n, out);
     return (int)libc_result(result, saved);
+#endif
 }
 #endif
 #ifdef AEFD_PACKAGE_HASH
@@ -516,7 +545,7 @@ unsigned aefd_shell_hash_role(void) { return live() ? startup.hash_role : 0; }
 int __wrap_chdir(const char *path) { return aefd_hash_chdir(path); }
 #endif
 #if !defined(AEFD_ZSH_HELPER_ENTRY) && !defined(AEFD_FILESYSTEM_RUNNER_BINDINGS)
-#ifndef AEFD_PACKAGE_HASH
+#if !defined(AEFD_PACKAGE_HASH) || defined(AEFD_DEVELOPMENT)
 static int bootstrap(void)
 {
     struct sigaction action = {0};
@@ -536,7 +565,7 @@ static int bootstrap(void)
     return tcsetattr(0, TCSADRAIN, &saved);
 }
 #endif
-#ifdef AEFD_PACKAGE_IMPORT
+#if defined(AEFD_PACKAGE_IMPORT) && !defined(AEFD_DEVELOPMENT)
 #include "fd-hash-env.h"
 /* This is an entry shape check, not namespace authority. The Rust Owner has
  * already bound committed child arguments to held objects, artifact digests
@@ -675,7 +704,22 @@ static _Noreturn void failed(void)
 }
 int __wrap_main(int argc, char **argv)
 {
-#ifdef AEFD_PACKAGE_HASH
+#ifdef AEFD_DEVELOPMENT
+    (void)argc;
+    (void)argv;
+    if (aefd_zsh_admit() || !live() || startup.identity.slot != 1 ||
+        startup.hash_role != 1 || setenv("TERM", "vt100", 1) ||
+        setenv("TERMINFO", "/home/.terminfo", 1) ||
+        setenv("HOME", "/home", 1) || setenv("ZDOTDIR", "/dev", 1) ||
+        setenv("PS1", "AETHER-ZSH> ", 1) || setenv("PATH", "/pkg", 1) ||
+        setenv("LC_ALL", "C", 1) || setenv("ROOT", "/pkg", 1) ||
+        setenv("TMPDIR", "/home", 1) || bootstrap() || ready())
+        failed();
+    char program[] = "zsh", no_global_rcs[] = "-d";
+    char interactive[] = "-i", no_monitor[] = "+m";
+    char *arguments[] = {program, no_global_rcs, interactive, no_monitor, NULL};
+    __wrap__exit(__real_main(4, arguments));
+#elif defined(AEFD_PACKAGE_HASH)
     if (argc < 1 || argc > 20 || !argv) failed();
     for (int i = 0; i < argc; ++i) if (!argv[i]) failed();
     if (argv[argc]) failed();

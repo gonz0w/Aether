@@ -64,7 +64,7 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     if (!aether_fs_session_decode(raw + 16, 32, observed.memory, (long)pid,
                                   (long)parent, &identity) ||
         aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
-#ifdef AEFD_PACKAGE_HASH
+#if defined(AEFD_PACKAGE_HASH) && !defined(AEFD_DEVELOPMENT)
             0
 #elif defined(AEFD_ZSH_PROCESS_BINDINGS)
             (identity.slot == 1 ? AEFD_MODE_CONTROL : 0)

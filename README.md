@@ -13,12 +13,20 @@ policy belongs in services that can be isolated and replaced.
 There is plenty left to build. Questions, careful bug reports, research notes
 and documentation feedback are welcome.
 
+## Try the interactive image
+
+[Build and boot the development image](sys-init/docs/DEVELOPMENT-IMAGE.md)
+to get a serial Zsh prompt in x86_64 QEMU. Edit a file in `/home`, import
+the local bytecount package, run it and boot the same OpenZFS disk again.
+Use `exit 0` for clean shutdown. This bounded image supports one local package
+and small files. Full release qualification remains open.
+
 ## Where it stands
 
 The accepted foundation includes bounded QEMU experiments for UEFI boot,
 protected user domains, capability-controlled IPC, two-core messaging, a Rust
-framebuffer service and supervised worker replacement. Native C, filesystem and
-shell integration have their own narrower experiments and evidence.
+framebuffer service and supervised worker replacement. The development
+image brings serial Zsh, OpenZFS and installed command execution together.
 
 **Aether is not yet a complete boot-to-shell distribution.** The first release
 still targets sys-init booting into interactive serial **Zsh**, with a working

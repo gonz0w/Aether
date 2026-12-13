@@ -206,6 +206,17 @@ impl Tree {
         self.peers[Self::index(parent)?].phase = Phase::Frozen;
         Ok(id)
     }
+    /// A known refusal before child reservation consumes the authenticated fork
+    /// request, without erasing generation history or changing any live holder.
+    #[cfg(native_development)]
+    pub fn refused_fork(&mut self, parent: Identity, sequence: u64) -> Result<(), i64> {
+        self.forker(parent)?;
+        if sequence == u64::MAX || self.peer(parent)?.sequence.checked_add(1) != Some(sequence) {
+            return Err(-22);
+        }
+        self.peers[Self::index(parent)?].sequence = sequence;
+        Ok(())
+    }
     pub fn copied(&mut self, child: Identity, actual: i64) -> Result<(), i64> {
         let index = Self::index(child)?;
         if self.peer(child)?.phase != Phase::Staged || actual != child.handle as i64 {
@@ -474,6 +485,26 @@ mod tests {
         assert_eq!(next.slot, 4);
         assert_eq!(next.epoch, 2);
         assert_eq!(t.peer(c), Err(-9));
+    }
+    #[cfg(native_development)]
+    #[test]
+    fn exhausted_generation_refusal_consumes_sequence_without_reusing_history() {
+        let (mut tree, parent) = root();
+        for epoch in &mut tree.epochs[1..] {
+            *epoch = fd_startup::PROCESS_GENERATIONS;
+        }
+        let epochs = tree.epochs;
+        assert_eq!(tree.stage(parent, 1, 2), Err(-28));
+        assert_eq!(tree.peer(parent).unwrap().sequence, 0);
+        tree.refused_fork(parent, 1).unwrap();
+        assert_eq!(tree.shell(parent), Ok(()));
+        assert_eq!(tree.peer(parent).unwrap().sequence, 1);
+        assert_eq!(tree.refused_fork(parent, 1), Err(-22));
+        assert_eq!(tree.stage(parent, 2, 3), Err(-28));
+        tree.refused_fork(parent, 2).unwrap();
+        assert_eq!(tree.epochs, epochs);
+        assert_eq!(tree.counts(), Ok((0, 0)));
+        assert!((1..PEERS).all(|i| tree.at(i).is_none()));
     }
     #[test]
     fn staged_and_stale_peers_never_acquire_shell_authority() {

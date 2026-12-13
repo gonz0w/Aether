@@ -42,6 +42,7 @@ def need(condition, message):
 def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
+    development = args.role == 'development'
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
     query_role = {'query-seed-first': 'seed1', 'query-seed-second': 'seed2',
@@ -148,7 +149,8 @@ def build(args):
              hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files,
              query_role=query_role, query_inputs=query_files,
              import_role=import_role, import_inputs=import_files,
-             import_pins=import_pins if import_role is not None else None)
+             import_pins=import_pins if import_role is not None else None,
+             development=development)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -164,6 +166,8 @@ def build(args):
                 package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT=1')
                 if package_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
+            if development:
+                package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=80'))
             if hash_role is not None or query_role is not None or import_role is not None:
                 hash_record = frontend_record['home_engine_rust']['package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash']
                 package_flags.extend(('-DAETHER_FS_PACKAGE_HASH=1',
@@ -206,13 +210,15 @@ def build(args):
     if hash_role is not None or query_role is not None or import_role is not None:
         key = 'package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash'
         result[key] = frontend_record['home_engine_rust'][key]
+    if development:
+        result['development'] = frontend_record['home_engine_rust']['development']
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps({key: value for key, value in result.items() if key != 'generated'}))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('role', choices=('development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--package-elf', type=Path)
     parser.add_argument('--mawk-inputs', type=Path)
     parser.add_argument('--query-inputs', type=Path)

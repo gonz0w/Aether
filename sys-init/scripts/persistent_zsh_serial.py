@@ -18,6 +18,7 @@ SESSION_SECONDS = 330
 TOTAL_SECONDS = 360
 STOP_SECONDS = 9
 PROMPT = b'AETHER-ZSH> '
+INTERRUPT_CHECK = b'print SHOULD_NOT_RUN\x03'
 STARTUP_FAILURE = b'AETHER PANIC: native supervisor terminated'
 HALT = re.compile(rb'(?:\A|\n)NATIVE init halted ticks=[0-9]+ idle=[0-9]+ '
                   rb'reclaimed=[0-9]+\nAETHER NATIVE BLOCK PASS\n')
@@ -282,7 +283,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         raise ValueError('expanded serial stdout requires a fixed noninteractive command')
     if (manual and failure) or ((manual or failure) and inputs):
         raise ValueError('select one serial input mode')
-    if any(type(item) is not bytes or not 1 <= len(item) <= 71 or not item.endswith(b'\r')
+    if any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
+           and item != INTERRUPT_CHECK)
            for item in inputs):
         raise ValueError('invalid fixed serial input')
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:

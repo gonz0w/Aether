@@ -198,7 +198,7 @@ aether_fs_home_receipt_order(const struct aether_fs_bootstrap_receipt *r,
         *protocol = 1;
     return !valid || (r->provider != 0 && !unassigned);
 }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT)
 /* Final success only; this does not make an incomplete/unknown record clean. */
 static inline int
 aether_fs_home_cold_final_zero(const struct aether_fs_home_result *h)
@@ -288,7 +288,9 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 h->service.requests <= AETHER_FS_HOME_REQUEST_LIMIT && h->service.stop <= 6 &&
                 h->service.bytes_staged <= 4096 && h->service.state <= 3 &&
                 (h->service.ready || !h->service.requests) &&
-#if defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_PACKAGE_HASH)
+#if defined(AETHER_FS_DEVELOPMENT)
+                h->mutation_attempts <= 2 + h->service.requests &&
+#elif defined(AETHER_FS_PACKAGE_BYTECOUNT) || defined(AETHER_FS_PACKAGE_HASH)
                 h->mutation_attempts <= calls + h->service.requests &&
 #else
                 h->mutation_attempts <= 2 + h->service.requests &&
@@ -364,14 +366,23 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
 #endif
     if (!active) {
         const struct aether_fs_service_result *s = &h->service;
-        valid = valid && h->mutation_attempts == calls && !s->ready &&
+        valid = valid &&
+#ifdef AETHER_FS_DEVELOPMENT
+                h->mutation_attempts <= 2 &&
+#else
+                h->mutation_attempts == calls &&
+#endif
+                !s->ready &&
                 !s->requests && !s->stop && !s->error && !s->txg &&
                 !s->bytes_staged && !s->state;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT)
     order |= active && !aether_fs_home_cold_final_zero(h);
 #else
     order |= active;
+#endif
+#ifdef AETHER_FS_DEVELOPMENT
+    order |= h->mutation_attempts != 0;
 #endif
     if (!!order != !!(h->flags & AETHER_FS_HOME_ORDER_REQUIRED))
         valid = 0;

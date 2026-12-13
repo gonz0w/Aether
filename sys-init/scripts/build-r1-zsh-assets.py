@@ -54,6 +54,8 @@ def build(args):
         raise ValueError('expected exactly one VT100 database entry')
     (work / 'vt100').write_bytes(checked(entries[0].read_bytes(), TERMINFO, 'VT100 data'))
 
+    if args.terminfo_only:
+        return
     symbols, probe = work / 'probe.symbols.elf', work / 'file-exec.elf'
     source = FILESYSTEM / 'zsh-file-exec-witness.rs'
     linker_script = FILESYSTEM / 'zsh-file-exec-witness.ld'
@@ -71,6 +73,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--terminfo-only', action='store_true')
     for name in ('work', 'ncurses', 'rustc', 'linker', 'objcopy', 'tic'):
         parser.add_argument('--' + name, type=Path, required=True)
     try:

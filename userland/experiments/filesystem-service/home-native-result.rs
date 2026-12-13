@@ -317,7 +317,7 @@ impl HomeResult {
     }
     /// Complete healthy cold teardown only. ORDERED may still be set while the
     /// producer checks this predicate; no other flag is ignored.
-    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold))]
+    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development))]
     pub fn cold_final_zero(&self) -> bool {
         self.version == 1
             && self.bytes == 320
@@ -352,9 +352,9 @@ impl HomeResult {
     }
     pub fn requires_ordering(&self) -> bool {
         let active = self.flags & ACTIVATION != 0;
-        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold))]
+        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development))]
         let active = active && !self.cold_final_zero();
-        active || self.mkdir.requires_ordering() || self.create.requires_ordering()
+        active || cfg!(fs_development) && self.mutation_attempts != 0 || self.mkdir.requires_ordering() || self.create.requires_ordering()
     }
     pub fn valid(&self) -> bool {
         if self.canonical_unaccepted() {
@@ -462,7 +462,7 @@ impl HomeResult {
             }
         };
         if !phase_valid
-            || (!active && self.mutation_attempts != attempts)
+            || (!active && self.mutation_attempts != attempts && !(cfg!(fs_development) && self.mutation_attempts <= 2))
             || self.error_kind == 10 && i32::try_from(self.error_value).is_err()
         {
             return false;
@@ -506,7 +506,9 @@ impl HomeResult {
             || self.service.ready == 0 && self.service.requests != 0
             || active
                 && self.mutation_attempts
-                    > (if cfg!(any(fs_package_bytecount, fs_package_hash)) {
+                    > (if cfg!(fs_development) {
+                        2
+                    } else if cfg!(any(fs_package_bytecount, fs_package_hash)) {
                         attempts
                     } else {
                         2
@@ -537,6 +539,42 @@ pub struct HomeLaunchState {
     pub home: HomeResult,
     pub startup_reader_close: i64,
     pub startup_writer_close: i64,
+}
+
+#[cfg(all(test, fs_development))]
+mod development_result_tests {
+    use super::*;
+    #[test]
+    fn development_final_report_accepts_variable_work_and_rejects_false_order() {
+        for count in [0, 1, 2, 17, 80] {
+            let mut value = HomeResult::initial();
+            value.flags = ENTRY | CALLBACK | ACCEPTED | CLOSE_ATTEMPTED | ACTIVATION | ORDERED;
+            if count == 0 { value.flags &= !ORDERED; }
+            value.mutation_attempts = count;
+            value.service.ready = 1;
+            value.service.requests = 120;
+            if count > 2 { value.service.txg = 1; value.service.state = 2; }
+            assert!(value.valid(), "count {count}");
+            if count == 0 {
+                value.service.reader_close = -5;
+                assert!(value.requires_ordering());
+                assert!(!value.valid());
+                value.service.reader_close = 0;
+            }
+            value.flags ^= ORDERED;
+            assert!(!value.valid());
+        }
+    }
+    #[test]
+    fn development_partial_bootstrap_keeps_order_and_request_accounting() {
+        let mut value = HomeResult::initial();
+        value.flags = ENTRY | CALLBACK | ACCEPTED | CLOSE_ATTEMPTED | ORDERED;
+        value.phase = 5; value.error_kind = 10; value.error_value = 5;
+        value.mutation_attempts = 1;
+        assert!(value.valid());
+        value.mutation_attempts = 3;
+        assert!(!value.valid());
+    }
 }
 const _: () = assert!(
     core::mem::size_of::<BootstrapReceipt>() == 96
