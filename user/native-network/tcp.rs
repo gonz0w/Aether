@@ -19,12 +19,20 @@ use super::{Startup, check, exit};
 const LIMIT: usize = 10_000_000;
 
 #[cfg(all(firewall_control, not(socket_client)))]
-struct ControlChannels;
+#[path = "live.rs"]
+mod live;
 
 #[cfg(all(firewall_control, not(socket_client)))]
-impl aether_network::tcp::control::Channels for ControlChannels {
+impl aether_network::tcp::control::Channels for &live::Schedule {
     fn read(&mut self, reader: u64, dst: &mut [u8]) -> i64 {
-        call(0x24001, reader, dst.as_mut_ptr() as u64, dst.len() as u64)
+        if !self.permits(reader) {
+            return -11;
+        }
+        let n = call(0x24001, reader, dst.as_mut_ptr() as u64, dst.len() as u64);
+        if n > 0 {
+            self.control(dst, n as usize);
+        }
+        n
     }
 
     fn write(&mut self, writer: u64, src: &[u8]) -> i64 {
@@ -48,12 +56,22 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
         },
         reader: REQUEST_READER,
     };
+    #[cfg(firewall_control)]
+    let schedule = live::Schedule::default();
+    #[cfg(firewall_control)]
+    let mut source = clock;
+    #[cfg(firewall_control)]
+    let clock = || {
+        let now = source();
+        schedule.advance(now);
+        now
+    };
     let outcome = aether_network::tcp::run(
         start.seed,
         #[cfg(all(filtered_link, not(firewall_control)))]
         aether_network::tcp::filter::Control::fixed(binding),
         #[cfg(firewall_control)]
-        aether_network::tcp::filter::Control::managed(binding, &mut ControlChannels),
+        aether_network::tcp::filter::Control::managed(binding, &mut &schedule),
         clock,
         || {
             let frame = poll(start, &mut driver.borrow_mut());
@@ -62,10 +80,17 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
         },
         |frame| transmit(start, &mut driver.borrow_mut(), frame),
         || {
+            #[cfg(firewall_control)]
+            if !schedule.permits(REQUEST_READER) {
+                yield_now();
+                return None;
+            }
             let first = client.receive()?;
             let mut request = [0; 32];
             request[..16].copy_from_slice(&first);
             request[16..].copy_from_slice(&get(&mut client));
+            #[cfg(firewall_control)]
+            schedule.application(&request);
             #[cfg(filtered_link)]
             let request = (binding, request);
             Some(request)
@@ -180,6 +205,8 @@ fn stale(client: &mut Client, generation: u8) {
 #[cfg(socket_client)]
 pub(super) fn client(start: Startup) -> ! {
     let mut client = begin(&start);
+    #[cfg(firewall_control)]
+    client.expect(connect(), -13);
     client.expect(command(2, 0), -13);
     let mut wrong_peer = connect();
     wrong_peer[7] = 9;
@@ -197,14 +224,24 @@ pub(super) fn client(start: Startup) -> ! {
     write_all(&mut client, 1, &bytes[8..]);
     let challenge = read_challenge(&mut client, 1);
     write_all(&mut client, 1, &challenge);
-    client.expect(command(6, 1), 0);
-    wait_status(&mut client, 1, 3);
     check(client.peaks() == (8, 24), 135);
-    check(client.expect(connect(), 0)[4] == 2, 135);
-    stale(&mut client, 1);
-    wait_status(&mut client, 2, 1);
-    client.expect(command(7, 2), 0);
-    stale(&mut client, 2);
+    #[cfg(firewall_control)]
+    {
+        write_all(&mut client, 1, b"pending!");
+        client.expect(command(5, 1), 1);
+        stale(&mut client, 1);
+        client.expect(connect(), -13);
+    }
+    #[cfg(not(firewall_control))]
+    {
+        client.expect(command(6, 1), 0);
+        wait_status(&mut client, 1, 3);
+        check(client.expect(connect(), 0)[4] == 2, 135);
+        stale(&mut client, 1);
+        wait_status(&mut client, 2, 1);
+        client.expect(command(7, 2), 0);
+        stale(&mut client, 2);
+    }
     client.expect(command(8, 0), 0);
     #[cfg(network_demo)]
     client.expect_service_loss();

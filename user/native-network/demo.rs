@@ -64,15 +64,25 @@ pub(super) fn udp(client: &mut Client) {
     client.expect(send(&challenge), 18);
     client.expect(tagged(command(3, GENERATION)), 0);
     wait(client, 6);
-    let reply = client.expect(receive(), 3);
-    check(
-        reply[10..13] == [254, 0, 127] && reply[13..28] == [0; 15],
-        137,
-    );
-    check(
-        client.expect(tagged(command(7, GENERATION)), 0)[4] == 0,
-        137,
-    );
+    #[cfg(firewall_control)]
+    {
+        // Keep the last inbound reply unread while enqueuing another send.
+        check(client.expect(send(b"blocked"), 7)[6] == 1, 138);
+        client.expect(tagged(command(3, GENERATION)), -9);
+        check(client.expect(receive(), -9)[4..] == [0; 28], 138);
+    }
+    #[cfg(not(firewall_control))]
+    {
+        let reply = client.expect(receive(), 3);
+        check(
+            reply[10..13] == [254, 0, 127] && reply[13..28] == [0; 15],
+            137,
+        );
+        check(
+            client.expect(tagged(command(7, GENERATION)), 0)[4] == 0,
+            137,
+        );
+    }
     client.expect(send(b"stale"), -9);
     client.expect(receive(), -9);
     client.expect(tagged(command(6, GENERATION)), -9);

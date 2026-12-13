@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Live firewall demonstration (2026-12-13)
+
+For [#219](https://github.com/gonz0w/Aether/issues/219#issuecomment-7681132219)
+the maintainer approved one reviewed [isolated boot](docs/NATIVE-FIREWALL.md)
+under the existing five-worker grants and limits. Use a private socket
+pair and a 30-second deadline. No host IP network, external traffic or
+data disk. Diagnose, correct and review after any failure. Focused
+checks, verified guest cleanup and stop, separate review and required
+CI gate merge. #141 stays open.
+
 ## Isolated firewall control (2026-12-13)
 
 For [#218](https://github.com/gonz0w/Aether/issues/218#issuecomment-7680542412)

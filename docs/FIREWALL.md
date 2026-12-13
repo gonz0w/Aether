@@ -7,8 +7,8 @@ records the alternatives and sources. The [current demo](NATIVE-NETWORK-DEMO.md)
 still uses fixed checks. The [opt-in Rust service](../userland/experiments/network/README.md#check-the-filtered-service)
 enforces stateful policy on socket requests, copied Ethernet frames and
 queued delivery. The [control profile](NATIVE-FIREWALL.md) separates administration,
-observation and application access. Host tests cover policy replacement
-and rule counters. Guest verification remains separate work.
+observation and application access. The isolated QEMU exercise compares live policy
+changes and rule counters with the original stream and peer traffic.
 The design below describes the
 acceptance contract for [#192](https://github.com/gonz0w/Aether/issues/192).
 Ordinary boot stays offline.

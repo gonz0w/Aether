@@ -5,8 +5,8 @@
   "interfaces": {
     "docs/NATIVE-FIREWALL.md": {
       "status": "experimental-reference",
-      "validation": "Run the control host checks and prepare the five-worker -Dnative-firewall=true build for loader admission.",
-      "gap": "Guest control and device operation remain unverified."
+      "validation": "Check the five-worker -Dnative-firewall=true build and compare live revocation against a private QEMU peer.",
+      "gap": "One fixed schedule. No restart or external network."
     },
     "docs/NATIVE-NETWORK-DEMO.md": {
       "status": "experimental-reference",
@@ -263,7 +263,7 @@
     "scripts/native_tcp.py": {
       "reference": "docs/NATIVE-TCP.md",
       "manual": "excluded-internal",
-      "reason": "Build the isolated TCP image or combined demo and verify the private peer exchange. The separate firewall prepare command in docs/NATIVE-FIREWALL.md only builds and checks admission."
+      "reason": "Build the isolated TCP image or combined demo and verify the private peer exchange. The firewall commands in docs/NATIVE-FIREWALL.md check live policy changes."
     },
     "scripts/native_udp.py": {
       "reference": "docs/NATIVE-UDP.md",
@@ -2446,10 +2446,10 @@
       "reference": "docs/NATIVE-FIREWALL.md",
       "owner": "Aether and Aether-userland",
       "budget_seconds": 180,
-      "command": "Run the documented scoped Zig and Rust checks and python3 -B scripts/native_tcp.py firewall prepare.",
+      "command": "Run the documented focused checks and python3 -B scripts/native_tcp.py firewall prepare. After approval run firewall boot ISO_SHA256 PEER_SHA256 once within 30 seconds.",
       "invariants": "Five workers, eight channels, three isolated client roles, 128 pages per worker, 32 KiB DMA and 16 rules at most.",
-      "oracle": "Check role isolation, complete policy publication, revision recovery, exact saturating counters and bounded worker admission.",
-      "gaps": "No guest run, restart or external interface."
+      "oracle": "Require role isolation, atomic changes, exact counters, revoked UDP queues, original TCP echo, silence after hard block and five reclaims.",
+      "gaps": "No restart or external interface."
     },
     {
       "id": "AT-FIREWALL-LINK",

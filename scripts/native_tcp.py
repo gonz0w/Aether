@@ -12,14 +12,27 @@ from native_udp import PASS, check_serial as check_socket_serial
 from native_virtio_net import boot, guest_status
 
 DEMO = __name__ == '__main__' and sys.argv[1:2] == ['demo']
-FEATURE = 'demo-link' if DEMO else 'tcp-link'
-OUT = ROOT / ('userland/build/net205' if DEMO else 'userland/build/net204')
+FIREWALL = __name__ == '__main__' and sys.argv[1:2] == ['firewall']
+FEATURE = 'filtered-link' if FIREWALL else 'demo-link' if DEMO else 'tcp-link'
+OUT = ROOT / 'userland/build' / ('firewall218' if FIREWALL else 'net205' if DEMO else 'net204')
 IMAGE = OUT / 'image'
 PEER = OUT / 'cargo/release/examples/tcp_peer'
 
 
 def check_serial(data):
-    check_socket_serial(data, demo=DEMO)
+    if not FIREWALL:
+        return check_socket_serial(data, demo=DEMO)
+    lines = data.splitlines()
+    terminals = [line for line in lines if line.startswith(b'NATIVE terminal slot=')]
+    expected = [f'NATIVE terminal slot={slot} generation=1 kind=1 detail={status}'.encode()
+                for slot, status in enumerate((45, 42, 41, 46, 47))]
+    cleanup = b'NATIVE supervisor result=100 reclaimed=5'
+    if (sorted(terminals) != expected or terminals[2] != expected[1]
+            or set(terminals[:2]) != set(expected[3:])
+            or lines.count(cleanup) != 1 or lines.count(PASS) != 1
+            or not lines.index(terminals[-1]) < lines.index(cleanup) < lines.index(PASS)
+            or b'AETHER PANIC:' in data or b'NATIVE fault' in data):
+        raise RuntimeError('Unexpected firewall worker result or incomplete cleanup')
 
 
 def prepare():
@@ -31,14 +44,18 @@ def prepare():
             env={**os.environ, 'CARGO_HOME': str(ROOT / '.deps/net-cargo'),
                  'CARGO_TARGET_DIR': str(OUT / 'cargo')})
     print(digest(PEER), PEER.name, PEER.stat().st_size)
-    build_network_image(IMAGE, '-Dnative-network-demo=true' if DEMO else '-Dnative-tcp=true',
-                        ['--cfg', 'virtio_net', '--cfg', 'ipv4_link', '--cfg', 'tcp_link', *library])
+    profile = '-Dnative-network-demo=true' if DEMO else '-Dnative-tcp=true'
+    flags = ['--cfg', 'virtio_net', '--cfg', 'ipv4_link', '--cfg', 'tcp_link']
+    if FIREWALL:
+        profile = '-Dnative-firewall=true'
+        flags.extend(['--cfg', 'filtered_link'])
+    build_network_image(IMAGE, profile, [*flags, *library])
 
 
 def observe_tcp(process, peer, serial):
     deadline = time.monotonic() + 30
     # Give the listener only its half of the inherited socket pair. Keep
-    # our descriptor open to catch unexpected traffic after its final RST.
+    # our descriptor open to catch unexpected traffic after the last expected frame.
     peer.setblocking(True)
     log = IMAGE / 'peer.log'
     with log.open('wb') as output:
@@ -52,12 +69,15 @@ def observe_tcp(process, peer, serial):
                 if status == 0 and PASS in data.splitlines():
                     check_serial(data)
                     if select.select([peer], [], [], 0.02)[0]:
-                        raise RuntimeError('Extra Ethernet traffic or lost peer after reset')
+                        raise RuntimeError('Extra Ethernet traffic or lost peer after completion')
                     result = log.read_text()
                     if result.splitlines()[-1:] != ['TCP PEER PASS']:
                         raise RuntimeError('Missing TCP completion record')
-                    if DEMO and result.splitlines().count('UDP PASS during TCP, 23 received, 21 sent') != 1:
+                    if (DEMO or FIREWALL) and result.splitlines().count('UDP PASS during TCP, 23 received, 21 sent') != 1:
                         raise RuntimeError('Missing UDP exchange during established TCP')
+                    if FIREWALL and result.splitlines()[-2:-1] != [
+                            'FIREWALL TCP PASS tx=11 rx=7 echo=24 unacked=8']:
+                        raise RuntimeError('Missing live firewall exchange')
                     print(result, end='')
                     return
                 time.sleep(0.02)
@@ -69,21 +89,16 @@ def observe_tcp(process, peer, serial):
 
 
 if __name__ == '__main__':
-    args = sys.argv[2:] if DEMO else sys.argv[1:]
-    if sys.argv[1:] == ['firewall', 'prepare']:
-        verify()
-        out = ROOT / 'userland/build/firewall218'
-        (out / 'image').mkdir(mode=0o700, parents=True)
-        library = build_protocol(out, '--features', 'filtered-link')
-        build_network_image(out / 'image', '-Dnative-firewall=true',
-                            ['--cfg', 'virtio_net', '--cfg', 'ipv4_link', '--cfg', 'tcp_link',
-                             '--cfg', 'filtered_link', *library])
-    elif args == ['prepare']:
+    args = sys.argv[2:] if DEMO or FIREWALL else sys.argv[1:]
+    if args == ['prepare']:
         prepare()
     elif len(args) == 3 and args[0] == 'boot':
         if digest(PEER) != args[2]:
             raise ValueError('TCP peer differs from the reviewed SHA-256')
         boot(args[1], IMAGE, verify_serial=check_serial, stream_peer=observe_tcp)
-        print('PASS: TCP data, loss recovery, FIN, revocation, reset and QEMU stop')
+        if FIREWALL:
+            print('PASS: live UDP revocation, original TCP echo, silent hard block and QEMU stop')
+        else:
+            print('PASS: TCP data, loss recovery, FIN, revocation, reset and QEMU stop')
     else:
-        sys.exit('Usage: python3 -B scripts/native_tcp.py [demo] prepare | boot ISO_SHA256 PEER_SHA256')
+        sys.exit('Usage: python3 -B scripts/native_tcp.py [demo|firewall] prepare | boot ISO_SHA256 PEER_SHA256')

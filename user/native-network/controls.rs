@@ -64,40 +64,95 @@ fn revision(reply: [u8; 16], expected: u64) {
 }
 
 fn administrator(input: &mut Input, writer: u64) {
-    let query = exchange(input, writer, command(4, 0));
-    revision(query, 0);
-    check(query[1] == 0, 191);
-    let mut begin = command(1, 0);
-    begin[1] = 9;
-    revision(exchange(input, writer, begin), 0);
-    for index in 0..9 {
-        revision(exchange(input, writer, rule(index)), 0);
+    // Each commit is consumed at its own application checkpoint. An incomplete
+    // replacement while both flows are live must preserve revision one.
+    for (base, count, incomplete) in [(0, 9, false), (1, 1, true), (1, 3, false), (2, 0, false)] {
+        let query = exchange(input, writer, command(4, 0));
+        revision(query, base);
+        check(query[1..8] == [0; 7], 191);
+        let mut begin = command(1, base);
+        begin[1] = count;
+        revision(exchange(input, writer, begin), base);
+        if !incomplete {
+            for index in 0..count {
+                revision(exchange(input, writer, rule(index)), base);
+            }
+        }
+        let reply = exchange(input, writer, command(3, 0));
+        if incomplete {
+            check(reply == command(2, base), 194);
+        } else {
+            revision(reply, base + 1);
+        }
     }
-    revision(exchange(input, writer, command(3, 0)), 1);
-    // The committed revision can be queried independently of the update reply.
-    let query = exchange(input, writer, command(4, 0));
-    revision(query, 1);
-    check(query[1..8] == [0; 7], 191);
 }
 
 fn observer(input: &mut Input, writer: u64) {
     for op in 1..=3 {
-        check(exchange(input, writer, command(op, 0))[0] == 1, 192);
+        check(
+            exchange(input, writer, command(op, 0)) == command(1, 0),
+            192,
+        );
     }
-    let query = exchange(input, writer, command(4, 0));
-    revision(query, 1);
-    check(query[1] == 9, 192);
-    for index in 0..9 {
-        let mut request = command(5, 1);
-        request[1] = index;
-        let mut expected = rule(index);
-        expected[0] = 0;
-        expected[8] = 1;
-        check(exchange(input, writer, request) == expected, 192);
-        request[0] = 6;
-        let mut counts = [0; 16];
-        counts[1] = index;
-        check(exchange(input, writer, request) == counts, 192);
+    // Totals exclude the queued UDP send from the wire, but include the
+    // dropped TCP segment and its retry. Each Ethernet frame costs 128 bytes.
+    let both = [
+        (1, 0),
+        (2, 256),
+        (1, 128),
+        (1, 0),
+        (3, 30),
+        (2, 256),
+        (2, 256),
+        (1, 128),
+        (1, 128),
+    ];
+    let tcp = [(0, 0), (9, 1152), (6, 768)];
+    for (rev, occupancy, totals) in [
+        (0, [0, 0], &[][..]),
+        (1, [1, 1], &both[..]),
+        (2, [1, 0], &tcp[..]),
+        (3, [0, 0], &[][..]),
+    ] {
+        for (i, &(hits, bytes)) in totals.iter().enumerate() {
+            let index = i as u8;
+            let mut request = command(5, rev);
+            request[1] = index;
+            let mut expected = rule(index);
+            expected[0] = 0;
+            expected[8] = rev as u8;
+            check(exchange(input, writer, request) == expected, 195);
+            request[0] = 6;
+            let mut counts = command(0, bytes);
+            counts[1] = index;
+            counts[4] = hits;
+            check(exchange(input, writer, request) == counts, 196 + index);
+        }
+        let revoked = rev.saturating_sub(1);
+        let rejected = u64::from(rev != 0);
+        for (reason, total) in [
+            (1, 1 + revoked),
+            (3, 0),
+            (4, rejected),
+            (5, rev),
+            (6, rejected),
+            (7, revoked),
+        ] {
+            let mut request = command(7, rev);
+            request[1] = reason;
+            let mut expected = command(0, total);
+            expected[1] = reason;
+            check(exchange(input, writer, request) == expected, 210 + reason);
+        }
+        // Finish each inspection with the effective count, both occupancy
+        // bits and the ingress and egress default-deny flags.
+        let mut expected = command(0, rev);
+        expected[1] = totals.len() as u8;
+        expected[2..4].copy_from_slice(&occupancy);
+        check(
+            exchange(input, writer, command(4, 0)) == expected,
+            220 + rev as u8,
+        );
     }
 }
 

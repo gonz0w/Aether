@@ -17,7 +17,8 @@ The [combined demo](NATIVE-NETWORK-DEMO.md) runs both protocols in one
 image. A single native client exchanges UDP datagrams during an established
 TCP connection with one private QEMU peer. The Zsh development image
 stays offline. The [firewall build](NATIVE-FIREWALL.md) adds separate
-local administration and observation grants. Its guest exercise is pending.
+local administration and observation grants. It revokes UDP while
+TCP stays connected, then blocks that stream with data outstanding.
 No image enables external networking. [Networking](https://github.com/gonz0w/Aether/issues/190),
 [firewall design](https://github.com/gonz0w/Aether/issues/191) and
 [firewall delivery](https://github.com/gonz0w/Aether/issues/192) own the

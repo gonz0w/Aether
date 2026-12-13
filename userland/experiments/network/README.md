@@ -204,7 +204,9 @@ The [copied-frame peer](examples/tcp_peer.rs) first checks the fixed
 dialogue. A second session removes UDP with a reply and a send pending.
 Neither can escape after rollback. The same TCP stream recovers a lost
 segment, echoes the challenge and clears TIME-WAIT. Blocking the second
-stream before its queued reset leaves the wire silent. The
+stream before its queued reset leaves the wire silent. A third session
+checks the [live peer](../../../docs/NATIVE-FIREWALL.md#what-the-exchange-proves)
+with an unacknowledged segment on the original stream. The
 [service checks](src/tcp/tests.rs) also block TCP with unread data and a
 retry outstanding, then verify exact UDP delivery despite unsolicited,
 fragmented and wrong-channel input.
