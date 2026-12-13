@@ -188,6 +188,77 @@ expiry, invalid updates, exhaustion and stale handles. The adapter still
 owns authentication, packet validation, TCP sequencing, driver fencing
 and cancellation of transport work outside these slots.
 
+## Check the filtered service
+
+The opt-in `filtered-link` feature combines `demo-link` and `firewall`.
+From this directory with the frozen cache above, run
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/firewall217/cargo"
+cargo +1.98.0 test --frozen --features filtered-link --lib tcp::
+cargo +1.98.0 test --frozen --features filtered-link --example tcp_peer
+cargo +1.98.0 clippy --frozen --features filtered-link --lib --tests --example tcp_peer --no-deps -- -D warnings
+```
+
+The [copied-frame peer](examples/tcp_peer.rs) first checks the fixed
+dialogue. A second session removes UDP with a reply and a send pending.
+Neither can escape after rollback. The same TCP stream recovers a lost
+segment, echoes the challenge and clears TIME-WAIT. Blocking the second
+stream before its queued reset leaves the wire silent. The
+[service checks](src/tcp/tests.rs) also block TCP with unread data and a
+retry outstanding, then verify exact UDP delivery despite unsolicited,
+fragmented and wrong-channel input.
+
+To compile the protocol worker alone, run from the repository root
+
+```sh
+export CARGO_HOME="$PWD/.deps/net-cargo"
+export CARGO_TARGET_DIR="$PWD/userland/build/firewall217/cargo"
+libs="$CARGO_TARGET_DIR/x86_64-unknown-none/release"
+RUSTFLAGS="-Cembed-bitcode=yes -Crelocation-model=static" \
+  cargo +1.98.0 build --frozen --release --target x86_64-unknown-none \
+    --features filtered-link --manifest-path userland/experiments/network/Cargo.toml &&
+rustc +1.98.0 --edition=2024 --target x86_64-unknown-none \
+  -Cpanic=abort -Crelocation-model=static -Copt-level=s -Clto=fat \
+  -Ccodegen-units=1 -Cstrip=symbols -Clink-arg=-Tuser/native-network/worker.ld \
+  --cfg socket_link --cfg network_demo --cfg virtio_net --cfg ipv4_link \
+  --cfg tcp_link --cfg filtered_link --extern "aether_network=$libs/libaether_network.rlib" \
+  -L "dependency=$libs/deps" user/native-network/worker.rs -o "$libs/filtered.elf"
+```
+
+Remove the owned `userland/build/firewall217` directory after recording
+results. This links one worker under the existing linker limits. Guest
+admission, actual channel checks and QEMU operation remain unverified.
+
+### Service boundary
+
+The [native adapter](../../../user/native-network/tcp.rs) reads both halves
+of each request from the one dedicated kernel channel. Its binding pairs
+the private launch seed and driver reader with that client reader. The
+reader identifies both grants within this single launch. Never export the
+seed or accept an identity from request bytes. Channel loss terminates
+the service. A future control channel needs a separate public revision
+identity. The native build installs the nine explicit pilot permissions
+once. Only the host harness supplies synthetic replacements.
+
+The [filter](src/tcp/filter.rs) admits a complete flow before TCP connect
+or publication of a staged UDP bind. The UDP binding still starts during
+the first established stream. Once bound it survives a TCP hard block.
+Each frame must pass the fixed parser and the current flow decision.
+Only a solicited ARP reply can install the neighbor. A submitted datagram
+opens the UDP reply window. TCP sequence and window checks stay in smoltcp.
+The owner uses unit tokens for immediate frame handoff. Bytes stay in
+the existing transport buffers, with authorization checked again before
+a client request can consume them.
+
+Driver submission waits for completion. Client replies finish before the
+next turn. A replacement can run only after these callbacks return.
+Already submitted bytes cannot be recalled. On denial the service drops
+both UDP queues or stops polling the retired TCP socket, including pending
+ACK, FIN, retry and reset work. Only a fresh connect on the other port can
+reuse TCP storage, which smoltcp resets before use. A failed handoff ends
+the service. No socket opcode installs policy.
+
 ## Why this adapter
 
 The provider's stock loopback requires allocation. Aether uses two fixed

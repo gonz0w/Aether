@@ -24,8 +24,20 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
     let driver = core::cell::RefCell::new(driver);
     let mut client = Input::new(REQUEST_READER);
     check(call(0x20004, 0, 0, 0) == 0, 130);
+    // The one-shot launcher grants only this client's request reader. EOF
+    // terminates the owner. Neither half of a record supplies an identity.
+    #[cfg(filtered_link)]
+    let binding = aether_network::tcp::filter::Binding {
+        instance: aether_network::firewall::state::Instance {
+            service: start.seed,
+            link: start.reader,
+        },
+        reader: REQUEST_READER,
+    };
     let outcome = aether_network::tcp::run(
         start.seed,
+        #[cfg(filtered_link)]
+        aether_network::tcp::filter::Control::fixed(binding),
         clock,
         || {
             let frame = poll(start, &mut driver.borrow_mut());
@@ -38,6 +50,8 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
             let mut request = [0; 32];
             request[..16].copy_from_slice(&first);
             request[16..].copy_from_slice(&get(&mut client));
+            #[cfg(filtered_link)]
+            let request = (binding, request);
             Some(request)
         },
         |reply| record(REPLY_WRITER, reply),

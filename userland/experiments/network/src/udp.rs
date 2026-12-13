@@ -307,7 +307,7 @@ impl Socket {
     }
 }
 
-fn parse(bytes: &[u8], incoming: bool) -> Option<&[u8]> {
+pub(super) fn parse(bytes: &[u8], incoming: bool) -> Option<&[u8]> {
     if bytes.len() != FRAME_BYTES {
         return None;
     }
@@ -361,7 +361,7 @@ fn parse(bytes: &[u8], incoming: bool) -> Option<&[u8]> {
     Some(packet.payload())
 }
 
-fn encode(data: &[u8], incoming: bool, target: EthernetAddress) -> [u8; FRAME_BYTES] {
+pub(super) fn encode(data: &[u8], incoming: bool, target: EthernetAddress) -> [u8; FRAME_BYTES] {
     let mut bytes = [0; FRAME_BYTES];
     let (source_mac, source_ip, source_port, target_ip, target_port) = if incoming {
         (PEER_MAC, PEER_IP, PEER_PORT, LOCAL_IP, LOCAL_PORT)

@@ -10,6 +10,15 @@ use smoltcp::wire::{
     Ipv4Repr, TcpPacket, TcpRepr,
 };
 
+#[cfg(feature = "filtered-link")]
+pub mod filter;
+#[cfg(feature = "filtered-link")]
+use crate::firewall::state::Protocol;
+#[cfg(feature = "filtered-link")]
+type Request = (filter::Binding, [u8; 32]);
+#[cfg(not(feature = "filtered-link"))]
+type Request = [u8; 32];
+
 const FRAME: usize = 128;
 const MTU: usize = FRAME - 14;
 const PEER_PORT: u16 = 42001;
@@ -20,7 +29,7 @@ const STALLED_SAMPLES: u32 = 10_000_000;
 
 // 200 clock/session bound, 201 connection timeout, 202 received reset,
 // 203 invalid generated packet, 204 stack operation, 205 incomplete cleanup,
-// 206 UDP owner failure in the combined profile.
+// 206 UDP owner failure, 207 invalid firewall setup or handoff.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -33,6 +42,8 @@ enum Phase {
 }
 
 struct Session {
+    #[cfg(feature = "filtered-link")]
+    gate: filter::Gate,
     generation: u8,
     phase: Phase,
     tx_peak: u8,
@@ -42,6 +53,7 @@ struct Session {
 }
 
 #[cfg(feature = "demo-link")]
+#[cfg_attr(feature = "filtered-link", derive(Clone, Copy))]
 struct Demo {
     udp: Option<crate::udp::Socket>,
     bound: bool,
@@ -128,8 +140,10 @@ impl Demo {
 }
 
 impl Session {
-    fn new() -> Self {
+    fn new(#[cfg(feature = "filtered-link")] gate: filter::Gate) -> Self {
         Self {
+            #[cfg(feature = "filtered-link")]
+            gate,
             generation: 0,
             phase: Phase::Idle,
             tx_peak: 0,
@@ -208,6 +222,13 @@ impl Session {
             } else if self.generation == 2 {
                 -28
             } else {
+                #[cfg(feature = "filtered-link")]
+                if !self
+                    .gate
+                    .open(tick, Protocol::Tcp, LOCAL_PORTS[self.generation as usize])
+                {
+                    return Ok((self.response(-13, &[]), false));
+                }
                 self.generation += 1;
                 socket
                     .connect(
@@ -302,12 +323,15 @@ impl Session {
 
 /// The caller yields in its synchronous callbacks. One iteration checks one
 /// frame, performs finite stack polling and handles at most one client request.
+/// In filtered builds the trusted adapter supplies the channel binding
+/// separately from client bytes and returns only after each handoff settles.
 pub fn run(
     seed: u64,
+    #[cfg(feature = "filtered-link")] mut control: filter::Control<'_>,
     mut ticks: impl FnMut() -> u64,
     mut poll: impl FnMut() -> Option<[u8; FRAME]>,
     mut transmit: impl FnMut(&[u8; FRAME]),
-    mut receive: impl FnMut() -> Option<[u8; 32]>,
+    mut receive: impl FnMut() -> Option<Request>,
     mut reply: impl FnMut([u8; 32]),
 ) -> Result<(), u8> {
     let start = ticks();
@@ -331,7 +355,10 @@ pub fn run(
     ));
     sockets.get_mut::<Socket>(handle).set_nagle_enabled(false);
     sockets.get_mut::<Socket>(handle).set_ack_delay(None);
-    let mut session = Session::new();
+    let mut session = Session::new(
+        #[cfg(feature = "filtered-link")]
+        filter::Gate::new(start, &control)?,
+    );
     #[cfg(feature = "demo-link")]
     let mut demo = Demo::new(start);
     loop {
@@ -348,31 +375,61 @@ pub fn run(
             return Err(200);
         }
         previous = tick;
+        #[cfg(feature = "filtered-link")]
+        if session.gate.turn(tick, &mut control, &mut demo)? {
+            // Abort marks Closed but would send RST on the next poll. Retire
+            // the generation without polling it. A new connect on the other
+            // port resets smoltcp's tuple, timers and both buffers first.
+            session.phase = Phase::Revoked;
+            sockets.get_mut::<Socket>(handle).abort();
+            device = Link::new();
+        }
         #[cfg(feature = "demo-link")]
         demo.tick(tick)?;
-        let now = Instant::from_millis(((tick - start) * 10) as i64);
         let mut reset = false;
-        if matches!(
+        let active = matches!(
             session.phase,
             Phase::Open | Phase::Closing | Phase::Revoking
-        ) {
-            if let Some(frame) = poll() {
-                #[cfg(feature = "demo-link")]
-                let other = demo.ingress(
-                    tick,
-                    &frame,
-                    session.generation == 1
-                        && session.phase == Phase::Open
-                        && sockets.get::<Socket>(handle).state() == State::Established,
-                )?;
-                #[cfg(not(feature = "demo-link"))]
-                let other = false;
-                if !other && let Some(len) = validate(&frame, true, session.port()) {
-                    reset = TcpPacket::new_unchecked(&frame[34..14 + len]).rst();
+        );
+        #[cfg(feature = "filtered-link")]
+        let poll_link = active || demo.bound;
+        #[cfg(not(feature = "filtered-link"))]
+        let poll_link = active;
+        let incoming = if poll_link { poll() } else { None };
+        #[cfg(feature = "filtered-link")]
+        let tick = session.gate.after_wait(ticks(), &mut demo)?;
+        let now = Instant::from_millis(((tick - start) * 10) as i64);
+        if let Some(frame) = incoming {
+            #[cfg(all(feature = "demo-link", not(feature = "filtered-link")))]
+            demo.ingress(
+                tick,
+                &frame,
+                session.generation == 1
+                    && session.phase == Phase::Open
+                    && sockets.get::<Socket>(handle).state() == State::Established,
+            )?;
+            #[cfg(feature = "filtered-link")]
+            if session.gate.udp_reply(tick, &frame) {
+                demo.ingress(tick, &frame, true)?;
+            }
+            if active && let Some(len) = validate(&frame, true, session.port()) {
+                let packet = TcpPacket::new_unchecked(&frame[34..14 + len]);
+                #[cfg(feature = "filtered-link")]
+                let allowed = match sockets.get::<Socket>(handle).state() {
+                    State::Closed => false,
+                    State::SynSent => packet.ack() && (packet.syn() || packet.rst()),
+                    _ => !packet.syn(),
+                } && session.gate.tcp_reply(tick, session.port());
+                #[cfg(not(feature = "filtered-link"))]
+                let allowed = true;
+                if allowed {
+                    reset = packet.rst();
                     device.incoming[..len].copy_from_slice(&frame[14..14 + len]);
                     device.received = Some(len);
                 }
             }
+        }
+        if active {
             iface.poll_maintenance(now);
             iface.poll_ingress_single(now, &mut device, &mut sockets);
             iface.poll_egress(now, &mut device, &mut sockets);
@@ -386,6 +443,11 @@ pub fn run(
                 if validate(&frame, false, session.port()) != Some(len) {
                     return Err(203);
                 }
+                #[cfg(feature = "filtered-link")]
+                session
+                    .gate
+                    .submit(tick, Some(session.port()), &frame, &mut transmit)?;
+                #[cfg(not(feature = "filtered-link"))]
                 transmit(&frame);
                 device.outgoing.fill(0);
             }
@@ -409,6 +471,10 @@ pub fn run(
             if session.phase == Phase::Revoking && clean {
                 session.phase = Phase::Revoked;
             }
+            #[cfg(feature = "filtered-link")]
+            if matches!(session.phase, Phase::Settled | Phase::Revoked) {
+                session.gate.close(Protocol::Tcp)?;
+            }
             if matches!(session.phase, Phase::Closing | Phase::Revoking)
                 && tick - session.close_tick >= CLOSE_TICKS
             {
@@ -418,20 +484,52 @@ pub fn run(
         let Some(request) = receive() else {
             continue;
         };
+        #[cfg(feature = "filtered-link")]
+        let (caller, request) = request;
+        #[cfg(feature = "filtered-link")]
+        let tick = session.gate.after_wait(ticks(), &mut demo)?;
+        #[cfg(feature = "filtered-link")]
+        let needs_handle = if request[3] == 1 {
+            demo.bound
+        } else {
+            matches!(
+                session.phase,
+                Phase::Open | Phase::Closing | Phase::Revoking
+            )
+        };
+        #[cfg(feature = "filtered-link")]
+        if !session
+            .gate
+            .authenticate(tick, caller, request[3], needs_handle)
+        {
+            let mut denied = [0; 32];
+            denied[..4].copy_from_slice(&(-13i32).to_le_bytes());
+            reply(denied);
+            continue;
+        }
         #[cfg(feature = "demo-link")]
         {
             if request[3] == 1 {
                 let established = session.generation == 1
                     && session.phase == Phase::Open
                     && sockets.get::<Socket>(handle).state() == State::Established;
+                #[cfg(feature = "filtered-link")]
+                let (response, output) =
+                    session
+                        .gate
+                        .datagram(tick, &mut demo, request, established)?;
+                #[cfg(not(feature = "filtered-link"))]
                 let (response, output) = demo.request(tick, request, established)?;
                 if let Some(output) = output {
+                    #[cfg(feature = "filtered-link")]
+                    session.gate.submit(tick, None, &output, &mut transmit)?;
+                    #[cfg(not(feature = "filtered-link"))]
                     transmit(&output);
                 }
                 reply(response);
                 continue;
             }
-            if request[3] == 0 && request[0] == 6 && demo.bound {
+            if request[3] == 0 && matches!(request[0], 6 | 8) && demo.bound {
                 reply(session.response(-16, &[]));
                 continue;
             }

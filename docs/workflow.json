@@ -2437,6 +2437,16 @@
       "gaps": "Offline service state only. No guest grant authentication, packet enforcement, control IPC or device execution."
     },
     {
+      "id": "AT-FIREWALL-LINK",
+      "reference": "userland/experiments/network/README.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the filtered-link service and copied-frame tests, strict Clippy and bare protocol worker link in the network experiment guide.",
+      "invariants": "One authenticated reader for both fixed grants, synchronous handoffs, 128-byte frames and one private peer.",
+      "oracle": "Check exact permitted traffic, denial before socket and frame effects, discarded queued work, silent hard block, independent progress and authorized TIME-WAIT.",
+      "gaps": "Host peer and bare worker link only. No guest grant checks, control IPC, counters or device execution."
+    },
+    {
       "id": "AT-NATIVE-NETWORK-DEMO",
       "reference": "docs/NATIVE-NETWORK-DEMO.md",
       "owner": "Aether and Aether-userland",

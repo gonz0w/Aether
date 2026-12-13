@@ -76,6 +76,7 @@ fn serve(
     seed: u64,
     challenge: [u8; 24],
     #[cfg(feature = "demo-link")] udp_challenge: [u8; 18],
+    #[cfg(feature = "filtered-link")] block_reset: bool,
     mut read: impl FnMut() -> Frame,
     mut write: impl FnMut(Frame),
 ) {
@@ -167,6 +168,12 @@ fn serve(
             let socket = sockets.get_mut::<Socket>(handle);
             if !connected && socket.state() == State::Established {
                 connected = true;
+                #[cfg(feature = "filtered-link")]
+                if port == 42002 && block_reset {
+                    // No more submissions are expected after this ACK.
+                    assert!(tcp.ack() && !tcp.rst());
+                    return;
+                }
                 if port == 42000 {
                     eprintln!("TCP handshake {} us", first.unwrap().elapsed().as_micros());
                     #[cfg(feature = "demo-link")]
@@ -244,6 +251,8 @@ fn main() {
         challenge,
         #[cfg(feature = "demo-link")]
         random[32..].try_into().unwrap(),
+        #[cfg(feature = "filtered-link")]
+        false,
         || {
             let mut packet = [0; 132];
             input.read_exact(&mut packet).unwrap();
@@ -263,6 +272,19 @@ fn main() {
 // retransmission and TIME-WAIT without depending on host thread scheduling.
 #[test]
 fn exchange_over_copied_frames() {
+    exchange(false);
+}
+
+#[cfg(feature = "filtered-link")]
+#[test]
+fn selective_blocks_over_copied_frames() {
+    exchange(true);
+}
+
+#[cfg(test)]
+fn exchange(changes: bool) {
+    #[cfg(not(feature = "filtered-link"))]
+    assert!(!changes);
     use std::sync::mpsc::sync_channel;
     let (tx, input) = sync_channel(0);
     let (output, rx) = sync_channel(0);
@@ -272,6 +294,8 @@ fn exchange_over_copied_frames() {
             [0xaf; 24],
             #[cfg(feature = "demo-link")]
             [0xb3; 18],
+            #[cfg(feature = "filtered-link")]
+            changes,
             || {
                 output.send(None).unwrap();
                 input.recv().unwrap()
@@ -313,7 +337,21 @@ fn exchange_over_copied_frames() {
                 (udp(5, 1, 18), expected),
             ]);
         }
-        queue.push_back((udp(7, 1, 0), 0));
+        if changes {
+            // Leave the last reply unread and queue another send. Both must
+            // disappear before flush, even after the rules are restored.
+            queue.pop_back();
+            let mut pending = udp(2, 1, 0);
+            pending[4..10].copy_from_slice(&connect[4..10]);
+            queue.extend([
+                (pending, 0),
+                (udp(3, 1, 0), -9),
+                (udp(5, 1, 18), -9),
+                (bind, -9),
+            ]);
+        } else {
+            queue.push_back((udp(7, 1, 0), 0));
+        }
     }
     for part in 0..6 {
         if part == 3 {
@@ -339,8 +377,42 @@ fn exchange_over_copied_frames() {
     let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
     let mut full = false;
     assert_eq!(rx.recv().unwrap(), None);
+    #[cfg(feature = "filtered-link")]
+    use aether_network::firewall::state::{Instance, Revision};
+    #[cfg(feature = "filtered-link")]
+    use aether_network::tcp::filter::{Binding, Control, DEMO};
+    #[cfg(feature = "filtered-link")]
+    let binding = Binding {
+        instance: Instance {
+            service: 17,
+            link: 2,
+        },
+        reader: 7,
+    };
+    #[cfg(feature = "filtered-link")]
+    let mut change = |revision: Revision| {
+        if !changes {
+            return None;
+        }
+        let (req, expected) = *queue.borrow().front().unwrap();
+        let rules: &[aether_network::firewall::Rule] =
+            match (revision.number, req[3], req[0], expected) {
+                (1, 1, 3, -9) => &DEMO[..3], // remove UDP
+                (2, 1, 5, -9) => &DEMO,      // rollback cannot resurrect it
+                (3, 0, 5, 3) => &DEMO[..3],  // preserve FIN and TIME-WAIT
+                (4, 0, 8, 0) => &[],         // suppress the pending authorized reset
+                _ => return None,
+            };
+        Some((revision, rules))
+    };
     let result = aether_network::tcp::run(
         17,
+        #[cfg(feature = "filtered-link")]
+        Control {
+            binding,
+            initial: &DEMO,
+            update: Some(&mut change),
+        },
         || {
             tick += 1;
             tick
@@ -352,7 +424,12 @@ fn exchange_over_copied_frames() {
                 pending.borrow_mut().push_back(response);
             }
         },
-        || Some(queue.borrow().front().unwrap().0),
+        || {
+            let request = queue.borrow().front().unwrap().0;
+            #[cfg(feature = "filtered-link")]
+            let request = (binding, request);
+            Some(request)
+        },
         |reply| {
             let mut queue = queue.borrow_mut();
             let (req, expected) = *queue.front().unwrap();
@@ -360,7 +437,9 @@ fn exchange_over_copied_frames() {
             #[cfg(feature = "demo-link")]
             if req[3] == 1 {
                 assert_eq!(result, expected, "UDP request {req:?}");
-                if req[0] == 5 {
+                if result < 0 {
+                    assert_eq!(reply[10..], [0; 22]);
+                } else if req[0] == 5 {
                     match result {
                         18 => assert_eq!(reply[10..28], [0xb3; 18]),
                         3 => assert_eq!(reply[10..13], [254, 0, 127]),
