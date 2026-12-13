@@ -2,46 +2,89 @@
 
 [![Source checks](https://github.com/gonz0w/Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/gonz0w/Aether/actions/workflows/ci.yml)
 
-Aether is a hobby operating system built to learn how a small, understandable
-system can fit together. It is an experimental x86_64 capability multikernel,
-with a Zig kernel and Rust user-space services.
+Aether is an experimental x86_64 operating system built for people who want
+to understand how an OS works, from the kernel to the shell. It pairs a
+**Zig multikernel** with **Rust user-space services**.
 
-Each participating core owns its local kernel state and cooperates through
-explicit messages. Capabilities describe what a domain may access. Higher-level
-policy belongs in services that can be isolated and replaced.
+Boot Aether in QEMU and you’ll get an interactive **Zsh** prompt over a
+serial console. Save a file on **OpenZFS**, install a native program, then
+reboot and use both again.
 
-There is plenty left to build. Questions, careful bug reports, research notes
-and documentation feedback are welcome.
+[Build and boot Aether](sys-init/docs/DEVELOPMENT-IMAGE.md) ·
+[Explore the architecture](docs/ARCHITECTURE.md) ·
+[See the QEMU results](https://github.com/gonz0w/Aether/issues/189#issuecomment-7676925678)
 
-## Try the interactive image
+## What makes Aether different?
 
-[Build and boot the development image](sys-init/docs/DEVELOPMENT-IMAGE.md)
-to get a serial Zsh prompt in x86_64 QEMU. Edit a file in `/home`, import
-the local bytecount package, run it and boot the same OpenZFS disk again.
-Use `exit 0` for clean shutdown. This bounded image supports one local package
-and small files. Full release qualification remains open.
+- **Each core owns its kernel state.** In Aether’s multikernel design, small
+  kernel instances cooperate by exchanging messages. You can trace which core
+  owns a resource and how another core requests work.
+- **Programs get explicit permissions.** A capability grants specific rights
+  to a resource. When you redirect a file into `bytecount`, the program gets
+  an open input stream. It can count the bytes without permission to browse
+  your home directory or access the disk directly.
+- **Services make policy decisions.** The kernel enforces access and carries
+  messages. A Rust filesystem service manages access to OpenZFS, and the
+  package manager checks installed files. Installing a package grants no
+  device access and starts no service.
 
-## Where it stands
+## Try it today
 
-The accepted foundation includes bounded QEMU experiments for UEFI boot,
-protected user domains, capability-controlled IPC, two-core messaging, a Rust
-framebuffer service and supervised worker replacement. The development
-image brings serial Zsh, OpenZFS and installed command execution together.
+Follow the [development image guide](sys-init/docs/DEVELOPMENT-IMAGE.md)
+to build from source and boot a fresh, disposable disk. The documented
+build uses macOS on Apple silicon. At the `AETHER-ZSH>` prompt, use
+Backspace to edit a line or Ctrl-C to cancel it.
 
-**Aether is not yet a complete boot-to-shell distribution.** The first release
-still targets sys-init booting into interactive serial **Zsh**, with a working
-runner, persistent **OpenZFS** behind the Rust filesystem service, and native
-package management. Existing dash sessions and framebuffer demos are foundations
-for that goal. General recovery and assembled-system qualification remain open.
+**Exit with `exit 0` well before the 330-second session limit.** A timeout
+or interrupted shutdown blocks automatic reuse of the disk.
 
-QEMU x86_64 is the first target. Physical x86_64 bring-up follows; native NVIDIA
-display support is deferred. The boot framebuffer does not provide a native GPU
-driver.
+### Save a file and run a package
 
-Read the [architecture](docs/ARCHITECTURE.md) and
-[R1 acceptance gates](.planning/ROADMAP.md#r1--first-release-persistent-boot-to-shell-system)
-for the contracts and limits behind these statements. Follow [Issues](https://github.com/gonz0w/Aether/issues)
-for current work; a dated experiment is evidence for its recorded inputs.
+The shell starts in `/home`. Write three bytes, append three more, then
+rename the file. Import `bytecount` from the read-only bundle included
+with the image and use it to count the bytes in your file.
+
+```zsh
+print -rn -- abc > draft
+print -rn -- def >> draft
+mv draft saved
+pkg import
+pkg list
+pkg verify
+/pkg/bytecount --decimal < /home/saved
+```
+
+You should see `bytecount 0.1` in the package list and `6` from the program.
+Run the last command again without leaving Zsh.
+
+### Pick up where you left off
+
+Type `exit 0` and wait for the launcher to return. Follow the guide to
+[boot the same disk again](sys-init/docs/DEVELOPMENT-IMAGE.md#first-boot)
+without `--fixture`. At the new prompt, run the following commands.
+
+```zsh
+cat saved
+pkg verify
+/pkg/bytecount --decimal < /home/saved
+exit 0
+```
+
+You should see `abcdef`, a successful verification and `6` again. The runner
+checks the installed bytes on disk before each execution.
+
+### Current limits
+
+The development image runs on **one virtual CPU with 256 MiB of RAM**.
+It supports files up to **4 KiB** in a single home directory and one
+external command, `/pkg/bytecount --decimal`. See the
+[full limits](sys-init/docs/DEVELOPMENT-IMAGE.md#boundaries) before experimenting.
+
+The image has no networking, graphical desktop, package removal or background
+jobs. Separate QEMU experiments demonstrate two-core messaging, framebuffer
+graphics and supervised replacement of a failed worker. The
+[architecture guide](docs/ARCHITECTURE.md) explains those experiments and
+their limits.
 
 ## One repository, four components
 
@@ -52,22 +95,19 @@ for current work; a dated experiment is evidence for its recorded inputs.
 | [sys-init](sys-init/README.md) | Boot ordering, readiness, supervision and shutdown policy |
 | [pkg-mgr](pkg-mgr/README.md) | Package artifacts, package state and installation policy |
 
-Package installation does not activate a service or create authority. Shared
-interfaces stay explicit, and each mutable object has an authoritative owner.
-The [repository guide](docs/REPOSITORY.md) explains component commands and pins.
-
-This public snapshot is focused on source and versioned documentation. Local
-qualification receipts, SDKs, prepared images and generated build bundles are
-excluded; local working history is preserved separately. Standards releases,
-review snapshots and imported Git hooks also remain private. The
-[public-source boundary](docs/PUBLIC-SOURCE.md) identifies unavailable inputs and
-which checks can run here. A fresh checkout cannot replay every historical result.
+The [repository guide](docs/REPOSITORY.md) explains how the components fit
+together and where to run their commands. This repository ships source and
+documentation. The [public source guide](docs/PUBLIC-SOURCE.md) lists the
+local inputs and historical checks that are unavailable in a fresh checkout.
 
 ## Build the kernel experiment
 
-The documented setup is validated on arm64 macOS. No other host setup is
-qualified yet. Install the exact versions in the
-[dependency and boot guide](boot/DEPENDENCIES.md):
+For the Zsh prompt and persistent storage, use the
+[development image guide](sys-init/docs/DEVELOPMENT-IMAGE.md).
+The commands below launch a separate kernel experiment.
+
+Use the versions in the [dependency and boot guide](boot/DEPENDENCIES.md).
+The documented setup has been validated on arm64 macOS.
 
 | Tool | Pinned or tested version |
 | --- | --- |
@@ -77,10 +117,10 @@ qualified yet. Install the exact versions in the
 | xorriso | 1.5.8.pl02 |
 | Python | 3.14.7 tested |
 
-You also need `curl` and a working Rust toolchain manager. Package-manager latest
-versions may differ from these pins; check before building.
+You also need `curl` and `rustup`. Check the versions before building,
+as your package manager may install newer ones.
 
-From the repository root:
+Run these commands from the repository root.
 
 ```sh
 rustup toolchain install 1.98.0 --profile minimal --target x86_64-unknown-none
@@ -90,18 +130,17 @@ zig build run
 ```
 
 Setup downloads checksum-verified Limine and OVMF inputs into `.deps/`. Subsequent
-kernel builds use those local inputs. The generated image is `zig-out/aether.iso`;
-the run command opens QEMU. Close its window or press Ctrl-C to stop.
+kernel builds use those local inputs. The generated image is `zig-out/aether.iso`.
+The run command opens QEMU. Close its window or press Ctrl-C to stop.
 
-For checks, start with the [development guide](docs/DEVELOPMENT.md) and choose the
-checks affected by a change. The broad `zig build test` gate and component/native
-suites have additional prerequisites; missing local inputs are blocked coverage.
-The hosted jobs are **Source integrity** (Agent Temper digests, selected
-Python syntax/JSON and conventional PR titles) and **Kernel models** (self-contained
-Zig roots). They do not validate private standards or establish native
-OS behavior or release readiness. `zig build test` and `make check-system` retain
-their required private standards/local inputs and are blocked without them;
-`zig build` keeps its documented boot prerequisites.
+## Checks
+
+Choose [checks for your change](docs/DEVELOPMENT.md). GitHub runs **Source
+integrity** for the pinned method files, selected Python and JSON files and PR
+titles, plus **Kernel models** for self-contained Zig checks. Guest behavior
+has its own [QEMU checks](sys-init/docs/DEVELOPMENT-IMAGE.md#focused-checks).
+The broader `zig build test` and `make check-system` commands require private
+standards and local inputs.
 
 ## Join in
 
@@ -109,13 +148,13 @@ their required private standards/local inputs and are blocked without them;
 - Use [Discussions](https://github.com/gonz0w/Aether/discussions) for questions, design exploration and
   sharing experiments.
 - Read [CONTRIBUTING](CONTRIBUTING.md) before proposing work. Pull requests are
-  currently opened by the repository owner; public issue reports are welcome.
+  currently opened by the repository owner. Public issue reports are welcome.
 - Report vulnerabilities through the [private security route](SECURITY.md).
 
-The [wiki](https://github.com/gonz0w/Aether/wiki) is a short navigation guide. Versioned source documents
-hold technical contracts and historical summaries. Issues become the sole live
-work authority after verified onboarding/migration; legacy planning queues remain
-read-only context.
+The [wiki](https://github.com/gonz0w/Aether/wiki) helps you find your way
+around the project. Follow [GitHub Issues](https://github.com/gonz0w/Aether/issues)
+for current work and the [release criteria](.planning/ROADMAP.md#r1--first-release-persistent-boot-to-shell-system)
+for the scope of the first release.
 
 ## License
 
