@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-IPV4.md": {
+      "status": "experimental-reference",
+      "validation": "Run the focused Rust link checks and one reviewed -Dnative-ipv4=true QEMU session with the private peer.",
+      "gap": "One peer, fixed frame sizes and one dialogue. No routing, general socket grants or configurable firewall."
+    },
     "docs/NATIVE-VIRTIO-NET.md": {
       "status": "experimental-reference",
       "validation": "Run the queue controls and one reviewed -Dnative-virtio-net=true image on a private socket pair.",
@@ -235,6 +240,11 @@
     }
   },
   "tools": {
+    "scripts/native_ipv4.py": {
+      "reference": "docs/NATIVE-IPV4.md",
+      "manual": "excluded-internal",
+      "reason": "Build one isolated IPv4 image and verify its private ARP and ICMP traffic."
+    },
     "scripts/native_virtio_net.py": {
       "reference": "docs/NATIVE-VIRTIO-NET.md",
       "manual": "excluded-internal",
@@ -2390,6 +2400,16 @@
       "invariants": "Explicit matched AF09 home activation; source/root/home attachment before one readiness publication, publication before first bounded-queue send, both grants before Report.ready, root3/home15, exact errors/cleanup/failure latch, no replay or new authority/resources.",
       "oracle": "Real Owner/service/Client exchange, both greeting stages and callback/malformed/loss cases, named compiling controls, old activation and home-wire regressions, strict host/no_std builds, profile/API/unmatched actual native-entry denials.",
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
+    },
+    {
+      "id": "AT-NATIVE-IPV4",
+      "reference": "docs/NATIVE-IPV4.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the documented ipv4-link host checks, python3 -B scripts/native_ipv4.py prepare and then python3 -B scripts/native_ipv4.py boot SHA256 with the reviewed digest and execution authority. Guest timeout is 30 seconds.",
+      "invariants": "Separate driver and protocol grants, one expiring neighbor, one frame per step and default deny before state changes and driver submission.",
+      "oracle": "Reject the false ARP reply, resolve both ways, compare both echo payloads and four guest frames, verify queue pressure, stop and reclaim. Check offline boot separately.",
+      "gaps": "No general ping client, UDP or TCP on the device, route selection, external interface or production enforcement."
     },
     {
       "id": "AT-NATIVE-VIRTIO-NET",

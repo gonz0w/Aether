@@ -6,6 +6,9 @@ edition = "2024"
 license = "BSD-2-Clause"
 publish = false
 
+[features]
+ipv4-link = ["smoltcp/medium-ethernet"]
+
 [dependencies]
 smoltcp = { version = "=0.14.0", default-features = false, features = [
     "medium-ip", "proto-ipv4", "socket-udp", "socket-tcp",

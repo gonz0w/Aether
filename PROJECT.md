@@ -7,6 +7,17 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Isolated IPv4 decision (2026-12-13)
+
+For [#202](https://github.com/gonz0w/Aether/issues/202#issuecomment-7678136310)
+the maintainer approved a default-off image with the #201 driver, a separate
+Rust service with copied frames and read-only ticks, one expiring neighbor
+and only ARP and ICMP echo between two fixed endpoints. Keep existing worker,
+queue and DMA limits. Run one reviewed isolated QEMU session over an inherited
+socket pair and one reviewed NIC-free boot. No host network, external traffic
+or data disk. Diagnose, correct and obtain fresh review after failure.
+Focused checks, separate review and required CI gate merge. #141 remains open.
+
 ## VirtIO network decision (2026-12-13)
 
 For [#201](https://github.com/gonz0w/Aether/issues/201#issuecomment-7677785534)

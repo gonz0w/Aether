@@ -409,6 +409,7 @@ const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
 const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @import("build_options").native_virtio_net;
 const Net = @import("virtio_net.zig");
+const ipv4_link = @hasDecl(@import("build_options"), "native_ipv4") and @import("build_options").native_ipv4;
 const loopback = @hasDecl(@import("build_options"), "native_loopback") and @import("build_options").native_loopback;
 const mktemp_reader = @hasDecl(@import("build_options"), "native_mktemp_reader") and @import("build_options").native_mktemp_reader;
 const FsHash = @import("../../native_fs_package_hash.zig");
@@ -2716,7 +2717,7 @@ fn control(frame: *const Frame) *const Frame {
 // stable for this call. No caller pointer or physical address crosses the ABI.
 fn networkOperation(f: *const Frame) i64 {
     const s = &states[active];
-    if (active != 0 or f.rdi != s.channel_cap or !networkOwner()) return -13;
+    if (active != 0 or f.rdi != s.channel_cap or !networkOwner(0)) return -13;
     if (Net.cleaned()) return -9;
     if (f.r10 | f.r8 | f.r9 != 0) return -22;
     if (f.rax != 0x2c002 and f.rax != 0x2c004) {
@@ -4023,13 +4024,16 @@ fn networkLaunch(f: *const Frame) bool {
         return f.rsi == 0xc001 and f.r8 == channels[0].cap(0) and f.r9 == channels[1].cap(1) and
             @import("../../native_channel.zig").connectionPair(channels[0..2], active, f.r8, f.r9) != null;
     return f.rdx == 1 and f.rsi == 0xc002 and f.r8 == channels[1].cap(0) and f.r9 == channels[0].cap(1) and
-        networkOwner();
+        networkOwner(0);
 }
 
-fn networkOwner() bool {
-    const s = &states[0];
+// The launcher assigns each worker the reader of its own channel and
+// the writer of the opposite channel. Either close withdraws the binding.
+fn networkOwner(comptime slot: usize) bool {
+    const s = &states[slot];
     return s.admitted and !s.terminal and s.generation == 1 and
-        channels[0].lookup(0, s.channel_cap) == 0 and channels[1].lookup(0, s.channel_reply_cap) == 1;
+        channels[slot].lookup(slot, s.channel_cap) == 0 and
+        channels[1 - slot].lookup(slot, s.channel_reply_cap) == 1;
 }
 
 fn launchOperation(f: *const Frame) *const Frame {
@@ -4303,7 +4307,10 @@ fn waitOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
     // A live service channel permits a tick sample only. No observation,
     // registration or control over other domains follows from this grant.
-    if (loopback and active == 0 and f.rax == 0x25000 and f.rdi == caller.channel_cap and networkOwner()) {
+    if (f.rax == 0x25000 and f.rdi == caller.channel_cap and
+        ((loopback and active == 0 and networkOwner(0)) or
+            (ipv4_link and active == 1 and networkOwner(1))))
+    {
         if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {
             result(caller, -22);
         } else result(caller, @intCast(total_ticks));

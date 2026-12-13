@@ -317,7 +317,10 @@ connection to one service over authenticated channels without a NIC.
 The separate [VirtIO experiment](NATIVE-VIRTIO-NET.md) grants one Rust
 driver exclusive use of a QEMU queue pair. The kernel keeps the DMA
 addresses private and requires confirmed device shutdown before clearing
-the buffers. The default image stays offline.
+the buffers. The [static IPv4 image](NATIVE-IPV4.md) adds a separate Rust
+service that filters copied frames, resolves one neighbor and answers
+ICMP echo. Only this service can read the tick count through its channel
+in that image. The default image stays offline.
 
 ## Capability and lifetime contract
 

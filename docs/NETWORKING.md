@@ -5,8 +5,10 @@ A separate [native loopback image](NATIVE-LOOPBACK.md) runs two isolated
 Rust programs in QEMU. A connect-only client exchanges TCP data with a
 service on 127.0.0.1. The [host checks](../userland/experiments/network/README.md)
 also exercise UDP. A separate [VirtIO image](NATIVE-VIRTIO-NET.md) exchanges
-Ethernet frames with a private QEMU peer and verifies DMA cleanup. The
-development image has no network interface or firewall.
+Ethernet frames with a private QEMU peer and verifies DMA cleanup.
+The [static IPv4 image](NATIVE-IPV4.md) runs a separate protocol worker
+and exchanges ARP and ICMP echo in both directions. The development
+image has no network interface or firewall.
 
 The goal is a native client exchanging UDP datagrams and TCP streams with one
 controlled QEMU peer. The experiment must remain isolated from external
@@ -70,6 +72,13 @@ before use. Stop admissions before teardown. Confirm device quiescence before
 reusing DMA memory. If completion is uncertain, retain the backing, close the
 affected path and report the failure. A replacement must have fresh grants.
 Keep offline boot and local storage independent of network availability.
+
+In the [IPv4 experiment](NATIVE-IPV4.md#packet-policy), a fixed policy
+checks incoming frames before updating the neighbor or accepting a reply.
+It checks every generated frame before the service passes it to the driver.
+This includes ARP and echo replies. Malformed, unsupported and unexpected
+input cannot refresh state. The driver and service are trusted for this
+private link. Future socket authority checks must precede this packet path.
 
 ## PF-inspired policy
 
