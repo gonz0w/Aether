@@ -5,6 +5,21 @@ use smoltcp::wire::{TcpControl, TcpSeqNumber};
 use std::cell::{Cell, RefCell};
 use std::vec::Vec;
 
+#[cfg(feature = "filtered-link")]
+const BINDING: filter::Binding = filter::Binding {
+    instance: crate::firewall::state::Instance {
+        service: 17,
+        link: 4,
+    },
+    reader: 6,
+};
+
+fn authenticated(request: [u8; 32]) -> Request {
+    #[cfg(feature = "filtered-link")]
+    let request = (BINDING, request);
+    request
+}
+
 fn connect() -> [u8; 32] {
     let mut request = [0; 32];
     request[0] = 1;
@@ -23,6 +38,8 @@ fn lost_syn() -> (Result<(), u8>, Vec<[u8; FRAME]>) {
     let output = RefCell::new(Vec::new());
     let result = run(
         17,
+        #[cfg(feature = "filtered-link")]
+        filter::Control::fixed(BINDING),
         || {
             let value = tick.get();
             tick.set(value + 1);
@@ -30,7 +47,7 @@ fn lost_syn() -> (Result<(), u8>, Vec<[u8; FRAME]>) {
         },
         || None,
         |frame| output.borrow_mut().push(*frame),
-        || request.take(),
+        || request.take().map(authenticated),
         |response| assert_eq!(response_code(response), 0),
     );
     (result, output.into_inner())
@@ -53,6 +70,10 @@ fn lost_syn_retransmits_then_expires_without_an_open_connection() {
 }
 
 fn reset_for(syn: &[u8; FRAME]) -> [u8; FRAME] {
+    answer(syn, TcpControl::Rst, &[])
+}
+
+fn answer(syn: &[u8; FRAME], control: TcpControl, payload: &[u8]) -> [u8; FRAME] {
     let len = validate(syn, false, 42000).unwrap();
     let original = TcpPacket::new_unchecked(&syn[34..14 + len]);
     let mut response = [0; FRAME];
@@ -65,26 +86,26 @@ fn reset_for(syn: &[u8; FRAME]) -> [u8; FRAME] {
         src_addr: PEER_IP,
         dst_addr: LOCAL_IP,
         next_header: IpProtocol::Tcp,
-        payload_len: 20,
+        payload_len: 20 + payload.len(),
         hop_limit: 64,
     }
     .emit(&mut Ipv4Packet::new_unchecked(&mut response[14..34]), &caps);
     TcpRepr {
         src_port: PEER_PORT,
         dst_port: 42000,
-        control: TcpControl::Rst,
-        seq_number: TcpSeqNumber(0),
+        control,
+        seq_number: TcpSeqNumber(if payload.is_empty() { 0 } else { 1 }),
         ack_number: Some(original.seq_number() + 1),
-        window_len: 0,
+        window_len: 64,
         window_scale: None,
         max_seg_size: None,
         sack_permitted: false,
         sack_ranges: [None; 3],
         timestamp: None,
-        payload: &[],
+        payload,
     }
     .emit(
-        &mut TcpPacket::new_unchecked(&mut response[34..54]),
+        &mut TcpPacket::new_unchecked(&mut response[34..54 + payload.len()]),
         &IpAddress::Ipv4(PEER_IP),
         &IpAddress::Ipv4(LOCAL_IP),
         &caps,
@@ -100,6 +121,8 @@ fn authenticated_peer_reset_terminates_the_opening_session() {
     let emitted = Cell::new(0);
     let result = run(
         19,
+        #[cfg(feature = "filtered-link")]
+        filter::Control::fixed(BINDING),
         || {
             let value = tick.get();
             tick.set(value + 1);
@@ -110,7 +133,7 @@ fn authenticated_peer_reset_terminates_the_opening_session() {
             emitted.set(emitted.get() + 1);
             pending.set(Some(reset_for(frame)));
         },
-        || request.take(),
+        || request.take().map(authenticated),
         |response| assert_eq!(response_code(response), 0),
     );
     assert_eq!(result, Err(202));
@@ -167,7 +190,10 @@ fn endpoint_and_record_denials_preserve_idle_state_and_device_pressure() {
         SocketBuffer::new(&mut rx[..]),
         SocketBuffer::new(&mut tx[..]),
     );
-    let mut owner = Session::new();
+    let mut owner = Session::new(
+        #[cfg(feature = "filtered-link")]
+        filter::Gate::new(0, &filter::Control::fixed(BINDING)).unwrap(),
+    );
     let mut bad = connect();
     bad[7] = 99;
     assert_eq!(
@@ -227,6 +253,109 @@ mod demo {
         request[4..8].copy_from_slice(&LOCAL_IP.octets());
         request[8..10].copy_from_slice(&42000u16.to_le_bytes());
         request
+    }
+
+    #[cfg(feature = "filtered-link")]
+    #[test]
+    fn hard_tcp_block_retires_unread_bytes_and_retries_but_keeps_udp() {
+        use filter::{Control, DEMO};
+        let mut send = tagged(2, 1);
+        send[4..10].copy_from_slice(&connect()[4..10]);
+        let tcp = |op, len| {
+            let mut record = [0; 32];
+            record[..3].copy_from_slice(&[op, 1, len]);
+            record
+        };
+        let mut read = tagged(5, 1);
+        read[2] = 1;
+        let mut stop = [0; 32];
+        stop[0] = 8;
+        let steps = [
+            (connect(), -13), // wrong channel
+            (connect(), 0),
+            (tcp(5, 0), 0),
+            (bind(), -13), // TCP only, no ARP
+            (bind(), 0),
+            (send, 0),
+            (tagged(3, 1), 0),
+            (tcp(3, 1), 1),
+            (tcp(5, 0), 1),
+            (tcp(5, 0), 1),
+            (tcp(4, 1), -9), // unread TCP data retired
+            (read, -13),     // wrong reader cannot consume the datagram
+            (read, 1),
+            (tagged(7, 1), 0),
+            (tcp(4, 1), -9),
+            (stop, 0),
+        ];
+        let step = Cell::new(0usize);
+        let syn = Cell::new([0; FRAME]);
+        let mut outputs = Vec::new();
+        let result = super::run(
+            17,
+            Control {
+                binding: BINDING,
+                initial: &DEMO[..3],
+                update: Some(&mut |revision| {
+                    let rules: &[_] = match step.get() {
+                        4 | 11 => &DEMO,
+                        10 => &DEMO[3..],
+                        _ => return None,
+                    };
+                    Some((revision, rules))
+                }),
+            },
+            || step.get() as u64 + if step.get() >= 11 { 400 } else { 0 },
+            || {
+                let mut frame = [0; FRAME];
+                match step.get() {
+                    3 => return Some(answer(&syn.get(), TcpControl::Syn, &[])),
+                    5 => frame[..60].copy_from_slice(&crate::ipv4::arp(true, true)),
+                    6 | 7 | 11 => {
+                        let byte = step.get() as u8;
+                        frame[..60].copy_from_slice(&crate::udp::encode(&[byte], true, LOCAL_MAC));
+                        if byte == 7 {
+                            frame[20] = 0x20;
+                            Ipv4Packet::new_unchecked(&mut frame[14..]).fill_checksum();
+                        }
+                    }
+                    9 => return Some(answer(&syn.get(), TcpControl::None, b"x")),
+                    _ => return None,
+                }
+                Some(frame)
+            },
+            |frame| {
+                outputs.push(step.get());
+                match step.get() {
+                    2 => syn.set(*frame),
+                    3 | 9 => assert_eq!(frame[47], 0x10),
+                    4 => assert_eq!(frame[..60], crate::ipv4::arp(false, false)),
+                    6 => assert_eq!(crate::udp::parse(&frame[..60], false), Some(&[][..])),
+                    8 => assert_eq!(TcpPacket::new_unchecked(&frame[34..55]).payload(), &[0]),
+                    _ => panic!("unexpected submission"),
+                }
+            },
+            || {
+                let mut caller = BINDING;
+                if matches!(step.get(), 0 | 11) {
+                    caller.reader += 1;
+                }
+                Some((caller, steps[step.get()].0))
+            },
+            |reply| {
+                let i = step.get();
+                assert_eq!(response_code(reply), steps[i].1, "step {i}");
+                match i {
+                    9 => assert_eq!(reply[6], 1),
+                    12 => assert_eq!(reply[10], 11),
+                    _ => assert_eq!(reply[10..], [0; 22]),
+                }
+                step.set(i + 1);
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(step.get(), steps.len());
+        assert_eq!(outputs, [2, 3, 4, 6, 8, 9]);
     }
 
     fn ready() -> Demo {
@@ -320,6 +449,8 @@ mod demo {
         let replies = RefCell::new(Vec::new());
         let outcome = run(
             1,
+            #[cfg(feature = "filtered-link")]
+            filter::Control::fixed(BINDING),
             || {
                 let value = tick.get();
                 tick.set(value + 1);
@@ -327,7 +458,7 @@ mod demo {
             },
             || panic!("idle transport must not poll"),
             |_| panic!("invalid tag cannot produce a packet"),
-            || request.take(),
+            || request.take().map(authenticated),
             |response| replies.borrow_mut().push(response_code(response)),
         );
         assert_eq!(outcome, Err(200));

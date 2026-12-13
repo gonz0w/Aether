@@ -4,10 +4,11 @@ The [maintainer decision](https://github.com/gonz0w/Aether/issues/191#issuecomme
 selects stateful filtering in the Rust network service for the isolated
 IPv4 pilot. The [design comparison](https://github.com/gonz0w/Aether/issues/191#issuecomment-7679572653)
 records the alternatives and sources. The [current demo](NATIVE-NETWORK-DEMO.md)
-still uses fixed checks. The [offline Rust library](../userland/experiments/network/README.md#check-the-firewall-evaluator)
-implements rule matching, flow authorization and selective revocation.
-[Packet integration](https://github.com/gonz0w/Aether/issues/217) and the
-guest control path remain separate work. The design below describes the
+still uses fixed checks. The [opt-in Rust service](../userland/experiments/network/README.md#check-the-filtered-service)
+enforces stateful policy on socket requests, copied Ethernet frames and
+queued delivery. The host peer can change policy between service turns.
+Guest control, counters and activation remain separate work.
+The design below describes the
 acceptance contract for [#192](https://github.com/gonz0w/Aether/issues/192).
 Ordinary boot stays offline.
 
