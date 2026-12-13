@@ -123,6 +123,7 @@ mk/hello-phases.sh	mk/hello-phases.sh
 mk/package-evidence.sh	mk/package-evidence.sh
 mk/phase.sh	mk/phase.sh
 mk/pkg.mk	mk/pkg.mk
+mk/removal-preflight.py	mk/removal-preflight.py
 mk/replacement.sh	mk/replacement.sh
 mk/state-schema.awk	mk/state-schema.awk
 mk/state-views.awk	mk/state-views.awk
@@ -186,6 +187,7 @@ tests/package-state.sh	tests/package-state.sh
 tests/phase-2-happy-path.sh	tests/phase-2-happy-path.sh
 tests/phase-3-safety-failure.sh	tests/phase-3-safety-failure.sh
 tests/removal-model.py	tests/removal-model.py
+tests/removal-preflight.py	tests/removal-preflight.py
 tests/source-recipes.sh	tests/source-recipes.sh
 tests/trust-metadata-corpus.py	tests/trust-metadata-corpus.py
 tests/trust-metadata-records.sh	tests/trust-metadata-records.sh

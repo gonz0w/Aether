@@ -102,6 +102,36 @@ operation identity and necessary completion evidence. It does not retain the
 removed payload. A conflicting receipt is an error. No implicit overwrite,
 pruning, rollback, service action or repair is authorized.
 
+## Read-only host preflight
+
+From `pkg-mgr/`, use the [development helper](../mk/removal-preflight.py)
+on a quiescent private fixture of the scripted bytecount 0.1 layout.
+Supply a physical absolute root and the lowercase SHA-256 of the exact
+installed v2 record from a trusted prior observation. The bundle descriptor
+digest is a different value.
+
+```sh
+python3 -I -B mk/removal-preflight.py "$ROOT" "$RECORD_SHA256"
+python3 -I -B tests/removal-preflight.py
+```
+
+The helper checks the marker, pin, empty dependency list, executable and
+license paths, file modes and exact ancestor directories. It uses the existing
+`list`, `rdeps` and `verify` checks for world membership, reverse dependencies,
+ownership, evidence and installed contents. Damage to another registered
+package can therefore block the check. Engine scratch stays outside the
+selected root. Only a missing entry on direct lookup counts as an absent
+guard. Pending removal or replacement, interrupted preparation and failed
+reads block the observation. The helper compares metadata for the inspected
+inputs and checks the pin and guards again before reporting.
+
+Success prints one tab-separated row with `preflight`, `bytecount`, `0.1`,
+the record digest and `read-only`. Refusal exits 1 with an empty standard
+output and a `blocked` reason on standard error. Wrong argument count exits
+64. No result authorizes a move, deletion or later reuse. This assumes one
+writer and trusted host tools. It cannot exclude hostile races or establish
+durability. The helper adds no guest command or filesystem grant.
+
 ## Validation and continuation
 
 From `pkg-mgr/`, run `sh tests/package-state.sh`. It invokes

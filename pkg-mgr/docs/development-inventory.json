@@ -73,8 +73,10 @@
       "id": "state",
       "sources": [
         "mk/state*",
+        "mk/removal-preflight.py",
         "mk/file-mode.sh",
         "tests/removal-model.py",
+        "tests/removal-preflight.py",
         "tests/package-state.sh"
       ],
       "references": [
@@ -85,6 +87,7 @@
       "tests": [
         "tests/package-state.sh",
         "tests/removal-model.py",
+        "tests/removal-preflight.py",
         "tests/check-manuals.py"
       ],
       "oracle": "Records/world, regular file hashes/modes, dependency and ownership views",
@@ -672,6 +675,20 @@
       "oracle": "Only an eligible leaf passes preflight. Confirmed cleanup and an exact receipt permit repeat success with all unrelated state preserved.",
       "forbidden": "Removing edited or required files, accepting incomplete cleanup or replay over a new install",
       "limits": "Disposable state checks and modeled transitions only. No removal API, durability or native qualification."
+    },
+    {
+      "id": "STATE-REMOVAL-PREFLIGHT",
+      "surface": "state",
+      "owner": "pkg-mgr maintainer",
+      "family": "state/observation",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/removal-preflight.py",
+      "anchor": "def check_preflight(root):",
+      "clauses": ["R1-05:remove"],
+      "oracle": "Only an unchanged, pinned bytecount leaf outside world passes. Both guard lookups must confirm absence and fixture snapshots must match.",
+      "forbidden": "Treating failed lookup as absence, accepting drift or dependents, changing the root or granting deletion",
+      "limits": "Quiescent host fixture only. No native grant, transaction or durability evidence."
     },
     {
       "id": "STATE-PUBLISH",
