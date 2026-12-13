@@ -86,3 +86,11 @@ RemoveDirectory reply observation specified in
 [the import fit guide](../sys-init/docs/PACKAGE-IMPORT-FIT.md). It retains plain
 ASCII, existing boot markers, failure/output budgets and mandatory cleanup.
 This internal diagnostic adds no installed presentation or conformance claim.
+
+The [serial installer experiment](NATIVE-INSTALLER.md) uses plain ASCII,
+single keys and textual status on a 32-column console. The guest has a
+single output channel, so menu results and the blocked inventory status
+share the same serial stream with existing kernel lifecycle records.
+The host checks the exact experiment transcript and keeps separate QEMU
+diagnostics. This exception ends when a general terminal client replaces
+the fixed menu. No theme or full renderer conformance is claimed.
