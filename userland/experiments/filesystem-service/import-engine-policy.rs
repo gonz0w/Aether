@@ -1085,6 +1085,38 @@ mod tests {
             .import_guard
             .removable(owner.import_guard.lease(items_node(6)).unwrap()));
         assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
+
+        // Even the importing session cannot reuse its private work directory
+        // to withdraw the committed stage or record.
+        owner.set_namespace_identity(Identity::new(1000, 1000).unwrap());
+        for name in [b".removal".as_slice(), b"removals"] {
+            assert!(matches!(
+                owner.lookup(7, session, h[1], name, Rights::LOOKUP),
+                Err(Error::Denied)
+            ));
+            assert_eq!(
+                owner.namespace(7, session, h[1], Mutation::MakeDirectory(name)),
+                Err(Error::Denied)
+            );
+        }
+        for (parent, child, name) in [
+            (h[9], h[5], b"bytecount".as_slice()),
+            (h[11], h[8], b"bytecount.tsv"),
+        ] {
+            assert_eq!(
+                owner.import_rename(7, session, (parent, h[2]), child, name, name),
+                Err(Error::Denied)
+            );
+        }
+        for (parent, op) in [
+            (h[5], Mutation::Remove(b"payload")),
+            (h[9], Mutation::RemoveDirectory(b"bytecount")),
+            (h[11], Mutation::Remove(b"bytecount.tsv")),
+        ] {
+            assert_eq!(owner.namespace(7, session, parent, op), Err(Error::Denied));
+        }
+        assert_eq!(owner.mutation_attempts(), 4);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
     }
     fn items_node(id: u64) -> Node {
         Node::new(id, 1, 2, Kind::Directory)
