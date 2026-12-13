@@ -291,3 +291,21 @@ pub fn cleaned() bool {
     }
     return true;
 }
+
+// Call only at the checked all-worker retirement boundary. No user syscall
+// directly rearms DMA. Re-observe all hardware fences before clearing records.
+pub fn restartReady() bool {
+    return stoppedWithRx() and cleaned();
+}
+pub fn rearm() bool {
+    if (!restartReady()) return false;
+    if (!reset() or !noMaster() or !noQueues()) {
+        _ = fail();
+        return false;
+    }
+    barrier();
+    if (!cleaned() or !lifetime.rearm()) return false;
+    queues = .{ .{}, .{} };
+    tx_length = 0;
+    return true;
+}

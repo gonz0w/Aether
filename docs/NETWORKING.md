@@ -19,6 +19,9 @@ TCP connection with one private QEMU peer. The Zsh development image
 stays offline. The [firewall build](NATIVE-FIREWALL.md) adds separate
 local administration and observation grants. It revokes UDP while
 TCP stays connected, then blocks that stream with data outstanding.
+The [restart image](NATIVE-FIREWALL.md#restart-in-one-boot) replaces the
+five workers after enforcement loss. It starts denied and requires fresh
+policy before a new TCP connection can reach the same private peer.
 No image enables external networking. [Networking](https://github.com/gonz0w/Aether/issues/190),
 [firewall design](https://github.com/gonz0w/Aether/issues/191) and
 [firewall delivery](https://github.com/gonz0w/Aether/issues/192) own the

@@ -123,6 +123,12 @@ stops the device. Confirm reset, disabled bus mastering and queues before
 clearing DMA. Retain uncertain backing. Restart with a fresh incarnation,
 fresh grants, empty state and deny-all until a valid installation.
 
+The [single-core restart exercise](NATIVE-FIREWALL.md#restart-in-one-boot)
+replaces all five workers after losing the enforcing service during an
+update. The supervisor waits for complete retirement before reuse. Old
+records cannot complete a new update. The replacement uses the remaining
+TCP port and leaves UDP closed.
+
 Use focused host checks for rule order, malformed input, limits, expiry,
 stale updates and buffered traffic. Separately review grants, packet paths,
 update ordering and measured fit. Verify selective revocation, denied

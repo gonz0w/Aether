@@ -44,9 +44,14 @@ impl aether_network::tcp::control::Channels for &live::Schedule {
 pub(super) fn protocol(start: &Startup, driver: &mut Input) {
     let clock = ticks(start);
     let driver = core::cell::RefCell::new(driver);
-    let mut client = Input::new(REQUEST_READER);
+    #[cfg(firewall_control)]
+    let offset = super::generation_offset(start);
+    #[cfg(not(firewall_control))]
+    let offset = 0;
+    let reader = REQUEST_READER + offset;
+    let mut client = Input::new(reader);
     check(call(0x20004, 0, 0, 0) == 0, 130);
-    // The one-shot launcher grants only this client's request reader. EOF
+    // The launcher grants this generation of the request reader. EOF
     // terminates the owner. Neither half of a record supplies an identity.
     #[cfg(filtered_link)]
     let binding = aether_network::tcp::filter::Binding {
@@ -54,10 +59,10 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
             service: start.seed,
             link: start.reader,
         },
-        reader: REQUEST_READER,
+        reader,
     };
     #[cfg(firewall_control)]
-    let schedule = live::Schedule::default();
+    let schedule = live::Schedule::new(offset);
     #[cfg(firewall_control)]
     let mut source = clock;
     #[cfg(firewall_control)]
@@ -81,7 +86,7 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
         |frame| transmit(start, &mut driver.borrow_mut(), frame),
         || {
             #[cfg(firewall_control)]
-            if !schedule.permits(REQUEST_READER) {
+            if !schedule.permits(reader) {
                 yield_now();
                 return None;
             }
@@ -95,11 +100,11 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
             let request = (binding, request);
             Some(request)
         },
-        |reply| record(REPLY_WRITER, reply),
+        |reply| record(REPLY_WRITER + offset, reply),
     );
     if let Err(status) = outcome {
         // The deliberate demo exit has its own oracle and cannot represent an error.
-        exit(if cfg!(network_demo) && status == 42 {
+        exit(if cfg!(network_demo) && matches!(status, 42 | 44) {
             130
         } else {
             status
@@ -211,26 +216,47 @@ pub(super) fn client(start: Startup) -> ! {
     let mut wrong_peer = connect();
     wrong_peer[7] = 9;
     client.expect(wrong_peer, -13);
-    check(client.expect(connect(), 0)[4] == 1, 131);
-    wait_status(&mut client, 1, 1);
+    #[cfg(firewall_restart)]
+    let generation = if super::generation_offset(&start) == 0 {
+        1
+    } else {
+        2
+    };
+    #[cfg(not(firewall_restart))]
+    let generation = 1;
+    check(client.expect(connect(), 0)[4] == generation, 131);
+    wait_status(&mut client, generation, 1);
     #[cfg(network_demo)]
-    super::demo::udp(&mut client);
+    if generation == 1 {
+        super::demo::udp(&mut client);
+    } else {
+        // The replacement is live. An old handle must not alias it.
+        stale(&mut client, 1);
+        let mut old_udp = command(5, 1);
+        old_udp[2] = 18;
+        old_udp[3] = 1;
+        check(client.expect(old_udp, -9)[4..] == [0; 28], 139);
+    }
     let mut bytes = [0; 24];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = index as u8;
     }
-    client.expect(write(1, &bytes[..18]), 8);
-    client.expect(write(1, &bytes[8..]), -11);
-    write_all(&mut client, 1, &bytes[8..]);
-    let challenge = read_challenge(&mut client, 1);
-    write_all(&mut client, 1, &challenge);
+    client.expect(write(generation, &bytes[..18]), 8);
+    client.expect(write(generation, &bytes[8..]), -11);
+    write_all(&mut client, generation, &bytes[8..]);
+    let challenge = read_challenge(&mut client, generation);
+    write_all(&mut client, generation, &challenge);
     check(client.peaks() == (8, 24), 135);
     #[cfg(firewall_control)]
     {
-        write_all(&mut client, 1, b"pending!");
-        client.expect(command(5, 1), 1);
-        stale(&mut client, 1);
-        client.expect(connect(), -13);
+        write_all(&mut client, generation, b"pending!");
+        client.expect(command(5, generation), 1);
+        if cfg!(firewall_restart) && generation == 1 {
+            client.expect_service_loss();
+            finish(&start);
+        }
+        stale(&mut client, generation);
+        client.expect(connect(), if generation == 2 { -28 } else { -13 });
     }
     #[cfg(not(firewall_control))]
     {

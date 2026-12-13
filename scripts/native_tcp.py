@@ -12,9 +12,10 @@ from native_udp import PASS, check_serial as check_socket_serial
 from native_virtio_net import boot, guest_status
 
 DEMO = __name__ == '__main__' and sys.argv[1:2] == ['demo']
-FIREWALL = __name__ == '__main__' and sys.argv[1:2] == ['firewall']
+RESTART = __name__ == '__main__' and sys.argv[1:2] == ['restart']
+FIREWALL = RESTART or (__name__ == '__main__' and sys.argv[1:2] == ['firewall'])
 FEATURE = 'filtered-link' if FIREWALL else 'demo-link' if DEMO else 'tcp-link'
-OUT = ROOT / 'userland/build' / ('firewall218' if FIREWALL else 'net205' if DEMO else 'net204')
+OUT = ROOT / 'userland/build' / ('firewall220' if RESTART else 'firewall218' if FIREWALL else 'net205' if DEMO else 'net204')
 IMAGE = OUT / 'image'
 PEER = OUT / 'cargo/release/examples/tcp_peer'
 
@@ -24,12 +25,23 @@ def check_serial(data):
         return check_socket_serial(data, demo=DEMO)
     lines = data.splitlines()
     terminals = [line for line in lines if line.startswith(b'NATIVE terminal slot=')]
-    expected = [f'NATIVE terminal slot={slot} generation=1 kind=1 detail={status}'.encode()
-                for slot, status in enumerate((45, 42, 41, 46, 47))]
-    cleanup = b'NATIVE supervisor result=100 reclaimed=5'
-    if (sorted(terminals) != expected or terminals[2] != expected[1]
-            or set(terminals[:2]) != set(expected[3:])
-            or lines.count(cleanup) != 1 or lines.count(PASS) != 1
+    generations = 2 if RESTART else 1
+    for generation in range(1, generations + 1):
+        lost = RESTART and generation == 1
+        statuses = (45, 44 if lost else 42, 41, 46, 47)
+        expected = [f'NATIVE terminal slot={slot} generation={generation} kind=1 detail={status}'.encode()
+                    for slot, status in enumerate(statuses)]
+        group = terminals[5 * (generation - 1):5 * generation]
+        if sorted(group) != expected:
+            raise RuntimeError('Wrong firewall role, generation or terminal status')
+        if lost:
+            # Only the observer can finish before enforcement loss.
+            if any(group.index(expected[i]) < group.index(expected[1]) for i in (0, 2, 3)):
+                raise RuntimeError('Worker ended before enforcement loss')
+        elif group[2] != expected[1] or set(group[:2]) != set(expected[3:]):
+            raise RuntimeError('Unexpected firewall shutdown order')
+    cleanup = f'NATIVE supervisor result=100 reclaimed={5 * generations}'.encode()
+    if (len(terminals) != 5 * generations or lines.count(cleanup) != 1 or lines.count(PASS) != 1
             or not lines.index(terminals[-1]) < lines.index(cleanup) < lines.index(PASS)
             or b'AETHER PANIC:' in data or b'NATIVE fault' in data):
         raise RuntimeError('Unexpected firewall worker result or incomplete cleanup')
@@ -47,7 +59,7 @@ def prepare():
     profile = '-Dnative-network-demo=true' if DEMO else '-Dnative-tcp=true'
     flags = ['--cfg', 'virtio_net', '--cfg', 'ipv4_link', '--cfg', 'tcp_link']
     if FIREWALL:
-        profile = '-Dnative-firewall=true'
+        profile = '-Dnative-firewall-restart=true' if RESTART else '-Dnative-firewall=true'
         flags.extend(['--cfg', 'filtered_link'])
     build_network_image(IMAGE, profile, [*flags, *library])
 
@@ -59,7 +71,8 @@ def observe_tcp(process, peer, serial):
     peer.setblocking(True)
     log = IMAGE / 'peer.log'
     with log.open('wb') as output:
-        listener = subprocess.Popen([PEER], stdin=peer, stdout=peer, stderr=output)
+        args = [PEER, '--restart'] if RESTART else [PEER]
+        listener = subprocess.Popen(args, stdin=peer, stdout=peer, stderr=output)
         try:
             while time.monotonic() < deadline:
                 data = guest_status(process, serial)
@@ -75,9 +88,13 @@ def observe_tcp(process, peer, serial):
                         raise RuntimeError('Missing TCP completion record')
                     if (DEMO or FIREWALL) and result.splitlines().count('UDP PASS during TCP, 23 received, 21 sent') != 1:
                         raise RuntimeError('Missing UDP exchange during established TCP')
-                    if FIREWALL and result.splitlines()[-2:-1] != [
-                            'FIREWALL TCP PASS tx=11 rx=7 echo=24 unacked=8']:
-                        raise RuntimeError('Missing live firewall exchange')
+                    if FIREWALL:
+                        exchange = 'FIREWALL TCP PASS tx=11 rx=7 echo=24 unacked=8'
+                        expected = [exchange]
+                        if RESTART:
+                            expected += [exchange, 'FIREWALL RESTART PASS ports=42000,42002']
+                        if [line for line in result.splitlines() if line.startswith('FIREWALL ')] != expected:
+                            raise RuntimeError('Missing or extra live firewall exchange')
                     print(result, end='')
                     return
                 time.sleep(0.02)
@@ -96,9 +113,11 @@ if __name__ == '__main__':
         if digest(PEER) != args[2]:
             raise ValueError('TCP peer differs from the reviewed SHA-256')
         boot(args[1], IMAGE, verify_serial=check_serial, stream_peer=observe_tcp)
-        if FIREWALL:
+        if RESTART:
+            print('PASS: enforcement loss, default deny, stale grant rejection, fresh TCP and QEMU stop')
+        elif FIREWALL:
             print('PASS: live UDP revocation, original TCP echo, silent hard block and QEMU stop')
         else:
             print('PASS: TCP data, loss recovery, FIN, revocation, reset and QEMU stop')
     else:
-        sys.exit('Usage: python3 -B scripts/native_tcp.py [demo|firewall] prepare | boot ISO_SHA256 PEER_SHA256')
+        sys.exit('Usage: python3 -B scripts/native_tcp.py [demo|firewall|restart] prepare | boot ISO_SHA256 PEER_SHA256')

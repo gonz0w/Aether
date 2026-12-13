@@ -204,6 +204,22 @@ pub fn firewallBundle(raw: []const u8) Error!Bundle {
     return threeImageBundleLimit(raw, 112, 4096, 1024 * 1024);
 }
 
+/// Two rounds of five isolated workers. The second service has fresh private
+/// identity material. This entry never accepts a one-shot envelope.
+pub fn firewallRestartBundle(raw: []const u8) Error!Bundle {
+    if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENFW002")) return error.InvalidLaunch;
+    const result = try threeImageBundleLimit(raw, 192, 4096, 1024 * 1024);
+    for (0..10) |i| {
+        const seed = result.entropy[i * 16 ..][0..16];
+        if (std.mem.allEqual(u8, seed, 0)) return error.InvalidLaunch;
+        for (0..i) |j| if (std.mem.eql(u8, seed, result.entropy[j * 16 ..][0..16])) return error.InvalidLaunch;
+    }
+    const first = std.mem.readInt(u64, result.entropy[16..24], .little);
+    const second = std.mem.readInt(u64, result.entropy[96..104], .little);
+    if (first == 0 or second == 0 or first == second) return error.InvalidLaunch;
+    return result;
+}
+
 /// Candidate five-worker envelope only. The normal bundle/start path continues
 /// to reject this magic until the separate native capacity profile is qualified.
 pub fn pipelineBundle(raw: []const u8) Error!Bundle {
@@ -809,4 +825,31 @@ test "firewall envelope has five private seeds and an exact bounded body" {
     std.mem.writeInt(u32, raw[20..24], 1, .little);
     @memcpy(raw[0..8], "AENPG001");
     try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+}
+
+test "firewall restart envelope rejects reused or absent identity seeds" {
+    var raw = [_]u8{0} ** 196;
+    @memcpy(raw[0..8], "AENFW002");
+    for ([_]usize{ 8, 12, 16, 20 }) |i| raw[i] = 1;
+    for (0..10) |i| @memset(raw[32 + i * 16 ..][0..16], @intCast(i + 1));
+    const result = try firewallRestartBundle(&raw);
+    try std.testing.expectEqual(@as(usize, 160), result.entropy.len);
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+    try std.testing.expectError(error.InvalidLaunch, bundle(&raw));
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(raw[0..195]));
+    const saved = raw;
+    @memcpy(raw[128..144], raw[48..64]);
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
+    raw = saved;
+    @memcpy(raw[128..136], raw[48..56]);
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
+    raw = saved;
+    @memset(raw[128..136], 0);
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
+    raw = saved;
+    @memset(raw[32..48], 0);
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
+    raw = saved;
+    raw[24] = 1;
+    try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
 }

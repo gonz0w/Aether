@@ -41,6 +41,17 @@ const RX_POLL: u64 = 0x2c004;
 const STOP: u64 = 0x2c005;
 const SERVICE_READER: u64 = 0xd1000101;
 
+// The startup pair is supplied by the kernel. Only the restart image
+// accepts generation two, and every actual operation checks the full cap.
+#[cfg(firewall_control)]
+fn generation_offset(start: &Startup) -> u64 {
+    match ((start.reader >> 8) & 255, (start.writer >> 8) & 255) {
+        (1, 1) => 0,
+        (2, 2) if cfg!(firewall_restart) => 0x100,
+        _ => exit(179),
+    }
+}
+
 #[cfg(not(ipv4_link))]
 fn receive(input: &mut Input, marker: u8) {
     for _ in 0..100_000 {
@@ -205,6 +216,16 @@ pub(super) fn run(start: Startup) -> ! {
     check(start.reader != 0 && start.writer != 0, 179);
     check(call(0x24003, start.reader ^ 3, 0, 0) == -13, 179);
     check(call(0x24003, start.writer ^ 3, 0, 0) == -13, 179);
+    #[cfg(firewall_restart)]
+    if generation_offset(&start) != 0 {
+        // Old clock, device and transport selectors must fail even where
+        // this role again owns the same endpoint indices.
+        let old = start.reader - 0x100;
+        denied(old);
+        check(call(0x25000, old, 0, 0) == -13, 179);
+        check(call(0x24003, old, 0, 0) == -13, 179);
+        check(call(0x24003, start.writer - 0x100, 0, 0) == -13, 179);
+    }
     let mut input = Input::new(start.reader);
     #[cfg(service)]
     {

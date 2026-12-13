@@ -77,13 +77,62 @@ The administrator and observer exit with 46 and 47. Service exit 42
 stops the device before channel loss. The driver (45) checks revocation
 and the application (41) checks EOF and broken pipe. Kernel success
 requires confirmed device cleanup, empty channels and all workers reclaimed.
-Restart and stale authority across launches are outside this exercise.
+This image admits one generation.
+
+## Restart in one boot
+
+The [restart profile](https://github.com/gonz0w/Aether/issues/220) uses
+`-Dnative-firewall-restart=true` and one private peer across two generations.
+Use the same prerequisites and review procedure as above. Run the
+[focused Rust checks](../userland/experiments/network/README.md#check-control-and-counters)
+and the kernel admission checks above, then run
+
+```sh
+zig test kernel/native_launch.zig --test-filter 'firewall restart envelope'
+zig test kernel/net_queue.zig
+python3 -B scripts/native_tcp.py restart prepare
+```
+
+After separate review and authorization, use the two printed hashes once.
+
+```sh
+python3 -B scripts/native_tcp.py restart boot ISO_SHA256 PEER_SHA256
+```
+
+1. Repeat the first exchange through revision two on TCP port 42000.
+   With eight bytes unacknowledged, stage a one-rule replacement. The
+   service exits with 44 as it reads Commit, before publication. Both
+   administrator and application require EOF and a broken pipe. The driver
+   checks that all device operations fail.
+2. Stop admission before resetting VirtIO. Confirm reset, bus mastering
+   off and both queues disabled before clearing the 32 KiB DMA area.
+   Reuse requires a posted receive, settled transmit, zeroed DMA, five
+   reclaims and eight closed, empty channels. Recheck hardware before
+   resetting queue ownership. A failed hardware fence retires the backing.
+3. Start five new workers. Reject old process and channel handles,
+   device and tick selectors. A valid connect fails with no rules or
+   flows. Replay the old Begin, Append and Commit on the new administrator
+   channel. Each must return stale, discard staging and leave revision zero.
+4. Install only the three TCP rules. Use port 42002 and socket generation
+   two. Old stream and datagram handles must fail while the new stream
+   is active. UDP stays unavailable to avoid reusing its tuple. Repeat
+   the loss and echo exchange, revoke TCP and observe 350 quiet ticks.
+   The service exits with 42. Refuse a third generation.
+
+Require exactly one UDP exchange and two 11/7 TCP exchanges in order,
+`FIREWALL RESTART PASS ports=42000,42002`, ten matching worker results,
+ten reclaims, supervisor success, native pass and confirmed stop within
+the same 30-second run. Inspect the same logs under
+`userland/build/firewall220/image`. Preserve compact evidence and remove
+the owned `userland/build/firewall220` output after stop. This exercises
+controlled service exit and replacement on one core. Arbitrary crashes,
+general sys-init supervision and cross-core takeover remain outside scope.
 
 ## Capability layout
 
 The [launcher](../user/native-network/supervisor.rs) uses the standalone
 ABI 8 fixture. Production sys-init and package activation are unchanged.
-The [kernel](../kernel/native_firewall.zig) admits each role once, in the
+The [kernel](../kernel/native_firewall.zig) admits each role once per generation, in the
 order shown below. Each row names the channels as seen by that holder.
 
 | Slot | Holder | Reads | Writes | Other access |
@@ -110,6 +159,12 @@ in payload order and eight zero bytes. Each worker retains its own
 128-page budget including a 16-page stack. Eight 32-byte FIFOs carry
 copied bytes. Frame size, the single queue pair, 32 KiB DMA reservation
 and 2500-tick service lifetime retain their previous bounds.
+
+The restart envelope `AENFW002` keeps the header and images but supplies
+two sets of five private startup blocks (160 bytes total). Reject zero or
+duplicate blocks and zero or repeated 64-bit service seeds. The launcher
+selects the block by generation and slot. Process and channel handles
+advance together from generation one to two.
 
 ## Control records
 
@@ -152,6 +207,13 @@ at 4 and 5. Rule replies copy the effective rule fields at 1–7.
 Totals and diagnostic replies carry the requested index at 1. Read
 metadata and totals with the same expected revision. Restart inspection
 after a stale result. Counts may advance between reads.
+
+For restart, bit 63 of the little-endian word at 8–15 identifies the
+incarnation on **every** request, including Append, Commit and Query.
+It is clear for the first and set for the second. Revision-bearing
+replies include the same bit. Successful totals and diagnostics retain
+all 64 count bits. Revision numbers cannot advance into the tag. Only
+the kernel-granted channel confers authority.
 
 ## What the counters mean
 

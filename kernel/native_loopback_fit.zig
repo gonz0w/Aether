@@ -5,10 +5,11 @@ const elf = @import("native_elf.zig");
 
 test "native loopback admission" {
     const raw = @embedFile("bundle");
-    const firewall = std.mem.eql(u8, raw[0..8], "AENFW001");
+    const restart = std.mem.eql(u8, raw[0..8], "AENFW002");
+    const firewall = restart or std.mem.eql(u8, raw[0..8], "AENFW001");
     const udp = std.mem.eql(u8, raw[0..8], "AENPG001");
     if (!udp and !firewall) try std.testing.expectEqualStrings("AENIN001", raw[0..8]);
-    const bundle = try if (firewall) launch.firewallBundle(raw) else launch.bundle(raw);
+    const bundle = try if (restart) launch.firewallRestartBundle(raw) else if (firewall) launch.firewallBundle(raw) else launch.bundle(raw);
     for (bundle.images[0..if (udp or firewall) 3 else 2], 0..) |bytes, slot| {
         const image = try elf.parse(bytes);
         try launch.layout(&image);

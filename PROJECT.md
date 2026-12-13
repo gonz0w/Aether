@@ -7,6 +7,22 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Isolated firewall restart (2026-12-13)
+
+For [#220](https://github.com/gonz0w/Aether/issues/220#issuecomment-7681289945)
+the maintainer approved the [two-generation profile](docs/NATIVE-FIREWALL.md#restart-in-one-boot).
+Keep five workers, eight channels, 128 pages per worker and 32 KiB DMA.
+Require fresh seeds, grants, revisions and the second TCP port. Reuse
+requires five reclaims, device reset, bus mastering and queues disabled,
+and cleared DMA. Retain uncertain backing. One reviewed private socket
+pair boot has a 30-second deadline, no host IP network, external traffic
+or data disk. Diagnose, correct and review any failure before another
+attempt. After the [first timeout](https://github.com/gonz0w/Aether/issues/220#issuecomment-7681452419)
+the maintainer approved one corrected boot with compiled stack inspection,
+fresh review and the same isolation and deadline. Focused checks, confirmed
+cleanup and stop, separate review and required CI gate merge and #192
+closure. #141 stays open.
+
 ## Live firewall demonstration (2026-12-13)
 
 For [#219](https://github.com/gonz0w/Aether/issues/219#issuecomment-7681132219)
