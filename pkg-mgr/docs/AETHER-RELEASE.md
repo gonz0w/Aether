@@ -146,8 +146,9 @@ serial shell, persistent files, filesystem-backed execution and native package
 management in one assembled system. Its R1-05 requests install/list/verify/run,
 reboot persistence and removal. This is a companion requirement, not evidence
 that pkg-mgr implements it or authority to delete an existing payload. The local
-no-deletion/live-prefix restriction remains until a concrete removal contract is
-explicitly opened. A release satisfying R1 cannot silently omit this gap.
+no-deletion/live-prefix restriction remains. The approved [removal contract](REMOVAL.md)
+covers private roots. Implementation and separate backend qualification must
+precede any installed-payload deletion. A release satisfying R1 cannot silently omit this gap.
 
 The smallest proposed package workload is the existing bytecount 0.1 source and
 license in recipes/bytecount. This is a test choice, not base-package selection.

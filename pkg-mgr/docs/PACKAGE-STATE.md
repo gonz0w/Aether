@@ -62,7 +62,7 @@ Output is sorted under `LC_ALL=C`:
 | `deps NAME` / `rdeps NAME` | direct dependency / direct dependent name |
 | `orphans` | `report orphan-plan-v1 non-deleting` header; then `orphan NAME` rows |
 
-An unrooted package is labeled `dependency` in the list even when it is an orphan. Orphan reporting computes the transitive closure of `world`, including cycles. It prints candidates only; no apply, remove, prune, or delete operation exists. Orphan reports depend on record/root integrity, not current payload health; use `verify` separately.
+An unrooted package is labeled `dependency` in the list even when it is an orphan. Orphan reporting computes the transitive closure of `world`, including cycles. It prints candidates only; no apply, remove, prune, or delete operation exists. Orphan reports depend on record/root integrity, not current payload health; use `verify` separately. The approved [removal contract](REMOVAL.md) specifies additional checks and recovery requirements for future private-root work.
 
 ## Verification
 

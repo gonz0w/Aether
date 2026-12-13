@@ -74,14 +74,17 @@
       "sources": [
         "mk/state*",
         "mk/file-mode.sh",
+        "tests/removal-model.py",
         "tests/package-state.sh"
       ],
       "references": [
         "docs/PACKAGE-STATE.md",
+        "docs/REMOVAL.md",
         "man/pkg-state.5"
       ],
       "tests": [
         "tests/package-state.sh",
+        "tests/removal-model.py",
         "tests/check-manuals.py"
       ],
       "oracle": "Records/world, regular file hashes/modes, dependency and ownership views",
@@ -655,6 +658,20 @@
       "oracle": "Rooted cycle retains reachable packages; empty world reports all three orphans",
       "forbidden": "Infinite traversal, lost reachability or payload pruning",
       "limits": "Private host fixtures only; no full format coverage, concurrent writer, native storage or durability claim."
+    },
+    {
+      "id": "STATE-REMOVAL",
+      "surface": "state",
+      "owner": "pkg-mgr maintainer",
+      "family": "contract/recovery",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/removal-model.py",
+      "anchor": "def check_recovery(root):",
+      "clauses": ["R1-05:remove"],
+      "oracle": "Only an eligible leaf passes preflight. Confirmed cleanup and an exact receipt permit repeat success with all unrelated state preserved.",
+      "forbidden": "Removing edited or required files, accepting incomplete cleanup or replay over a new install",
+      "limits": "Disposable state checks and modeled transitions only. No removal API, durability or native qualification."
     },
     {
       "id": "STATE-PUBLISH",

@@ -23,6 +23,7 @@ docs/NATIVE-MEMORY-TRANSPORT.md	docs/NATIVE-MEMORY-TRANSPORT.md
 docs/PACKAGE-STATE.md	docs/PACKAGE-STATE.md
 docs/PUBLIC-SOURCE.md	docs/PUBLIC-SOURCE.md
 docs/RELEASE-CONTENTS.md	docs/RELEASE-CONTENTS.md
+docs/REMOVAL.md	docs/REMOVAL.md
 docs/REPLACEMENT-POLICY.md	docs/REPLACEMENT-POLICY.md
 docs/SERVICE-HANDOFF.md	docs/SERVICE-HANDOFF.md
 docs/SOURCE-SNAPSHOT.md	docs/SOURCE-SNAPSHOT.md
@@ -184,6 +185,7 @@ tests/package-boundary.sh	tests/package-boundary.sh
 tests/package-state.sh	tests/package-state.sh
 tests/phase-2-happy-path.sh	tests/phase-2-happy-path.sh
 tests/phase-3-safety-failure.sh	tests/phase-3-safety-failure.sh
+tests/removal-model.py	tests/removal-model.py
 tests/source-recipes.sh	tests/source-recipes.sh
 tests/trust-metadata-corpus.py	tests/trust-metadata-corpus.py
 tests/trust-metadata-records.sh	tests/trust-metadata-records.sh
