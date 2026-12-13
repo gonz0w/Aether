@@ -2432,9 +2432,9 @@
       "owner": "Aether-userland",
       "budget_seconds": 180,
       "command": "Run the frozen firewall host checks, strict Clippy and x86_64-unknown-none library build in the network experiment guide.",
-      "invariants": "One fixed link and peer, immutable candidate with at most 16 records, first terminal action and default deny.",
-      "oracle": "Verify rule IDs, direction and endpoint separation, rejection of invalid and shadowed candidates and bounded wildcards.",
-      "gaps": "No live authority, flow state, policy publication, packet enforcement or guest execution."
+      "invariants": "One fixed link and peer, immutable candidate of at most 16 rules, default deny, one TCP flow and one UDP binding.",
+      "oracle": "Verify ordered decisions, bounded endpoints, rejected updates, selective revocation, preserved queues, stale handles, expiry, exhaustion and clock failure.",
+      "gaps": "Offline service state only. No guest grant authentication, packet enforcement, control IPC or device execution."
     },
     {
       "id": "AT-NATIVE-NETWORK-DEMO",

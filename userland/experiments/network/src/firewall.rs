@@ -3,6 +3,8 @@
 //! Input to the network owner only. A match never authenticates a caller,
 //! establishes reply state, validates a frame or authorizes a handoff.
 
+pub mod state;
+
 use crate::ipv4::{LOCAL_IP, PEER_IP};
 use core::net::{Ipv4Addr, SocketAddrV4};
 

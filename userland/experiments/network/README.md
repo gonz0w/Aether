@@ -120,12 +120,12 @@ channel grants and driver cleanup on service loss.
 ## Check the firewall evaluator
 
 Use the frozen cache above from this directory. The `firewall` feature
-builds the [offline policy evaluator](src/firewall.rs) independently of
+builds the [evaluator](src/firewall.rs) and [flow owner](src/firewall/state.rs) independently of
 the demo. It adds no guest code path or dependencies.
 
 ```sh
-export CARGO_TARGET_DIR="$PWD/../../build/firewall215/cargo"
-cargo +1.98.0 test --frozen --features firewall --lib firewall::tests
+export CARGO_TARGET_DIR="$PWD/../../build/firewall216/cargo"
+cargo +1.98.0 test --frozen --features firewall --lib firewall::
 cargo +1.98.0 clippy --frozen --features firewall --lib --tests --no-deps -- -D warnings
 cargo +1.98.0 build --frozen --release --features firewall --target x86_64-unknown-none
 ```
@@ -149,6 +149,44 @@ most twelve records can each reach a new case. Earlier exact rules can
 jointly make a later wildcard unreachable. A matched deny returns its ID.
 An unmatched or invalid endpoint returns deny without an ID. The service
 must still authenticate grants, validate frames and enforce live state.
+
+### Stateful authorization
+
+Use one `state::Owner<W>` for the trusted service and link incarnation.
+Supply the actual authenticated grant generations for the two protocols.
+Never use client-selected identities. The owner starts at revision zero
+with no permission. Keep handles private to the service. A flow needs its
+opening, transmit and reply rules. UDP also needs send and both ARP rules.
+The owner admits one live TCP flow and one UDP binding. Within an instance
+TCP may open twice on distinct ports and UDP may bind only once.
+
+- Supply monotonic ticks on use and call `advance` while idle. The earlier
+  of the supplied absolute deadline and the 2500-tick session end applies.
+  Backward time or explicit `clock_failed` disables further use. Report
+  loss or a detected stall immediately. Equal samples alone are normal.
+- Choose a bounded, copyable work item for `W`. Each flow holds one item
+  per direction. Check the frame and transport phase before queuing.
+  Supply endpoints in local/peer order. The owner only accepts replies
+  after successful outbound submission. UDP also requires a solicited
+  neighbor. Resolution expires after 300 ticks, the neighbor after 1000.
+  Neither an update nor incoming traffic extends a deadline.
+- For `solicit` and `transmit`, return true only after synchronous submission
+  and false only when nothing was submitted. A failed transmit leaves
+  work pending. If settlement is uncertain, stop the path. Treat `receive`
+  as the delivery boundary. Never hold returned bytes for later delivery
+  without another authorization check.
+- Call `replace` between settled handoffs with the expected revision and
+  a complete candidate. Rejection preserves unexpired flows. Success
+  rechecks both flows, updates matched IDs and keeps only authorized work.
+  A rollback needs a fresh revision. Cached IDs confer no rights.
+  Use `close` for completed transport cleanup and `revoke` for grant loss.
+  Both are independent of queue and revision capacity.
+
+The [state tests](src/firewall/state/tests.rs) use deterministic tick
+samples and queued values. They verify selective denial, retry retention,
+expiry, invalid updates, exhaustion and stale handles. The adapter still
+owns authentication, packet validation, TCP sequencing, driver fencing
+and cancellation of transport work outside these slots.
 
 ## Why this adapter
 

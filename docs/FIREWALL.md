@@ -4,9 +4,12 @@ The [maintainer decision](https://github.com/gonz0w/Aether/issues/191#issuecomme
 selects stateful filtering in the Rust network service for the isolated
 IPv4 pilot. The [design comparison](https://github.com/gonz0w/Aether/issues/191#issuecomment-7679572653)
 records the alternatives and sources. The [current demo](NATIVE-NETWORK-DEMO.md)
-still uses fixed checks. The [offline evaluator](../userland/experiments/network/README.md#check-the-firewall-evaluator)
-implements rule validation and matching only. The design below describes the acceptance contract
-for [#192](https://github.com/gonz0w/Aether/issues/192). Ordinary boot stays offline.
+still uses fixed checks. The [offline Rust library](../userland/experiments/network/README.md#check-the-firewall-evaluator)
+implements rule matching, flow authorization and selective revocation.
+[Packet integration](https://github.com/gonz0w/Aether/issues/217) and the
+guest control path remain separate work. The design below describes the
+acceptance contract for [#192](https://github.com/gonz0w/Aether/issues/192).
+Ordinary boot stays offline.
 
 ## Who can send a packet?
 
@@ -99,6 +102,17 @@ motivate rechecking both directions. Keep one authoritative owner.
 For example, remove UDP permission during a TCP exchange. Drop the pending
 datagram and finish the echo on the same TCP connection. Then block TCP.
 No further data, retry or reset may leave under the old permission.
+
+The [authorization owner](../userland/experiments/network/src/firewall/state.rs)
+implements this change at a synchronous service boundary. It takes the
+current service and link identity plus the expected revision. It refreshes
+both slots under one exclusive borrow, with no callback during publication.
+Each slot needs its full set of permissions, including reply traffic and,
+for UDP, address resolution. The active grant and handle remain independent
+of the revision so allowed queues survive changes of rule ID. Revoking a
+grant directly retires that protocol permanently for the owner. The
+[service contract](../userland/experiments/network/README.md#stateful-authorization)
+describes the required inputs and handoff boundary.
 
 ## Recovery and evidence
 
