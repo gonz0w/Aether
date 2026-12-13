@@ -755,6 +755,34 @@ mod development_tests {
                 && owner.backend.as_ref().unwrap().published
         );
         assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+
+        // A package grant cannot host the removal transaction or move
+        // either installed executable back to a writable candidate.
+        for name in [b".removal".as_slice(), b"removals"] {
+            assert!(matches!(
+                owner.lookup(1, admin.session, pkg.handle, name, Rights::LOOKUP),
+                Err(Error::Denied)
+            ));
+            assert_eq!(
+                owner.namespace(1, admin.session, pkg.handle, Mutation::MakeDirectory(name)),
+                Err(Error::Denied)
+            );
+        }
+        for (child, from, to) in [
+            (
+                bytecount.handle,
+                b"bytecount".as_slice(),
+                b"candidate".as_slice(),
+            ),
+            (wc.handle, b"wc", b"wc-candidate"),
+        ] {
+            assert_eq!(
+                owner.import_rename(1, admin.session, (pkg.handle, pkg.handle), child, from, to),
+                Err(Error::Denied)
+            );
+        }
+        assert_eq!(owner.mutation_attempts(), 2);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
     }
     #[test]
     fn development_rename_updates_held_provenance_and_uncertain_effect_retires() {

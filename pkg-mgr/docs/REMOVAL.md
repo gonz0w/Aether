@@ -113,6 +113,10 @@ paths, stale plans, interrupted transitions, wrong pins, receipt replay and
 unrelated sentinels. The model does not establish filesystem durability, hostile
 race protection or native Aether behavior.
 
+The [native storage assessment](https://github.com/gonz0w/Aether/blob/main/userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md#package-removal-support)
+compares the two layouts. Both profiles refuse the pending transaction and
+receipt paths. Keep removal disabled while these checks cannot be performed.
+
 The next bounded implementation should first establish the root identity,
 no-follow and exclusive publication capabilities required above. Then implement
 the pending guard and receipt-backed transaction in a disposable private root,

@@ -39,6 +39,65 @@ teardown checks remain mandatory on every successful boot.
 The engine has no interactive-session timer. Each transport operation remains
 bounded by its Owner and the kernel. The combined profile selects those limits.
 
+## Package removal support
+
+Neither current profile can implement the [private-root removal contract](../../../pkg-mgr/docs/REMOVAL.md).
+Both reject lookup and creation of `.removal` and `removals` under
+`/pkg`. A caller cannot establish a pending transaction, check for one
+left by another boot or publish a receipt. A denied lookup must stop the
+operation. It cannot establish that a transaction is absent.
+
+| Requirement | [Scripted import](import-engine-policy.rs) | [Interactive image](development-engine-policy.rs) |
+| --- | --- | --- |
+| Identify the installation | Phase 4 publishes a directory at `/pkg/stage/bytecount` and a v2 record at `/pkg/state/packages/bytecount.tsv`. The policy admits `state/world`. | The [package client](../../../pkg-mgr/development.rs) compares each installed file to the selected bytes. It has no separate v2 package tree or editable dependency roots. |
+| Bind paths | Leases track object, generation, parent and component. Moving a child requires the held source, destination and child. | The package root accepts four file names. Observed files must have one link, matching owner and parent. Home authority cannot move a package. |
+| Withdraw stage and record | Publication moves only from the invocation's candidate to fixed destinations, in that order. Private scratch moves cannot withdraw either installed object. | Publication only moves each candidate to its matching final name. Reversing the move is denied. |
+| Clean up | The importer may remove its own private work and eligible newly staged objects before record publication. That exception ends for the published package when the record moves. | Only the two candidate names permit package unlink. Removing installed files and directories is denied. |
+| Bound resources | Phase 4 allows 80 mutation attempts and 107 provenance entries. Components tracked by the policy fit 64 bytes and reconstructed paths fit 255 bytes. | The per-boot limits above include home and bootstrap work. Neither profile reserves space for removal or receipt retention. |
+
+### What the storage layer provides
+
+The [Rust Owner](owner.rs) resolves one component at a time under a held
+directory. The [bridge](bridge.rs) accepts regular files and directories.
+The [OpenZFS mutation checks](../../../user/storage/openzfs-volume/zpl-mutate.c)
+reject extra links on regular files. The [import rename](../../../user/storage/openzfs-volume/zpl-import.inc)
+checks directory and child generations, the source entry, parent, type,
+directory ancestry and destination absence before moving a distinct entry.
+These checks are useful for a single non-replacing move. They do not bind
+an entire removal plan across requests or through reboot.
+
+The [root helper](../../../pkg-mgr/mk/check-root.sh) guards pending replacement
+only. A removal needs a shared guard across package readers, writers and
+recovery, exclusive ownership during mutation, and a way to revalidate
+the pinned root, installed record, dependency graph and files. A lost
+provider result retires the mutating session. Neither a successful
+transaction group number nor an absent file supplies durable proof of an
+ordered cleanup step bound to a particular removal request.
+
+### Smallest next step
+
+Start with a read-only preflight for the scripted v2 bytecount layout.
+Use an explicit record digest, verify the entire owned stage and dependency
+state, and report missing authority separately from an absent entry. Keep
+the result blocked if the pending guard cannot be inspected. Do not turn
+a successful byte comparison in the interactive image into deletion rights.
+
+Before allowing mutation, scope the exact transaction names and operations,
+measure the required space and request counts, and establish how a restarted
+owner verifies each cleanup effect. A native check must interrupt each move
+and cleanup boundary on a disposable disk, reopen the same disk, preserve
+unrelated data and reject stale receipts after reinstall. Unknown effects
+must stay unresolved until verified.
+
+The [import controls](README.md#native-import-backend-controls) exercise
+`import_held_modes_and_publication_are_scoped` in phase 4. The development
+controls below exercise `development_wc_has_separate_limit_and_publication`.
+Both use real policy code with typed substitutes for storage. After allowed
+publication, forbidden requests leave both the mutation count and provider
+effect count unchanged.
+
+## Build and check
+
 Use the [development image recipe](../../../sys-init/docs/DEVELOPMENT-IMAGE.md)
 to prepare the source toolchain and dependencies. To build just the engine,
 use a fresh output path from the repository root.

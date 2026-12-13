@@ -1,5 +1,17 @@
 # Change review outline
 
+2026-12-13 [#230](https://github.com/gonz0w/Aether/issues/230) package storage.
+Check the [removal contract](../../../pkg-mgr/docs/REMOVAL.md) against both
+existing storage policies. Extend the two host publication fixtures with the
+actual held handles. Require denied transaction paths and installed mutations
+without consuming another mutation attempt or reaching the provider. Reuse
+the existing test modules to keep the runtime, grants, budgets, dependencies
+and unsafe boundaries unchanged. No live root, activation or native run.
+Four phase 4 import and five development controls passed. The
+[storage assessment](../../experiments/filesystem-service/DEVELOPMENT-ENGINE.md#package-removal-support)
+records which operations are unavailable. The issue retains the command
+setup corrections, review evidence and limits.
+
 2026-12-13 [#222](https://github.com/gonz0w/Aether/issues/222) development image.
 The existing package command selects bytecount or standalone Toybox wc. Only
 `wc -l` with an open home file on stdin is admitted. Keep the existing records
