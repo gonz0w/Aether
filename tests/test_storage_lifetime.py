@@ -12,6 +12,7 @@ import storage_lifetime as profile
 SCAFFOLD='''
 var admission_failed=false;const service_memory=true;const combined_profile=false;const combined_application_profile=false;const combined_init=false;const combined_owner_data=false;const combined_owner_stack=false;
 const FsSession=struct{const magic="AENFS002";const init_magic="AENFS003";const owner_data_magic="AENFS004";};var block_closed=false;
+const inventory_profile=false;const inventory_closed=true;
 fn require(ok:bool)void{admission_failed=admission_failed or !ok;}
 const std=@import("std");const TickProjectionError=error{Overflow};const Sustained=@import("events");
 const Frame=struct{rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
@@ -87,7 +88,13 @@ class StorageLifetime(unittest.TestCase):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         prefix=native[native.index('    require(envelope.len > 40);'):native.index('    const direct_native =')]
         admission='fn admit(envelope:[]const u8)bool{admission_failed=false;\n'+prefix+'\nreturn !admission_failed;}\n'
-        bodies=admission+'\n'+'\n'.join(block(native,'fn '+n+'(') for n in ('lifecycleEnabled','storageLifetime','ownerEventsEnabled','storageMagic','tickNanoseconds','refreshSustained','sustainedOperation'))
+        # The admission prefix also references default-off network and package profiles.
+        selectors = ('firewall_restart', 'firewall', 'socket_link', 'mktemp_reader',
+                     'development', 'combined_operator_note')
+        defaults = ''.join(next(line for line in native.splitlines()
+                                if line.startswith('const ' + name + ' = ')) + '\n'
+                           for name in selectors)
+        bodies=defaults+admission+'\n'+'\n'.join(block(native,'fn '+n+'(') for n in ('importEnabled','queryEnabled','lifecycleEnabled','storageLifetime','ownerEventsEnabled','storageMagic','tickNanoseconds','refreshSustained','sustainedOperation'))
         variants=[('old',False,bodies),('storage',True,bodies),
           ('authority-omitted',True,bodies.replace('active != supervisorSlot() or f.rdi !=','false or f.rdi !=',1)),
           ('serial-leak',True,bodies.replace('!storageLifetime() and !console_closed','!console_closed')),
