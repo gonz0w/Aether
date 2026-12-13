@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Native callbacks and bounded stream dialogue for the private TCP profile.
 use super::super::yield_now;
+#[cfg(all(not(socket_client), not(network_demo)))]
+use super::close;
+#[cfg(all(not(socket_client), not(network_demo)))]
+use super::ipv4::shutdown;
 #[cfg(not(socket_client))]
-use super::ipv4::{get, poll, shutdown, transmit};
+use super::ipv4::{get, poll, transmit};
 #[cfg(socket_client)]
 use super::socket::{Client, begin, command, finish, result};
 #[cfg(not(socket_client))]
 use super::socket::{REPLY_WRITER, REQUEST_READER, record, ticks};
 #[cfg(not(socket_client))]
-use super::{Input, call, close};
+use super::{Input, call};
 use super::{Startup, check, exit};
 
 #[cfg(socket_client)]
@@ -39,11 +43,21 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
         |reply| record(REPLY_WRITER, reply),
     );
     if let Err(status) = outcome {
-        exit(status);
+        // The deliberate demo exit has its own oracle and cannot represent an error.
+        exit(if cfg!(network_demo) && status == 42 {
+            130
+        } else {
+            status
+        });
     }
-    shutdown(start, driver.into_inner());
-    close(REQUEST_READER);
-    close(REPLY_WRITER);
+    #[cfg(network_demo)]
+    exit(42);
+    #[cfg(not(network_demo))]
+    {
+        shutdown(start, driver.into_inner());
+        close(REQUEST_READER);
+        close(REPLY_WRITER);
+    }
 }
 
 #[cfg(socket_client)]
@@ -142,6 +156,8 @@ pub(super) fn client(start: Startup) -> ! {
     client.expect(wrong_peer, -13);
     check(client.expect(connect(), 0)[4] == 1, 131);
     wait_status(&mut client, 1, 1);
+    #[cfg(network_demo)]
+    super::demo::udp(&mut client);
     let mut bytes = [0; 24];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = index as u8;
@@ -160,5 +176,7 @@ pub(super) fn client(start: Startup) -> ! {
     client.expect(command(7, 2), 0);
     stale(&mut client, 2);
     client.expect(command(8, 0), 0);
+    #[cfg(network_demo)]
+    client.expect_service_loss();
     finish(&start)
 }

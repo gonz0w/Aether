@@ -128,7 +128,7 @@ impl Input {
         }
     }
 
-    fn receive(&mut self) -> Option<[u8; 16]> {
+    fn receive_or_eof(&mut self) -> Result<Option<[u8; 16]>, ()> {
         let remaining = &mut self.frame[self.used..];
         let count = call(
             0x24001,
@@ -138,15 +138,26 @@ impl Input {
         );
         if count == -11 {
             yield_now();
-            return None;
+            return Ok(None);
+        }
+        if count == 0 {
+            check(self.used == 0, 182);
+            return Err(());
         }
         check(count > 0 && count as usize <= remaining.len(), 182);
         self.used += count as usize;
         if self.used == self.frame.len() {
             self.used = 0;
-            return Some(self.frame);
+            return Ok(Some(self.frame));
         }
-        None
+        Ok(None)
+    }
+
+    fn receive(&mut self) -> Option<[u8; 16]> {
+        match self.receive_or_eof() {
+            Ok(frame) => frame,
+            Err(()) => exit(182),
+        }
     }
 }
 

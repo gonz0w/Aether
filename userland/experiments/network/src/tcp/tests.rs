@@ -211,3 +211,126 @@ fn endpoint_and_record_denials_preserve_idle_state_and_device_pressure() {
     assert!(link.receive(Instant::from_millis(0)).is_some());
     assert!(link.received.is_none());
 }
+
+#[cfg(feature = "demo-link")]
+mod demo {
+    use super::*;
+
+    fn tagged(op: u8, generation: u8) -> [u8; 32] {
+        let mut request = [0; 32];
+        request[..4].copy_from_slice(&[op, generation, 0, 1]);
+        request
+    }
+
+    fn bind() -> [u8; 32] {
+        let mut request = tagged(1, 0);
+        request[4..8].copy_from_slice(&LOCAL_IP.octets());
+        request[8..10].copy_from_slice(&42000u16.to_le_bytes());
+        request
+    }
+
+    fn ready() -> Demo {
+        let mut demo = Demo::new(0);
+        let (response, frame) = demo.request(0, bind(), true).unwrap();
+        assert_eq!(response_code(response), 0);
+        assert_eq!(response[4], 1);
+        let frame = frame.unwrap();
+        assert_eq!(&frame[..60], &crate::ipv4::arp(false, false));
+        assert_eq!(&frame[60..], &[0; 68]);
+        let mut resolution = [0; FRAME];
+        resolution[..60].copy_from_slice(&crate::ipv4::arp(true, true));
+        assert!(demo.ingress(1, &resolution, true).unwrap());
+        demo
+    }
+
+    #[test]
+    fn scope_endpoint_and_stop_denials_preserve_udp_lifetime() {
+        let mut demo = Demo::new(0);
+        assert_eq!(
+            response_code(demo.request(0, bind(), false).unwrap().0),
+            -13
+        );
+        assert!(!demo.bound);
+        assert_eq!(
+            response_code(demo.request(0, tagged(8, 0), true).unwrap().0),
+            -13
+        );
+        let mut wrong_bind = bind();
+        wrong_bind[7] = 99;
+        assert_eq!(
+            response_code(demo.request(0, wrong_bind, true).unwrap().0),
+            -13
+        );
+        assert!(!demo.bound);
+        let mut demo = ready();
+        let mut send = tagged(2, 1);
+        send[4..8].copy_from_slice(&[192, 0, 2, 99]);
+        send[8..10].copy_from_slice(&PEER_PORT.to_le_bytes());
+        assert_eq!(response_code(demo.request(1, send, true).unwrap().0), -13);
+        assert!(demo.request(1, tagged(3, 1), true).unwrap().1.is_none());
+        assert_eq!(
+            response_code(demo.request(1, tagged(7, 1), true).unwrap().0),
+            0
+        );
+        assert!(!demo.bound);
+        assert!(demo.udp.is_none());
+        assert_eq!(
+            response_code(demo.request(2, tagged(6, 1), true).unwrap().0),
+            -9
+        );
+        assert_eq!(response_code(demo.request(2, bind(), true).unwrap().0), -9);
+        // Retired UDP no longer owns a clock or neighbor. TCP can spend its
+        // full ten seconds in TIME-WAIT without reviving or expiring that path.
+        assert_eq!(demo.tick(2000), Ok(()));
+    }
+
+    #[test]
+    fn malformed_extension_is_dropped_before_arp_resolution() {
+        let mut demo = Demo::new(0);
+        demo.request(0, bind(), true).unwrap();
+        let mut frame = [0; FRAME];
+        frame[..60].copy_from_slice(&crate::ipv4::arp(true, true));
+        frame[127] = 1;
+        assert!(demo.ingress(1, &frame, true).unwrap());
+        let status = demo.request(1, tagged(6, 1), true).unwrap().0;
+        assert_eq!(status[5], 0);
+        assert_eq!(status[8], 1);
+        frame[127] = 0;
+        assert!(demo.ingress(2, &frame, true).unwrap());
+        let status = demo.request(2, tagged(6, 1), true).unwrap().0;
+        assert_eq!(status[5], 1);
+        assert_eq!(status[8], 1);
+    }
+
+    #[test]
+    fn active_udp_expiry_closes_the_shared_session() {
+        let mut demo = ready();
+        assert_eq!(demo.tick(crate::ipv4::NEIGHBOR_TICKS), Ok(()));
+        assert_eq!(demo.tick(crate::ipv4::NEIGHBOR_TICKS + 1), Err(206));
+        assert!(matches!(demo.request(1002, tagged(6, 1), true), Err(206)));
+    }
+
+    #[test]
+    fn unknown_multiplex_tags_cannot_start_transport() {
+        let tick = Cell::new(0);
+        let mut request = [0; 32];
+        request[0] = 6;
+        request[3] = 2;
+        let request = Cell::new(Some(request));
+        let replies = RefCell::new(Vec::new());
+        let outcome = run(
+            1,
+            || {
+                let value = tick.get();
+                tick.set(value + 1);
+                value
+            },
+            || panic!("idle transport must not poll"),
+            |_| panic!("invalid tag cannot produce a packet"),
+            || request.take(),
+            |response| replies.borrow_mut().push(response_code(response)),
+        );
+        assert_eq!(outcome, Err(200));
+        assert_eq!(*replies.borrow(), [-22]);
+    }
+}

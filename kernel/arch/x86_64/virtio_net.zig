@@ -277,6 +277,12 @@ pub fn stop() i64 {
     if (!cleaned()) return fail();
     return 0;
 }
+// The one-shot queues preserve their last software ownership records
+// across reset. No new completion or submission is possible after stop.
+pub fn stoppedWithRx() bool {
+    return lifetime.phase == .cleaned and queues[0].pending and !queues[1].pending;
+}
+
 pub fn cleaned() bool {
     if (lifetime.phase != .cleaned) return false;
     for (&dma) |*byte| {

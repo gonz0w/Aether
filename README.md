@@ -81,8 +81,10 @@ external command, `/pkg/bytecount --decimal`. See the
 [full limits](sys-init/docs/DEVELOPMENT-IMAGE.md#boundaries) before experimenting.
 
 The image has no networking, graphical desktop, package removal or background
-jobs. Separate QEMU experiments demonstrate two-core messaging, framebuffer
-graphics and supervised replacement of a failed worker. The
+jobs. In a [separate QEMU demo](docs/NATIVE-NETWORK-DEMO.md), one native
+Rust client exchanges UDP datagrams while a TCP connection stays open.
+The peer is isolated from external networks. Other experiments demonstrate
+two-core messaging, framebuffer graphics and supervised replacement of a failed worker. The
 [architecture guide](docs/ARCHITECTURE.md) explains those experiments and
 their limits.
 

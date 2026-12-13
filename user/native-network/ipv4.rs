@@ -4,9 +4,11 @@ use super::super::yield_now;
 use super::Input;
 #[cfg(not(socket_client))]
 use super::Startup;
+#[cfg(all(service, not(network_demo)))]
+use super::stop;
 #[cfg(service)]
-use super::{RX_POLL, RX_POST, TX_POLL, TX_SUBMIT, initialize, stop};
-#[cfg(all(not(service), not(socket_client)))]
+use super::{RX_POLL, RX_POST, TX_POLL, TX_SUBMIT, initialize};
+#[cfg(all(not(service), not(socket_client), not(network_demo)))]
 use super::{SERVICE_READER, denied};
 use super::{call, check, exit};
 
@@ -58,7 +60,7 @@ fn signal(cap: u64, op: u8) {
     put(cap, frame);
 }
 
-#[cfg(not(socket_client))]
+#[cfg(all(not(socket_client), any(not(service), not(network_demo))))]
 fn expect(input: &mut Input, op: u8) {
     check(marker(get(input)) == op, 152);
 }
@@ -89,9 +91,48 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
         check(call(0x25000, cap, 0, 0) == -13, 153);
     }
     initialize(start);
+    #[cfg(network_demo)]
+    let (mut saw_tx, mut saw_rx) = (false, false);
     for _ in 0..LIMIT {
-        match marker(get(input)) {
+        #[cfg(not(network_demo))]
+        let request = get(input);
+        #[cfg(network_demo)]
+        let request = {
+            let mut next = None;
+            for _ in 0..LIMIT {
+                match input.receive_or_eof() {
+                    Ok(Some(frame)) => {
+                        next = Some(frame);
+                        break;
+                    }
+                    Ok(None) => (),
+                    Err(()) => {
+                        check(saw_tx && saw_rx, 153);
+                        for op in [
+                            super::START,
+                            RX_POST,
+                            TX_SUBMIT,
+                            TX_POLL,
+                            RX_POLL,
+                            super::STOP,
+                        ] {
+                            check(call(op, start.reader, 0, 0) == -9, 153);
+                        }
+                        return;
+                    }
+                }
+            }
+            match next {
+                Some(frame) => frame,
+                None => exit(151),
+            }
+        };
+        match marker(request) {
             b'T' => {
+                #[cfg(network_demo)]
+                {
+                    saw_tx = true;
+                }
                 let frame = receive_frame(input);
                 check(
                     call(
@@ -125,6 +166,10 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
                 signal(start.writer, b'A');
             }
             b'R' => {
+                #[cfg(network_demo)]
+                {
+                    saw_rx = true;
+                }
                 let mut frame = [0; 1514];
                 let count = call(
                     RX_POLL,
@@ -143,6 +188,9 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
                     signal(start.writer, b'N');
                 }
             }
+            #[cfg(network_demo)]
+            b'S' => exit(152),
+            #[cfg(not(network_demo))]
             b'S' => {
                 // Every RX completion was reposted, including the final reply.
                 stop(start);
@@ -227,7 +275,7 @@ pub(super) fn poll(start: &Startup, input: &mut Input) -> Option<[u8; FRAME_BYTE
     }
 }
 
-#[cfg(all(not(service), not(socket_client)))]
+#[cfg(all(not(service), not(socket_client), not(network_demo)))]
 pub(super) fn shutdown(start: &Startup, input: &mut Input) {
     signal(start.writer, b'S');
     expect(input, b'P');

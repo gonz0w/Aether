@@ -25,6 +25,10 @@ mod tcp;
 #[path = "socket.rs"]
 mod socket;
 
+#[cfg(all(network_demo, socket_client))]
+#[path = "demo.rs"]
+mod demo;
+
 const START: u64 = 0x2c000;
 const RX_POST: u64 = 0x2c001;
 const TX_SUBMIT: u64 = 0x2c002;
@@ -88,7 +92,7 @@ fn initialize(start: &Startup) {
     check(call(0x20004, 0, 0, 0) == 0, 168);
 }
 
-#[cfg(service)]
+#[cfg(all(service, not(network_demo)))]
 fn stop(start: &Startup) {
     check(call(STOP, start.reader, 0, 0) == 0, 175);
     for op in [START, RX_POST, TX_SUBMIT, TX_POLL, RX_POLL, STOP] {
@@ -223,5 +227,11 @@ pub(super) fn run(start: Startup) -> ! {
         check(call(0x25000, start.reader, 0, 0) == -13, 179);
     }
     close(start.writer);
-    exit(if cfg!(service) { 17 } else { 29 });
+    exit(if cfg!(all(service, network_demo)) {
+        45
+    } else if cfg!(service) {
+        17
+    } else {
+        29
+    });
 }
