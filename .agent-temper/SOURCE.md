@@ -2,9 +2,9 @@
 
 Repository: https://github.com/gonz0w/agent-temper
 
-Revision: `38582d6f08504a82b5990ce83a1aad30357828cb`
+Revision: `94c09a95c1915c4cf07f81e98971f60e7767a2d2`
 
-Source: https://github.com/gonz0w/agent-temper/tree/38582d6f08504a82b5990ce83a1aad30357828cb
+Source: https://github.com/gonz0w/agent-temper/tree/94c09a95c1915c4cf07f81e98971f60e7767a2d2
 
 Manifest: [SHA256SUMS](SHA256SUMS), SHA-256 per upstream file.
 The ten upstream files plus SOURCE.md and SHA256SUMS are the complete bundle.
@@ -29,7 +29,7 @@ Current modular-policy adoption: https://github.com/gonz0w/Aether/issues/92. The
 checker are outside this immutable bundle. This adoption preserves existing local
 requirements, historical decisions and all five role files. CI is unchanged.
 
-Tree: `41a8ecb69ec2a0f765b74a4ea1f823d9b3c36f61`
+Tree: `3fefeaff939c5d05cc1c61a71ba19f209648c595`
 
 Earlier guidance refresh: https://github.com/gonz0w/Aether/issues/139
 
@@ -38,3 +38,5 @@ Current artifact-retention refresh: https://github.com/gonz0w/Aether/issues/173
 Step-specific guidance adoption: https://github.com/gonz0w/Aether/issues/181.
 
 Engineering and verification guidance adopted through https://github.com/gonz0w/Aether/issues/194.
+
+Phase 2 workflow and verification guidance adopted through https://github.com/gonz0w/Aether/issues/208.
