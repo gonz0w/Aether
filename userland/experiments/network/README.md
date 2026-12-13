@@ -117,6 +117,39 @@ requests, UDP lifetime and padding, then run both protocols against the
 [guest run](../../../docs/NATIVE-NETWORK-DEMO.md) additionally verifies
 channel grants and driver cleanup on service loss.
 
+## Check the firewall evaluator
+
+Use the frozen cache above from this directory. The `firewall` feature
+builds the [offline policy evaluator](src/firewall.rs) independently of
+the demo. It adds no guest code path or dependencies.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/firewall215/cargo"
+cargo +1.98.0 test --frozen --features firewall --lib firewall::tests
+cargo +1.98.0 clippy --frozen --features firewall --lib --tests --no-deps -- -D warnings
+cargo +1.98.0 build --frozen --release --features firewall --target x86_64-unknown-none
+```
+
+The [focused checks](src/firewall/tests.rs) cover ordering, default denial,
+invalid and unreachable rules, and the endpoint and direction boundaries.
+Remove the owned target directory after recording results. The bare target
+build produces a library. No packet is filtered by running these commands.
+
+The [firewall contract](../../../docs/FIREWALL.md) fixes one role and link.
+`Policy::validate` borrows immutable rules in evaluation order. Each carries
+a nonzero ID, action, operation and optional exact local port. Omit the port
+for ARP. On transport rules an omitted port matches only the local ports
+of that operation. TCP permits 42000 and 42002. UDP permits 42000. Flow
+operations require the private peer on port 42001. Supply endpoints in
+local/peer order even on replies.
+
+Reject more than 16 input records before scanning. The current nine
+operations cover twelve distinct cases across the allowed ports, so at
+most twelve records can each reach a new case. Earlier exact rules can
+jointly make a later wildcard unreachable. A matched deny returns its ID.
+An unmatched or invalid endpoint returns deny without an ID. The service
+must still authenticate grants, validate frames and enforce live state.
+
 ## Why this adapter
 
 The provider's stock loopback requires allocation. Aether uses two fixed

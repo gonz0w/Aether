@@ -2427,6 +2427,16 @@
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
     },
     {
+      "id": "AT-FIREWALL-POLICY",
+      "reference": "userland/experiments/network/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the frozen firewall host checks, strict Clippy and x86_64-unknown-none library build in the network experiment guide.",
+      "invariants": "One fixed link and peer, immutable candidate with at most 16 records, first terminal action and default deny.",
+      "oracle": "Verify rule IDs, direction and endpoint separation, rejection of invalid and shadowed candidates and bounded wildcards.",
+      "gaps": "No live authority, flow state, policy publication, packet enforcement or guest execution."
+    },
+    {
       "id": "AT-NATIVE-NETWORK-DEMO",
       "reference": "docs/NATIVE-NETWORK-DEMO.md",
       "owner": "Aether and Aether-userland",

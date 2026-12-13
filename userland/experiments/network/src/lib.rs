@@ -9,6 +9,8 @@ use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 
 pub mod client;
+#[cfg(feature = "firewall")]
+pub mod firewall;
 #[cfg(feature = "ipv4-link")]
 pub mod ipv4;
 pub mod service;
