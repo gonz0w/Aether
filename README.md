@@ -89,8 +89,10 @@ two-core messaging, framebuffer graphics and supervised replacement of a failed 
 their limits.
 
 A separate [serial installer image](docs/NATIVE-INSTALLER.md) boots into
-a native numbered menu. You can check inventory availability and cancel
-to a clean halt. Disk discovery and installation are still pending.
+a native numbered menu. Its optional [read-only storage profile](docs/NATIVE-STORAGE-INVENTORY.md)
+shows the live ISO, a seeded OpenZFS disk and a blank disk in QEMU.
+You can inspect those facts and cancel to a clean halt. The separate
+installer project owns disk selection and installation.
 
 ## One repository, four components
 

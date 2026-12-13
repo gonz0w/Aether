@@ -43,6 +43,7 @@ var channels:[12]C.Channel=@splat(.{});
 var import_channel_phase:u32=0;
 var active:usize=6;var idle=false;var idle_ticks:usize=0;var total_ticks:usize=0;var sustained_events:Sustained.Events=.{};
 var console_closed=true;var block_closed=true;var reclaimed:usize=0;
+const inventory_profile=false;const inventory_closed=true;
 const supervised=true;const session_lifecycle=true;const combined_profile=true;const sustained=false;const pipeline_session=true;
 const native_tick_limit:usize=6000;const io_profile=false;const channel_profile=true;
 const virtio_net = false; // AF09 has no network device.

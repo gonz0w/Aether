@@ -3,7 +3,12 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+#[cfg(storage_inventory)]
+#[path = "../storage-inventory.rs"]
+mod storage;
+
 const MENU: &[u8] = b"Aether installer\r\n1. Disk inventory\r\n2. Cancel\r\nChoice> ";
+#[cfg(not(storage_inventory))]
 const INVENTORY: &[u8] = b"\r\n[BLOCKED] No disk inventory\r\nChoice> ";
 const INVALID: &[u8] = b"\r\nChoose 1 or 2\r\nChoice> ";
 
@@ -12,14 +17,96 @@ trait Console {
     fn read(&mut self) -> Result<Option<u8>, ()>;
 }
 
+#[cfg(storage_inventory)]
+fn observations(console: &mut impl Console, snapshot: storage::Snapshot<'_>) -> Result<(), ()> {
+    fn number(
+        console: &mut impl Console,
+        label: &[u8],
+        mut value: u64,
+        hex: bool,
+    ) -> Result<(), ()> {
+        let mut bytes = [b'0'; 20];
+        let mut at = bytes.len();
+        loop {
+            at -= 1;
+            bytes[at] = b"0123456789abcdef"[(value % if hex { 16 } else { 10 }) as usize];
+            value /= if hex { 16 } else { 10 };
+            if value == 0 && (!hex || bytes.len() - at == 16) {
+                break;
+            }
+        }
+        console.write(label)?;
+        console.write(&bytes[at..])?;
+        console.write(b"\r\n")
+    }
+    fn flag(console: &mut impl Console, label: &[u8], value: bool) -> Result<(), ()> {
+        console.write(label)?;
+        console.write(if value { b"yes\r\n" } else { b"no\r\n" })
+    }
+    console.write(b"\r\nStorage observations\r\n")?;
+    number(console, b"generation ", snapshot.generation(), true)?;
+    for index in 0..3 {
+        let row = snapshot.row(index);
+        number(console, b"slot ", row.slot as u64, false)?;
+        number(console, b"id ", row.id, true)?;
+        number(console, b"bytes ", row.bytes, false)?;
+        number(console, b"logical ", row.logical as u64, false)?;
+        if row.physical == 0 {
+            console.write(b"physical unknown\r\n")?;
+        } else {
+            number(console, b"physical ", row.physical as u64, false)?;
+        }
+        number(console, b"flags ", row.flags as u64, false)?;
+        flag(console, b"read-only ", row.flags & 1 != 0)?;
+        flag(console, b"live ", row.flags & 2 != 0)?;
+        flag(console, b"in-use ", row.flags & 4 != 0)?;
+        console.write(b"ancestry direct\r\n")?;
+        flag(console, b"zero verified ", row.flags & 16 != 0)?;
+        console.write(if row.partitions == 255 {
+            b"partitions unknown\r\n"
+        } else {
+            b"partitions 0\r\n"
+        })?;
+        console.write(match row.pool {
+            0 => b"pool none\r\n",
+            1 => b"pool testpool_zstd\r\n",
+            _ => b"pool unknown\r\n",
+        })?;
+        console.write(b"health unknown\r\n")?;
+    }
+    console.write(b"Choice> ")
+}
+
 fn run(console: &mut impl Console) -> u64 {
+    #[cfg(storage_inventory)]
+    let mut raw = [0; storage::BYTES];
+    #[cfg(storage_inventory)]
+    for byte in &mut raw {
+        match console.read() {
+            Ok(Some(value)) => *byte = value,
+            _ => return 65,
+        }
+    }
+    #[cfg(storage_inventory)]
+    let snapshot = match storage::Snapshot::decode(&raw) {
+        Ok(snapshot) => snapshot,
+        Err(()) => return 65,
+    };
     if console.write(MENU).is_err() {
         return 74;
     }
     loop {
         let output = match console.read() {
             Ok(Some(b'2' | 3)) => return 0,
+            #[cfg(not(storage_inventory))]
             Ok(Some(b'1')) => INVENTORY,
+            #[cfg(storage_inventory)]
+            Ok(Some(b'1')) => {
+                if observations(console, snapshot).is_err() {
+                    return 74;
+                }
+                continue;
+            }
             Ok(Some(b'\r' | b'\n')) => continue,
             Ok(Some(_)) => INVALID,
             Ok(None) => return 65,
@@ -166,14 +253,16 @@ mod native {
         let mut channels = startup(stack);
         // A valid image name and known selector cannot confer sys-init's
         // launch authority. Denial must precede any argument-pointer access.
-        let mut status =
-            if call(0x23000, 0xa001, 0xc001, 0) != -13 || call(0x26000, 0xf001, 0, 0) != -13 {
-                77
-            } else if channels.reader == 0 || channels.writer == 0 {
-                65
-            } else {
-                run(&mut channels)
-            };
+        let mut status = if call(0x23000, 0xa001, 0xc001, 0) != -13
+            || call(0x26000, 0xf001, 0, 0) != -13
+            || (cfg!(storage_inventory) && call(0x27010, 0xf102, 0, 0) != -13)
+        {
+            77
+        } else if channels.reader == 0 || channels.writer == 0 {
+            65
+        } else {
+            run(&mut channels)
+        };
         for endpoint in [channels.reader, channels.writer] {
             if endpoint != 0 && call(0x24003, endpoint, 0, 0) != 0 {
                 status = 76;
@@ -188,7 +277,7 @@ mod native {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(storage_inventory)))]
 mod tests {
     use super::*;
 
@@ -261,5 +350,92 @@ mod tests {
         let mut console = input(b"\x1b2");
         assert_eq!(run(&mut console), 0);
         assert_eq!(console.output, [MENU, INVALID].concat());
+    }
+}
+
+#[cfg(all(test, storage_inventory))]
+mod inventory_tests {
+    use super::*;
+
+    struct Input {
+        bytes: std::collections::VecDeque<u8>,
+        output: Vec<u8>,
+    }
+    impl Console for Input {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+            self.output.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn read(&mut self) -> Result<Option<u8>, ()> {
+            Ok(self.bytes.pop_front())
+        }
+    }
+    fn input(raw: &[u8], keys: &[u8]) -> Input {
+        Input {
+            bytes: raw.iter().chain(keys).copied().collect(),
+            output: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn snapshot_and_repeated_observations_are_plain_and_bounded() {
+        let raw = storage::fixture();
+        let mut console = input(&raw, b"112");
+        assert_eq!(run(&mut console), 0);
+        let mut single = input(&raw, b"12");
+        assert_eq!(run(&mut single), 0);
+        assert_eq!(&console.output[..MENU.len()], MENU);
+        assert_eq!(&single.output[..MENU.len()], MENU);
+        assert_eq!(
+            &console.output[MENU.len()..],
+            [&single.output[MENU.len()..], &single.output[MENU.len()..]].concat()
+        );
+        assert!(console.output.iter().all(|b| b.is_ascii() && *b != 27));
+        assert!(
+            console
+                .output
+                .split(|b| *b == b'\n')
+                .all(|line| line.len() <= 31)
+        );
+        assert!(
+            String::from_utf8(single.output)
+                .unwrap()
+                .contains("id 0000000000000003\r\nbytes 67108864")
+        );
+    }
+
+    #[test]
+    fn protected_media_are_reported_without_offering_a_target() {
+        let mut raw = storage::fixture();
+        raw[105] |= 1;
+        let mut console = input(&raw, b"12");
+        assert_eq!(run(&mut console), 0);
+        let text = String::from_utf8(console.output).unwrap();
+        assert_eq!(text.matches("read-only yes\r\n").count(), 3);
+        assert!(text.contains("pool testpool_zstd\r\n"));
+        assert!(!text.contains("read-only no") && !text.contains("target"));
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_snapshot_prevents_menu() {
+        let raw = storage::fixture();
+        let mut console = input(&raw[..111], b"");
+        assert_eq!(run(&mut console), 65);
+        assert!(console.output.is_empty());
+        let mut alias = raw;
+        alias[80..88].copy_from_slice(&raw[48..56]);
+        let mut console = input(&alias, b"2");
+        assert_eq!(run(&mut console), 65);
+        assert!(console.output.is_empty());
+    }
+
+    #[test]
+    fn cancel_and_interrupt_after_snapshot_are_safe() {
+        let raw = storage::fixture();
+        for key in [b'2', 3] {
+            let mut console = input(&raw, &[key]);
+            assert_eq!(run(&mut console), 0);
+            assert_eq!(console.output, MENU);
+        }
     }
 }

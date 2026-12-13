@@ -20,8 +20,7 @@ import tty
 from deps import DEPS, LOCK, ROOT, verify
 
 OUT = ROOT / 'userland/build/installer231'
-IMAGE = OUT / 'image'
-ISO = IMAGE / 'aether.iso'
+ISO = OUT / 'image/aether.iso'
 RUST = ['rustc', '+1.98.0', '--edition=2024']
 CLIENT = ROOT / 'userland/experiments/installer/client.rs'
 
@@ -83,31 +82,35 @@ def check():
             run(tests)
 
 
-def prepare():
+def prepare(out=OUT, *, inventory=False):
+    image = out / 'image'
     verify()
-    OUT.mkdir(mode=0o700, parents=True)
-    IMAGE.mkdir()
+    out.mkdir(mode=0o700, parents=True)
+    image.mkdir()
     rust = [*RUST, '--target', 'x86_64-unknown-none', '-Cpanic=abort',
             '-Crelocation-model=static', '-Copt-level=s', '-Clto=fat',
             '-Ccodegen-units=1', '-Cstrip=symbols']
-    owner = IMAGE / 'init.raw'
-    client = IMAGE / 'installer.elf'
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+    if inventory:
+        rust.extend(['--cfg', 'storage_inventory'])
+    owner = image / 'init.raw'
+    client = image / 'installer.elf'
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
         run(*rust, '-Clink-arg=-Tuser/native-connections/large-linker.ld',
-            '-Clink-arg=--oformat=binary', f'--emit=link={owner},asm={IMAGE / "init.s"}', stage(Path(tmp)))
+            '-Clink-arg=--oformat=binary', f'--emit=link={owner},asm={image / "init.s"}', stage(Path(tmp)))
     run(*rust, '-Clink-arg=-Tuser/native-init/sustained-worker.ld', CLIENT, '-o', client)
     # ABI22 requires three image entries. There is only one executable choice.
     worker = client.read_bytes()
     code = owner.read_bytes()
     header = struct.pack('<8sIIIIQ', b'AENSI001', *([len(worker)] * 3), len(code), 0)
-    bundle = IMAGE / 'init.bin'
+    bundle = image / 'init.bin'
     bundle.write_bytes(header + os.urandom(48) + worker * 3 + code)
-    cache = ['--cache-dir', OUT / 'zig', '--global-cache-dir', OUT / 'global']
+    cache = ['--cache-dir', out / 'zig', '--global-cache-dir', out / 'global']
     run('zig', 'test', '--test-filter', 'installer admission', '--dep', 'bundle',
         '-Mroot=kernel/native_installer_fit.zig', f'-Mbundle={bundle}', *cache)
     run('zig', 'build', '-Dsmp=false', '-Dnative-init-sustained=true',
-        f'-Dnative-c-image={bundle}', '-p', IMAGE, *cache)
-    for path in (owner, client, bundle, ISO):
+        *(['-Dnative-storage-inventory=true'] if inventory else []),
+        f'-Dnative-c-image={bundle}', '-p', image, *cache)
+    for path in (owner, client, bundle, image / 'aether.iso'):
         print(digest(path), path.name, path.stat().st_size)
 
 
@@ -136,7 +139,7 @@ def keyboard(fd):
         termios.tcsetattr(fd, termios.TCSANOW, saved)
 
 
-def interact(process, live, log, keys):
+def interact(process, live, log, keys, reply):
     deadline = time.monotonic() + 30
     data = bytearray()
     expected = MENU
@@ -188,13 +191,13 @@ def interact(process, live, log, keys):
         cancelled = key in (b'2', b'\x03')
         action = 'cancel' if cancelled else 'inventory' if key == b'1' else 'invalid'
         keys.append([len(data), action])
-        expected += CLOSED if cancelled else BLOCKED if key == b'1' else INVALID
+        expected += CLOSED if cancelled else reply if key == b'1' else INVALID
     raise TimeoutError('Installer did not halt within 30 seconds')
 
 
-def boot(expected, live):
+def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED):
     verify()
-    if digest(ISO) != expected:
+    if digest(iso) != expected:
         raise ValueError('Image differs from the reviewed SHA-256')
     if live and not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise ValueError('Interactive mode requires a terminal')
@@ -202,23 +205,23 @@ def boot(expected, live):
     if not qemu or subprocess.check_output([qemu, '--version'], text=True).splitlines()[0] != (
             'QEMU emulator version ' + LOCK['qemu']):
         raise ValueError('QEMU version mismatch')
-    (OUT / 'attempted').touch(exist_ok=False)
-    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+    (out / 'attempted').touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
         variables = Path(tmp) / 'vars.fd'
         shutil.copyfile(DEPS / 'firmware/vars.fd', variables)
         args = [qemu, '-machine', 'pc-q35-11.1', '-accel', 'tcg', '-cpu', 'qemu64',
                 '-smp', '1', '-m', '256M', '-nic', 'none',
                 '-drive', f'if=pflash,format=raw,readonly=on,file={DEPS / "firmware/code.fd"}',
-                '-drive', f'if=pflash,format=raw,file={variables}', '-cdrom', str(ISO),
+                '-drive', f'if=pflash,format=raw,file={variables}', *media,
                 '-boot', 'order=d,strict=on', '-vga', 'std', '-display', 'none',
                 '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-no-shutdown']
         keys = []
-        (OUT / 'qemu.json').write_text(json.dumps(args) + '\n')
-        with (OUT / 'serial.log').open('xb') as log, (OUT / 'qemu.log').open('xb') as errors:
+        (out / 'qemu.json').write_text(json.dumps(args) + '\n')
+        with (out / 'serial.log').open('xb') as log, (out / 'qemu.log').open('xb') as errors:
             with keyboard(sys.stdin.fileno() if live else None), subprocess.Popen(
-                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as process:
+                    args, pass_fds=fds, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as process:
                 try:
-                    interact(process, live, log, keys)
+                    interact(process, live, log, keys, reply)
                 finally:
                     stopping = process.poll() is None
                     if stopping:
@@ -228,7 +231,7 @@ def boot(expected, live):
                         except subprocess.TimeoutExpired:
                             process.kill()
                             process.wait(timeout=3)
-                    (OUT / 'stop.json').write_text(json.dumps({
+                    (out / 'stop.json').write_text(json.dumps({
                         'actions': keys, 'qemu_exit': process.returncode,
                         'iso_sha256': expected, 'qemu_sha256': digest(Path(qemu)),
                     }) + '\n')
@@ -236,7 +239,8 @@ def boot(expected, live):
                     raise RuntimeError('Unexpected QEMU stop status')
 
 
-USAGE = 'Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256'
+USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256\n'
+         '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse')
 
 
 def main(args):
@@ -246,6 +250,25 @@ def main(args):
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
     elif args == ['--version']:
         print('aether-installer-experiment 1')
+    elif args[:1] == ['inventory']:
+        import storage_inventory as storage
+        if args[1:] == ['prepare']:
+            prepare(storage.OUT, inventory=True)
+            storage.prepare()
+        elif args[1:] == ['check']:
+            storage.check()
+            with tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp)
+                for source in (stage(work), CLIENT):
+                    tests = work / source.stem
+                    run(*RUST, '--cfg', 'storage_inventory', '--test', source, '-o', tests)
+                    run(tests)
+        elif (len(args) == 4 and args[1] == 'boot' and re.fullmatch('[0-9a-f]{64}', args[2])
+              and args[3] in ('forward', 'reverse')):
+            storage.launch(boot, args[2], args[3])
+        else:
+            print(USAGE, file=sys.stderr)
+            return 64
     elif args == ['check']:
         check()
     elif args == ['prepare']:

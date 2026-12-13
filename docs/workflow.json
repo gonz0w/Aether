@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-STORAGE-INVENTORY.md": {
+      "status": "experimental-reference",
+      "validation": "Check the fixed launch bindings, denial and closure, then observe the two approved PCI orders.",
+      "gap": "Trusted QEMU launcher and fixed raw media only. No target claim or disk operations."
+    },
     "docs/NATIVE-INSTALLER.md": {
       "status": "experimental-reference",
       "validation": "Run the installer host controls, check ABI22 fit and observe one reviewed offline boot.",
@@ -528,6 +533,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-STORAGE-INVENTORY",
+      "reference": "docs/NATIVE-STORAGE-INVENTORY.md",
+      "owner": "kernel, sys-init and userland",
+      "budget_seconds": 180,
+      "command": "python3 -B scripts/native_installer.py inventory check then inventory prepare. With review and approval run inventory boot SHA256 forward then reverse, 30 seconds each.",
+      "invariants": "Supervisor-only inspection closed before launch. No raw block handle, DMA, disk mutations or network.",
+      "oracle": "Reject aliases, replacement and unknown ancestry. Confirm stable IDs, reversed slots, exact serial facts, clean reclaim and unchanged hashes.",
+      "gaps": "No hotplug, host device discovery, target selection, installation or general disk parser."
+    },
     {
       "id": "AT-NATIVE-INSTALLER",
       "reference": "docs/NATIVE-INSTALLER.md",

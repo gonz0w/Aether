@@ -780,6 +780,8 @@ var connections_console = false;
 var pipeline_console = false;
 const Sustained = @import("../../native_sustained.zig");
 var sustained = false;
+const inventory_profile = @hasDecl(@import("build_options"), "native_storage_inventory") and @import("build_options").native_storage_inventory;
+var inventory_closed = false;
 var session_lifecycle = false;
 
 // Lifecycle scheduling is shared; identity and resource profiles remain distinct.
@@ -1147,6 +1149,10 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     if (@import("build_options").native_entropy and frame.rax >= 0x2b000 and frame.rax <= 0x2b001) return entropyOperation(frame);
+    if (inventory_profile and (frame.rax == 0x27010 or frame.rax == 0x27011)) {
+        result(s, inventoryOperation(frame));
+        return select();
+    }
     if (block_profile and frame.rax >= 0x27000 and frame.rax <= (if (block_regions) @as(u64, 0x27006) else 0x27004)) return blockOperation(frame);
     if (TtyMode.selectedOperation(console_profile, console_handoff, @import("build_options").native_tty_mode_probe, frame.rax)) return consoleOperation(frame);
     if (ownerEventsEnabled() and frame.rax >= 0x2a000 and frame.rax <= 0x2a002) return sustainedOperation(frame);
@@ -2962,6 +2968,26 @@ fn blockOperation(f: *const Frame) *const Frame {
     return select();
 }
 
+fn inventoryOperation(f: *const Frame) i64 {
+    const Inventory = @import("storage_inventory.zig");
+    if (!sustained or active != supervisorSlot() or f.rdi != 0xf102) return -13;
+    if (inventory_closed) return -9;
+    if (f.r10 != 0 or f.r8 != 0 or f.r9 != 0) return -22;
+    if (f.rax == 0x27011) {
+        if (f.rsi != 0 or f.rdx != 0) return -22;
+        inventory_closed = true;
+        return 0;
+    }
+    if (f.rdx != Inventory.size) return -22;
+    if (f.rsi > std.math.maxInt(usize) - (Inventory.size - 1)) return -14;
+    // IF=0 keeps both pages stable. Never expose a partial observation.
+    const s = &states[active];
+    for (0..Inventory.size) |i| _ = byte(s, f.rsi + i, true) orelse return -14;
+    const snapshot = Inventory.read() orelse return -5;
+    for (snapshot, 0..) |value, i| byte(s, f.rsi + i, true).?.* = value;
+    return Inventory.size;
+}
+
 fn consoleOperation(f: *const Frame) *const Frame {
     const s = &states[active];
     const owns = if (console_recipient) |owner|
@@ -4577,7 +4603,7 @@ fn sustainedOperation(f: *const Frame) *const Frame {
             result(owner, -38);
             return select();
         }
-        var busy = sustained_events.occupied or !console_closed or (combined_profile and !block_closed);
+        var busy = sustained_events.occupied or !console_closed or (combined_profile and !block_closed) or (inventory_profile and !inventory_closed);
         for (states[0..workerCount()]) |*worker| busy = busy or worker.admitted;
         for (channels[0..channelCount()]) |*channel| busy = busy or channel.owners[0] != null or channel.owners[1] != null or channel.stream.count != 0;
         if (busy) {
