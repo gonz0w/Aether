@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! Independent TCP listener for the private QEMU stream. No host IP sockets.
+#![forbid(unsafe_code)]
+
+use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
+use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
+use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
+use smoltcp::time::Instant;
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, TcpPacket};
+use std::io::{Read, Write};
+use std::time::Instant as Clock;
+
+const GUEST: IpAddress = IpAddress::v4(192, 0, 2, 1);
+const PEER: IpAddress = IpAddress::v4(192, 0, 2, 2);
+const ETH: [u8; 14] = [2, 0, 0, 0, 0, 1, 0x52, 0x54, 0, 0x12, 0x34, 0x56, 8, 0];
+type Frame = [u8; 128];
+
+struct Link<'a> {
+    input: Option<&'a [u8]>,
+    output: Option<Frame>,
+}
+
+struct Rx<'a>(&'a [u8]);
+struct Tx<'a>(&'a mut Option<Frame>);
+
+impl phy::RxToken for Rx<'_> {
+    fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
+        f(self.0)
+    }
+}
+
+impl phy::TxToken for Tx<'_> {
+    fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        let frame = self.0.insert([0; 128]);
+        frame[..6].copy_from_slice(&ETH[6..12]);
+        frame[6..12].copy_from_slice(&ETH[..6]);
+        frame[12] = 8;
+        f(&mut frame[14..14 + len])
+    }
+}
+
+impl Device for Link<'_> {
+    type RxToken<'a>
+        = Rx<'a>
+    where
+        Self: 'a;
+    type TxToken<'a>
+        = Tx<'a>
+    where
+        Self: 'a;
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ip;
+        caps.max_transmission_unit = 114;
+        caps.max_burst_size = Some(1);
+        caps
+    }
+
+    fn receive(&mut self, _: Instant) -> Option<(Rx<'_>, Tx<'_>)> {
+        Some((Rx(self.input.take()?), Tx(&mut self.output)))
+    }
+
+    fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
+        self.output.is_none().then_some(Tx(&mut self.output))
+    }
+}
+
+// Run a real listener through FIN and final ACK, then require a reset of a
+// second established connection. No reply is manufactured from a script.
+fn serve(
+    seed: u64,
+    challenge: [u8; 24],
+    mut read: impl FnMut() -> Frame,
+    mut write: impl FnMut(Frame),
+) {
+    let mut config = Config::new(HardwareAddress::Ip);
+    config.random_seed = seed;
+    let mut iface = Interface::new(
+        config,
+        &mut Link {
+            input: None,
+            output: None,
+        },
+        Instant::from_millis(0),
+    );
+    iface.update_ip_addrs(|ips| ips.push(IpCidr::new(PEER, 30)).unwrap());
+    let mut storage = [SocketStorage::EMPTY];
+    let mut sockets = SocketSet::new(&mut storage[..]);
+    let (mut rx, mut tx) = ([0; 64], [0; 64]);
+    let mut listener = Socket::new(
+        SocketBuffer::new(&mut rx[..]),
+        SocketBuffer::new(&mut tx[..]),
+    );
+    listener.set_ack_delay(None);
+    listener.set_nagle_enabled(false);
+    let handle = sockets.add(listener);
+    let mut dropped = None;
+    let mut retried = false;
+    let mut sent = false;
+    let mut used = 0;
+    let mut first = None;
+    let mut round_trip = None;
+    let mut peak = 0;
+    let mut frames = 0;
+    let start = Clock::now();
+    for port in [42000, 42002] {
+        sockets
+            .get_mut::<Socket>(handle)
+            .listen((PEER, 42001))
+            .unwrap();
+        let mut connected = false;
+        let mut closing = false;
+        loop {
+            frames += 1;
+            assert!(frames <= 128);
+            let frame = read();
+            assert_eq!(frame[..14], ETH);
+            let ip = Ipv4Packet::new_checked(&frame[14..]).unwrap();
+            assert_eq!(ip.version(), 4);
+            assert!(ip.verify_checksum() && !ip.more_frags() && ip.frag_offset() == 0);
+            assert_eq!(ip.header_len(), 20);
+            assert_eq!(ip.next_header(), IpProtocol::Tcp);
+            assert_eq!(IpAddress::from(ip.src_addr()), GUEST);
+            assert_eq!(IpAddress::from(ip.dst_addr()), PEER);
+            let end = 14 + ip.total_len() as usize;
+            assert!(frame[end..].iter().all(|&b| b == 0));
+            let tcp = TcpPacket::new_checked(ip.payload()).unwrap();
+            assert!(tcp.verify_checksum(&GUEST, &PEER));
+            assert_eq!((tcp.src_port(), tcp.dst_port()), (port, 42001));
+            if sockets.get::<Socket>(handle).state() == State::Listen {
+                assert!(tcp.syn() && !tcp.ack());
+                if port == 42000 {
+                    first = Some(Clock::now());
+                }
+            }
+            if port == 42000 {
+                assert!(!tcp.rst());
+                if !tcp.payload().is_empty() && !retried {
+                    assert_eq!(tcp.payload(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+                    if let Some(seq) = dropped {
+                        assert_eq!(tcp.seq_number(), seq);
+                        retried = true;
+                    } else {
+                        dropped = Some(tcp.seq_number());
+                        continue;
+                    }
+                }
+            } else {
+                assert!(tcp.payload().is_empty() && !tcp.fin());
+            }
+            let now = Instant::from_millis(start.elapsed().as_millis() as i64);
+            let mut link = Link {
+                input: Some(&frame[14..end]),
+                output: None,
+            };
+            iface.poll_maintenance(now);
+            iface.poll_ingress_single(now, &mut link, &mut sockets);
+            if let Some(output) = link.output.take() {
+                write(output);
+            }
+            let socket = sockets.get_mut::<Socket>(handle);
+            if !connected && socket.state() == State::Established {
+                connected = true;
+                if port == 42000 {
+                    eprintln!("TCP handshake {} us", first.unwrap().elapsed().as_micros());
+                }
+            }
+            peak = peak.max(socket.recv_queue());
+            if socket.can_recv() {
+                assert!(port == 42000 && connected);
+                let mut data = [0; 64];
+                let n = socket.recv_slice(&mut data).unwrap();
+                for &byte in &data[..n] {
+                    assert!(used < 48);
+                    assert_eq!(
+                        byte,
+                        if used < 24 {
+                            used as u8
+                        } else {
+                            challenge[used - 24]
+                        }
+                    );
+                    used += 1;
+                }
+                if used == 24 && !sent {
+                    assert_eq!(socket.send_slice(&challenge).unwrap(), 24);
+                    sent = true;
+                }
+                if used == 48 {
+                    round_trip = Some(first.unwrap().elapsed());
+                }
+            }
+            if socket.state() == State::CloseWait {
+                assert!(port == 42000 && retried && sent && used == 48 && tcp.fin());
+                socket.close();
+                closing = true;
+            }
+            if socket.state() == State::Closed {
+                assert!(connected && socket.remote_endpoint().is_none());
+                if port == 42000 {
+                    assert!(closing && tcp.ack());
+                    eprintln!("TCP FIN acknowledged, 48 received, 24 sent, one loss recovered");
+                } else {
+                    assert!(tcp.rst());
+                }
+                break;
+            }
+            iface.poll_egress(now, &mut link, &mut sockets);
+            if let Some(output) = link.output {
+                write(output);
+            }
+        }
+    }
+    eprintln!(
+        "TCP established reset, guest frames {frames}, peer RX peak {peak}, SYN to echo {} us",
+        round_trip.unwrap().as_micros()
+    );
+}
+
+fn main() {
+    let mut random = [0; 32];
+    std::fs::File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut random)
+        .unwrap();
+    let seed = u64::from_le_bytes(random[..8].try_into().unwrap());
+    let challenge = random[8..].try_into().unwrap();
+    eprintln!("TCP challenge {:02x?}", &random[8..]);
+    let mut input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    serve(
+        seed,
+        challenge,
+        || {
+            let mut packet = [0; 132];
+            input.read_exact(&mut packet).unwrap();
+            assert_eq!(packet[..4], 128u32.to_be_bytes());
+            packet[4..].try_into().unwrap()
+        },
+        |frame| {
+            output.write_all(&128u32.to_be_bytes()).unwrap();
+            output.write_all(&frame).unwrap();
+            output.flush().unwrap();
+        },
+    );
+    eprintln!("TCP PEER PASS");
+}
+
+// A synchronous rendezvous lets the guest's simulated clock advance through
+// retransmission and TIME-WAIT without depending on host thread scheduling.
+#[test]
+fn exchange_over_copied_frames() {
+    use std::sync::mpsc::sync_channel;
+    let (tx, input) = sync_channel(0);
+    let (output, rx) = sync_channel(0);
+    let peer = std::thread::spawn(move || {
+        serve(
+            421,
+            [0xaf; 24],
+            || {
+                output.send(None).unwrap();
+                input.recv().unwrap()
+            },
+            |frame| output.send(Some(frame)).unwrap(),
+        );
+    });
+    let mut tick = 0;
+    let mut queue = std::collections::VecDeque::new();
+    let mut connect = [0; 32];
+    connect[0] = 1;
+    connect[4..8].copy_from_slice(&[192, 0, 2, 2]);
+    connect[8..10].copy_from_slice(&42001u16.to_le_bytes());
+    queue.push_back((connect, 0));
+    let op = |code, generation, len| {
+        let mut record = [0; 32];
+        record[..3].copy_from_slice(&[code, generation, len]);
+        record
+    };
+    queue.push_back((op(5, 1, 0), 1));
+    for part in 0..6 {
+        if part == 3 {
+            for _ in 0..3 {
+                queue.push_back((op(4, 1, 8), 8));
+            }
+        }
+        let mut write = op(3, 1, 8);
+        for (i, b) in write[10..18].iter_mut().enumerate() {
+            *b = if part < 3 { part * 8 + i as u8 } else { 0xaf };
+        }
+        queue.push_back((write, 8));
+    }
+    queue.extend([
+        (op(6, 1, 0), 0),
+        (op(5, 1, 0), 3),
+        (connect, 0),
+        (op(5, 2, 0), 1),
+        (op(7, 2, 0), 0),
+        (op(8, 0, 0), 0),
+    ]);
+    let queue = std::cell::RefCell::new(queue);
+    let pending = std::cell::RefCell::new(std::collections::VecDeque::new());
+    let mut full = false;
+    assert_eq!(rx.recv().unwrap(), None);
+    let result = aether_network::tcp::run(
+        17,
+        || {
+            tick += 1;
+            tick
+        },
+        || pending.borrow_mut().pop_front(),
+        |frame| {
+            tx.send(*frame).unwrap();
+            while let Ok(Some(response)) = rx.recv() {
+                pending.borrow_mut().push_back(response);
+            }
+        },
+        || Some(queue.borrow().front().unwrap().0),
+        |reply| {
+            let mut queue = queue.borrow_mut();
+            let (req, expected) = *queue.front().unwrap();
+            let result = i32::from_le_bytes(reply[..4].try_into().unwrap());
+            if req[0] == 5 && (result == 0 || result == 2) {
+                return;
+            }
+            if matches!(req[0], 3 | 4) && result == -11 {
+                if req[0] == 3 {
+                    full = true;
+                }
+                return;
+            }
+            assert_eq!(result, expected, "request {req:?}");
+            if req[0] == 4 {
+                assert_eq!(reply[10..18], [0xaf; 8]);
+            }
+            if req[0] == 8 {
+                assert_eq!(reply[5..7], [8, 24]);
+            }
+            queue.pop_front();
+        },
+    );
+    assert_eq!(result, Ok(()));
+    assert!(full && queue.into_inner().is_empty());
+    peer.join().unwrap();
+}

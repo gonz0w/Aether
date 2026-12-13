@@ -53,7 +53,7 @@ fn check(ok: bool, status: u64) {
     }
 }
 
-#[cfg(not(udp_link))]
+#[cfg(not(socket_link))]
 fn now() -> u64 {
     let ticks = ctl(0x25000, 0xe001).0;
     check(ticks >= 0, 614);
@@ -61,7 +61,7 @@ fn now() -> u64 {
 }
 
 fn ready(handle: u64) {
-    #[cfg(not(udp_link))]
+    #[cfg(not(socket_link))]
     let deadline = now() + 100;
     for _ in 0..100_000 {
         let state = ctl(0x20001, handle);
@@ -70,7 +70,7 @@ fn ready(handle: u64) {
             return;
         }
         check(state.0 == 0, 612);
-        #[cfg(not(udp_link))]
+        #[cfg(not(socket_link))]
         check(now() < deadline, 612);
         ctl(0x1fffe, 0);
     }
@@ -78,22 +78,25 @@ fn ready(handle: u64) {
 }
 
 fn terminal(handle: u64, expected: i64) {
-    #[cfg(not(udp_link))]
+    #[cfg(not(socket_link))]
     let deadline = now() + 2800;
-    for _ in 0..100_000 {
+    // The TCP service keeps the tuple through TIME-WAIT. Its delivered
+    // tick deadline and the kernel's independent budget remain in force.
+    let polls = if cfg!(tcp_link) { 10_000_000 } else { 100_000 };
+    for _ in 0..polls {
         let state = ctl(0x20001, handle);
         if state.0 != 0 {
             check(state.0 == expected + 1 && state.2 == 1, 613);
             return;
         }
-        #[cfg(not(udp_link))]
+        #[cfg(not(socket_link))]
         check(now() < deadline, 615);
         ctl(0x1fffe, 0);
     }
     end(615)
 }
 
-#[cfg(udp_link)]
+#[cfg(socket_link)]
 fn run_client(
     factory: u64,
     image: u64,
@@ -137,7 +140,7 @@ pub extern "C" fn _start(
     _third: u64,
 ) -> ! {
     check(
-        abi == if cfg!(udp_link) { 8 } else { 6 }
+        abi == if cfg!(socket_link) { 8 } else { 6 }
             && factory == 0xa001
             && service == 0xc001
             && client == 0xc002
@@ -160,7 +163,7 @@ pub extern "C" fn _start(
     );
     let request = ctl(0x24000, channels);
     let response = ctl(0x24000, channels);
-    #[cfg(udp_link)]
+    #[cfg(socket_link)]
     let (socket_request, socket_reply) = {
         let a = ctl(0x24000, channels);
         let b = ctl(0x24000, channels);
@@ -209,7 +212,7 @@ pub extern "C" fn _start(
         605,
     );
     ready(user);
-    #[cfg(udp_link)]
+    #[cfg(socket_link)]
     {
         // Only the service received the request reader and reply writer.
         check(
@@ -220,7 +223,7 @@ pub extern "C" fn _start(
             ctl(0x24002, socket_request.1).0 == -13 && ctl(0x24001, socket_reply.0 as u64).0 == -13,
             622,
         );
-        let attempt = args(b"udp");
+        let attempt = args(b"user");
         check(
             call(
                 0x23002,
@@ -238,7 +241,7 @@ pub extern "C" fn _start(
         run_client(
             factory,
             _third,
-            b"udp",
+            b"user",
             socket_reply.0 as u64,
             socket_request.1,
             2,
@@ -251,9 +254,9 @@ pub extern "C" fn _start(
         ctl(0x20002, user).0 == 0 && ctl(0x20002, server).0 == 0,
         606,
     );
-    #[cfg(udp_link)]
+    #[cfg(socket_link)]
     run_client(factory, _third, b"xprobe", 0, 0, 3, 43);
-    #[cfg(not(udp_link))]
+    #[cfg(not(socket_link))]
     {
         let probe_args = args(b"probe");
         let probe = call(

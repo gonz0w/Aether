@@ -2,15 +2,17 @@
 //! One synchronous frame request at a time over the delegated channel pair.
 use super::super::yield_now;
 use super::Input;
-#[cfg(not(udp_client))]
+#[cfg(not(socket_client))]
 use super::Startup;
 #[cfg(service)]
 use super::{RX_POLL, RX_POST, TX_POLL, TX_SUBMIT, initialize, stop};
-#[cfg(all(not(service), not(udp_client)))]
+#[cfg(all(not(service), not(socket_client)))]
 use super::{SERVICE_READER, denied};
 use super::{call, check, exit};
 
-const LIMIT: usize = 100_000;
+const LIMIT: usize = if cfg!(tcp_link) { 10_000_000 } else { 100_000 };
+#[cfg(not(socket_client))]
+const FRAME_BYTES: usize = if cfg!(tcp_link) { 128 } else { 60 };
 
 pub(super) fn put(cap: u64, frame: [u8; 16]) {
     let mut used = 0;
@@ -43,26 +45,26 @@ pub(super) fn get(input: &mut Input) -> [u8; 16] {
     exit(151)
 }
 
-#[cfg(not(udp_client))]
+#[cfg(not(socket_client))]
 fn marker(frame: [u8; 16]) -> u8 {
     check(frame[1..] == [0; 15], 152);
     frame[0]
 }
 
-#[cfg(not(udp_client))]
+#[cfg(not(socket_client))]
 fn signal(cap: u64, op: u8) {
     let mut frame = [0; 16];
     frame[0] = op;
     put(cap, frame);
 }
 
-#[cfg(not(udp_client))]
+#[cfg(not(socket_client))]
 fn expect(input: &mut Input, op: u8) {
     check(marker(get(input)) == op, 152);
 }
 
-#[cfg(not(udp_client))]
-fn send_frame(cap: u64, frame: &[u8; 60]) {
+#[cfg(not(socket_client))]
+fn send_frame(cap: u64, frame: &[u8; FRAME_BYTES]) {
     for chunk in frame.chunks(16) {
         let mut word = [0; 16];
         word[..chunk.len()].copy_from_slice(chunk);
@@ -70,9 +72,9 @@ fn send_frame(cap: u64, frame: &[u8; 60]) {
     }
 }
 
-#[cfg(not(udp_client))]
-fn receive_frame(input: &mut Input) -> [u8; 60] {
-    let mut frame = [0; 60];
+#[cfg(not(socket_client))]
+fn receive_frame(input: &mut Input) -> [u8; FRAME_BYTES] {
+    let mut frame = [0; FRAME_BYTES];
     for chunk in frame.chunks_mut(16) {
         let word = get(input);
         check(word[chunk.len()..].iter().all(|byte| *byte == 0), 152);
@@ -92,11 +94,21 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
             b'T' => {
                 let frame = receive_frame(input);
                 check(
-                    call(TX_SUBMIT, start.reader, frame.as_ptr() as u64, 60) == 0,
+                    call(
+                        TX_SUBMIT,
+                        start.reader,
+                        frame.as_ptr() as u64,
+                        FRAME_BYTES as u64,
+                    ) == 0,
                     155,
                 );
                 check(
-                    call(TX_SUBMIT, start.reader, frame.as_ptr() as u64, 60) == -16,
+                    call(
+                        TX_SUBMIT,
+                        start.reader,
+                        frame.as_ptr() as u64,
+                        FRAME_BYTES as u64,
+                    ) == -16,
                     155,
                 );
                 let mut completed = false;
@@ -124,9 +136,9 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
                 if count > 0 {
                     check(call(RX_POST, start.reader, 0, 0) == 0, 156);
                 }
-                if count == 60 {
+                if count == FRAME_BYTES as i64 {
                     signal(start.writer, b'D');
-                    send_frame(start.writer, frame[..60].try_into().unwrap());
+                    send_frame(start.writer, frame[..FRAME_BYTES].try_into().unwrap());
                 } else {
                     signal(start.writer, b'N');
                 }
@@ -144,7 +156,7 @@ pub(super) fn driver(start: &Startup, input: &mut Input) {
     exit(151)
 }
 
-#[cfg(all(not(service), not(udp_link)))]
+#[cfg(all(not(service), not(socket_link)))]
 pub(super) fn peer(start: &Startup, input: &mut Input) {
     denied(SERVICE_READER);
     denied(start.reader);
@@ -198,15 +210,15 @@ pub(super) fn peer(start: &Startup, input: &mut Input) {
     exit(151)
 }
 
-#[cfg(all(not(service), not(udp_client)))]
-pub(super) fn transmit(start: &Startup, input: &mut Input, frame: &[u8; 60]) {
+#[cfg(all(not(service), not(socket_client)))]
+pub(super) fn transmit(start: &Startup, input: &mut Input, frame: &[u8; FRAME_BYTES]) {
     signal(start.writer, b'T');
     send_frame(start.writer, frame);
     expect(input, b'A');
 }
 
-#[cfg(all(not(service), not(udp_client)))]
-pub(super) fn poll(start: &Startup, input: &mut Input) -> Option<[u8; 60]> {
+#[cfg(all(not(service), not(socket_client)))]
+pub(super) fn poll(start: &Startup, input: &mut Input) -> Option<[u8; FRAME_BYTES]> {
     signal(start.writer, b'R');
     match marker(get(input)) {
         b'D' => Some(receive_frame(input)),
@@ -215,7 +227,7 @@ pub(super) fn poll(start: &Startup, input: &mut Input) -> Option<[u8; 60]> {
     }
 }
 
-#[cfg(all(not(service), not(udp_client)))]
+#[cfg(all(not(service), not(socket_client)))]
 pub(super) fn shutdown(start: &Startup, input: &mut Input) {
     signal(start.writer, b'S');
     expect(input, b'P');

@@ -9,8 +9,10 @@ Ethernet frames with a private QEMU peer and verifies DMA cleanup.
 The [static IPv4 image](NATIVE-IPV4.md) runs a separate protocol worker
 and exchanges ARP and ICMP echo in both directions. The
 [UDP image](NATIVE-UDP.md) lets a separate native client exchange 0–18 byte
-datagrams with a fixed peer. The development image has no network interface
-or firewall.
+datagrams with a fixed peer. The [TCP image](NATIVE-TCP.md) grants outbound
+connect only. Its client exchanges binary data, recovers a dropped segment,
+closes one connection gracefully and revokes a second one. These are
+separate images. The development image has no network interface or firewall.
 
 The goal is a native client exchanging UDP datagrams and TCP streams with one
 controlled QEMU peer. The experiment must remain isolated from external
@@ -84,6 +86,12 @@ private link. The [UDP service](NATIVE-UDP.md#datagram-contract) also checks
 the authenticated channel, bind, generation and peer before allowing client
 traffic. Its one-slot queues distinguish cancellation, local submission,
 device completion and receive overflow.
+
+The [TCP service](NATIVE-TCP.md#authority-and-traffic-policy) checks
+the active tuple on ingress and egress, including retransmissions and
+resets. The first connection retains its tuple through TIME-WAIT. The
+second uses a distinct local port. Revocation stops new client I/O
+before sending the reset.
 
 ## PF-inspired policy
 

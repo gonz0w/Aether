@@ -50,7 +50,7 @@ def check_serial(data):
             or lines.count(cleanup) != 1 or lines.count(PASS) != 1
             or not lines.index(after) < lines.index(cleanup) < lines.index(PASS)
             or b'AETHER PANIC:' in data or b'NATIVE fault' in data):
-        raise RuntimeError('Unexpected UDP terminal or cleanup record')
+        raise RuntimeError('Unexpected socket terminal or cleanup record')
 
 
 def prepare():

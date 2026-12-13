@@ -322,7 +322,10 @@ service that filters copied frames, resolves one neighbor and answers
 ICMP echo. Only this service can read the tick count through its channel
 in that image. The [UDP image](NATIVE-UDP.md) adds a third isolated
 worker with a dedicated request and reply pair. The service restricts
-it to one local bind and one peer. The default image stays offline.
+it to one local bind and one peer. The [TCP image](NATIVE-TCP.md) reuses
+this isolation for one outbound connection at a time. The Rust service
+owns sequence state, retransmission, close and revocation. The kernel
+enforces the same channel and device grants. The default image stays offline.
 
 ## Capability and lifetime contract
 

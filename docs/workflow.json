@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-TCP.md": {
+      "status": "experimental-reference",
+      "validation": "Run the focused Rust stream checks and one reviewed -Dnative-tcp=true QEMU session with the private peer.",
+      "gap": "One connect-only guest and a peer using the same provider. No host network, TLS or performance qualification."
+    },
     "docs/NATIVE-UDP.md": {
       "status": "experimental-reference",
       "validation": "Run the focused Rust datagram checks and one reviewed -Dnative-udp=true QEMU session with the private peer.",
@@ -245,6 +250,11 @@
     }
   },
   "tools": {
+    "scripts/native_tcp.py": {
+      "reference": "docs/NATIVE-TCP.md",
+      "manual": "excluded-internal",
+      "reason": "Build one isolated TCP image and verify an exchange with the private listener."
+    },
     "scripts/native_udp.py": {
       "reference": "docs/NATIVE-UDP.md",
       "manual": "excluded-internal",
@@ -2410,6 +2420,16 @@
       "invariants": "Explicit matched AF09 home activation; source/root/home attachment before one readiness publication, publication before first bounded-queue send, both grants before Report.ready, root3/home15, exact errors/cleanup/failure latch, no replay or new authority/resources.",
       "oracle": "Real Owner/service/Client exchange, both greeting stages and callback/malformed/loss cases, named compiling controls, old activation and home-wire regressions, strict host/no_std builds, profile/API/unmatched actual native-entry denials.",
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
+    },
+    {
+      "id": "AT-NATIVE-TCP",
+      "reference": "docs/NATIVE-TCP.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the documented tcp-link host checks, python3 -B scripts/native_tcp.py prepare and then python3 -B scripts/native_tcp.py boot ISO_SHA256 PEER_SHA256 with both reviewed digests and execution authority. Guest timeout is 30 seconds.",
+      "invariants": "Isolate the driver, service and client. Allow only the fixed peer, one active flow and two sequential local ports.",
+      "oracle": "Require two denial probes, partial I/O, pressure, retransmission, exact bytes, FIN settlement, stale denial, established reset and five reclaims.",
+      "gaps": "No guest listener, external network, configurable policy or throughput claims."
     },
     {
       "id": "AT-NATIVE-UDP",

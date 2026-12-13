@@ -29,18 +29,23 @@ def exchange(data, number):
     return prefix + source + PEER + b'\x88\xb5' + bytes(b ^ 255 for b in payload)
 
 
+def guest_status(process, serial):
+    if process.poll() is not None:
+        raise RuntimeError('QEMU stopped before verified cleanup')
+    if serial.stat().st_size > 4 * 1024 * 1024:
+        raise RuntimeError('Serial output limit exceeded')
+    data = serial.read_bytes()
+    if b'AETHER PANIC:' in data or b'NATIVE fault' in data:
+        raise RuntimeError('Guest failure, inspect native-serial.log')
+    return data
+
+
 def observe(process, peer, serial, respond, rounds, marker, verify_serial):
     deadline = time.monotonic() + 30
     pending = bytearray()
     number = 0
     while time.monotonic() < deadline:
-        if process.poll() is not None:
-            raise RuntimeError('QEMU stopped before verified cleanup')
-        if serial.stat().st_size > 4 * 1024 * 1024:
-            raise RuntimeError('Serial output limit exceeded')
-        data = serial.read_bytes()
-        if b'AETHER PANIC:' in data or b'NATIVE fault' in data:
-            raise RuntimeError('Guest failure, inspect native-serial.log')
+        data = guest_status(process, serial)
         if select.select([peer], [], [], 0.02)[0]:
             part = peer.recv(64 - len(pending))
             if not part or number >= rounds:
@@ -62,7 +67,8 @@ def observe(process, peer, serial, respond, rounds, marker, verify_serial):
     raise TimeoutError('No complete exchange and cleanup within 30 seconds')
 
 
-def boot(expected, image=IMAGE, respond=exchange, rounds=2, marker=PASS, verify_serial=check_serial):
+def boot(expected, image=IMAGE, respond=exchange, rounds=2, marker=PASS, verify_serial=check_serial,
+         stream_peer=None):
     iso = image / 'aether.iso'
     serial = image / 'native-serial.log'
     verify()
@@ -94,7 +100,10 @@ def boot(expected, image=IMAGE, respond=exchange, rounds=2, marker=PASS, verify_
         process = subprocess.Popen(args, pass_fds=(fd,), stdout=log, stderr=subprocess.STDOUT)
         try:
             backend.close()
-            observe(process, peer, serial, respond, rounds, marker, verify_serial)
+            if stream_peer is None:
+                observe(process, peer, serial, respond, rounds, marker, verify_serial)
+            else:
+                stream_peer(process, peer, serial)
         finally:
             if process.poll() is None:
                 process.terminate()

@@ -55,7 +55,10 @@ struct Startup {
     mode: u8,
     reader: u64,
     writer: u64,
-    #[cfg(all(service, not(virtio_net)))]
+    #[cfg(any(
+        all(service, not(virtio_net)),
+        all(tcp_link, not(service), not(socket_client))
+    ))]
     seed: u64,
 }
 
@@ -101,7 +104,10 @@ fn startup(stack: *const u64) -> Startup {
             mode,
             reader,
             writer,
-            #[cfg(all(service, not(virtio_net)))]
+            #[cfg(any(
+                all(service, not(virtio_net)),
+                all(tcp_link, not(service), not(socket_client))
+            ))]
             seed: u64::from_le_bytes(*(random as *const [u8; 8])),
         }
     }

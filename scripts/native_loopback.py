@@ -50,20 +50,22 @@ def build_network_image(image, profile, worker_args):
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
-    udp = profile == '-Dnative-udp=true'
-    command([*rust, *(['--cfg', 'udp_link'] if udp else []),
+    tcp = profile == '-Dnative-tcp=true'
+    sockets = tcp or profile == '-Dnative-udp=true'
+    shared = ['--cfg', 'socket_link'] if sockets else []
+    command([*rust, *shared, *(['--cfg', 'tcp_link'] if tcp else []),
              '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
              'user/native-network/supervisor.rs', '-o', image / 'supervisor.raw'])
     workers = {'service': ['--cfg', 'service'], 'client': []}
-    if udp:
-        workers['udp-client'] = ['--cfg', 'udp_client']
+    if sockets:
+        workers['tcp-client' if tcp else 'udp-client'] = ['--cfg', 'socket_client']
     for name, role in workers.items():
-        command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld', *worker_args, *role,
+        command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld', *shared, *worker_args, *role,
                  'user/native-network/worker.rs', '-o', image / f'{name}.elf'])
     files = [image / f'{name}.elf' for name in workers] + [image / 'supervisor.raw']
     parts = [path.read_bytes() for path in files]
     bundle = image / 'init.bin'
-    if udp:
+    if sockets:
         header = struct.pack('<8sIIIIQ', b'AENPG001', *map(len, parts), 0)
     else:
         header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
