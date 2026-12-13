@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native loopback decision (2026-12-13)
+
+For [#200](https://github.com/gonz0w/Aether/issues/200#issuecomment-7677542928)
+the maintainer approved a default-off BSP profile with a Rust service and
+separate connect-only client, one service-owned TCP listener, two fixed socket
+slots, read-only service ticks and a fresh seed per boot. Preserve existing
+resource limits and ordinary offline startup. Use focused controls, separate
+review, one disconnected QEMU boot per reviewed build and required CI. Diagnose,
+correct and review again before a new attempt. #141 remains open.
+
 ## Development image decision (2026-12-13)
 
 For [#189](https://github.com/gonz0w/Aether/issues/189) the maintainer approved
