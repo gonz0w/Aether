@@ -2,8 +2,8 @@
 
 The [#231](https://github.com/gonz0w/Aether/issues/231) live image boots
 directly into a native Rust menu. Press **1** to check disk inventory or
-**2** to cancel and halt. Ctrl-C also cancels at the prompt. Inventory is
-unavailable until [#232](https://github.com/gonz0w/Aether/issues/232).
+**2** to cancel and halt. Ctrl-C also cancels at the prompt. Inventory requires
+the separate [read-only profile](NATIVE-STORAGE-INVENTORY.md).
 This image cannot inspect, partition or install to a disk. The
 [Zsh development image](../sys-init/docs/DEVELOPMENT-IMAGE.md) is unchanged.
 

@@ -6,6 +6,12 @@ use std::cell::RefCell;
 #[derive(Default)]
 struct Fixture {
     deny: bool,
+    #[cfg(storage_inventory)]
+    inspection_closed: bool,
+    #[cfg(storage_inventory)]
+    unavailable: bool,
+    #[cfg(storage_inventory)]
+    sent: u64,
     timeout: bool,
     failed_close: bool,
     stopped: bool,
@@ -19,7 +25,32 @@ thread_local! { static VM: RefCell<Fixture> = RefCell::default(); }
 pub fn call(op: u64, cap: u64, a: u64, b: u64, _: u64, d: u64, e: u64) -> (i64, u64, u64) {
     VM.with_borrow_mut(|vm| {
         match op {
+            #[cfg(storage_inventory)]
+            0x27010 => {
+                assert_eq!(cap, 0xf102);
+                if vm.inspection_closed {
+                    return (-9, 0, 0);
+                }
+                assert_eq!(b, 112);
+                return (if vm.unavailable { -5 } else { 112 }, 0, 0);
+            }
+            #[cfg(storage_inventory)]
+            0x27011 => {
+                assert_eq!(cap, 0xf102);
+                assert!(!vm.inspection_closed);
+                vm.inspection_closed = true;
+            }
+            #[cfg(storage_inventory)]
+            0x24002 => {
+                assert_eq!(cap, 11);
+                assert!((1..=16).contains(&b));
+                let n = b.min(5);
+                vm.sent += n;
+                return (n as i64, 0, 0);
+            }
             0x24000 => {
+                #[cfg(storage_inventory)]
+                assert!(vm.inspection_closed);
                 vm.creates += 1;
                 return (vm.creates as i64, vm.creates + 10, 0);
             }
@@ -27,7 +58,11 @@ pub fn call(op: u64, cap: u64, a: u64, b: u64, _: u64, d: u64, e: u64) -> (i64, 
                 assert_eq!((cap, a, b, d, e), (0xa001, 0xc001, 0, 1, 12));
                 return (if vm.deny { -13 } else { CHILD as i64 }, 0, 0);
             }
-            0x2a000 => return (0, 1, 1),
+            0x2a000 => {
+                #[cfg(storage_inventory)]
+                assert_eq!(vm.sent, 112);
+                return (0, 1, 1);
+            }
             0x24001 if vm.timeout => return (-11, 0, 0),
             0x24001 => return (0, 0, 0),
             0x26000 => return (-11, 0, 0),
@@ -93,4 +128,12 @@ fn uncertain_close_stops_cleanup() {
     VM.with_borrow_mut(|vm| vm.failed_close = true);
     assert_eq!(session(), Err(()));
     VM.with_borrow(|vm| assert!(vm.closed == [11] && !vm.reclaimed));
+}
+
+#[cfg(storage_inventory)]
+#[test]
+fn failed_inspection_closes_before_any_launch() {
+    VM.with_borrow_mut(|vm| vm.unavailable = true);
+    assert_eq!(session(), Err(()));
+    VM.with_borrow(|vm| assert!(vm.inspection_closed && vm.creates == 0));
 }

@@ -137,7 +137,50 @@ fn relay(io: Connection) -> bool {
     }
 }
 
+#[cfg(storage_inventory)]
+fn inspect() -> Result<[u8; 112], ()> {
+    const QUERY: u64 = 0xf102;
+    let mut bytes = [0u8; 112];
+    let n = call(0x27010, QUERY, bytes.as_mut_ptr() as u64, 112, 0, 0, 0).0;
+    if ctl(0x27011, QUERY).0 != 0 || ctl(0x27010, QUERY).0 != -9 || n != 112 {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+#[cfg(storage_inventory)]
+fn deliver(writer: u64, mut bytes: &[u8]) -> bool {
+    for _ in 0..1024 {
+        let count = bytes.len().min(16);
+        match call(
+            0x24002,
+            writer,
+            bytes.as_ptr() as u64,
+            count as u64,
+            0,
+            0,
+            0,
+        )
+        .0
+        {
+            n if n > 0 && n as usize <= count => {
+                bytes = &bytes[n as usize..];
+                if bytes.is_empty() {
+                    return true;
+                }
+            }
+            -11 => {
+                ctl(0x1fffe, 0);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn session() -> Result<bool, ()> {
+    #[cfg(storage_inventory)]
+    let snapshot = inspect()?;
     let mut args = Args {
         argc: 1,
         envc: 0,
@@ -156,7 +199,10 @@ fn session() -> Result<bool, ()> {
     let mut cancelled = false;
     if started.is_ok() {
         let io = lifecycle::borrowed(&owner);
-        cancelled = io.child == CHILD && relay(io);
+        let ready = io.child == CHILD;
+        #[cfg(storage_inventory)]
+        let ready = ready && deliver(io.writer, &snapshot);
+        cancelled = ready && relay(io);
         // A stop request observes first and never replays a completed exit.
         if !cancelled {
             owner.request_stop(&mut native, &key).map_err(|_| ())?;
