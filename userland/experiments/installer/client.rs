@@ -7,9 +7,14 @@
 #[path = "../storage-inventory.rs"]
 mod storage;
 
+#[cfg(all(storage_claim, not(storage_inventory)))]
+compile_error!("storage_claim requires storage_inventory");
+
+#[cfg(not(storage_claim))]
 const MENU: &[u8] = b"Aether installer\r\n1. Disk inventory\r\n2. Cancel\r\nChoice> ";
 #[cfg(not(storage_inventory))]
 const INVENTORY: &[u8] = b"\r\n[BLOCKED] No disk inventory\r\nChoice> ";
+#[cfg(not(storage_claim))]
 const INVALID: &[u8] = b"\r\nChoose 1 or 2\r\nChoice> ";
 
 trait Console {
@@ -17,7 +22,7 @@ trait Console {
     fn read(&mut self) -> Result<Option<u8>, ()>;
 }
 
-#[cfg(storage_inventory)]
+#[cfg(all(storage_inventory, not(storage_claim)))]
 fn observations(console: &mut impl Console, snapshot: storage::Snapshot<'_>) -> Result<(), ()> {
     fn number(
         console: &mut impl Console,
@@ -77,6 +82,7 @@ fn observations(console: &mut impl Console, snapshot: storage::Snapshot<'_>) -> 
     console.write(b"Choice> ")
 }
 
+#[cfg(not(storage_claim))]
 fn run(console: &mut impl Console) -> u64 {
     #[cfg(storage_inventory)]
     let mut raw = [0; storage::BYTES];
@@ -115,6 +121,72 @@ fn run(console: &mut impl Console) -> u64 {
         if console.write(output).is_err() {
             return 74;
         }
+    }
+}
+
+#[cfg(storage_claim)]
+const CLAIM_READY: &[u8] = b"Claim verified and retired\r\n2. Close\r\nChoice> ";
+
+#[cfg(storage_claim)]
+fn run_claim(console: &mut impl Console, mut invoke: impl FnMut(u64, u64, u64, u64) -> i64) -> u64 {
+    let mut raw = [0; storage::BYTES];
+    for byte in &mut raw {
+        match console.read() {
+            Ok(Some(value)) => *byte = value,
+            _ => return 65,
+        }
+    }
+    let snapshot = match storage::Snapshot::decode(&raw) {
+        Ok(snapshot) => snapshot,
+        Err(()) => return 65,
+    };
+    // This profile accepts one already approved blank backing. These facts
+    // select the test operand, while the kernel checks the actual grant.
+    let mut target = None;
+    for index in 0..3 {
+        let row = snapshot.row(index);
+        if row.flags == 24 && row.bytes == 64 * 1024 * 1024 && row.pool == 0 {
+            if target.replace(row.id).is_some() {
+                return 65;
+            }
+        } else if row.flags & 7 == 0 {
+            return 65;
+        }
+    }
+    let Some(target) = target else {
+        return 65;
+    };
+    let generation = snapshot.generation();
+    for index in 0..3 {
+        let row = snapshot.row(index);
+        if row.id != target && invoke(0x27012, 0xf103, row.id, generation) != -13 {
+            return 77;
+        }
+    }
+    if invoke(0x27012, 0xf102, target, generation) != -13
+        || invoke(0x27012, 0xf103, target, generation ^ 1) != -116
+        || invoke(0x27012, 0xf103, target, generation) != 0xf104
+        || invoke(0x27012, 0xf103, target, generation) != -16
+        || invoke(0x27013, 0xf105, 2048, 512) != -13
+        || invoke(0x27013, 0xf104, 2047, 512) != -22
+        || invoke(0x27013, 0xf104, 2048, 511) != -22
+        || invoke(0x27013, 0xf104, u64::MAX, 512) != -22
+        || invoke(0x27013, 0xf104, 2048, 512) != 512
+        || invoke(0x27013, 0xf104, 2048, 512) != -9
+        || invoke(0x27014, 0xf104, 0, 0) != 0
+        || invoke(0x27013, 0xf104, 2048, 512) != -9
+        || invoke(0x27014, 0xf104, 0, 0) != -9
+        || invoke(0x27012, 0xf103, target, generation) != -9
+    {
+        return 77;
+    }
+    if console.write(CLAIM_READY).is_err() {
+        return 74;
+    }
+    match console.read() {
+        Ok(Some(b'2')) => 0,
+        Ok(_) => 65,
+        Err(()) => 74,
     }
 }
 
@@ -261,7 +333,14 @@ mod native {
         } else if channels.reader == 0 || channels.writer == 0 {
             65
         } else {
-            run(&mut channels)
+            #[cfg(storage_claim)]
+            {
+                run_claim(&mut channels, call)
+            }
+            #[cfg(not(storage_claim))]
+            {
+                run(&mut channels)
+            }
         };
         for endpoint in [channels.reader, channels.writer] {
             if endpoint != 0 && call(0x24003, endpoint, 0, 0) != 0 {
@@ -353,7 +432,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, storage_inventory))]
+#[cfg(all(test, storage_inventory, not(storage_claim)))]
 mod inventory_tests {
     use super::*;
 
@@ -437,5 +516,119 @@ mod inventory_tests {
             assert_eq!(run(&mut console), 0);
             assert_eq!(console.output, MENU);
         }
+    }
+}
+
+#[cfg(all(test, storage_claim))]
+mod claim_tests {
+    use super::*;
+
+    struct Input {
+        bytes: std::collections::VecDeque<u8>,
+        output: Vec<u8>,
+        fail_write: bool,
+    }
+    impl Console for Input {
+        fn write(&mut self, bytes: &[u8]) -> Result<(), ()> {
+            if self.fail_write {
+                return Err(());
+            }
+            self.output.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn read(&mut self) -> Result<Option<u8>, ()> {
+            Ok(self.bytes.pop_front())
+        }
+    }
+
+    fn input(raw: &[u8], keys: &[u8]) -> Input {
+        Input {
+            bytes: raw.iter().chain(keys).copied().collect(),
+            output: Vec::new(),
+            fail_write: false,
+        }
+    }
+
+    const EXPECTED: [(u64, u64, u64, u64, i64); 16] = [
+        (0x27012, 0xf103, 1, 1, -13),
+        (0x27012, 0xf103, 2, 1, -13),
+        (0x27012, 0xf102, 3, 1, -13),
+        (0x27012, 0xf103, 3, 0, -116),
+        (0x27012, 0xf103, 3, 1, 0xf104),
+        (0x27012, 0xf103, 3, 1, -16),
+        (0x27013, 0xf105, 2048, 512, -13),
+        (0x27013, 0xf104, 2047, 512, -22),
+        (0x27013, 0xf104, 2048, 511, -22),
+        (0x27013, 0xf104, u64::MAX, 512, -22),
+        (0x27013, 0xf104, 2048, 512, 512),
+        (0x27013, 0xf104, 2048, 512, -9),
+        (0x27014, 0xf104, 0, 0, 0),
+        (0x27013, 0xf104, 2048, 512, -9),
+        (0x27014, 0xf104, 0, 0, -9),
+        (0x27012, 0xf103, 3, 1, -9),
+    ];
+
+    fn exercise(console: &mut Input, bad: Option<usize>) -> (u64, usize) {
+        let mut at = 0;
+        let status = run_claim(console, |op, cap, first, second| {
+            let expected = EXPECTED[at];
+            assert_eq!(
+                (op, cap, first, second),
+                (expected.0, expected.1, expected.2, expected.3)
+            );
+            let result = expected.4 ^ i64::from(bad == Some(at));
+            at += 1;
+            result
+        });
+        (status, at)
+    }
+
+    #[test]
+    fn claim_sequence_checks_denials_completion_and_retirement_before_prompt() {
+        let mut console = input(&storage::fixture(), b"2");
+        assert_eq!(exercise(&mut console, None), (0, EXPECTED.len()));
+        assert_eq!(console.output, CLAIM_READY);
+    }
+
+    #[test]
+    fn any_unexpected_claim_reply_stops_without_success_or_replay() {
+        for at in 0..EXPECTED.len() {
+            let mut console = input(&storage::fixture(), b"2");
+            assert_eq!(exercise(&mut console, Some(at)), (77, at + 1));
+            assert!(console.output.is_empty());
+        }
+    }
+
+    #[test]
+    fn missing_ambiguous_or_protected_inventory_stops_before_claim() {
+        let original = storage::fixture();
+        let mut cases = vec![original[..111].to_vec()];
+        let mut alias = original;
+        alias[80..88].copy_from_slice(&original[48..56]);
+        cases.push(alias.to_vec());
+        let mut protected = original;
+        protected[105] |= 1;
+        cases.push(protected.to_vec());
+        for raw in cases {
+            let mut console = input(&raw, b"");
+            assert_eq!(
+                run_claim(&mut console, |_, _, _, _| panic!("unexpected claim")),
+                65
+            );
+            assert!(console.output.is_empty());
+        }
+    }
+
+    #[test]
+    fn closing_requires_delivered_prompt_and_explicit_key() {
+        for keys in [b"".as_slice(), b"3", b"1"] {
+            let mut console = input(&storage::fixture(), keys);
+            assert_eq!(exercise(&mut console, None), (65, EXPECTED.len()));
+            assert_eq!(console.output, CLAIM_READY);
+        }
+        let mut console = input(&storage::fixture(), b"2");
+        console.fail_write = true;
+        assert_eq!(exercise(&mut console, None), (74, EXPECTED.len()));
+        assert!(console.output.is_empty());
     }
 }

@@ -6,6 +6,8 @@ a native application one snapshot. A CLI or TUI can use the same
 [serial client](NATIVE-INSTALLER.md) prints the facts on key 1. The
 installer project owns target selection, confirmation and installation.
 There is no claim, write, partition, pool import or mount operation here.
+The [exclusive claim experiment](NATIVE-STORAGE-CLAIM.md) needs a separate
+profile and explicit approval for one disposable extent.
 
 ## Reproduce the experiment
 

@@ -4,7 +4,7 @@
 const std = @import("std");
 
 pub const size = 112;
-const Snapshot = [size]u8;
+pub const Snapshot = [size]u8;
 const name = "opt/org.aether/storage";
 
 // Only the fw_cfg selector and PCI configuration address are written.
@@ -35,7 +35,7 @@ fn config(function: u32, offset: u8) u32 {
     );
 }
 
-fn manifest() ?Snapshot {
+fn file(comptime path: []const u8, comptime length: usize) ?[length]u8 {
     selectFile(0x19);
     var count_bytes: [4]u8 = undefined;
     readBytes(&count_bytes);
@@ -45,19 +45,23 @@ fn manifest() ?Snapshot {
     for (0..count) |_| {
         var entry: [64]u8 = undefined;
         readBytes(&entry);
-        if (!std.mem.eql(u8, std.mem.sliceTo(entry[8..], 0), name)) continue;
+        if (!std.mem.eql(u8, std.mem.sliceTo(entry[8..], 0), path)) continue;
         const key = std.mem.readInt(u16, entry[4..6], .big);
-        if (selector != null or std.mem.readInt(u32, entry[0..4], .big) != size or
+        if (selector != null or std.mem.readInt(u32, entry[0..4], .big) != length or
             key < 0x20 or key >= 0x4000 or entry[6] != 0 or entry[7] != 0) return null;
         selector = key;
     }
     selectFile(selector orelse return null);
-    var bytes: Snapshot = undefined;
+    var bytes: [length]u8 = undefined;
     readBytes(&bytes);
     return bytes;
 }
 
-const Devices = struct {
+pub fn approval() ?[144]u8 {
+    return file("opt/org.aether/claim", 144);
+}
+
+pub const Devices = struct {
     bars: [2]u32,
     command: [2]u32,
 };
@@ -85,13 +89,18 @@ fn consistent(a: Devices, first: *const Snapshot, b: Devices, second: *const Sna
         first[72] == 5 and first[104] == 6;
 }
 
-pub fn read() ?Snapshot {
+pub const Observation = struct {
+    snapshot: Snapshot,
+    pci: Devices,
+};
+
+pub fn read() ?Observation {
     const a = devices() orelse return null;
-    const first = manifest() orelse return null;
-    const second = manifest() orelse return null;
+    const first = file(name, size) orelse return null;
+    const second = file(name, size) orelse return null;
     const b = devices() orelse return null;
     if (!consistent(a, &first, b, &second)) return null;
-    return first;
+    return .{ .snapshot = first, .pci = a };
 }
 
 test "inventory rejects a moved slot or changed configuration or generation" {

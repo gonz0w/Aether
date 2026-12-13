@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-STORAGE-CLAIM.md": {
+      "status": "experimental-reference",
+      "validation": "Check denial and retirement, then verify the approved one-sector write against all three media.",
+      "gap": "One private QEMU plan. No partitioning, arbitrary contents or production durability."
+    },
     "docs/NATIVE-STORAGE-INVENTORY.md": {
       "status": "experimental-reference",
       "validation": "Check the fixed launch bindings, denial and closure, then observe the two approved PCI orders.",
@@ -533,6 +538,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-STORAGE-CLAIM",
+      "reference": "docs/NATIVE-STORAGE-CLAIM.md",
+      "owner": "kernel and userland",
+      "budget_seconds": 180,
+      "command": "python3 -B scripts/native_installer.py claim check then claim prepare. After approval and review run claim boot ISO_SHA256 PLAN_SHA256 once within 30 seconds.",
+      "invariants": "One authenticated holder, one explicit blank extent and a reserved kernel queue. No live-media writes, regrant or automatic replay.",
+      "oracle": "Reject protected, stale, changed and competing requests. Check flush, readback, retirement, one reclaim and complete media comparison.",
+      "gaps": "Static QEMU topology only. No physical device, hotplug, installer workflow or power-loss qualification."
+    },
     {
       "id": "AT-STORAGE-INVENTORY",
       "reference": "docs/NATIVE-STORAGE-INVENTORY.md",

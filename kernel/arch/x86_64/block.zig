@@ -71,7 +71,10 @@ fn init() void {
         if (found != null) @panic("block duplicate device");
         found = device;
     }
-    const device = found orelse @panic("block device absent");
+    attach(found orelse @panic("block device absent"), null);
+}
+
+fn attach(device: u32, expected_sectors: ?u64) void {
     const bar = config(device, 0x10);
     if (bar & 1 == 0 or bar & 0xfffffffc > 65500 or bar & 0xfffffffc == 0) @panic("block unsupported BAR");
     port = @intCast(bar & 0xfffffffc);
@@ -87,7 +90,11 @@ fn init() void {
     }
     if (cap != 0) @panic("block PCI capability cycle");
     const command: u16 = @truncate(config(device, 4));
-    write16(0xcfc, command | 5 | 0x400); // I/O, bus master; disable INTx.
+    // A claim inspects the actual geometry with bus mastering off.
+    if (expected_sectors != null) {
+        write16(0xcfc, (command | 0x401) & ~@as(u16, 4));
+        if (config(device, 4) & 0x405 != 0x401) @panic("claim PCI isolation failed");
+    } else write16(0xcfc, command | 5 | 0x400); // I/O, bus master; disable INTx.
     serial.out(port + 18, 0);
     if (read8(port + 18) != 0) @panic("block reset failed");
     serial.out(port + 18, 1);
@@ -95,10 +102,18 @@ fn init() void {
     const features = read32(port);
     if (features & (1 << 5) != 0) @panic("block read-only device");
     if (features & (1 << 9) == 0) @panic("block flush unsupported");
-    write32(port + 4, 1 << 9);
+    if (expected_sectors != null) {
+        const geometry = (1 << 6) | (1 << 10); // BLK_SIZE and TOPOLOGY
+        if (features & geometry != geometry or port > 65491) @panic("claim geometry unavailable");
+        write32(port + 4, (1 << 9) | geometry);
+        if (read32(port + 40) != 512 or read8(port + 44) != 0) @panic("claim sector geometry changed");
+    } else write32(port + 4, 1 << 9);
     const first = @as(u64, read32(port + 20)) | (@as(u64, read32(port + 24)) << 32);
     const second = @as(u64, read32(port + 20)) | (@as(u64, read32(port + 24)) << 32);
     if (first != second or first < 9) @panic("block invalid capacity");
+    if (expected_sectors) |sectors| {
+        if (first != sectors) @panic("claim capacity changed");
+    }
     capacity = first;
     write16(port + 14, 0);
     size = read16(port + 12);
@@ -109,6 +124,11 @@ fn init() void {
     const address = phys(&queue);
     if (address & 4095 != 0 or address >> 12 > std.math.maxInt(u32)) @panic("block invalid DMA address");
     write32(port + 8, @intCast(address >> 12));
+    if (expected_sectors != null) {
+        write32(0xcf8, device | 4);
+        write16(0xcfc, command | 0x405);
+        if (config(device, 4) & 0x405 != 0x405) @panic("claim PCI enable failed");
+    }
     serial.out(port + 18, 7);
 }
 fn descriptor(index: usize, address: u64, len: u32, flags: u16, next: u16) void {
@@ -161,6 +181,39 @@ pub fn writeSector(sector: u64, source: *const [512]u8) error{OutOfRange}!void {
 pub fn flush() void {
     request(4, 0) catch unreachable;
 }
+fn claimRequest(kind: u32, sector: u64) void {
+    request(kind, sector) catch @panic("claim outside device");
+    const last = (sequence -% 1) % size;
+    const length = q32(used + 8 + 8 * @as(usize, last)).*;
+    if (length != (if (kind == 0) @as(u32, 513) else 1)) @panic("claim short completion; DMA retained");
+}
+
+// Sole caller holds the exclusive claim with interrupts disabled. This is
+// the only queue lifetime in the image. Failure never frees or retries DMA.
+pub fn applyClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64, sector: u64, value: u8) void {
+    const device = 0x80000000 | (@as(u32, slot) << 11);
+    if (port != 0 or config(device, 0) != 0x10011af4 or config(device, 0x10) != bar) @panic("claim device changed");
+    physical = pbase;
+    virtual = vbase;
+    attach(device, sectors);
+    claimRequest(0, sector);
+    for (data) |byte| if (byte != 0) @panic("claim target no longer blank");
+    @memset(&data, value);
+    claimRequest(1, sector);
+    claimRequest(4, 0);
+    @memset(&data, 0);
+    claimRequest(0, sector);
+    for (data) |byte| if (byte != value) @panic("claim readback failed; reconcile media");
+
+    serial.out(port + 18, 0);
+    const reset = read8(port + 18) == 0;
+    const command: u16 = @truncate(config(device, 4));
+    write16(0xcfc, command & ~@as(u16, 4));
+    if (!reset or config(device, 4) & 4 != 0 or read32(port + 8) != 0)
+        @panic("claim shutdown uncertain; DMA retained");
+    // Static DMA backing remains reserved even after confirmed shutdown.
+}
+
 pub fn experiment(pbase: u64, vbase: u64, verify: bool) noreturn {
     asm volatile ("cli");
     physical = pbase;

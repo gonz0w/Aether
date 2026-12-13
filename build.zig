@@ -95,6 +95,9 @@ pub fn build(b: *std.Build) void {
     const inventory = b.option(bool, "native-storage-inventory", "Private ABI22 read-only QEMU inventory") orelse false;
     if (inventory and (!native_init_sustained or release_artifact)) @panic("inventory requires private sustained init");
     options.addOption(bool, "native_storage_inventory", inventory);
+    const claim = b.option(bool, "native-storage-claim", "One approved ABI22 QEMU sector claim") orelse false;
+    if (claim and !inventory) @panic("claim requires the private storage inventory profile");
+    options.addOption(bool, "native_storage_claim", claim);
     const native_process_freeze = b.option(bool, "native-process-freeze", "Opt-in cooperating process freeze boundary") orelse false;
     if (native_process_freeze and (native_c_image == null or smp)) @panic("native process freeze requires a native image and -Dsmp=false");
     options.addOption(bool, "native_process_freeze", native_process_freeze);
