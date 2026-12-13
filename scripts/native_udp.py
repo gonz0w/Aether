@@ -37,16 +37,18 @@ DIALOGUE = (
 )
 
 
-def check_serial(data):
+def check_serial(data, *, demo=False):
     lines = data.splitlines()
     terminals = [line for line in lines if line.startswith(b'NATIVE terminal slot=')]
     before = b'NATIVE terminal slot=2 generation=1 kind=1 detail=33'
-    workers = [b'NATIVE terminal slot=0 generation=1 kind=1 detail=17',
-               b'NATIVE terminal slot=1 generation=1 kind=1 detail=29',
+    driver, service = (45, 42) if demo else (17, 29)
+    workers = [f'NATIVE terminal slot=0 generation=1 kind=1 detail={driver}'.encode(),
+               f'NATIVE terminal slot=1 generation=1 kind=1 detail={service}'.encode(),
                b'NATIVE terminal slot=2 generation=2 kind=1 detail=41']
     after = b'NATIVE terminal slot=2 generation=3 kind=1 detail=43'
     cleanup = b'NATIVE supervisor result=100 reclaimed=5'
     if (terminals[:1] != [before] or sorted(terminals[1:4]) != workers or terminals[4:] != [after]
+            or (demo and terminals[1] != workers[1])
             or lines.count(cleanup) != 1 or lines.count(PASS) != 1
             or not lines.index(after) < lines.index(cleanup) < lines.index(PASS)
             or b'AETHER PANIC:' in data or b'NATIVE fault' in data):

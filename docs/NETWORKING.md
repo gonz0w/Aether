@@ -11,12 +11,13 @@ and exchanges ARP and ICMP echo in both directions. The
 [UDP image](NATIVE-UDP.md) lets a separate native client exchange 0–18 byte
 datagrams with a fixed peer. The [TCP image](NATIVE-TCP.md) grants outbound
 connect only. Its client exchanges binary data, recovers a dropped segment,
-closes one connection gracefully and revokes a second one. These are
-separate images. The development image has no network interface or firewall.
+closes one connection gracefully and revokes a second one.
 
-The goal is a native client exchanging UDP datagrams and TCP streams with one
-controlled QEMU peer. The experiment must remain isolated from external
-networks. [Networking](https://github.com/gonz0w/Aether/issues/190),
+The [combined demo](NATIVE-NETWORK-DEMO.md) runs both protocols in one
+image. A single native client exchanges UDP datagrams during an established
+TCP connection with one private QEMU peer. The Zsh development image
+stays offline. No image enables external networking or a configurable
+firewall. [Networking](https://github.com/gonz0w/Aether/issues/190),
 [firewall design](https://github.com/gonz0w/Aether/issues/191) and
 [firewall delivery](https://github.com/gonz0w/Aether/issues/192) own the
 scope, dependencies and evidence. This direction grants no device access,
@@ -92,6 +93,12 @@ the active tuple on ingress and egress, including retransmissions and
 resets. The first connection retains its tuple through TIME-WAIT. The
 second uses a distinct local port. Revocation stops new client I/O
 before sending the reset.
+
+In the combined demo the service checks each request against the client's
+fixed grants and applies the same packet checks to each protocol. Loss
+of the service stops the device before the kernel wakes the driver and
+client through channel closure. The driver remains trusted. The fixed
+checks exercise the boundaries for #191 and #192.
 
 ## PF-inspired policy
 

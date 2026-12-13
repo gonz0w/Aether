@@ -248,8 +248,10 @@ pub extern "C" fn _start(
             41,
         );
     }
-    terminal(user, 29);
-    terminal(server, 17);
+    // The demo's protocol worker exits without a stop request. The driver
+    // must observe EOF and confirm device revocation before it can exit.
+    terminal(user, if cfg!(network_demo) { 42 } else { 29 });
+    terminal(server, if cfg!(network_demo) { 45 } else { 17 });
     check(
         ctl(0x20002, user).0 == 0 && ctl(0x20002, server).0 == 0,
         606,

@@ -11,7 +11,8 @@ smoltcp wire types to exchange ARP and ICMP echo with a private QEMU peer.
 The [UDP image](../../../docs/NATIVE-UDP.md) adds an isolated native client
 with one permitted bind and destination. The [TCP image](../../../docs/NATIVE-TCP.md)
 uses an outbound grant and a real listener on the private peer.
-Ordinary boot stays offline.
+The [combined demo](../../../docs/NATIVE-NETWORK-DEMO.md) gives one
+client both grants. Ordinary boot stays offline.
 
 ## Run the experiment
 
@@ -98,6 +99,23 @@ TIME-WAIT. The feature uses the same pinned packet types as `ipv4-link`.
 The [native run](../../../docs/NATIVE-TCP.md) also checks the actual
 client, grants, queues, driver shutdown and process cleanup. Remove
 the owned target directory after recording the results.
+
+## Check the combined client
+
+Use the frozen cache above from this directory. Choose a fresh target
+directory for the demo.
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/net205/cargo"
+cargo +1.98.0 test --frozen --features demo-link --lib tcp::
+cargo +1.98.0 test --frozen --features demo-link --example tcp_peer
+```
+
+The `demo-link` feature combines `udp-link` and `tcp-link`. Check tagged
+requests, UDP lifetime and padding, then run both protocols against the
+[private listener](examples/tcp_peer.rs) with copied frames. The
+[guest run](../../../docs/NATIVE-NETWORK-DEMO.md) additionally verifies
+channel grants and driver cleanup on service loss.
 
 ## Why this adapter
 

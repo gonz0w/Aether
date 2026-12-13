@@ -325,7 +325,12 @@ worker with a dedicated request and reply pair. The service restricts
 it to one local bind and one peer. The [TCP image](NATIVE-TCP.md) reuses
 this isolation for one outbound connection at a time. The Rust service
 owns sequence state, retransmission, close and revocation. The kernel
-enforces the same channel and device grants. The default image stays offline.
+enforces the same channel and device grants.
+
+The [combined demo](NATIVE-NETWORK-DEMO.md) delegates both fixed grants
+to one client over the same channel pair. The service accepts UDP only
+during the first established TCP connection. Losing the service stops the
+device before endpoint closure. The default image stays offline.
 
 ## Capability and lifetime contract
 

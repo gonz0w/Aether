@@ -107,16 +107,18 @@ impl Client {
         let mut reply = [0; 32];
         reply[..16].copy_from_slice(&get(&mut self.input));
         reply[16..].copy_from_slice(&get(&mut self.input));
-        #[cfg(udp_link)]
-        check(reply[5] <= 1 && reply[6] <= 1 && reply[9] == 0, 143);
-        #[cfg(tcp_link)]
-        {
-            check(
-                reply[5] <= 64 && reply[6] <= 64 && reply[7..10] == [0; 3],
-                143,
-            );
-            self.tx_peak = self.tx_peak.max(reply[5]);
-            self.rx_peak = self.rx_peak.max(reply[6]);
+        if cfg!(udp_link) || (cfg!(network_demo) && request[3] == 1) {
+            check(reply[5] <= 1 && reply[6] <= 1 && reply[9] == 0, 143);
+        } else {
+            #[cfg(tcp_link)]
+            {
+                check(
+                    reply[5] <= 64 && reply[6] <= 64 && reply[7..10] == [0; 3],
+                    143,
+                );
+                self.tx_peak = self.tx_peak.max(reply[5]);
+                self.rx_peak = self.rx_peak.max(reply[6]);
+            }
         }
         check(reply[28..] == [0; 4], 143);
         reply
@@ -195,5 +197,33 @@ pub(super) fn finish(start: &Startup) -> ! {
 impl Client {
     pub(super) fn peaks(&self) -> (u8, u8) {
         (self.tx_peak, self.rx_peak)
+    }
+}
+
+#[cfg(all(socket_client, network_demo))]
+impl Client {
+    pub(super) fn expect_service_loss(&mut self) {
+        let mut closed = false;
+        for _ in 0..10_000_000 {
+            match self.input.receive_or_eof() {
+                Ok(None) => (),
+                Ok(Some(_)) => exit(136),
+                Err(()) => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        check(closed, 136);
+        let message = [0; 16];
+        check(
+            call(
+                0x24002,
+                self.writer,
+                message.as_ptr() as u64,
+                message.len() as u64,
+            ) == -32,
+            136,
+        );
     }
 }

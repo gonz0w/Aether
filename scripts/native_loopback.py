@@ -50,9 +50,12 @@ def build_network_image(image, profile, worker_args):
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
-    tcp = profile == '-Dnative-tcp=true'
+    demo = profile == '-Dnative-network-demo=true'
+    tcp = demo or profile == '-Dnative-tcp=true'
     sockets = tcp or profile == '-Dnative-udp=true'
     shared = ['--cfg', 'socket_link'] if sockets else []
+    if demo:
+        shared += ['--cfg', 'network_demo']
     command([*rust, *shared, *(['--cfg', 'tcp_link'] if tcp else []),
              '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
              'user/native-network/supervisor.rs', '-o', image / 'supervisor.raw'])

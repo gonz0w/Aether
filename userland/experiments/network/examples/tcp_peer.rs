@@ -10,6 +10,10 @@ use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, 
 use std::io::{Read, Write};
 use std::time::Instant as Clock;
 
+#[cfg(feature = "demo-link")]
+#[path = "tcp_peer/datagrams.rs"]
+mod datagrams;
+
 const GUEST: IpAddress = IpAddress::v4(192, 0, 2, 1);
 const PEER: IpAddress = IpAddress::v4(192, 0, 2, 2);
 const ETH: [u8; 14] = [2, 0, 0, 0, 0, 1, 0x52, 0x54, 0, 0x12, 0x34, 0x56, 8, 0];
@@ -71,6 +75,7 @@ impl Device for Link<'_> {
 fn serve(
     seed: u64,
     challenge: [u8; 24],
+    #[cfg(feature = "demo-link")] udp_challenge: [u8; 18],
     mut read: impl FnMut() -> Frame,
     mut write: impl FnMut(Frame),
 ) {
@@ -164,6 +169,11 @@ fn serve(
                 connected = true;
                 if port == 42000 {
                     eprintln!("TCP handshake {} us", first.unwrap().elapsed().as_micros());
+                    #[cfg(feature = "demo-link")]
+                    {
+                        assert!(tcp.payload().is_empty() && used == 0 && dropped.is_none());
+                        datagrams::exchange(&mut read, &mut write, &udp_challenge);
+                    }
                 }
             }
             peak = peak.max(socket.recv_queue());
@@ -213,25 +223,27 @@ fn serve(
         }
     }
     eprintln!(
-        "TCP established reset, guest frames {frames}, peer RX peak {peak}, SYN to echo {} us",
+        "TCP established reset, guest TCP frames {frames}, peer RX peak {peak}, SYN to echo {} us",
         round_trip.unwrap().as_micros()
     );
 }
 
 fn main() {
-    let mut random = [0; 32];
+    let mut random = [0; if cfg!(feature = "demo-link") { 50 } else { 32 }];
     std::fs::File::open("/dev/urandom")
         .unwrap()
         .read_exact(&mut random)
         .unwrap();
     let seed = u64::from_le_bytes(random[..8].try_into().unwrap());
-    let challenge = random[8..].try_into().unwrap();
-    eprintln!("TCP challenge {:02x?}", &random[8..]);
+    let challenge = random[8..32].try_into().unwrap();
+    eprintln!("TCP challenge {:02x?}", &random[8..32]);
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     serve(
         seed,
         challenge,
+        #[cfg(feature = "demo-link")]
+        random[32..].try_into().unwrap(),
         || {
             let mut packet = [0; 132];
             input.read_exact(&mut packet).unwrap();
@@ -258,6 +270,8 @@ fn exchange_over_copied_frames() {
         serve(
             421,
             [0xaf; 24],
+            #[cfg(feature = "demo-link")]
+            [0xb3; 18],
             || {
                 output.send(None).unwrap();
                 input.recv().unwrap()
@@ -278,6 +292,29 @@ fn exchange_over_copied_frames() {
         record
     };
     queue.push_back((op(5, 1, 0), 1));
+    #[cfg(feature = "demo-link")]
+    {
+        let udp = |code, generation, len| {
+            let mut req = op(code, generation, len);
+            req[3] = 1;
+            req
+        };
+        let mut bind = udp(1, 0, 0);
+        bind[4..8].copy_from_slice(&[192, 0, 2, 1]);
+        bind[8..10].copy_from_slice(&42000u16.to_le_bytes());
+        queue.push_back((bind, 0));
+        for (data, expected) in [(&b"\0udp\xff"[..], 18), (&[0xb3; 18][..], 3)] {
+            let mut send = udp(2, 1, data.len() as u8);
+            send[4..10].copy_from_slice(&connect[4..10]);
+            send[10..10 + data.len()].copy_from_slice(data);
+            queue.extend([
+                (send, data.len() as i32),
+                (udp(3, 1, 0), 0),
+                (udp(5, 1, 18), expected),
+            ]);
+        }
+        queue.push_back((udp(7, 1, 0), 0));
+    }
     for part in 0..6 {
         if part == 3 {
             for _ in 0..3 {
@@ -320,6 +357,19 @@ fn exchange_over_copied_frames() {
             let mut queue = queue.borrow_mut();
             let (req, expected) = *queue.front().unwrap();
             let result = i32::from_le_bytes(reply[..4].try_into().unwrap());
+            #[cfg(feature = "demo-link")]
+            if req[3] == 1 {
+                assert_eq!(result, expected, "UDP request {req:?}");
+                if req[0] == 5 {
+                    match result {
+                        18 => assert_eq!(reply[10..28], [0xb3; 18]),
+                        3 => assert_eq!(reply[10..13], [254, 0, 127]),
+                        _ => unreachable!(),
+                    }
+                }
+                queue.pop_front();
+                return;
+            }
             if req[0] == 5 && (result == 0 || result == 2) {
                 return;
             }

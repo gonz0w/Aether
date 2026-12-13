@@ -19,7 +19,8 @@ const CLOSE_TICKS: u64 = 1300;
 const STALLED_SAMPLES: u32 = 10_000_000;
 
 // 200 clock/session bound, 201 connection timeout, 202 received reset,
-// 203 invalid generated packet, 204 stack operation, 205 incomplete cleanup.
+// 203 invalid generated packet, 204 stack operation, 205 incomplete cleanup,
+// 206 UDP owner failure in the combined profile.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -38,6 +39,92 @@ struct Session {
     rx_peak: u8,
     saw_time_wait: bool,
     close_tick: u64,
+}
+
+#[cfg(feature = "demo-link")]
+struct Demo {
+    udp: Option<crate::udp::Socket>,
+    bound: bool,
+}
+
+#[cfg(feature = "demo-link")]
+impl Demo {
+    fn new(now: u64) -> Self {
+        Self {
+            udp: Some(crate::udp::Socket::new(now)),
+            bound: false,
+        }
+    }
+
+    fn tick(&mut self, now: u64) -> Result<(), u8> {
+        if self.bound {
+            let mut status = [0; 32];
+            status[..2].copy_from_slice(&[6, 1]);
+            let response = self.udp.as_mut().ok_or(206u8)?.request(now, status).0;
+            if i32::from_le_bytes(response[..4].try_into().unwrap()) != 0 {
+                return Err(206);
+            }
+        }
+        Ok(())
+    }
+
+    fn ingress(&mut self, now: u64, frame: &[u8; FRAME], established: bool) -> Result<bool, u8> {
+        let udp_packet = frame[12..14] == [8, 6] || (frame[12..14] == [8, 0] && frame[23] == 17);
+        if udp_packet
+            && established
+            && let Some(owner) = self.udp.as_mut()
+        {
+            // The existing UDP boundary accepts exactly sixty bytes. A wider
+            // transport frame must have zero padding throughout its extension.
+            let bytes = if frame[60..].iter().all(|b| *b == 0) {
+                &frame[..60]
+            } else {
+                &[]
+            };
+            owner.ingress(now, bytes).map_err(|_| 206u8)?;
+        }
+        Ok(udp_packet)
+    }
+
+    fn request(
+        &mut self,
+        now: u64,
+        mut request: [u8; 32],
+        established: bool,
+    ) -> Result<([u8; 32], Option<[u8; FRAME]>), u8> {
+        let denied = |code: i32| {
+            let mut response = [0; 32];
+            response[..4].copy_from_slice(&code.to_le_bytes());
+            (response, None)
+        };
+        if !established || request[0] == 8 {
+            return Ok(denied(-13));
+        }
+        let Some(owner) = self.udp.as_mut() else {
+            return Ok(denied(-9));
+        };
+        request[3] = 0;
+        let (response, output) = owner.request(now, request);
+        let result = i32::from_le_bytes(response[..4].try_into().unwrap());
+        if matches!(result, -5 | -110) {
+            return Err(206);
+        }
+        let output = output.map(|bytes| {
+            let mut frame = [0; FRAME];
+            frame[..60].copy_from_slice(&bytes);
+            frame
+        });
+        if request[0] == 1 && result == 0 {
+            self.bound = true;
+        }
+        if request[0] == 7 && result == 0 {
+            // UDP has relinquished both queues. Retire its owner before the
+            // longer TCP TIME-WAIT, so expired neighbor state cannot revive it.
+            self.bound = false;
+            self.udp = None;
+        }
+        Ok((response, output))
+    }
 }
 
 impl Session {
@@ -245,6 +332,8 @@ pub fn run(
     sockets.get_mut::<Socket>(handle).set_nagle_enabled(false);
     sockets.get_mut::<Socket>(handle).set_ack_delay(None);
     let mut session = Session::new();
+    #[cfg(feature = "demo-link")]
+    let mut demo = Demo::new(start);
     loop {
         let tick = ticks();
         if tick < previous || tick.saturating_sub(start) >= SESSION_TICKS {
@@ -259,18 +348,30 @@ pub fn run(
             return Err(200);
         }
         previous = tick;
+        #[cfg(feature = "demo-link")]
+        demo.tick(tick)?;
         let now = Instant::from_millis(((tick - start) * 10) as i64);
         let mut reset = false;
         if matches!(
             session.phase,
             Phase::Open | Phase::Closing | Phase::Revoking
         ) {
-            if let Some(frame) = poll()
-                && let Some(len) = validate(&frame, true, session.port())
-            {
-                reset = TcpPacket::new_unchecked(&frame[34..14 + len]).rst();
-                device.incoming[..len].copy_from_slice(&frame[14..14 + len]);
-                device.received = Some(len);
+            if let Some(frame) = poll() {
+                #[cfg(feature = "demo-link")]
+                let other = demo.ingress(
+                    tick,
+                    &frame,
+                    session.generation == 1
+                        && session.phase == Phase::Open
+                        && sockets.get::<Socket>(handle).state() == State::Established,
+                )?;
+                #[cfg(not(feature = "demo-link"))]
+                let other = false;
+                if !other && let Some(len) = validate(&frame, true, session.port()) {
+                    reset = TcpPacket::new_unchecked(&frame[34..14 + len]).rst();
+                    device.incoming[..len].copy_from_slice(&frame[14..14 + len]);
+                    device.received = Some(len);
+                }
             }
             iface.poll_maintenance(now);
             iface.poll_ingress_single(now, &mut device, &mut sockets);
@@ -317,6 +418,24 @@ pub fn run(
         let Some(request) = receive() else {
             continue;
         };
+        #[cfg(feature = "demo-link")]
+        {
+            if request[3] == 1 {
+                let established = session.generation == 1
+                    && session.phase == Phase::Open
+                    && sockets.get::<Socket>(handle).state() == State::Established;
+                let (response, output) = demo.request(tick, request, established)?;
+                if let Some(output) = output {
+                    transmit(&output);
+                }
+                reply(response);
+                continue;
+            }
+            if request[3] == 0 && request[0] == 6 && demo.bound {
+                reply(session.response(-16, &[]));
+                continue;
+            }
+        }
         let (response, stop) =
             session.request(request, tick, &mut iface, sockets.get_mut::<Socket>(handle))?;
         reply(response);

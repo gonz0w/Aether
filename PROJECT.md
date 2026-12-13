@@ -7,6 +7,19 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Combined network demonstration (2026-12-13)
+
+For [#205](https://github.com/gonz0w/Aether/issues/205#issuecomment-7678948074)
+the maintainer approved one opt-in client with the fixed UDP and outbound
+TCP grants of #203 and #204. Exchange UDP while TCP is established. Exit
+the protocol service with RX posted and verify cleanup. Retain the three
+workers, four channels, 128-byte frame ceiling and 32 KiB DMA reservation.
+Run one reviewed private-peer boot with no host network or data disk.
+Separately verify NIC-free Zsh, package execution and persistence on first
+boot and one cold boot of the same cleanly exported disposable disk.
+Diagnose, correct and review after any failure. Focused checks, separate
+review and required CI gate merge. #141 stays open.
+
 ## Scoped TCP decision (2026-12-13)
 
 For [#204](https://github.com/gonz0w/Aether/issues/204#issuecomment-7678630953)

@@ -1998,7 +1998,10 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         rotate();
         return select();
     }
-    if (virtio_net and (active == 0 or active == supervisorSlot())) _ = Net.stop();
+    // Loss of the demo's policy owner must quiesce the device before
+    // endpoint closure wakes the driver or client. This includes faults.
+    if (virtio_net and (active == 0 or active == supervisorSlot() or
+        (@import("build_options").native_network_demo and active == 1))) _ = Net.stop();
     if (supervised and active == supervisorSlot()) {
         if (init_profile) closeInit();
         @panic("native supervisor terminated");
@@ -2697,7 +2700,7 @@ fn control(frame: *const Frame) *const Frame {
         },
         0x20007 => {
             if (!s.terminal) {
-                if (virtio_net and slot == 0) _ = Net.stop();
+                if (virtio_net and (slot == 0 or (@import("build_options").native_network_demo and slot == 1))) _ = Net.stop();
                 if (channel_profile) closeChannels(slot);
                 s.terminal = true;
                 s.revision += 1;
@@ -4036,7 +4039,8 @@ fn networkLaunch(f: *const Frame) bool {
         if (f.rsi != 0xc003) return false;
         // No endpoints for the probes before admission and after reclaim.
         if (states[2].generation == 2)
-            return f.rax == 0x23000 and reclaimed == 4 and Net.cleaned();
+            return f.rax == 0x23000 and reclaimed == 4 and Net.cleaned() and
+                (!@import("build_options").native_network_demo or Net.stoppedWithRx());
         if (!networkOwner(0) or !networkOwner(1) or
             channels[2].lookup(1, 0xd1020101) != 0 or channels[3].lookup(1, 0xd1030102) != 1) return false;
         if (states[2].generation == 0) return f.rax == 0x23000 and reclaimed == 0;
@@ -4229,8 +4233,8 @@ fn channelOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x24003) {
-        // Losing either driver endpoint withdraws the device binding.
-        if (virtio_net and active == 0) _ = Net.stop();
+        // The demo also depends on the protocol service retaining its grants.
+        if (virtio_net and (active == 0 or (@import("build_options").native_network_demo and active == 1))) _ = Net.stop();
         const queued_before_close = selected.stream.count;
         const closed = selected.close(active, f.rdi);
         if (af09_enabled) af09Closed(selected, queued_before_close, closed);
