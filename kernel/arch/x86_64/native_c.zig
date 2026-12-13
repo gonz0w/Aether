@@ -782,6 +782,9 @@ const Sustained = @import("../../native_sustained.zig");
 var sustained = false;
 const inventory_profile = @hasDecl(@import("build_options"), "native_storage_inventory") and @import("build_options").native_storage_inventory;
 var inventory_closed = false;
+const claim_profile = @hasDecl(@import("build_options"), "native_storage_claim") and @import("build_options").native_storage_claim;
+const Claim = @import("../../native_storage_claim.zig");
+var disk_claim: if (claim_profile) Claim.Owner else void = if (claim_profile) .{} else {};
 var session_lifecycle = false;
 
 // Lifecycle scheduling is shared; identity and resource profiles remain distinct.
@@ -1151,6 +1154,15 @@ pub fn exception(frame: *const Frame) *const Frame {
     if (@import("build_options").native_entropy and frame.rax >= 0x2b000 and frame.rax <= 0x2b001) return entropyOperation(frame);
     if (inventory_profile and (frame.rax == 0x27010 or frame.rax == 0x27011)) {
         result(s, inventoryOperation(frame));
+        return select();
+    }
+    if (claim_profile and frame.rax >= 0x27012 and frame.rax <= 0x27014) {
+        const driver = Claim.Driver{ .physical = physical, .virtual = virtual };
+        result(s, disk_claim.call(.{
+            .slot = active,
+            .generation = s.generation,
+            .live = inventory_closed and s.admitted and !s.terminal and !s.on_child,
+        }, frame.rax, frame.rdi, frame.rsi, frame.rdx, frame.r10 | frame.r8 | frame.r9, driver));
         return select();
     }
     if (block_profile and frame.rax >= 0x27000 and frame.rax <= (if (block_regions) @as(u64, 0x27006) else 0x27004)) return blockOperation(frame);
@@ -2983,8 +2995,9 @@ fn inventoryOperation(f: *const Frame) i64 {
     // IF=0 keeps both pages stable. Never expose a partial observation.
     const s = &states[active];
     for (0..Inventory.size) |i| _ = byte(s, f.rsi + i, true) orelse return -14;
-    const snapshot = Inventory.read() orelse return -5;
-    for (snapshot, 0..) |value, i| byte(s, f.rsi + i, true).?.* = value;
+    const discovery = Inventory.read() orelse return -5;
+    if (claim_profile) disk_claim.reviewed = discovery;
+    for (discovery.snapshot, 0..) |value, i| byte(s, f.rsi + i, true).?.* = value;
     return Inventory.size;
 }
 
@@ -4348,6 +4361,8 @@ fn ownedChannel(owner: usize, value: u64) ?*@import("../../native_channel.zig").
     return null;
 }
 fn closeChannels(owner: usize) void {
+    // Exit, fault and forced stop all pass through here before slot reuse.
+    if (claim_profile and owner == 0) disk_claim.revoke();
     for (channels[0..channelCount()]) |*c| {
         const before = c.stream.count;
         c.closeOwner(owner);

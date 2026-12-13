@@ -82,7 +82,7 @@ def check():
             run(tests)
 
 
-def prepare(out=OUT, *, inventory=False):
+def prepare(out=OUT, *, inventory=False, claim=False):
     image = out / 'image'
     verify()
     out.mkdir(mode=0o700, parents=True)
@@ -92,6 +92,8 @@ def prepare(out=OUT, *, inventory=False):
             '-Ccodegen-units=1', '-Cstrip=symbols']
     if inventory:
         rust.extend(['--cfg', 'storage_inventory'])
+    if claim:
+        rust.extend(['--cfg', 'storage_claim'])
     owner = image / 'init.raw'
     client = image / 'installer.elf'
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -109,6 +111,7 @@ def prepare(out=OUT, *, inventory=False):
         '-Mroot=kernel/native_installer_fit.zig', f'-Mbundle={bundle}', *cache)
     run('zig', 'build', '-Dsmp=false', '-Dnative-init-sustained=true',
         *(['-Dnative-storage-inventory=true'] if inventory else []),
+        *(['-Dnative-storage-claim=true'] if claim else []),
         f'-Dnative-c-image={bundle}', '-p', image, *cache)
     for path in (owner, client, bundle, image / 'aether.iso'):
         print(digest(path), path.name, path.stat().st_size)
@@ -120,6 +123,9 @@ BLOCKED = b'\r\n[BLOCKED] No disk inventory\r\nChoice> '
 INVALID = b'\r\nChoose 1 or 2\r\nChoice> '
 CLOSED = (b'\r\nNATIVE terminal slot=0 generation=1 kind=1 detail=0\n'
           b'[CANCELLED] Installer closed\r\n')
+CLAIM_READY = b'Claim verified and retired\r\n2. Close\r\nChoice> '
+CLAIM_CLOSED = (b'\r\nNATIVE terminal slot=0 generation=1 kind=1 detail=0\n'
+                b'[OK] Claim session closed\r\n')
 HALT = rb'NATIVE init halted ticks=[0-9]+ idle=[0-9]+ reclaimed=1\n'
 
 
@@ -139,10 +145,10 @@ def keyboard(fd):
         termios.tcsetattr(fd, termios.TCSANOW, saved)
 
 
-def interact(process, live, log, keys, reply):
+def interact(process, live, log, keys, reply, claim):
     deadline = time.monotonic() + 30
     data = bytearray()
-    expected = MENU
+    expected = CLAIM_READY if claim else MENU
     cancelled = False
     shown = 0
     while time.monotonic() < deadline:
@@ -184,18 +190,21 @@ def interact(process, live, log, keys, reply):
             if key in (b'\r', b'\n'):
                 continue
         else:
-            key = b'1' if not keys else b'2'
+            key = b'2' if claim or keys else b'1'
         if os.write(process.stdin.fileno(), key) != 1:
             raise RuntimeError('Serial input failed')
         # Keep the action and prompt offset, never arbitrary operator text.
         cancelled = key in (b'2', b'\x03')
         action = 'cancel' if cancelled else 'inventory' if key == b'1' else 'invalid'
-        keys.append([len(data), action])
-        expected += CLOSED if cancelled else reply if key == b'1' else INVALID
+        keys.append([len(data), 'close' if claim else action])
+        if claim:
+            expected += CLAIM_CLOSED
+        else:
+            expected += CLOSED if cancelled else reply if key == b'1' else INVALID
     raise TimeoutError('Installer did not halt within 30 seconds')
 
 
-def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED):
+def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED, claim=False):
     verify()
     if digest(iso) != expected:
         raise ValueError('Image differs from the reviewed SHA-256')
@@ -221,7 +230,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
             with keyboard(sys.stdin.fileno() if live else None), subprocess.Popen(
                     args, pass_fds=fds, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as process:
                 try:
-                    interact(process, live, log, keys, reply)
+                    interact(process, live, log, keys, reply, claim)
                 finally:
                     stopping = process.poll() is None
                     if stopping:
@@ -240,16 +249,38 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
 
 
 USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256\n'
-         '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse')
+         '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
+         '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256')
 
 
 def main(args):
     if args == ['--help']:
         print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
               'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
+              'Claim boot writes one approved sector. See docs/NATIVE-STORAGE-CLAIM.md.',
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
     elif args == ['--version']:
         print('aether-installer-experiment 1')
+    elif args[:1] == ['claim']:
+        import storage_claim
+        if args[1:] == ['prepare']:
+            prepare(storage_claim.OUT, inventory=True, claim=True)
+            storage_claim.prepare()
+        elif args[1:] == ['check']:
+            storage_claim.check()
+            with tempfile.TemporaryDirectory() as tmp:
+                tests = Path(tmp) / 'client'
+                run(*RUST, '--cfg', 'storage_inventory', '--cfg', 'storage_claim',
+                    '--test', CLIENT, '-o', tests)
+                run(tests)
+                run('zig', 'test', 'kernel/native_storage_claim.zig',
+                    '--cache-dir', Path(tmp) / 'cache', '--global-cache-dir', Path(tmp) / 'global')
+        elif (len(args) == 4 and args[1] == 'boot'
+              and all(re.fullmatch('[0-9a-f]{64}', value) for value in args[2:])):
+            storage_claim.launch(boot, args[2], args[3])
+        else:
+            print(USAGE, file=sys.stderr)
+            return 64
     elif args[:1] == ['inventory']:
         import storage_inventory as storage
         if args[1:] == ['prepare']:

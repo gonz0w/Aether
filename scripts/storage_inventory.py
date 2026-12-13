@@ -49,11 +49,12 @@ def open_direct(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
-def open_media(stack):
+def open_media(stack, out=OUT):
     files = []
-    for path in (ISO, POOL, BLANK):
+    blank = out / 'blank.raw'
+    for path in (out / 'image/aether.iso', out / 'namespace-pool.img', blank):
         identity(path.lstat())
-        files.append(stack.enter_context(open(path, 'r+b' if path == BLANK else 'rb', opener=open_direct)))
+        files.append(stack.enter_context(open(path, 'r+b' if path == blank else 'rb', opener=open_direct)))
     return files
 
 
@@ -82,14 +83,14 @@ def validate(records, expected):
         raise ValueError('Unverified live, seed or blank image')
 
 
-def prepare():
-    prepare_fixture(OUT, archive=ROOT / '.deps/source-inputs/testpool_zstd.tar.gz')
-    with BLANK.open('xb') as disk:
+def prepare(out=OUT):
+    prepare_fixture(out, archive=ROOT / '.deps/source-inputs/testpool_zstd.tar.gz')
+    with (out / 'blank.raw').open('xb') as disk:
         disk.truncate(BLANK_BYTES)
     with ExitStack() as stack:
-        records = observe(open_media(stack))
+        records = observe(open_media(stack, out))
         validate(records, records[0][-1])
-    (OUT / 'bindings.json').write_text(json.dumps(records) + '\n')
+    (out / 'bindings.json').write_text(json.dumps(records) + '\n')
     print('Verified ISO, testpool_zstd and blank', records)
 
 
@@ -118,6 +119,18 @@ def describe(records, order, generation):
     return wire, '\r\n'.join([*lines, 'Choice> ']).encode()
 
 
+def media_args(stack, files, manifest, order):
+    args, fds = descriptor_sets(stack, files)
+    args.extend(['-drive', 'if=ide,media=cdrom,format=raw,readonly=on,file=/dev/fdset/1',
+                 '-fw_cfg', f'name=opt/org.aether/storage,file={manifest}'])
+    for slot, index in enumerate(order, 5):
+        ro = 'on' if index == 1 else 'off'
+        args.extend(['-drive', f'if=none,id=d{slot},format=raw,readonly={ro},file=/dev/fdset/{index+1}',
+                     '-device', f'virtio-blk-pci,drive=d{slot},addr=0x{slot},disable-modern=on,'
+                     'logical_block_size=512,physical_block_size=512'])
+    return args, fds
+
+
 def launch(boot, expected, direction):
     reverse = direction == 'reverse'
     if reverse and not (OUT / 'forward/passed').is_file():
@@ -135,14 +148,7 @@ def launch(boot, expected, direction):
         wire, reply = describe(before, order, secrets.randbelow(2**64 - 1) + 1)
         manifest = out / 'snapshot.bin'
         manifest.write_bytes(wire)
-        args, fds = descriptor_sets(stack, files)
-        args.extend(['-drive', 'if=ide,media=cdrom,format=raw,readonly=on,file=/dev/fdset/1',
-                     '-fw_cfg', f'name=opt/org.aether/storage,file={manifest}'])
-        for slot, index in enumerate(order, 5):
-            ro = 'on' if index == 1 else 'off'
-            args.extend(['-drive', f'if=none,id=d{slot},format=raw,readonly={ro},file=/dev/fdset/{index+1}',
-                         '-device', f'virtio-blk-pci,drive=d{slot},addr=0x{slot},disable-modern=on,'
-                         'logical_block_size=512,physical_block_size=512'])
+        args, fds = media_args(stack, files, manifest, order)
         try:
             boot(expected, False, out=out, iso=ISO, media=args, fds=fds, reply=reply)
         finally:
