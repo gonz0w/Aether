@@ -12,6 +12,8 @@ pub mod client;
 #[cfg(feature = "ipv4-link")]
 pub mod ipv4;
 pub mod service;
+#[cfg(feature = "tcp-link")]
+pub mod tcp;
 #[cfg(feature = "udp-link")]
 pub mod udp;
 

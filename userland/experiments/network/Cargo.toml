@@ -9,6 +9,7 @@ publish = false
 [features]
 ipv4-link = ["smoltcp/medium-ethernet"]
 udp-link = ["ipv4-link"]
+tcp-link = ["ipv4-link"]
 
 [dependencies]
 smoltcp = { version = "=0.14.0", default-features = false, features = [
@@ -17,3 +18,7 @@ smoltcp = { version = "=0.14.0", default-features = false, features = [
 
 [profile.release]
 panic = "abort"
+
+[[example]]
+name = "tcp_peer"
+required-features = ["tcp-link"]

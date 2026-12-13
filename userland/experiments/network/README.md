@@ -1,15 +1,17 @@
-# Rust loopback, isolated IPv4 and UDP
+# Rust loopback, isolated IPv4, UDP and TCP
 
 This isolated experiment evaluates [smoltcp 0.14.0](https://docs.rs/smoltcp/0.14.0/smoltcp/)
 for [Aether networking](../../../docs/NETWORKING.md). It compiles a
 `no_std` library for `x86_64-unknown-none`. The checks run the same adapter
 on the build host with in-memory packets. They use no host sockets or NIC.
-The [native TCP experiment](../../../docs/NATIVE-LOOPBACK.md) links the
+The [native TCP loopback experiment](../../../docs/NATIVE-LOOPBACK.md) links the
 client and service into separate executables for a single-use QEMU image.
 The separate [static IPv4 experiment](../../../docs/NATIVE-IPV4.md) uses
 smoltcp wire types to exchange ARP and ICMP echo with a private QEMU peer.
 The [UDP image](../../../docs/NATIVE-UDP.md) adds an isolated native client
-with one permitted bind and destination. Ordinary boot stays offline.
+with one permitted bind and destination. The [TCP image](../../../docs/NATIVE-TCP.md)
+uses an outbound grant and a real listener on the private peer.
+Ordinary boot stays offline.
 
 ## Run the experiment
 
@@ -77,6 +79,25 @@ cancellation, expiry and socket reuse. The [service](src/udp.rs) uses the
 [QEMU procedure](../../../docs/NATIVE-UDP.md) checks grants and delivery
 against an independent peer. Keep the dependency cache and remove the
 owned target directory after collecting results.
+
+## Check scoped TCP
+
+From the same directory with the same Cargo cache, run
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/net204/cargo"
+cargo +1.98.0 test --frozen --features tcp-link --lib tcp::tests
+cargo +1.98.0 test --frozen --features tcp-link --example tcp_peer
+```
+
+The [service checks](src/tcp/tests.rs) cover a lost SYN, timeout, reset,
+malformed packets, endpoint denial and output pressure. The
+[listener test](examples/tcp_peer.rs) drives the [service](src/tcp.rs)
+over copied frames and advances its clock through retransmission and
+TIME-WAIT. The feature uses the same pinned packet types as `ipv4-link`.
+The [native run](../../../docs/NATIVE-TCP.md) also checks the actual
+client, grants, queues, driver shutdown and process cleanup. Remove
+the owned target directory after recording the results.
 
 ## Why this adapter
 

@@ -7,6 +7,18 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Scoped TCP decision (2026-12-13)
+
+For [#204](https://github.com/gonz0w/Aether/issues/204#issuecomment-7678630953)
+the maintainer approved an opt-in TCP image with the same three isolated
+workers, four channels and 32 KiB DMA reservation as #203. Grant outbound
+connect to one peer listener, deny guest listen and allow two sequential
+local ports. Limit stream buffers to 64 bytes each and frames to 128 bytes.
+Use one reviewed QEMU boot with a separate TCP stack on the private socket
+pair. No host networking, external traffic or data disk. Diagnose, correct
+and review before another attempt. Focused timeout and reset checks, offline
+and UDP builds, separate review and required CI gate merge. #141 stays open.
+
 ## Scoped UDP decision (2026-12-13)
 
 For [#203](https://github.com/gonz0w/Aether/issues/203#issuecomment-7678360390)

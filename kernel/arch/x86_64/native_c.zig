@@ -409,7 +409,7 @@ const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
 const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @import("build_options").native_virtio_net;
 const Net = @import("virtio_net.zig");
-const udp_link = @hasDecl(@import("build_options"), "native_udp") and @import("build_options").native_udp;
+const socket_link = @hasDecl(@import("build_options"), "native_socket_link") and @import("build_options").native_socket_link;
 const ipv4_link = @hasDecl(@import("build_options"), "native_ipv4") and @import("build_options").native_ipv4;
 const loopback = @hasDecl(@import("build_options"), "native_loopback") and @import("build_options").native_loopback;
 const mktemp_reader = @hasDecl(@import("build_options"), "native_mktemp_reader") and @import("build_options").native_mktemp_reader;
@@ -988,8 +988,8 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         _ = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
-    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (udp_link) "AENPG001" else "AENIN001"));
-    if (udp_link) require(!@import("build_options").native_coexist_small_pool and !@import("build_options").native_exec_denial);
+    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (socket_link) "AENPG001" else "AENIN001"));
+    if (socket_link) require(!@import("build_options").native_coexist_small_pool and !@import("build_options").native_exec_denial);
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
     const service_channel = @import("build_options").native_service_channel;
@@ -1148,15 +1148,15 @@ pub fn exception(frame: *const Frame) *const Frame {
     if (ownerEventsEnabled() and frame.rax >= 0x2a000 and frame.rax <= 0x2a002) return sustainedOperation(frame);
     // ABI 8 has no supervisor wait grant. Only the protocol worker may
     // sample ticks, using the same authenticated reader as the IPv4 image.
-    if (udp_link and frame.rax >= 0x25000 and frame.rax <= 0x25005) {
+    if (socket_link and frame.rax >= 0x25000 and frame.rax <= 0x25005) {
         if (active == 1 and frame.rax == 0x25000) return waitOperation(frame);
         result(s, -13);
         return select();
     }
     if (init_profile and frame.rax >= 0x25000 and frame.rax <= 0x25005) return waitOperation(frame);
-    // The UDP launcher may create, transfer and close channels. It must
+    // The socket launcher may create, transfer and close channels. It must
     // never inject requests or consume replies before a worker takes over.
-    if (udp_link and active == supervisorSlot() and (frame.rax == 0x24001 or frame.rax == 0x24002)) {
+    if (socket_link and active == supervisorSlot() and (frame.rax == 0x24001 or frame.rax == 0x24002)) {
         result(s, -13);
         return select();
     }
@@ -4032,7 +4032,7 @@ fn appClockOperation(f: *const Frame) *const Frame {
 // Request then reply. Caller ownership has already been checked and both
 // transfers commit with interrupts masked. Never reuse the seed-bearing slot.
 fn networkLaunch(f: *const Frame) bool {
-    if (udp_link and f.rdx == 2) {
+    if (socket_link and f.rdx == 2) {
         if (f.rsi != 0xc003) return false;
         // No endpoints for the probes before admission and after reclaim.
         if (states[2].generation == 2)
@@ -4043,14 +4043,14 @@ fn networkLaunch(f: *const Frame) bool {
         return states[2].generation == 1 and reclaimed == 1 and f.rax == 0x23002 and
             f.r8 == 0xd1030101 and f.r9 == 0xd1020102;
     }
-    if (!udp_link and f.rdx == 1 and states[1].generation == 1)
+    if (!socket_link and f.rdx == 1 and states[1].generation == 1)
         return f.rax == 0x23000 and f.rsi == 0xc002 and reclaimed == 2;
     if (f.rax != 0x23002 or states[@intCast(f.rdx)].generation != 0) return false;
     if (f.rdx == 0)
         return f.rsi == 0xc001 and f.r8 == channels[0].cap(0) and f.r9 == channels[1].cap(1) and
             @import("../../native_channel.zig").connectionPair(channels[0..2], active, f.r8, f.r9) != null;
-    // The UDP service launch also delegates the fixed, unused client pair.
-    if (udp_link and @import("../../native_channel.zig").connectionPair(channels[2..4], active, 0xd1020101, 0xd1030102) == null)
+    // The socket service launch also delegates the fixed, unused client pair.
+    if (socket_link and @import("../../native_channel.zig").connectionPair(channels[2..4], active, 0xd1020101, 0xd1030102) == null)
         return false;
     return f.rdx == 1 and f.rsi == 0xc002 and f.r8 == channels[1].cap(0) and f.r9 == channels[0].cap(1) and
         networkOwner(0);
@@ -4125,9 +4125,9 @@ fn launchOperation(f: *const Frame) *const Frame {
         require(ownedChannel(active, f.r9).?.transfer(active, f.r9, slot));
         s.channel_reply_cap = f.r9;
     }
-    // Commit the preflighted UDP client pair in the same trap as the
+    // Commit the preflighted socket client pair in the same trap as the
     // service's driver endpoints. No device selector reaches the client.
-    if (virtio_net and @import("build_options").native_udp and slot == 1) {
+    if (virtio_net and @import("build_options").native_socket_link and slot == 1) {
         require(channels[2].transfer(active, 0xd1020101, slot));
         require(channels[3].transfer(active, 0xd1030102, slot));
     }
