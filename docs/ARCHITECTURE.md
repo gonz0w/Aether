@@ -312,8 +312,9 @@ physical containment and recovery remain affected-owner implementation work.
 The [networking and firewall design](NETWORKING.md) assigns connections and
 packet policy to a Rust service. One driver owns the device queues. Socket,
 listener, raw traffic, observer and administrative rights remain distinct.
-Start with one flow owner and keep the default image offline. This is the
-selected design direction. The standalone loopback experiment has no NIC.
+The [native loopback experiment](NATIVE-LOOPBACK.md) gives one client a
+connection to one service over authenticated channels. There is no NIC.
+The default image stays offline.
 
 ## Capability and lifetime contract
 

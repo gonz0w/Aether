@@ -8,6 +8,9 @@ use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 
+pub mod client;
+pub mod service;
+
 const MTU: usize = 1500;
 pub const LOCAL: IpAddress = IpAddress::v4(127, 0, 0, 1);
 

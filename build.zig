@@ -298,6 +298,11 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_skip_zero", negativeOption(b, release_artifact, af09_diagnostic, "native-skip-zero", "Omit native backing zeroing"));
     options.addOption(bool, "native_coexist_small_pool", negativeOption(b, release_artifact, af09_diagnostic, "native-coexist-small-pool", "Restrict coexist channels for capacity negative test"));
     options.addOption(bool, "native_init_skip_deadline", negativeOption(b, release_artifact, af09_diagnostic, "native-init-skip-deadline", "Ignore init wait deadline for semantic negative test"));
+    const native_loopback = b.option(bool, "native-loopback", "Isolated native init TCP loopback experiment") orelse false;
+    if (native_loopback and (release_artifact or smp or native_c_image == null or native_memory or
+        native_init_sustained or native_process_freeze or native_runner_local or native_threads or native_fs_session))
+        @panic("native loopback requires the standalone BSP init experiment");
+    options.addOption(bool, "native_loopback", native_loopback);
     if (native_c_image != null and smp) @panic("native C experiment currently requires -Dsmp=false");
     options.addOption(bool, "skip_ap_test", negativeOption(b, release_artifact, af09_diagnostic, "skip-ap-test", "Do not release the AP for negative SMP testing"));
     options.addOption(bool, "panic_test", negativeOption(b, release_artifact, af09_diagnostic, "panic-test", "Build intentional panic image for negative smoke testing"));

@@ -140,7 +140,7 @@ required private inputs must come through the owner before dependent changes.
 | [Writable scratch witness](experiments/native-files/WRITABLE.md) | Authority, rollback, zeroing and read-only regressions |
 | [Native file consumer](experiments/native-files/README.md) | Four independent read-only protocol/authority/data cases |
 | [Native channel consumer](experiments/native-channel/README.md) | Six independent native helper/transfer/cleanup cases |
-| [Rust IPv4 loopback](experiments/network/README.md) | Fixed-buffer UDP and TCP in memory, with a bare-target build and host checks |
+| [Rust IPv4 loopback](experiments/network/README.md) | Fixed-buffer UDP and TCP host checks and [native TCP in QEMU](../docs/NATIVE-LOOPBACK.md) |
 | [Native process handoff](docs/NATIVE-PROCESS-PLAN.md) | Canonical shared draft, pending review and next consumer work |
 | [Process/FD witness](experiments/process-reference/README.md) | Fork, exec, wait, sharing and failure evidence |
 | [Dash reference](experiments/dash-reference/README.md) | Pinned shell build, twelve script cases and native dependency audit |

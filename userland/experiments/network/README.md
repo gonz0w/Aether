@@ -4,8 +4,9 @@ This isolated experiment evaluates [smoltcp 0.14.0](https://docs.rs/smoltcp/0.14
 for [Aether networking](../../../docs/NETWORKING.md). It compiles a
 `no_std` library for `x86_64-unknown-none`. The checks run the same adapter
 on the build host with in-memory packets. They use no host sockets or NIC.
-Nothing in this directory starts a guest, creates a system service or
-changes either boot image.
+The [native TCP experiment](../../../docs/NATIVE-LOOPBACK.md) links the
+client and service into separate executables for a single-use QEMU image.
+The ordinary boot images stay unchanged.
 
 ## Run the experiment
 
@@ -24,12 +25,17 @@ cargo +1.98.0 build --frozen --release --target x86_64-unknown-none
 cargo +1.98.0 test --frozen --lib
 ```
 
-The build produces a Rust library under the target directory. The three
+The build produces a Rust library under the target directory. The first three
 checks exercise a full packet queue with a simultaneous reply, UDP delivery
 under backpressure followed by close and rebind, and a real TCP handshake,
 binary payload and orderly shutdown. The TCP check advances synthetic time
 in 160 steps of 100 ms. It requires observing TIME-WAIT and then CLOSED.
 A false `is_open()` alone does not establish complete teardown.
+
+The fourth check runs both halves of the native TCP dialogue with host
+channels and synthetic ticks. It covers partial sends, exact binary echo,
+read readiness, timeout, cancellation, exhaustion, full close, generation
+reuse and revocation. Native caller authentication requires the guest.
 
 The checks stop on a mismatch. Inspect the failing assertion before changing
 a bound or the lock file. Remove the owned target directory after recording
@@ -51,11 +57,11 @@ For the locked release build on the bare target, Rust `size_of` reports
 16 for `SocketSet` and 24 per UDP metadata entry. The UDP check supplies
 one socket, two metadata entries and two 32-byte buffers. TCP uses two
 sockets and four 256-byte buffers. These are object sizes, excluding code,
-call stacks and temporaries. A native service still needs measured sizing.
+call stacks and temporaries. The native build separately checks mapped pages.
 
 ## Provider decision
 
-Keep smoltcp as a candidate for native loopback. Its IP device interface
+The native loopback service uses smoltcp. Its IP device interface
 allows bounded processing and borrowed storage without writing a TCP stack.
 The experiment's owner supplies all socket storage, timestamps and the seed.
 Only tests use a fixed seed and clock. Native use requires a monotonic time

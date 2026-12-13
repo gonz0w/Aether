@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Build a single-use loopback image, or boot one reviewed digest offline."""
+import hashlib
+import os
+import struct
+import subprocess
+import sys
+
+from deps import ROOT, verify
+from native_smoke import run
+
+OUT = ROOT / 'userland/build/net200'
+IMAGE = OUT / 'image'
+ISO = IMAGE / 'aether.iso'
+TARGET = 'x86_64-unknown-none'
+PASS = b'AETHER NATIVE INIT PASS'
+CACHE = ['--cache-dir', OUT / 'zig', '--global-cache-dir', OUT / 'global']
+
+
+def command(args, cwd=ROOT, env=None):
+    subprocess.run(args, cwd=cwd, check=True, timeout=180, env=env)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def prepare():
+    verify()
+    if any(k.startswith('SMOLTCP_') for k in os.environ):
+        raise ValueError('Use the pinned default smoltcp configuration')
+    IMAGE.mkdir(mode=0o700, parents=True)
+    cargo = OUT / 'cargo'
+    libs = cargo / TARGET / 'release'
+    command(['cargo', '+1.98.0', 'build', '--frozen', '--release', '--target', TARGET],
+            cwd=ROOT / 'userland/experiments/network',
+            env={**os.environ, 'RUSTFLAGS': '-Cembed-bitcode=yes -Crelocation-model=static',
+                 'CARGO_HOME': str(ROOT / '.deps/net-cargo'),
+                 'CARGO_TARGET_DIR': str(cargo)})
+    rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
+            '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
+            '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
+    command([*rust, '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
+             'user/native-network/supervisor.rs', '-o', IMAGE / 'supervisor.raw'])
+    for name in ('service', 'client'):
+        command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld',
+                 '--extern', f'aether_network={libs}/libaether_network.rlib',
+                 '-L', f'dependency={libs}/deps', *(['--cfg', 'service'] if name == 'service' else []),
+                 'user/native-network/worker.rs', '-o', IMAGE / f'{name}.elf'])
+    files = [IMAGE / name for name in ('service.elf', 'client.elf', 'supervisor.raw')]
+    parts = [path.read_bytes() for path in files]
+    bundle = IMAGE / 'init.bin'
+    header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
+    bundle.write_bytes(header + os.urandom(32) + b''.join(parts))
+    command(['zig', 'test', '--test-filter', 'native loopback admission', '--dep', 'bundle',
+             '-Mroot=kernel/native_loopback_fit.zig', f'-Mbundle={bundle}', *CACHE])
+    command(['zig', 'build', '-Dsmp=false', '-Dnative-loopback=true',
+             f'-Dnative-c-image={bundle}', '-p', IMAGE, *CACHE])
+    for path in [*files, bundle, ISO]:
+        print(digest(path), path.name, path.stat().st_size)
+
+
+def check_serial(data):
+    lines = data.splitlines()
+    terminals = [line for line in lines if line.startswith(b'NATIVE terminal slot=')]
+    pair = [b'NATIVE terminal slot=0 generation=1 kind=1 detail=17',
+            b'NATIVE terminal slot=1 generation=1 kind=1 detail=29']
+    probe = b'NATIVE terminal slot=1 generation=2 kind=1 detail=33'
+    cleanup = b'NATIVE supervisor result=100 reclaimed=3'
+    if (sorted(terminals[:2]) != pair or terminals[2:] != [probe]
+            or lines.count(cleanup) != 1 or lines.count(PASS) != 1
+            or not lines.index(probe) < lines.index(cleanup) < lines.index(PASS)
+            or b'AETHER PANIC:' in data or b'NATIVE fault' in data):
+        raise RuntimeError('Unexpected native loopback terminal or cleanup record')
+
+
+def boot(expected):
+    if digest(ISO) != expected:
+        raise ValueError('Image differs from the reviewed SHA-256')
+    # One attempt, including a failed start. A new trial needs a fresh seed.
+    (IMAGE / 'attempted').touch(exist_ok=False)
+    run(ISO, marker=PASS)
+    check_serial((IMAGE / 'native-serial.log').read_bytes())
+
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['prepare']:
+        prepare()
+    elif len(sys.argv) == 3 and sys.argv[1] == 'boot':
+        boot(sys.argv[2])
+    else:
+        sys.exit('Usage: python3 -B scripts/native_loopback.py prepare | boot SHA256')

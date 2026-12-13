@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-LOOPBACK.md": {
+      "status": "experimental-reference",
+      "validation": "Follow the native loopback procedure for the default-off -Dnative-loopback=true profile with a reviewed single-use image.",
+      "gap": "One client only. No general socket ABI, external traffic or production timing."
+    },
     "docs/NATIVE-C.md": {
       "status": "experimental-reference",
       "validation": "Run the applicable native command in this reference; review identity against its retained evidence. Mapped owner construction uses the component FS-BROKER-INIT contract and AT-BROKER-INIT; this is host/size qualification, not an additional kernel launch profile. Separate AENFS005/ABI31 guarded owner: AT-OWNER-EXEC; matched complete owner and actual static shell/helper build only; native qualification separate.",
@@ -225,6 +230,11 @@
     }
   },
   "tools": {
+    "scripts/native_loopback.py": {
+      "reference": "docs/NATIVE-LOOPBACK.md",
+      "manual": "excluded-internal",
+      "reason": "Build and run one disconnected native TCP experiment."
+    },
     "scripts/r1_openzfs_support.py": {
       "reference": "sys-init/docs/R1-ZSH-SOURCE.md",
       "manual": "excluded-internal",
@@ -2372,6 +2382,16 @@
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
     },
     {
+      "id": "AT-NATIVE-LOOPBACK",
+      "reference": "docs/NATIVE-LOOPBACK.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "python3 -B scripts/native_loopback.py prepare then python3 -B scripts/native_loopback.py boot SHA256 with the reviewed digest and execution authority. Guest timeout is 30 seconds.",
+      "invariants": "Two separately admitted workers, paired channel rights, service-only tick read, fixed TCP buffers and fresh image seed.",
+      "oracle": "Exact binary echo, denial, wait, revocation, full close and reuse checks followed by three normal terminal records, three reclaims and the init pass marker.",
+      "gaps": "One local client. No NIC, external interoperability, throughput claim or general wait service."
+    },
+    {
       "id": "AT-NETWORK-LOOPBACK",
       "reference": "userland/experiments/network/README.md",
       "owner": "Aether-userland",
@@ -2379,7 +2399,7 @@
       "command": "From userland/experiments/network with the documented cache, target directory and Rust 1.98.0, run cargo build --frozen --release --target x86_64-unknown-none and cargo test --frozen --lib.",
       "invariants": "One in-flight packet, disjoint reply storage, fixed socket buffers and one incoming packet per step.",
       "oracle": "Bare target Rust library plus host checks for queue pressure, exact UDP and TCP bytes, rebind and full TCP close after TIME-WAIT.",
-      "gaps": "No native service, socket grants, NIC, external peer, firewall or throughput qualification."
+      "gaps": "Host checks cannot establish native authority, device interoperability or throughput."
     },
     {
       "id": "AT-DEVELOPMENT-IMAGE",

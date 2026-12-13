@@ -1,9 +1,10 @@
 # Networking and firewall design
 
 The maintainer selected this direction on 2026-12-13. Aether boots offline.
-The [loopback experiment](../userland/experiments/network/README.md) runs
-protocol checks in memory on the build host and compiles a Rust library for
-the bare target. The development image has no network interface or firewall.
+A separate [native loopback image](NATIVE-LOOPBACK.md) runs two isolated
+Rust programs in QEMU. A connect-only client exchanges TCP data with a
+service on 127.0.0.1. The [host checks](../userland/experiments/network/README.md)
+also exercise UDP. The development image has no network interface or firewall.
 
 The goal is a native client exchanging UDP datagrams and TCP streams with one
 controlled QEMU peer. The experiment must remain isolated from external
