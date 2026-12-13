@@ -29,7 +29,7 @@ def exchange(data, number):
     return prefix + source + PEER + b'\x88\xb5' + bytes(b ^ 255 for b in payload)
 
 
-def observe(process, peer, serial, respond, rounds):
+def observe(process, peer, serial, respond, rounds, marker, verify_serial):
     deadline = time.monotonic() + 30
     pending = bytearray()
     number = 0
@@ -54,15 +54,15 @@ def observe(process, peer, serial, respond, rounds):
                     peer.sendall(response)
                 pending.clear()
                 number += 1
-        elif PASS in data.splitlines():
+        elif marker in data.splitlines():
             if number != rounds or pending:
                 raise RuntimeError('Incomplete Ethernet exchange')
-            check_serial(data)
+            verify_serial(data)
             return
     raise TimeoutError('No complete exchange and cleanup within 30 seconds')
 
 
-def boot(expected, image=IMAGE, respond=exchange, rounds=2):
+def boot(expected, image=IMAGE, respond=exchange, rounds=2, marker=PASS, verify_serial=check_serial):
     iso = image / 'aether.iso'
     serial = image / 'native-serial.log'
     verify()
@@ -94,7 +94,7 @@ def boot(expected, image=IMAGE, respond=exchange, rounds=2):
         process = subprocess.Popen(args, pass_fds=(fd,), stdout=log, stderr=subprocess.STDOUT)
         try:
             backend.close()
-            observe(process, peer, serial, respond, rounds)
+            observe(process, peer, serial, respond, rounds, marker, verify_serial)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -103,7 +103,7 @@ def boot(expected, image=IMAGE, respond=exchange, rounds=2):
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait(timeout=3)
-    check_serial(serial.read_bytes())
+    verify_serial(serial.read_bytes())
 
 
 if __name__ == '__main__':

@@ -52,8 +52,8 @@ DIALOGUE = (
 )
 
 
-def exchange(data, number):
-    expected, replies = DIALOGUE[number]
+def exchange(data, number, dialogue=DIALOGUE):
+    expected, replies = dialogue[number]
     if data != struct.pack('!I', len(expected)) + expected:
         raise RuntimeError(f'Unexpected IPv4 link frame at step {number}')
     print('TX', number, hashlib.sha256(expected).hexdigest(), flush=True)

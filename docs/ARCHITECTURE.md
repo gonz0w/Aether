@@ -320,7 +320,9 @@ addresses private and requires confirmed device shutdown before clearing
 the buffers. The [static IPv4 image](NATIVE-IPV4.md) adds a separate Rust
 service that filters copied frames, resolves one neighbor and answers
 ICMP echo. Only this service can read the tick count through its channel
-in that image. The default image stays offline.
+in that image. The [UDP image](NATIVE-UDP.md) adds a third isolated
+worker with a dedicated request and reply pair. The service restricts
+it to one local bind and one peer. The default image stays offline.
 
 ## Capability and lifetime contract
 

@@ -12,10 +12,10 @@ pub const FRAME_BYTES: usize = 60;
 pub const RESOLVE_TICKS: u64 = 300;
 pub const NEIGHBOR_TICKS: u64 = 1000;
 pub const SESSION_TICKS: u64 = 2500;
-const LOCAL_MAC: EthernetAddress = EthernetAddress([0x52, 0x54, 0, 0x12, 0x34, 0x56]);
-const PEER_MAC: EthernetAddress = EthernetAddress([2, 0, 0, 0, 0, 1]);
-const LOCAL_IP: Ipv4Address = Ipv4Address::new(192, 0, 2, 1);
-const PEER_IP: Ipv4Address = Ipv4Address::new(192, 0, 2, 2);
+pub(super) const LOCAL_MAC: EthernetAddress = EthernetAddress([0x52, 0x54, 0, 0x12, 0x34, 0x56]);
+pub(super) const PEER_MAC: EthernetAddress = EthernetAddress([2, 0, 0, 0, 0, 1]);
+pub(super) const LOCAL_IP: Ipv4Address = Ipv4Address::new(192, 0, 2, 1);
+pub(super) const PEER_IP: Ipv4Address = Ipv4Address::new(192, 0, 2, 2);
 const GUEST_DATA: [u8; 18] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
 #[cfg(test)]
 const PEER_DATA: [u8; 18] = [
@@ -180,40 +180,11 @@ fn classify(bytes: &[u8], incoming: bool) -> Option<Event> {
         return None;
     }
     match frame.ethertype() {
-        EthernetProtocol::Arp => {
-            let packet = ArpPacket::new_checked(frame.payload()).ok()?;
-            let ArpRepr::EthernetIpv4 {
-                operation,
-                source_hardware_addr,
-                source_protocol_addr,
-                target_hardware_addr,
-                target_protocol_addr,
-            } = ArpRepr::parse(&packet).ok()?
-            else {
-                return None;
-            };
-            if source_hardware_addr != source_mac
-                || source_protocol_addr != source_ip
-                || target_protocol_addr != target_ip
-                || bytes[42..].iter().any(|b| *b != 0)
-            {
-                return None;
-            }
-            match operation {
-                ArpOperation::Request
-                    if frame.dst_addr() == EthernetAddress::BROADCAST
-                        && target_hardware_addr == EthernetAddress([0; 6]) =>
-                {
-                    Some(Event::ArpRequest)
-                }
-                ArpOperation::Reply
-                    if frame.dst_addr() == target_mac && target_hardware_addr == target_mac =>
-                {
-                    Some(Event::ArpReply)
-                }
-                _ => None,
-            }
-        }
+        EthernetProtocol::Arp => Some(if arp_reply(bytes, incoming)? {
+            Event::ArpReply
+        } else {
+            Event::ArpRequest
+        }),
         EthernetProtocol::Ipv4 if frame.dst_addr() == target_mac => {
             let ip = Ipv4Packet::new_checked(frame.payload()).ok()?;
             let caps = ChecksumCapabilities::default();
@@ -261,6 +232,54 @@ fn classify(bytes: &[u8], incoming: bool) -> Option<Event> {
     }
 }
 
+/// Validate the fixed peer's complete ARP frame. Return whether it is a reply.
+pub(super) fn arp_reply(bytes: &[u8], incoming: bool) -> Option<bool> {
+    if bytes.len() != FRAME_BYTES {
+        return None;
+    }
+    let frame = EthernetFrame::new_checked(bytes).ok()?;
+    let (source_mac, source_ip, target_mac, target_ip) = if incoming {
+        (PEER_MAC, PEER_IP, LOCAL_MAC, LOCAL_IP)
+    } else {
+        (LOCAL_MAC, LOCAL_IP, PEER_MAC, PEER_IP)
+    };
+    if frame.ethertype() != EthernetProtocol::Arp || frame.src_addr() != source_mac {
+        return None;
+    }
+    let packet = ArpPacket::new_checked(frame.payload()).ok()?;
+    let ArpRepr::EthernetIpv4 {
+        operation,
+        source_hardware_addr,
+        source_protocol_addr,
+        target_hardware_addr,
+        target_protocol_addr,
+    } = ArpRepr::parse(&packet).ok()?
+    else {
+        return None;
+    };
+    if source_hardware_addr != source_mac
+        || source_protocol_addr != source_ip
+        || target_protocol_addr != target_ip
+        || bytes[42..].iter().any(|b| *b != 0)
+    {
+        return None;
+    }
+    match operation {
+        ArpOperation::Request
+            if frame.dst_addr() == EthernetAddress::BROADCAST
+                && target_hardware_addr == EthernetAddress([0; 6]) =>
+        {
+            Some(false)
+        }
+        ArpOperation::Reply
+            if frame.dst_addr() == target_mac && target_hardware_addr == target_mac =>
+        {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
 fn ethernet(
     bytes: &mut [u8; FRAME_BYTES],
     incoming: bool,
@@ -279,7 +298,7 @@ fn ethernet(
     frame.set_ethertype(protocol);
 }
 
-fn arp(incoming: bool, reply: bool) -> [u8; FRAME_BYTES] {
+pub(super) fn arp(incoming: bool, reply: bool) -> [u8; FRAME_BYTES] {
     let mut bytes = [0; FRAME_BYTES];
     ethernet(&mut bytes, incoming, EthernetProtocol::Arp, reply);
     let mut packet = ArpPacket::new_unchecked(&mut bytes[14..42]);

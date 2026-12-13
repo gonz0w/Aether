@@ -301,9 +301,12 @@ pub fn build(b: *std.Build) void {
     const native_loopback = b.option(bool, "native-loopback", "Isolated native init TCP loopback experiment") orelse false;
     const native_ipv4 = b.option(bool, "native-ipv4", "Isolated native ARP and IPv4 echo") orelse false;
     const driver_only = b.option(bool, "native-virtio-net", "Isolated native VirtIO network driver") orelse false;
-    if (driver_only and native_ipv4) @panic("select only one VirtIO network image");
-    const native_virtio_net = driver_only or native_ipv4;
-    options.addOption(bool, "native_ipv4", native_ipv4);
+    const native_udp = b.option(bool, "native-udp", "Isolated native UDP client and service") orelse false;
+    if ((driver_only and native_ipv4) or (native_udp and (driver_only or native_ipv4)))
+        @panic("select only one VirtIO network image");
+    const native_virtio_net = driver_only or native_ipv4 or native_udp;
+    options.addOption(bool, "native_udp", native_udp);
+    options.addOption(bool, "native_ipv4", native_ipv4 or native_udp);
     if (native_loopback and native_virtio_net) @panic("loopback excludes device access");
     if ((native_loopback or native_virtio_net) and (release_artifact or smp or native_c_image == null or native_memory or
         native_init_sustained or native_process_freeze or native_runner_local or native_threads or native_fs_session))
