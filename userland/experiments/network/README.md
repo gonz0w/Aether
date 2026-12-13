@@ -1,0 +1,95 @@
+# Rust IPv4 loopback
+
+This isolated experiment evaluates [smoltcp 0.14.0](https://docs.rs/smoltcp/0.14.0/smoltcp/)
+for [Aether networking](../../../docs/NETWORKING.md). It compiles a
+`no_std` library for `x86_64-unknown-none`. The checks run the same adapter
+on the build host with in-memory packets. They use no host sockets or NIC.
+Nothing in this directory starts a guest, creates a system service or
+changes either boot image.
+
+## Run the experiment
+
+Use Rust and Cargo 1.98.0 with the bare target installed. From the repository
+root, enter the following commands in one shell. The fetch step needs
+crates.io access on first use. Keep the dependency cache separate from
+generated build files. Use the default upstream configuration with no
+`SMOLTCP_*` overrides.
+
+```sh
+cd userland/experiments/network
+export CARGO_HOME="$PWD/../../../.deps/net-cargo"
+export CARGO_TARGET_DIR="$PWD/../../build/net199"
+cargo +1.98.0 fetch --locked
+cargo +1.98.0 build --frozen --release --target x86_64-unknown-none
+cargo +1.98.0 test --frozen --lib
+```
+
+The build produces a Rust library under the target directory. The three
+checks exercise a full packet queue with a simultaneous reply, UDP delivery
+under backpressure followed by close and rebind, and a real TCP handshake,
+binary payload and orderly shutdown. The TCP check advances synthetic time
+in 160 steps of 100 ms. It requires observing TIME-WAIT and then CLOSED.
+A false `is_open()` alone does not establish complete teardown.
+
+The checks stop on a mismatch. Inspect the failing assertion before changing
+a bound or the lock file. Remove the owned target directory after recording
+results. The dependency cache is reusable.
+
+## Why this adapter
+
+The provider's stock loopback requires allocation. Aether uses two fixed
+1500-byte frames and permits one queued packet. A receive token borrows
+one frame while its reply token has exclusive access to the other. Queue
+pressure withholds a transmit token until the pending frame is consumed.
+A service step calls maintenance, polls at most one ingress packet and
+performs one bounded egress pass over caller-supplied socket storage.
+It never loops until the queue is empty. An immediate reply can take the
+available transmit slot. This model makes no fairness or throughput claim.
+
+For the locked release build on the bare target, Rust `size_of` reports
+3208 bytes for `Loopback` including both frames, 416 per socket slot,
+16 for `SocketSet` and 24 per UDP metadata entry. The UDP check supplies
+one socket, two metadata entries and two 32-byte buffers. TCP uses two
+sockets and four 256-byte buffers. These are object sizes, excluding code,
+call stacks and temporaries. A native service still needs measured sizing.
+
+## Provider decision
+
+Keep smoltcp as a candidate for native loopback. Its IP device interface
+allows bounded processing and borrowed storage without writing a TCP stack.
+The experiment's owner supplies all socket storage, timestamps and the seed.
+Only tests use a fixed seed and clock. Native use requires a monotonic time
+source and a fresh authorized seed, with startup refusal if unavailable.
+An untrusted caller must never supply a provider handle directly. Check
+capacity before adding a socket because inserting into a full fixed
+`SocketSet` can panic. The experiment only inserts statically known sockets.
+
+Before adopting this stack for a device, check native readiness and
+cancellation, resource limits, entropy quality, timer behavior under load,
+interoperability with an independent peer, congestion control, and driver
+cleanup. This configuration omits Ethernet, IPv6, fragmentation and optional
+TCP congestion algorithms. It cannot establish readiness for external traffic.
+
+## Dependency and license record
+
+[Cargo.toml](Cargo.toml) disables smoltcp defaults and selects only
+`medium-ip`, `proto-ipv4`, `socket-udp` and `socket-tcp`. Cargo enables
+the common `socket` feature. [Cargo.lock](Cargo.lock) pins the crates.io
+versions and SHA-256 checksums. The eight unmodified upstream crates retain
+their terms.
+
+| Crates | Declared license choices |
+| --- | --- |
+| smoltcp, managed | 0BSD |
+| bitflags, cfg-if, hash32, heapless, stable_deref_trait | MIT or Apache-2.0 |
+| byteorder | Unlicense or MIT |
+
+The smoltcp build script generates configuration. The heapless script checks
+target properties and may invoke rustc to probe compiler support. The host
+build trusts those scripts and the pinned toolchain. The adapter forbids
+unsafe Rust in first-party code. This says nothing about unsafe code in
+dependencies. No third-party source or binaries are distributed here.
+Preserve [required notices](../../../docs/LICENSING.md) before distributing
+a linked artifact. Review features, scripts, licenses and resource costs on
+any pin change. Removing this standalone crate and its documentation links
+leaves the OS build unchanged.

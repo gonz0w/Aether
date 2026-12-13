@@ -2372,6 +2372,16 @@
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
     },
     {
+      "id": "AT-NETWORK-LOOPBACK",
+      "reference": "userland/experiments/network/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 180,
+      "command": "From userland/experiments/network with the documented cache, target directory and Rust 1.98.0, run cargo build --frozen --release --target x86_64-unknown-none and cargo test --frozen --lib.",
+      "invariants": "One in-flight packet, disjoint reply storage, fixed socket buffers and one incoming packet per step.",
+      "oracle": "Bare target Rust library plus host checks for queue pressure, exact UDP and TCP bytes, rebind and full TCP close after TIME-WAIT.",
+      "gaps": "No native service, socket grants, NIC, external peer, firewall or throughput qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

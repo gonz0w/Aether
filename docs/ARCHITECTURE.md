@@ -307,6 +307,14 @@ native Rust adapter precedes general registry/hotplug/graphics; no external pack
 or production service topology is selected. General service ownership, exact ABI,
 physical containment and recovery remain affected-owner implementation work.
 
+## Opt-in networking
+
+The [networking and firewall design](NETWORKING.md) assigns connections and
+packet policy to a Rust service. One driver owns the device queues. Socket,
+listener, raw traffic, observer and administrative rights remain distinct.
+Start with one flow owner and keep the default image offline. This is the
+selected design direction. The standalone loopback experiment has no NIC.
+
 ## Capability and lifetime contract
 
 - Names, numeric addresses, task/core IDs, and discovery records grant no resource authority. Invocations require a valid capability and appropriate rights.
