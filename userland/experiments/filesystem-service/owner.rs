@@ -70,8 +70,11 @@ pub use package_hash_policy::HASH_SEED_MUTATIONS;
 #[cfg(all(fs_package_query, not(fs_package_import)))]
 #[path = "package-query-policy.rs"]
 mod package_query_policy;
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 #[path = "import-engine-policy.rs"]
+mod package_query_policy;
+#[cfg(fs_development)]
+#[path = "development-engine-policy.rs"]
 mod package_query_policy;
 #[cfg(fs_package_query)]
 pub use package_query_policy::{HASH_SEED_MUTATIONS, QUERY_BYTES, QUERY_FILES};

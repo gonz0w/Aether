@@ -1,0 +1,687 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! Object-bound flat home and package grants for the interactive development image.
+use super::*;
+
+pub const IMPORT_PHASE: usize = 4;
+pub const HASH_SEED_MUTATIONS: usize = 80;
+pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
+pub const QUERY_BYTES: [usize; 19] = [0; 19];
+const PACKAGE_BYTES: usize = 48 * 1024;
+const LEASES: usize = 20;
+
+#[derive(Clone, Copy)]
+struct Lease {
+    node: Node,
+    parent: Node,
+    name: [u8; 255],
+    length: u8,
+}
+impl Lease {
+    fn name(&self) -> &[u8] {
+        &self.name[..self.length as usize]
+    }
+}
+pub(super) struct Guard {
+    root: Node,
+    package: Option<Node>,
+    home: Option<Node>,
+    leases: [Option<Lease>; LEASES],
+}
+impl Guard {
+    pub(super) const fn new(root: Node) -> Self {
+        Self {
+            root,
+            package: None,
+            home: None,
+            leases: [None; LEASES],
+        }
+    }
+    fn same(root: Option<Node>, node: Node) -> bool {
+        root.is_some_and(|v| v.identity() == node.identity())
+    }
+    fn lease(&self, node: Node) -> Result<Lease, Error> {
+        self.leases
+            .iter()
+            .flatten()
+            .find(|v| v.node.identity() == node.identity())
+            .copied()
+            .ok_or(Error::Denied)
+    }
+    fn flat(&self, parent: Node, name: &[u8]) -> bool {
+        valid_name(name)
+            && (Self::same(self.home, parent)
+                || Self::same(self.package, parent) && matches!(name, b"candidate" | b"bytecount")
+                || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
+    }
+    fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
+        if !self.flat(parent, name) {
+            return Err(Error::Denied);
+        }
+        if parent.identity() == self.root.identity() {
+            if node.kind != Kind::Directory {
+                return Err(Error::InvalidMetadata);
+            }
+            if name == b"pkg" {
+                self.package = Some(node);
+            } else {
+                self.home = Some(node);
+            }
+        } else if node.kind != Kind::File {
+            return Err(Error::Denied);
+        }
+        if let Some(lease) = self
+            .leases
+            .iter_mut()
+            .flatten()
+            .find(|v| v.parent.identity() == parent.identity() && v.name() == name)
+        {
+            if lease.node.identity() != node.identity() || lease.node.kind != node.kind {
+                return Err(Error::Stale);
+            }
+            lease.node = node;
+            return Ok(());
+        }
+        if self
+            .leases
+            .iter()
+            .flatten()
+            .any(|v| v.node.identity() == node.identity())
+        {
+            return Err(Error::InvalidMetadata);
+        }
+        let slot = self
+            .leases
+            .iter_mut()
+            .find(|v| v.is_none())
+            .ok_or(Error::Full)?;
+        let mut bytes = [0; 255];
+        bytes[..name.len()].copy_from_slice(name);
+        *slot = Some(Lease {
+            node,
+            parent,
+            name: bytes,
+            length: name.len() as u8,
+        });
+        Ok(())
+    }
+}
+fn valid_name(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && !matches!(name, b"." | b"..")
+        && !name.contains(&0)
+        && !name.contains(&b'/')
+}
+impl<B: Backend, C: Clock> Owner<B, C> {
+    pub fn select_hash_root(
+        &mut self,
+        peer: u64,
+        session: Session,
+        handle: Handle,
+    ) -> Result<(), Error> {
+        let open = self.handles[self.open(peer, session, handle)?].ok_or(Error::Stale)?;
+        if !Guard::same(self.import_guard.package, open.node)
+            || !open.rights.contains(Rights::new(31)?)
+        {
+            return Err(Error::Denied);
+        }
+        self.query_directories[0] = Some(open.node);
+        Ok(())
+    }
+    pub(super) fn hash_lookup(&self, parent: Node, name: &[u8]) -> Result<(), Error> {
+        self.import_guard
+            .flat(parent, name)
+            .then_some(())
+            .ok_or(Error::Denied)
+    }
+    pub(super) fn hash_lookup_observed(
+        &mut self,
+        parent: Node,
+        name: &[u8],
+        node: Node,
+    ) -> Result<(), Error> {
+        let m = self.backend.as_mut().ok_or(Error::Closed)?.metadata(node)?;
+        if m.parent != parent.object
+            || (m.node.object, m.node.generation) != node.identity()
+            || m.uid != 1000
+            || m.gid != 1000
+            || m.links != 1 && node.kind == Kind::File
+        {
+            return Err(Error::InvalidMetadata);
+        }
+        self.import_guard.observe(parent, name, node)
+    }
+    pub(super) fn import_created(
+        &mut self,
+        parent: Node,
+        name: &[u8],
+        node: Node,
+    ) -> Result<(), Error> {
+        self.hash_lookup_observed(parent, name, node)
+    }
+    pub(super) fn import_removed(&mut self, node: Node) {
+        for slot in &mut self.import_guard.leases {
+            if slot.is_some_and(|v| v.node.identity() == node.identity()) {
+                *slot = None;
+            }
+        }
+    }
+    pub(super) fn hash_namespace(
+        &self,
+        parent: Node,
+        operation: &Mutation<'_>,
+    ) -> Result<(), Error> {
+        if matches!(operation, Mutation::Create(_) | Mutation::MakeDirectory(_))
+            && self.import_guard.leases.iter().all(Option::is_some)
+        {
+            return Err(Error::Full);
+        }
+        let allowed = match operation {
+            Mutation::MakeDirectory(name) => {
+                parent.identity() == self.root.identity() && matches!(*name, b"pkg" | b"home")
+            }
+            Mutation::Create(name) | Mutation::Remove(name) => {
+                valid_name(name)
+                    && (Guard::same(self.import_guard.home, parent)
+                        || Guard::same(self.import_guard.package, parent) && *name == b"candidate")
+            }
+            // The extended rename operation binds the held child and updates provenance.
+            Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
+        };
+        (allowed
+            && self
+                .identity
+                .is_some_and(|id| id.credentials() == (1000, 1000)))
+        .then_some(())
+        .ok_or(Error::Denied)
+    }
+    pub(super) fn hash_write(
+        &mut self,
+        file: Node,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let lease = self.import_guard.lease(file)?;
+        let maximum = if Guard::same(self.import_guard.home, lease.parent) {
+            4096
+        } else if Guard::same(self.import_guard.package, lease.parent)
+            && lease.name() == b"candidate"
+        {
+            PACKAGE_BYTES
+        } else {
+            return Err(Error::Denied);
+        };
+        offset
+            .checked_add(bytes.len() as u64)
+            .filter(|end| *end <= maximum as u64)
+            .map(|_| ())
+            .ok_or(Error::Denied)
+    }
+    pub(super) fn import_write_committed(&mut self, _file: Node) -> Result<(), Error> {
+        Ok(())
+    }
+    pub(super) fn import_finish(&self) -> Result<(), Error> {
+        Ok(())
+    }
+    pub(super) fn import_directory(&self, node: Node) -> Result<(), Error> {
+        (Guard::same(self.import_guard.home, node) || Guard::same(self.import_guard.package, node))
+            .then_some(())
+            .ok_or(Error::Denied)
+    }
+    fn current(&mut self, lease: Lease) -> Result<(), Error> {
+        let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+        let actual = backend.lookup(lease.parent, lease.name())?;
+        let metadata = backend.metadata(actual)?;
+        if actual.identity() != lease.node.identity()
+            || metadata.parent != lease.parent.object
+            || actual.kind != lease.node.kind
+            || metadata.uid != 1000
+            || metadata.gid != 1000
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+    fn effect(&mut self, operation: ImportMutation<'_>) -> Result<Completion, Error> {
+        if self.writes == MUTATION_LIMIT || self.write_used {
+            return Err(Error::WriteLimit);
+        }
+        let utc = self.clock.utc()?;
+        if utc.seconds > i64::MAX as u64 || utc.nanoseconds >= 1_000_000_000 {
+            return Err(Error::Clock);
+        }
+        self.writes = self.writes.checked_add(1).ok_or(Error::WriteLimit)?;
+        self.write_used = true;
+        let outcome = self
+            .backend
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .import_mutation(operation, utc);
+        match outcome {
+            Ok(c) if c.error == 0 && c.bytes_staged == 0 && c.state == 2 && c.txg > 0 => {
+                self.write_used = false;
+                Ok(c)
+            }
+            Ok(c) => {
+                self.retire();
+                if c.bytes_staged == 0
+                    && (1..=4095).contains(&c.error)
+                    && c.state == 0
+                    && c.txg == 0
+                {
+                    Err(Error::Backend(c.error))
+                } else {
+                    Err(Error::WriteFailed(c))
+                }
+            }
+            Err(Lost) => {
+                self.retire();
+                Err(Error::Uncertain)
+            }
+        }
+    }
+    pub fn import_mode(
+        &mut self,
+        _peer: u64,
+        _session: Session,
+        _handle: Handle,
+        _mode: u64,
+    ) -> Result<Completion, Error> {
+        Err(Error::Denied)
+    }
+    pub fn import_rename(
+        &mut self,
+        peer: u64,
+        session: Session,
+        directories: (Handle, Handle),
+        child: Handle,
+        from: &[u8],
+        to: &[u8],
+    ) -> Result<Completion, Error> {
+        let source = self.handles[self.open(peer, session, directories.0)?].ok_or(Error::Stale)?;
+        let destination =
+            self.handles[self.open(peer, session, directories.1)?].ok_or(Error::Stale)?;
+        let file = self.handles[self.open(peer, session, child)?].ok_or(Error::Stale)?;
+        let lease = self.import_guard.lease(file.node)?;
+        let required = Rights::new(9)?;
+        let publish = Guard::same(self.import_guard.package, source.node)
+            && from == b"candidate"
+            && to == b"bytecount";
+        if !valid_name(from)
+            || !valid_name(to)
+            || from == to
+            || source.node.identity() != destination.node.identity()
+            || !source.rights.contains(required)
+            || !destination.rights.contains(required)
+            || lease.parent.identity() != source.node.identity()
+            || lease.name() != from
+            || file.node.kind != Kind::File
+            || !(Guard::same(self.import_guard.home, source.node) || publish)
+        {
+            return Err(Error::Denied);
+        }
+        self.current(lease)?;
+        match self
+            .backend
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .lookup(destination.node, to)
+        {
+            Err(Error::Backend(2)) => (),
+            Ok(_) => return Err(Error::Backend(17)),
+            Err(error) => return Err(error),
+        }
+        let completion = self.effect(ImportMutation::Rename {
+            source: source.node,
+            destination: destination.node,
+            child: file.node,
+            from,
+            to,
+        })?;
+        for record in self.import_guard.leases.iter_mut().flatten() {
+            if record.node.identity() == file.node.identity() {
+                record.name.fill(0);
+                record.name[..to.len()].copy_from_slice(to);
+                record.length = to.len() as u8;
+            }
+        }
+        let validation = (|| {
+            self.current(self.import_guard.lease(file.node)?)?;
+            let refreshed = self
+                .backend
+                .as_mut()
+                .ok_or(Error::Closed)?
+                .directory(source.node)?;
+            if refreshed.identity() != source.node.identity() {
+                return Err(Error::Stale);
+            }
+            for open in self.handles.iter_mut().flatten() {
+                if open.node.identity() == refreshed.identity() {
+                    open.node = refreshed;
+                }
+            }
+            Ok(())
+        })();
+        if validation.is_err() {
+            self.retire();
+            return Err(Error::WriteFailed(Completion {
+                error: 5,
+                ..completion
+            }));
+        }
+        Ok(completion)
+    }
+}
+
+#[cfg(test)]
+mod development_tests {
+    use super::*;
+    struct Storage {
+        effects: usize,
+        fail: bool,
+        published: bool,
+        renamed: bool,
+        size: u64,
+    }
+    struct Time;
+    impl Clock for Time {
+        fn utc(&mut self) -> Result<Utc, Error> {
+            Ok(Utc {
+                seconds: 1,
+                nanoseconds: 0,
+            })
+        }
+    }
+    fn node(id: u64, size: u64) -> Node {
+        Node::new(
+            id,
+            1,
+            size,
+            if id <= 3 { Kind::Directory } else { Kind::File },
+        )
+    }
+    impl Backend for Storage {
+        fn root(&mut self) -> Result<Node, Error> {
+            Ok(node(1, 2))
+        }
+        fn lookup(&mut self, parent: Node, name: &[u8]) -> Result<Node, Error> {
+            match (parent.object, name) {
+                (1, b"pkg") => Ok(node(2, 2)),
+                (1, b"home") => Ok(node(3, 1)),
+                (2, b"candidate") if !self.published => Ok(node(4, 0)),
+                (2, b"bytecount") if self.published => Ok(node(4, 0)),
+                (3, b"note") if !self.renamed => Ok(node(5, self.size)),
+                (3, b"saved") if self.renamed => Ok(node(5, self.size)),
+                _ => Err(Error::Backend(2)),
+            }
+        }
+        fn directory(&mut self, node: Node) -> Result<Node, Error> {
+            Ok(node)
+        }
+        fn metadata(&mut self, n: Node) -> Result<Metadata, Error> {
+            Ok(Metadata {
+                node: filesystem_metadata::Node {
+                    object: n.object,
+                    generation: n.generation,
+                    size: n.size,
+                    mode: if n.kind == Kind::Directory {
+                        0o040700
+                    } else {
+                        0o100600
+                    },
+                },
+                parent: match n.object {
+                    4 => 2,
+                    5 => 3,
+                    _ => 1,
+                },
+                links: 1,
+                uid: 1000,
+                gid: 1000,
+                ..Metadata::default()
+            })
+        }
+        fn read(&mut self, _: Node, _: u64, _: &mut [u8]) -> Result<usize, Error> {
+            unreachable!()
+        }
+        fn write(
+            &mut self,
+            n: Node,
+            offset: u64,
+            bytes: &[u8],
+            _: Utc,
+        ) -> Result<Completion, Lost> {
+            self.effects += 1;
+            if self.fail {
+                return Err(Lost);
+            }
+            if n.object == 5 {
+                self.size = self.size.max(offset + bytes.len() as u64);
+            }
+            Ok(Completion {
+                error: 0,
+                txg: 1,
+                bytes_staged: bytes.len() as u64,
+                state: 2,
+            })
+        }
+        fn mutate(&mut self, _: Node, _: Namespace<'_>, _: Utc) -> Result<Completion, Lost> {
+            unreachable!()
+        }
+        fn import_mutation(
+            &mut self,
+            operation: ImportMutation<'_>,
+            _: Utc,
+        ) -> Result<Completion, Lost> {
+            self.effects += 1;
+            if self.fail {
+                return Err(Lost);
+            }
+            match operation {
+                ImportMutation::Rename { child, .. } => {
+                    if child.object == 4 {
+                        self.published = true;
+                    } else {
+                        self.renamed = true;
+                    }
+                }
+                _ => unreachable!(),
+            }
+            Ok(Completion {
+                error: 0,
+                txg: 1,
+                bytes_staged: 0,
+                state: 2,
+            })
+        }
+    }
+    fn setup() -> (Owner<Storage, Time>, Attachment, Entry, Entry) {
+        let mut owner = Owner::new(
+            Storage {
+                effects: 0,
+                fail: false,
+                published: false,
+                renamed: false,
+                size: 0,
+            },
+            Time,
+            1,
+        )
+        .unwrap();
+        owner.set_namespace_identity(Identity::new(1000, 1000).unwrap());
+        let admin = owner.attach(1, Rights::new(31).unwrap()).unwrap();
+        let pkg = owner
+            .lookup(
+                1,
+                admin.session,
+                admin.root.handle,
+                b"pkg",
+                Rights::new(31).unwrap(),
+            )
+            .unwrap();
+        let home = owner
+            .lookup(
+                1,
+                admin.session,
+                admin.root.handle,
+                b"home",
+                Rights::new(31).unwrap(),
+            )
+            .unwrap();
+        owner
+            .select_hash_root(1, admin.session, pkg.handle)
+            .unwrap();
+        (owner, admin, pkg, home)
+    }
+    #[test]
+    fn development_grants_bind_distinct_roots_and_reject_escape_before_effect() {
+        let (mut owner, admin, pkg, home) = setup();
+        let grant = owner.attach_home(1, admin.session, home.handle, 2).unwrap();
+        assert_eq!(
+            owner.handles[owner.open(2, grant.session, grant.root.handle).unwrap()]
+                .unwrap()
+                .node
+                .identity(),
+            (2, 1)
+        );
+        assert_eq!(
+            owner.handles[owner.open(2, grant.session, grant.home.handle).unwrap()]
+                .unwrap()
+                .node
+                .identity(),
+            (3, 1)
+        );
+        assert_eq!(
+            owner.lookup(2, grant.session, grant.root.handle, b"home", Rights::READ),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.lookup(2, grant.session, grant.home.handle, b"../pkg", Rights::READ),
+            Err(Error::Invalid)
+        );
+        assert!(owner
+            .namespace(
+                1,
+                admin.session,
+                pkg.handle,
+                Mutation::Create(b"unapproved")
+            )
+            .is_err());
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
+    #[test]
+    fn development_home_write_append_and_limit_preserve_accounting() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = owner
+            .lookup(
+                1,
+                admin.session,
+                home.handle,
+                b"note",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            owner
+                .write(1, admin.session, file.handle, 0, b"hi")
+                .unwrap()
+                .bytes,
+            2
+        );
+        assert_eq!(
+            owner
+                .write(1, admin.session, file.handle, 2, b"!")
+                .unwrap()
+                .bytes,
+            1
+        );
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 3);
+        assert_eq!(
+            owner.write(1, admin.session, file.handle, 3, &[1; 4096]),
+            Err(Error::Denied)
+        );
+        owner.writes = 80;
+        assert_eq!(
+            owner.write(1, admin.session, file.handle, 3, b"x"),
+            Err(Error::WriteLimit)
+        );
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+    }
+    #[test]
+    fn development_package_publication_is_confined_and_installed_write_denied() {
+        let (mut owner, admin, pkg, home) = setup();
+        let file = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        assert!(owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, home.handle),
+                file.handle,
+                b"candidate",
+                b"bytecount"
+            )
+            .is_err());
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                file.handle,
+                b"candidate",
+                b"bytecount",
+            )
+            .unwrap();
+        assert_eq!(
+            owner.write(1, admin.session, file.handle, 0, b"x"),
+            Err(Error::Denied)
+        );
+        assert!(owner
+            .namespace(1, admin.session, pkg.handle, Mutation::Remove(b"bytecount"))
+            .is_err());
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
+    }
+    #[test]
+    fn development_rename_updates_held_provenance_and_uncertain_effect_retires() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = owner
+            .lookup(
+                1,
+                admin.session,
+                home.handle,
+                b"note",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (home.handle, home.handle),
+                file.handle,
+                b"note",
+                b"saved",
+            )
+            .unwrap();
+        assert_eq!(
+            owner.import_guard.lease(node(5, 0)).unwrap().name(),
+            b"saved"
+        );
+        owner
+            .write(1, admin.session, file.handle, 0, b"ok")
+            .unwrap();
+        owner.backend.as_mut().unwrap().fail = true;
+        assert_eq!(
+            owner.write(1, admin.session, file.handle, 2, b"x"),
+            Err(Error::Uncertain)
+        );
+        assert!(owner.poisoned && owner.backend.is_none());
+    }
+}

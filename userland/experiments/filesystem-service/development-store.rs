@@ -1,0 +1,369 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! One serialized shell. Only live open descriptions pin name slots.
+use super::*;
+#[path = "../../../pkg-mgr/development.rs"]
+mod package;
+pub use package::{Caches, Payload};
+pub const PM: u8 = 1; // initial /home cwd
+const ROOT: u8 = 0;
+const PKG: u8 = 2;
+const TERM: u8 = 3;
+const RC: u8 = 4;
+const IMPORT: u8 = 5;
+const LIST: u8 = 6;
+const VERIFY: u8 = 7;
+const COMMAND: u8 = 8;
+const TERM_DIR: u8 = 9;
+const BASE: u8 = 10;
+const LIMIT: usize = 4096;
+#[derive(Clone, Copy)]
+pub struct Open {
+    pub node: u8,
+    pub physical: Option<Handle>,
+    pub read: bool,
+    pub write: bool,
+    pub append: bool,
+}
+#[derive(Clone, Copy)]
+struct Leaf {
+    name: [u8; 64],
+    len: u8,
+    size: u64,
+    opens: u8,
+}
+impl Leaf {
+    const EMPTY: Self = Self {
+        name: [0; 64],
+        len: 0,
+        size: 0,
+        opens: 0,
+    };
+    fn bytes(&self) -> &[u8] {
+        &self.name[..self.len as usize]
+    }
+    fn set(&mut self, name: &[u8]) {
+        self.name[..name.len()].copy_from_slice(name);
+        self.len = name.len() as u8;
+    }
+}
+pub struct Source<T: Channel> {
+    pub client: Client<T>,
+    pub ready: bool,
+    payload: Payload<'static>,
+    image: &'static mut [u8],
+    workspace: [u8; 4096],
+    leaves: [Leaf; 16],
+}
+fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
+    let name = if let Some(n) = path.strip_prefix(b"/home/") {
+        n
+    } else if dir == PM {
+        path.strip_prefix(b"./").unwrap_or(path)
+    } else {
+        return Err(-13);
+    };
+    if name.is_empty()
+        || name.len() > 64
+        || matches!(name, b"." | b".." | b".terminfo")
+        || name.contains(&0)
+        || name.contains(&b'/')
+    {
+        return Err(-13);
+    }
+    Ok(name)
+}
+fn contents(node: u8) -> &'static [u8] {
+    match node {
+        TERM => include_bytes!(env!("AETHER_ZSH_TERMINFO")),
+        RC => include_bytes!("development.zshrc"),
+        IMPORT => b"installed bytecount 0.1\n",
+        LIST => b"bytecount 0.1\n",
+        VERIFY => b"verified bytecount 0.1\n",
+        _ => b"",
+    }
+}
+impl<T: Channel> Source<T> {
+    pub unsafe fn initialize(p: *mut Self, payload: Payload<'static>) {
+        // SAFETY: unique final allocation. Caller initializes Client before publishing.
+        unsafe {
+            core::ptr::addr_of_mut!((*p).ready).write(false);
+            core::ptr::addr_of_mut!((*p).payload).write(payload);
+            core::ptr::addr_of_mut!((*p).image).write(&mut []);
+            core::ptr::addr_of_mut!((*p).workspace).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*p).leaves).write([Leaf::EMPTY; 16]);
+        }
+    }
+    pub fn cold(&mut self, _: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
+        if self.ready || c.0.len() != self.payload.image.len() {
+            return Err(Error::Invalid);
+        }
+        self.image = c.0;
+        self.ready = true;
+        Ok(())
+    }
+    pub fn is_directory(&self, node: u8) -> bool {
+        node <= PKG || node == TERM_DIR
+    }
+    pub fn path(&self, node: u8, out: &mut [u8]) -> Result<usize, i64> {
+        let path: &[u8] = match node {
+            ROOT => b"/\0",
+            PM => b"/home\0",
+            PKG => b"/pkg\0",
+            TERM_DIR => b"/home/.terminfo\0",
+            _ => return Err(-20),
+        };
+        out[..path.len()].copy_from_slice(path);
+        Ok(path.len())
+    }
+    fn leaf(&mut self, name: &[u8]) -> Result<u8, i64> {
+        let i = self
+            .leaves
+            .iter()
+            .position(|l| l.bytes() == name)
+            .or_else(|| self.leaves.iter().position(|l| l.opens == 0))
+            .ok_or(-24)?;
+        self.leaves[i].set(name);
+        Ok(BASE + i as u8)
+    }
+    fn info(&mut self, node: u8) -> &mut Leaf {
+        &mut self.leaves[(node - BASE) as usize]
+    }
+    pub fn resolve(&mut self, dir: u8, path: &[u8]) -> Result<u8, i64> {
+        match path {
+            b"/" => Ok(ROOT),
+            b"." => Ok(dir),
+            b"/home" | b"/home/" => Ok(PM),
+            b"/pkg" => Ok(PKG),
+            b"/home/.terminfo" => Ok(TERM_DIR),
+            b"/home/.terminfo/v/vt100" | b"/home/.terminfo/76/vt100" => Ok(TERM),
+            b"/dev/.zshrc" => Ok(RC),
+            b"/dev/pkg/import" => Ok(IMPORT),
+            b"/dev/pkg/list" => Ok(LIST),
+            b"/dev/pkg/verify" => Ok(VERIFY),
+            b"/pkg/bytecount" => {
+                let root = self.client.root().map_err(error)?;
+                let e = self.client.lookup(root, b"bytecount", 18).map_err(error)?;
+                self.client.close(e.handle).map_err(error)?;
+                if e.kind != Kind::File || e.size != self.payload.installed.len() as u64 {
+                    return Err(-8);
+                }
+                Ok(COMMAND)
+            }
+            _ => {
+                if path.starts_with(b"/") && !path.starts_with(b"/home/") {
+                    return Err(-2);
+                }
+                let name = home_name(dir, path)?;
+                let home = self.client.home().map_err(error)?;
+                let e = self.client.lookup(home, name, 18).map_err(error)?;
+                self.client.close(e.handle).map_err(error)?;
+                if e.kind != Kind::File || e.size > LIMIT as u64 {
+                    return Err(-5);
+                }
+                let id = self.leaf(name)?;
+                self.info(id).size = e.size;
+                Ok(id)
+            }
+        }
+    }
+    pub fn metadata(&self, node: u8) -> [u8; 112] {
+        let mut raw = [0; 112];
+        let (mode, size) = match node {
+            ROOT | PKG | TERM_DIR => (0o40500, 0),
+            PM => (0o40700, 0),
+            COMMAND => (0o100500, self.image.len() as u64),
+            BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
+            _ => (0o100400, contents(node).len() as u64),
+        };
+        for (i, v) in [size, mode, 1, 1000, 1000].into_iter().enumerate() {
+            put(&mut raw, i, v);
+        }
+        raw
+    }
+    pub fn raw_metadata(&self, node: u8, _: Option<Handle>) -> Result<[u8; 112], i64> {
+        Ok(self.metadata(node))
+    }
+    pub fn open(&mut self, dir: u8, path: &[u8], flags: u64, _: u64) -> Result<Open, i64> {
+        let read = flags & 1 != 0;
+        let write = flags & 2 != 0;
+        if !read && !write || flags & 60 != 0 && !write || flags & 8 != 0 && flags & 4 == 0 {
+            return Err(-22);
+        }
+        let home = self.client.home().map_err(error)?;
+        let node = match self.resolve(dir, path) {
+            Ok(_) if flags & 12 == 12 => return Err(-17),
+            Ok(id) => id,
+            Err(-2) if flags & 4 != 0 && flags & 128 == 0 => {
+                let name = home_name(dir, path)?;
+                let id = self.leaf(name)?;
+                self.client
+                    .namespace(home, NamespaceMutation::Create(name))
+                    .map_err(|f| error(f.error))?;
+                self.info(id).size = 0;
+                id
+            }
+            Err(e) => return Err(e),
+        };
+        if flags & 128 != 0 && !self.is_directory(node) {
+            return Err(-20);
+        }
+        if write && node < BASE {
+            return Err(-13);
+        }
+        let physical = if node >= BASE {
+            let name = home_name(dir, path)?;
+            // The wire has no truncate operation. Refuse live aliases, then replace
+            // under the same held grant. This is deliberately not crash atomic.
+            if flags & 16 != 0 && self.info(node).size != 0 {
+                if self.info(node).opens != 0 {
+                    return Err(-16);
+                }
+                self.client
+                    .namespace(home, NamespaceMutation::Remove(name))
+                    .map_err(|f| error(f.error))?;
+                self.client
+                    .namespace(home, NamespaceMutation::Create(name))
+                    .map_err(|f| error(f.error))?;
+                self.info(node).size = 0;
+            }
+            let entry = self
+                .client
+                .lookup(home, name, if write { 22 } else { 18 })
+                .map_err(error)?;
+            if entry.kind != Kind::File || entry.size != self.info(node).size {
+                self.client.close(entry.handle).map_err(error)?;
+                return Err(-5);
+            }
+            self.info(node).opens += 1;
+            Some(entry.handle)
+        } else {
+            match node {
+                IMPORT => self.install().map_err(error)?,
+                VERIFY | LIST => {
+                    self.executable().map_err(error)?;
+                }
+                COMMAND => return Err(-13),
+                _ => (),
+            }
+            None
+        };
+        Ok(Open {
+            node,
+            physical,
+            read,
+            write,
+            append: flags & 32 != 0,
+        })
+    }
+    pub fn write(&mut self, h: Open, offset: u64, data: &[u8]) -> Result<u64, i64> {
+        if !h.write {
+            return Err(-9);
+        }
+        let handle = h.physical.ok_or(-9)?;
+        let size = self.info(h.node).size;
+        let start = if h.append { size } else { offset };
+        let end = start
+            .checked_add(data.len() as u64)
+            .filter(|&n| n <= LIMIT as u64)
+            .ok_or(-27)?;
+        if start > size {
+            return Err(-22);
+        }
+        let done = self
+            .client
+            .write(handle, start, data)
+            .map_err(|f| error(f.error))?;
+        if done.bytes != data.len() {
+            self.client.abort();
+            return Err(-5);
+        }
+        self.info(h.node).size = size.max(end);
+        Ok(end)
+    }
+    pub fn unlink(&mut self, dir: u8, path: &[u8], directory: bool) -> Result<(), i64> {
+        if directory {
+            return Err(-13);
+        }
+        let name = home_name(dir, path)?;
+        let home = self.client.home().map_err(error)?;
+        self.client
+            .namespace(home, NamespaceMutation::Remove(name))
+            .map_err(|f| error(f.error))?;
+        self.leaves
+            .iter_mut()
+            .filter(|l| l.bytes() == name)
+            .for_each(|l| *l = Leaf::EMPTY);
+        Ok(())
+    }
+    pub fn rename(&mut self, src: u8, from: &[u8], dst: u8, to: &[u8]) -> Result<(), i64> {
+        let name = home_name(src, from)?;
+        let dest = home_name(dst, to)?;
+        let home = self.client.home().map_err(error)?;
+        let node = self.resolve(src, from)?;
+        if name == dest {
+            return Ok(());
+        }
+        if self.info(node).opens != 0 {
+            return Err(-16);
+        }
+        let e = self.client.lookup(home, name, 18).map_err(error)?;
+        let result = self.client.import_rename(home, name, home, dest, e.handle);
+        self.client.close(e.handle).map_err(error)?;
+        result.map_err(|f| error(f.error))?;
+        self.info(node).set(dest);
+        Ok(())
+    }
+    pub fn release(&mut self) -> Result<(), Error> {
+        if self.leaves.iter().any(|l| l.opens != 0) {
+            return Err(Error::Protocol);
+        }
+        self.image.fill(0);
+        self.ready = false;
+        Ok(())
+    }
+}
+impl<T: Channel> Store for Source<T> {
+    type Handle = Open;
+    type Error = Error;
+    type Cleanup = [i64; 2];
+    fn open_read(&mut self, name: &[u8]) -> Result<Open, Error> {
+        self.open(PM, name, 1, 0).map_err(Error::Remote)
+    }
+    fn read(&mut self, h: Open, off: u64, n: usize, out: &mut [u8; 4096]) -> Result<usize, Error> {
+        if !self.ready || !h.read || n > out.len() {
+            return Err(Error::Remote(-9));
+        }
+        if let Some(handle) = h.physical {
+            return self.client.read(handle, off, n, out);
+        }
+        if self.is_directory(h.node) {
+            return Err(Error::Remote(-21));
+        }
+        let bytes = contents(h.node);
+        let at = (off as usize).min(bytes.len());
+        let len = n.min(bytes.len() - at);
+        out[..len].copy_from_slice(&bytes[at..at + len]);
+        Ok(len)
+    }
+    fn size(&mut self, h: Open) -> Result<u64, Error> {
+        Ok(word(&self.metadata(h.node), 0))
+    }
+    fn close(&mut self, h: Open) -> Result<(), Error> {
+        if let Some(handle) = h.physical {
+            self.client.close(handle)?;
+            let l = self.info(h.node);
+            l.opens = l.opens.checked_sub(1).ok_or(Error::Protocol)?;
+        }
+        Ok(())
+    }
+    fn failure_is_fatal(&self, _: Error) -> bool {
+        self.client.cleanup().is_some()
+    }
+    fn retire(&mut self) {
+        self.ready = false;
+        self.client.abort();
+    }
+    fn disconnect(&mut self) -> Result<[i64; 2], Error> {
+        self.client.disconnect_checked(|_| Ok(()))
+    }
+}

@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Development image decision (2026-12-13)
+
+For [#189](https://github.com/gonz0w/Aether/issues/189) the maintainer approved
+one persistent serial Zsh, distinct writable home and package grants, an
+immutable local bundle and measured sizing within the existing 64 MiB pool.
+Bound each operation and reuse resources only after confirmed cleanup.
+Acceptance for this development merge requires focused failure checks, a
+reviewed real QEMU session and same-disk reboot, separate review and required
+CI. The broader assembled-system qualification remains open in #141.
+
 ## Stage-specific guidance
 
 Keep [policy.toml](policy.toml) as the sole declaration of selected

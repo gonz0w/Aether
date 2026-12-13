@@ -132,6 +132,9 @@ impl State {
             // The gate also checks complete binding shape before invoking us.
             match b.kind {
                 0 | 3 => {}
+                5 if cfg!(native_development) && (1..=16).contains(&b.selector) => {
+                    used[..2].fill(true);
+                }
                 6 if cfg!(native_package_hash) && (1..=3).contains(&b.selector) => {}
                 1 | 4 if b.selector <= 2 && (b.kind == 1 || cfg!(native_package_hash)) => {
                     used[b.selector as usize] = true
@@ -242,7 +245,9 @@ impl State {
         }
         let mut held = [false; SOURCE_COUNT];
         for b in &plan.bindings {
-            if b.kind == 1 || b.kind == 2 || cfg!(native_package_hash) && b.kind == 4 {
+            if cfg!(native_development) && b.kind == 5 {
+                held[..2].fill(true);
+            } else if b.kind == 1 || b.kind == 2 || cfg!(native_package_hash) && b.kind == 4 {
                 held[b.selector as usize] = true;
             }
         }
@@ -367,7 +372,12 @@ impl State {
         let who = self.caller(caller)?;
         let mut held = [[false; SOURCE_COUNT]; 2];
         for binding in &plan.bindings {
-            if binding.kind == 1
+            if cfg!(native_development) && binding.kind == 5 {
+                held[0][..2].fill(true);
+                if binding.cloexec == 0 {
+                    held[1][..2].fill(true);
+                }
+            } else if binding.kind == 1
                 || binding.kind == 2
                 || (cfg!(native_package_hash) && binding.kind == 4)
             {

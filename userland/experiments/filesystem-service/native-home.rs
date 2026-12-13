@@ -37,9 +37,12 @@ use filesystem_bridge::policy::Kind;
     fs_home_cold_note,
     fs_package_bytecount_cold,
     fs_package_hash_cold,
-    fs_package_query_second
+    fs_package_query_second,
+    fs_development
 )))]
 use filesystem_bridge::policy::{Completion, Mutation, NamespaceObservation};
+#[cfg(fs_development)]
+use filesystem_bridge::policy::Mutation;
 use filesystem_bridge::{
     policy::{Error, Handle, Identity, Owner, Rights, Session},
     Spa,
@@ -242,7 +245,8 @@ fn fail(out: &mut HomeResult, phase: u64, error: Error) {
     fs_home_cold_note,
     fs_package_bytecount_cold,
     fs_package_hash_cold,
-    fs_package_query_second
+    fs_package_query_second,
+    fs_development
 )))]
 fn retain(
     receipt: &mut BootstrapReceipt,
@@ -419,8 +423,11 @@ fn bootstrap<B: filesystem_bridge::policy::Backend, C: filesystem_bridge::policy
 mod native_hash;
 #[cfg(all(fs_package_hash, not(fs_package_query)))]
 use native_hash::bootstrap;
-#[cfg(fs_package_query)]
+#[cfg(all(fs_package_query, not(fs_development)))]
 #[path = "native-query.rs"]
+mod native_query;
+#[cfg(fs_development)]
+#[path = "native-development.rs"]
 mod native_query;
 #[cfg(fs_package_query)]
 use native_query::bootstrap;
@@ -579,7 +586,7 @@ pub unsafe extern "C" fn aether_fs_home_run(
     }
     // Only the complete final zero-mutation report can discharge activation's
     // provisional mutation-order obligation. Failure/uncertainty retains it.
-    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold))]
+    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development))]
     if clean && output.cold_final_zero() {
         output.flags &= !ORDERED;
     }

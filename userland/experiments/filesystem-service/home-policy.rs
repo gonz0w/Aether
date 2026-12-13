@@ -58,13 +58,17 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         } else {
             15
         })?;
-        let root_rights = Rights::new(if cfg!(fs_package_query) && !cfg!(fs_package_hash_cold) {
+        let root_rights = Rights::new(if cfg!(fs_development) || cfg!(fs_package_query) && !cfg!(fs_package_hash_cold) {
             31
         } else if cfg!(fs_package_hash) {
             19
         } else {
             3
         })?;
+        #[cfg(fs_development)]
+        let delegated_root = self.query_directories[0].ok_or(Error::Denied)?;
+        #[cfg(not(fs_development))]
+        let delegated_root = self.root;
         let connection = self
             .connections
             .iter()
@@ -84,7 +88,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         self.handles[root_slot] = Some(Open {
             serial: serial + 1,
             session: serial,
-            node: self.root,
+            node: delegated_root,
             rights: root_rights,
         });
         self.handles[home_slot] = Some(Open {
@@ -98,7 +102,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 epoch: self.epoch,
                 serial,
             },
-            root: self.entry(serial + 1, self.root),
+            root: self.entry(serial + 1, delegated_root),
             home: self.entry(serial + 2, home.node),
         })
     }

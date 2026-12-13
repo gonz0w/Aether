@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Build one serial development ISO from the offline R1 prerequisites."""
+import argparse
+import importlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+image = importlib.import_module('build-persistent-zsh')
+ROOT = image.ROOT
+HERE = Path(__file__).resolve().parent
+
+
+def assemble(work, tools, engine, shell, owner):
+    inputs = work / 'inputs'
+    inputs.mkdir(mode=0o700)
+    members = {}
+    for name, path in (
+        ('filesystem.elf', engine / 'filesystem.elf'),
+        ('zsh.elf', shell / 'development-zsh.elf'),
+        ('helper.elf', shell / 'development-zsh.elf'),
+        ('owner.bin', owner / 'owner.bin'),
+        ('boot-data.bin', owner / 'boot-data.bin'),
+    ):
+        members[name] = image.read_member(path.parent, path.name)
+        (inputs / name).write_bytes(members[name])
+    raw = image.pack_envelope('development', members['filesystem.elf'], members, None)
+    lock = dict(schema='aether-r1-source-zsh-v1', roles=dict(development=dict(
+        envelope=image.digest(raw), members={k: image.digest(v) for k, v in members.items()})))
+    data = json.dumps(lock, sort_keys=True).encode()
+    (inputs / 'artifacts.json').write_bytes(data)
+    subprocess.run([sys.executable, '-B', HERE / 'build-persistent-zsh.py', 'development',
+                    work / 'iso', '--source-inputs', inputs, '--source-artifact-lock-sha256',
+                    image.digest(data), '--zig', tools['zig'], '--rustc', tools['rustc'],
+                    '--xorriso', tools['xorriso']], cwd=ROOT, check=True)
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('work', type=Path, help='new output directory under userland/build')
+    parser.add_argument('--tools-lock', type=Path, required=True)
+    parser.add_argument('--sources', type=Path, required=True)
+    parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
+    args = parser.parse_args()
+    work = args.work.absolute()
+    base = args.base.resolve(strict=True)
+    sources = args.sources.resolve(strict=True)
+    lock = args.tools_lock.resolve(strict=True)
+    tools = {}
+    for name, row in json.loads(lock.read_bytes())['tools'].items():
+        path = Path(row['path'])
+        if image.identity(path) != row['sha256']:
+            raise ValueError('tool changed: ' + name)
+        tools[name] = path
+    work.mkdir(mode=0o700)
+
+    def run(script, *argv):
+        subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, check=True)
+
+    sdk = base / 'sdk'
+    engine, shell, assets, owner = (work / name for name in ('engine', 'shell', 'assets', 'owner'))
+    compiler = ('--rustc', tools['rustc'], '--linker', tools['lld'], '--objcopy', tools['objcopy'])
+    run(HERE / 'build-r1-zsh-assets.py', '--terminfo-only', '--work', assets, '--ncurses',
+        sources / 'ncurses-6.6.tar.gz', '--tic', tools['tic'], *compiler)
+    run(ROOT / 'userland/experiments/filesystem-service/r1-zsh-source.py',
+        '--sdk', sdk, '--sources', sources, '--tools-lock', lock, '--out-dir', shell,
+        '--development-only')
+    run(ROOT / 'scripts/r1_openzfs_engine.py', 'development', '--work', engine,
+        '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
+        '--toolchain', lock)
+    run(HERE / 'build-r1-zsh-owner.py', 'development', '--work', owner, '--tools-lock', lock,
+        '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
+        '--zig', tools['zig'], '--objdump', tools['objdump'], *compiler)
+    assemble(work, tools, engine, shell, owner)
+
+
+if __name__ == '__main__':
+    main()

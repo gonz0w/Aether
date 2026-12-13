@@ -79,6 +79,11 @@ fn role_number(role: Role) -> u32 {
         Role::Find => 3,
     }
 }
+fn mode_control(expected: Expected) -> u32 {
+    if cfg!(native_development) && expected.identity.slot == 1 && expected.role == Role::Shell {
+        0x7d000001
+    } else { 0 }
+}
 fn may_request(role: Role) -> bool {
     role.may_request()
 }
@@ -115,7 +120,7 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
             } else {
                 0
             }
-        || w(raw, FACTORY_OFFSET + 4) != 0
+        || w(raw, FACTORY_OFFSET + 4) != mode_control(expected)
         || [
             FACTORY_OFFSET + 8,
             FACTORY_OFFSET + 12,
@@ -141,7 +146,7 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
     let mut used = [false; SOURCE_COUNT];
     let mut files = 0u16;
     for (index, b) in raw[112..176].chunks_exact(4).enumerate() {
-        if b[2] > 1 || b[3] != 0 {
+        if b[2] > 1 || b[3] != 0 && !(cfg!(native_development) && b[0] == 5) {
             return Err(-22);
         }
         match b[0] {
@@ -155,12 +160,17 @@ pub fn snapshot(raw: &[u8], expected: Expected) -> Result<Plan, i64> {
                 files |= bit;
             }
             4 if b[1] <= 2 => used[b[1] as usize] = true,
+            5 if cfg!(native_development) && b[1] == 0 && (1..=16).contains(&b[3]) => {
+                used[..2].fill(true);
+            }
             6 if (1..=3).contains(&b[1]) => (),
             _ => return Err(-22),
         }
         bindings[index] = Binding {
             kind: b[0],
-            selector: b[1],
+            // A duplex terminal always uses sources 0 and 1. Keep its
+            // description ID here across the fork snapshot round trip.
+            selector: if b[0] == 5 { b[3] } else { b[1] },
             cloexec: b[2],
         };
     }
@@ -240,7 +250,7 @@ pub fn rebind(raw: &mut [u8; STARTUP], expected: Expected) {
             0
         },
     );
-    p(raw, FACTORY_OFFSET + 4, 0);
+    p(raw, FACTORY_OFFSET + 4, mode_control(expected));
     for at in [
         FACTORY_OFFSET + 8,
         FACTORY_OFFSET + 12,
@@ -264,7 +274,12 @@ pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; STARTUP]) -> Result<(), i6
         },
     );
     for (index, b) in plan.bindings.iter().enumerate() {
-        raw[112 + index * 4..116 + index * 4].copy_from_slice(&[b.kind, b.selector, b.cloexec, 0]);
+        let fields = if cfg!(native_development) && b.kind == 5 {
+            [5, 0, b.cloexec, b.selector]
+        } else {
+            [b.kind, b.selector, b.cloexec, 0]
+        };
+        raw[112 + index * 4..116 + index * 4].copy_from_slice(&fields);
     }
     for (index, s) in plan.sources.iter().enumerate() {
         for (field, value) in [s.reference, s.selector, s.rights, s.bound]

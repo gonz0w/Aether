@@ -201,7 +201,7 @@ fn run(state: &mut HomeLaunchState) -> i32 {
         | CLOSE_ATTEMPTED
         | ACTIVATION
         | if cfg!(any(fs_home_cold_reopen, fs_package_hash_cold))
-            || cfg!(fs_home_cold_note) && home.mutation_attempts == 0
+            || cfg!(any(fs_home_cold_note, fs_development)) && home.mutation_attempts == 0
         {
             0
         } else {
@@ -225,7 +225,7 @@ fn run(state: &mut HomeLaunchState) -> i32 {
                 } else {
                     result::hash_seed_mutations()
                 }
-        || cfg!(fs_package_import) && match result::import_phase() {
+        || cfg!(fs_package_import) && !cfg!(fs_development) && match result::import_phase() {
             4 => home.mutation_attempts == 0 || home.mutation_attempts > 80 || service.state != 2,
             8 => !(1..=2).contains(&home.mutation_attempts) || service.state != 2 || service.bytes_staged != 2,
             _ => home.mutation_attempts != result::hash_seed_mutations(),

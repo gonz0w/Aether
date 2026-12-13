@@ -8,27 +8,31 @@ use filesystem_service::Channel;
 #[cfg(not(fs_package_import))]
 #[path = "../../../sys-init/prototypes/native-filesystem-session/query_assets.rs"]
 pub mod assets;
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 #[path = "../../../sys-init/prototypes/native-filesystem-session/import_assets.rs"]
 pub mod assets;
+#[cfg(fs_development)]
+pub use source::Payload;
+#[cfg(not(fs_development))]
 pub use assets::Payload;
 #[path = "file-descriptions.rs"]
 #[allow(dead_code)]
 mod descriptions;
 use descriptions::{Descriptions, Failure, Seek, Store};
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 #[path = "import-namespace.rs"]
 pub mod import_namespace;
-#[path = "query-store.rs"]
+#[cfg_attr(not(fs_development), path = "query-store.rs")]
+#[cfg_attr(fs_development, path = "development-store.rs")]
 mod source;
 pub use source::Caches;
 use source::{Open, Source};
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 #[path = "import-callback.rs"]
 mod import_callback;
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 use import_callback::Grant;
-#[cfg(fs_package_import)]
+#[cfg(all(fs_package_import, not(fs_development)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Full,
@@ -197,13 +201,13 @@ pub struct Files<T: Channel> {
     sequence: [u64; VIEWS],
     pending: [bool; VIEWS],
     ticket: Option<(Binding, Exec)>,
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     scopes: [Scope; VIEWS],
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     enumerated: [[u64; 2]; VIEWS],
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     pending_enumerated: [[u64; 2]; VIEWS],
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     ticket_scope: Option<Scope>,
     retired: bool,
 }
@@ -224,7 +228,7 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
-            #[cfg(fs_package_import)]
+            #[cfg(all(fs_package_import, not(fs_development)))]
             {
                 core::ptr::addr_of_mut!((*pointer).scopes).write([Scope::Full; VIEWS]);
                 core::ptr::addr_of_mut!((*pointer).enumerated).write([[0; 2]; VIEWS]);
@@ -253,6 +257,7 @@ impl<T: Channel> Files<T> {
         self.descriptions.source.ready = false;
         self.descriptions.source.client.abort()
     }
+    #[cfg(not(fs_development))]
     pub fn seed(&mut self, work: &mut [u8; 4096]) -> Result<usize, Error> {
         self.descriptions.source.seed(work)
     }
@@ -299,7 +304,7 @@ impl<T: Channel> Files<T> {
         self.views[c] = Some(child);
         self.cwd[c] = self.cwd[p];
         self.shell[c] = true;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.scopes[c] = match self.scopes[p] {
                 Scope::Find { grant, output } => Scope::FindCopy {
@@ -331,7 +336,7 @@ impl<T: Channel> Files<T> {
         self.views[i] = None;
         self.shell[i] = false;
         self.cwd[i] = source::PM;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.scopes[i] = Scope::Full;
             self.enumerated[i] = [0; 2];
@@ -385,7 +390,7 @@ impl<T: Channel> Files<T> {
             Err(Error::Invalid)
         }
     }
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     pub fn fork_allowed(&mut self, binding: Binding) -> Result<(), Error> {
         let i = self.view(binding)?;
         let role = match self.scopes[i] {
@@ -400,12 +405,12 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     pub fn verify_outcome(&mut self, work: &mut [u8; 4096]) -> Result<usize, Error> {
         self.descriptions.source.verify_import_outcome(work)
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn mark_node(bits: &mut [u64; 2], node: u8) -> Result<(), Error> {
         if node >= 128 {
             return Err(Error::Invalid);
@@ -414,12 +419,12 @@ impl<T: Channel> Files<T> {
         Ok(())
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn seen_node(&self, view: usize, node: u8) -> bool {
         node < 128 && self.enumerated[view][usize::from(node) / 64] & (1u64 << (node % 64)) != 0
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn inherited_output(&self, view: usize, grant: Grant) -> Result<Option<u8>, Error> {
         if grant.rows.is_some() {
             return Ok(None);
@@ -440,7 +445,7 @@ impl<T: Channel> Files<T> {
         Ok(Some(output))
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn import_root(&self, path: &[u8]) -> bool {
         let shape = path == b"/pkg"
             || path
@@ -456,7 +461,7 @@ impl<T: Channel> Files<T> {
                 .is_ok_and(|id| self.descriptions.source.is_directory(id))
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn import_stage(&self, path: &[u8]) -> bool {
         let root = path.strip_suffix(b"/stage/bytecount");
         root.is_some_and(|root| self.import_root(root))
@@ -468,7 +473,7 @@ impl<T: Channel> Files<T> {
                 .is_ok_and(|id| self.descriptions.source.is_directory(id))
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn import_script(&self, args: &[&[u8]], root: &[u8]) -> bool {
         let ns = &self.descriptions.source.namespace;
         let file = |p: &[u8]| {
@@ -542,7 +547,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn scope_read(&self, view: usize, node: u8) -> Result<(), i64> {
         let (grant, output) = match self.scopes[view] {
             Scope::Full => return Ok(()),
@@ -569,7 +574,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn scope_directory(&self, view: usize, node: u8) -> Result<(), i64> {
         let grant = match self.scopes[view] {
             Scope::Full => return Ok(()),
@@ -585,7 +590,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn scope_write(&self, view: usize, node: u8) -> Result<(), i64> {
         let ns = &self.descriptions.source.namespace;
         match self.scopes[view] {
@@ -611,7 +616,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn scope_mutation(&self, view: usize) -> Result<(), i64> {
         if self.scopes[view] == Scope::Full {
             Ok(())
@@ -620,7 +625,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn scope_open(&self, view: usize, dir: u8, path: &[u8], flags: u64) -> Result<(), i64> {
         if self.scopes[view] == Scope::Full {
             return Ok(());
@@ -666,7 +671,7 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn enumeration_reply(&self, view: usize, bytes: &[u8]) -> Result<[u64; 2], Error> {
         let Scope::Find { grant, .. } = self.scopes[view] else {
             return Ok([0; 2]);
@@ -694,7 +699,7 @@ impl<T: Channel> Files<T> {
         Ok(result)
     }
 
-    #[cfg(fs_package_import)]
+    #[cfg(all(fs_package_import, not(fs_development)))]
     fn validate_import_exec(
         &mut self,
         b: Binding,
@@ -884,14 +889,44 @@ impl<T: Channel> Files<T> {
         Ok(exec)
     }
 
+    #[cfg(fs_development)]
+    pub fn fork_allowed(&mut self, b: Binding) -> Result<(), Error> {
+        let i = self.view(b)?;
+        if i == 0 && self.shell[i] && !self.pending[i] && self.ticket.is_none()
+            && self.views[1..].iter().all(Option::is_none) {
+            Ok(())
+        } else {
+            Err(Error::Remote(-11))
+        }
+    }
+
     pub fn validate_exec(
         &mut self,
         b: Binding,
         path: &[u8],
         raw: &[u8; ARG_BYTES],
     ) -> Result<Exec, Error> {
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         return self.validate_import_exec(b, path, raw);
+        #[cfg(fs_development)]
+        {
+            let i = self.view(b)?;
+            let a = Arguments::parse(raw)?;
+            if i == 0 || !self.shell[i] || self.pending[i] || self.ticket.is_some()
+                || path != b"/pkg/bytecount" || a.argc != 2
+                || !matches!(a.args[0], b"bytecount" | b"/pkg/bytecount")
+                || a.args[1] != b"--decimal"
+                || a.envc != 6
+                || ![b"PATH=/pkg".as_slice(), b"LC_ALL=C", b"HOME=/home", b"PWD=/home",
+                    b"ROOT=/pkg", b"TMPDIR=/home"].iter().all(|v| a.env[..a.envc].contains(v))
+            {
+                return Err(Error::Remote(-13));
+            }
+            let image = self.descriptions.source.executable()?;
+            let exec = Exec::Tool { address: image.as_ptr() as usize, length: image.len() };
+            self.ticket = Some((b, exec));
+            Ok(exec)
+        }
         #[cfg(not(fs_package_import))]
         {
             let i = self.view(b)?;
@@ -926,9 +961,9 @@ impl<T: Channel> Files<T> {
                 b"OLDPWD=",
                 b"_=",
                 b"LOGNAME=",
-                #[cfg(fs_package_import)]
+                #[cfg(all(fs_package_import, not(fs_development)))]
                 b"KEY=",
-                #[cfg(fs_package_import)]
+                #[cfg(all(fs_package_import, not(fs_development)))]
                 b"DIGEST=",
             ];
             let mut seen = 0u16;
@@ -955,9 +990,9 @@ impl<T: Channel> Files<T> {
                         .source
                         .resolve(self.cwd[i], v)
                         .is_ok_and(|node| self.descriptions.source.is_directory(node)),
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     10 => matches!(v, b"source_sha256" | b"tools_sha256"),
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     11 => v.len() == 64 && v.iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')),
                     _ => v.iter().all(|c| (32..=126).contains(c)),
                 };
@@ -1007,7 +1042,7 @@ impl<T: Channel> Files<T> {
             return Err(Error::Invalid);
         }
         self.ticket = None;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.ticket_scope = None;
         }
@@ -1023,9 +1058,9 @@ impl<T: Channel> Files<T> {
         if self.ticket != Some((b, exec)) || b.map_generation.checked_add(1) != Some(generation) {
             return Err(Error::Invalid);
         }
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         let scope = self.ticket_scope.ok_or(Error::Invalid)?;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         let enumeration = if let Scope::Find { grant, .. } = scope {
             let mut bits = [0; 2];
             Self::mark_node(&mut bits, grant.stage)?;
@@ -1042,7 +1077,7 @@ impl<T: Channel> Files<T> {
         };
         self.views[i] = Some(next);
         self.shell[i] = exec == Exec::Shell;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.scopes[i] = scope;
             self.enumerated[i] = enumeration;
@@ -1126,10 +1161,18 @@ impl<T: Channel> Files<T> {
             return Err(Error::Invalid);
         }
         let mut body = 0;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         let mut enumeration = [0; 2];
         let result = (|| -> Result<u64, i64> {
-            #[cfg(fs_package_import)]
+            // Installed programs receive inherited descriptors only. The
+            // interactive root alone may ask the package manager to install.
+            #[cfg(fs_development)]
+            if (!self.shell[i] && !matches!(op, 2..=7 | 14 | 17 | 24))
+                || (i != 0 && matches!(op, 1 | 16) && workspace[..b as usize].starts_with(b"/dev/pkg/"))
+            {
+                return Err(-13);
+            }
+            #[cfg(all(fs_package_import, not(fs_development)))]
             if matches!(op, 19 | 20 | 25 | 26) {
                 self.scope_mutation(i)?;
             }
@@ -1145,8 +1188,15 @@ impl<T: Channel> Files<T> {
                     } else {
                         (c & 255, c >> 16)
                     };
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_open(i, dir, &workspace[..b as usize], flags)?;
+                    #[cfg(fs_development)]
+                    if flags & 16 != 0 {
+                        let path = &workspace[..b as usize];
+                        if let Ok(node) = self.descriptions.source.resolve(dir, path) {
+                            if self.open_node(node) { return Err(-16); }
+                        }
+                    }
                     self.descriptions
                         .open_read_using(i, flags & 64 != 0, |s| {
                             s.open(dir, &workspace[..b as usize], flags, mode)
@@ -1156,7 +1206,7 @@ impl<T: Channel> Files<T> {
                         .map_err(failure)
                 }
                 2 => {
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, self.handle(i, a)?.1.node)?;
                     self.descriptions
                         .read_in(i, a as i32, b as usize, workspace)
@@ -1167,7 +1217,7 @@ impl<T: Channel> Files<T> {
                         .map_err(failure)
                 }
                 3 => {
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, self.handle(i, a)?.1.node)?;
                     let seek = match c {
                         0 => Seek::Set(b as i64),
@@ -1208,7 +1258,7 @@ impl<T: Channel> Files<T> {
                         .descriptions
                         .source
                         .resolve(dir, &workspace[..b as usize])?;
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, node)?;
                     if op == 8 || op == 22 {
                         self.access(node, if op == 8 { a } else { c })
@@ -1224,7 +1274,7 @@ impl<T: Channel> Files<T> {
                     }
                 }
                 9 => {
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, self.cwd[i])?;
                     workspace.fill(0);
                     body = self.descriptions.source.path(self.cwd[i], workspace)?;
@@ -1238,7 +1288,7 @@ impl<T: Channel> Files<T> {
                     } else {
                         self.handle(i, a)?.1.node
                     };
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_directory(i, node)?;
                     if !self.descriptions.source.is_directory(node) {
                         return Err(-20);
@@ -1249,7 +1299,7 @@ impl<T: Channel> Files<T> {
                 }
                 14 => {
                     let (_, handle, _) = self.handle(i, a)?;
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, handle.node)?;
                     workspace.fill(0);
                     #[cfg(fs_package_import)]
@@ -1267,7 +1317,7 @@ impl<T: Channel> Files<T> {
                 }
                 24 => {
                     let (_, handle, _) = self.handle(i, a)?;
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, handle.node)?;
                     Ok(u64::from(handle.read)
                         | u64::from(handle.write) << 1
@@ -1280,7 +1330,7 @@ impl<T: Channel> Files<T> {
                 }
                 17 => {
                     let (d, handle, offset) = self.handle(i, a)?;
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_write(i, handle.node)?;
                     if b == 0 {
                         return Ok(0);
@@ -1295,12 +1345,13 @@ impl<T: Channel> Files<T> {
                         .offset = next;
                     Ok(b)
                 }
+                #[cfg(not(fs_development))]
                 18 => {
                     let (d, handle, offset) = self.handle(i, a)?;
                     if !handle.read {
                         return Err(-9);
                     }
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     {
                         self.scope_directory(i, handle.node)?;
                         self.descriptions
@@ -1312,7 +1363,7 @@ impl<T: Channel> Files<T> {
                         offset,
                         &mut workspace[..b as usize],
                     )?;
-                    #[cfg(fs_package_import)]
+                    #[cfg(all(fs_package_import, not(fs_development)))]
                     {
                         enumeration = self.enumeration_reply(i, &workspace[..n]).map_err(error)?;
                     }
@@ -1323,6 +1374,7 @@ impl<T: Channel> Files<T> {
                     body = n;
                     Ok(n as u64)
                 }
+                #[cfg(not(fs_development))]
                 19 => {
                     let dir = self.directory(i, a)?;
                     // A removed directory keeps its identity until the last open
@@ -1338,7 +1390,9 @@ impl<T: Channel> Files<T> {
                         .mkdir(dir, &workspace[..b as usize], c)?;
                     Ok(0)
                 }
-                #[cfg(fs_package_import)]
+                #[cfg(fs_development)]
+                18 | 19 | 25 => Err(-13),
+                #[cfg(all(fs_package_import, not(fs_development)))]
                 25 => {
                     let dir = self.directory(i, a)?;
                     self.descriptions
@@ -1389,7 +1443,7 @@ impl<T: Channel> Files<T> {
         put(&mut reply, 3, self.sequence[i]);
         match result {
             Ok(value) => {
-                #[cfg(fs_package_import)]
+                #[cfg(all(fs_package_import, not(fs_development)))]
                 {
                     self.pending_enumerated[i] = enumeration;
                 }
@@ -1397,7 +1451,7 @@ impl<T: Channel> Files<T> {
                 put(&mut reply, 5, body as u64);
             }
             Err(code) => {
-                #[cfg(fs_package_import)]
+                #[cfg(all(fs_package_import, not(fs_development)))]
                 {
                     self.pending_enumerated[i] = [0; 2];
                 }
@@ -1421,7 +1475,7 @@ impl<T: Channel> Files<T> {
             .checked_add(1)
             .filter(|n| *n != u64::MAX)
             .ok_or(Error::Full)?;
-        #[cfg(fs_package_import)]
+        #[cfg(all(fs_package_import, not(fs_development)))]
         {
             for word in 0..2 {
                 self.enumerated[i][word] |= self.pending_enumerated[i][word];
@@ -1431,6 +1485,12 @@ impl<T: Channel> Files<T> {
         self.pending[i] = false;
         Ok(())
     }
+    fn scratch_clean(&self) -> bool {
+        #[cfg(not(fs_development))]
+        return self.descriptions.source.clean_scratch();
+        #[cfg(fs_development)]
+        true
+    }
     pub fn shutdown(
         &mut self,
         verify: impl FnOnce(&mut T) -> Result<(), Error>,
@@ -1438,7 +1498,7 @@ impl<T: Channel> Files<T> {
         if self.views.iter().any(Option::is_some)
             || self.pending.iter().any(|p| *p)
             || self.ticket.is_some()
-            || !self.descriptions.source.clean_scratch()
+            || !self.scratch_clean()
         {
             return Err(Error::Invalid);
         }
@@ -1452,6 +1512,6 @@ impl<T: Channel> Files<T> {
 #[path = "query-files-tests.rs"]
 mod tests;
 
-#[cfg(all(test, fs_package_import))]
+#[cfg(all(test, fs_package_import, not(fs_development)))]
 #[path = "import-files-tests.rs"]
 mod import_tests;

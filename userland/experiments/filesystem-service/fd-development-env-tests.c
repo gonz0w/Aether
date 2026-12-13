@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+#include "fd-hash-env.h"
+#include <assert.h>
+#include <string.h>
+
+int main(void)
+{
+    char *arguments[] = {"/pkg/bytecount", "--decimal", NULL};
+    char *environment[] = {"PATH=/pkg", "LC_ALL=C", "HOME=/home", "PWD=/home",
+                           "ROOT=/pkg", "TMPDIR=/home", "TERM=vt100",
+                           "ZDOTDIR=/dev", "SHLVL=1", NULL};
+    unsigned char output[AEFD_TOOL_ARG_BYTES], before[AEFD_TOOL_ARG_BYTES];
+    memset(output, 0xa5, sizeof output);
+    assert(aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(aefd_query_arguments_valid(output));
+    assert(output[0] == 2 && output[2] == 6);
+    memcpy(before, output, sizeof output);
+    const char *denied[] = {"/home/bytecount", "/pm/bin/sh", "/pkg/candidate", "/pkg/../bytecount"};
+    for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i) {
+        assert(!aefd_hash_arguments(output, denied[i], arguments, environment));
+        assert(!memcmp(output, before, sizeof output));
+    }
+    arguments[1] = "--unknown";
+    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    arguments[1] = "--decimal";
+    arguments[0] = "bytecount";
+    assert(aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    for (unsigned i = 0; i < 6; ++i) {
+        char *saved = environment[i];
+        environment[i] = "UNRELATED=value";
+        assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+        environment[i] = saved;
+    }
+    environment[6] = "PATH=/pkg";
+    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    environment[6] = "TERM=vt100";
+    environment[3] = "PWD=/pkg";
+    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    return 0;
+}

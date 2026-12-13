@@ -22,6 +22,9 @@ mod stream_transport;
 #[path = "tty_mode.rs"]
 mod tty_mode;
 use hash_process::{Phase, Role, Settlement, Tree};
+#[cfg(native_development)]
+#[path = "development_runtime.rs"]
+mod development;
 const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
 #[cfg(native_package_import)]
 type TraceCount = u16;
@@ -60,8 +63,17 @@ fn fs(e: filesystem_readonly::Error) -> i64 {
         _ => -5,
     }
 }
-fn tty_errno(_: serial_tty::Error) -> i64 {
-    -5
+fn tty_errno(error: serial_tty::Error) -> i64 {
+    if !cfg!(native_development) { return -5; }
+    match error {
+        serial_tty::Error::WouldBlock => -11,
+        serial_tty::Error::Interrupted => -4,
+        serial_tty::Error::Denied => -13,
+        serial_tty::Error::Stale => -9,
+        serial_tty::Error::HungUp => -32,
+        serial_tty::Error::Backend(value) => i64::from(value),
+        _ => -5,
+    }
 }
 fn word(raw: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(raw[at..at + 4].try_into().unwrap())
@@ -124,7 +136,7 @@ fn record_trace_event(
     *count = count.checked_add(1).ok_or(-28)?;
     Ok(())
 }
-#[cfg(native_package_import)]
+#[cfg(all(native_package_import, not(native_development)))]
 fn import_trace_chunk(
     trace: &[u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
     events: TraceCount,
@@ -297,7 +309,16 @@ impl Budget {
     }
     fn park(&mut self, k: &mut impl Control, sequence: u64) -> Result<(), i64> {
         self.before(k)?;
-        let raw = k.park_events(sequence, Some(self.deadline));
+        // Serial input has no SESSION event. Sample it after one clock tick,
+        // retaining the absolute session deadline and monotonic history.
+        let wake = if cfg!(native_development) {
+            Deadline::after(self.tick, 1)?
+        } else { self.deadline };
+        let raw = k.park_events(sequence, Some(wake));
+        #[cfg(native_development)]
+        if raw.0 == -110 {
+            return self.observe(k);
+        }
         self.timeout(b'K', raw.0);
         let seen = Observation::checked(raw)?;
         if seen.tick < self.tick || seen.sequence < self.sequence || seen.sequence < sequence {
@@ -380,11 +401,14 @@ struct Peer {
     at: usize,
     pending: bool,
     credits: u8,
+    #[cfg(native_development)]
+    frame_deadline: u64,
 }
 #[derive(Clone, Copy)]
 enum RunPhase {
     Ready,
     Greeting,
+    #[cfg(not(native_development))]
     Seed,
     ColdAuth,
     Root,
@@ -433,7 +457,8 @@ impl Failure {
             match self.phase {
                 RunPhase::Ready => b"ready",
                 RunPhase::Greeting => b"greeting",
-                RunPhase::Seed => b"seed",
+                #[cfg(not(native_development))]
+            RunPhase::Seed => b"seed",
                 RunPhase::ColdAuth => b"cold-auth",
                 RunPhase::Root => b"root",
                 RunPhase::Dispatch => b"dispatch",
@@ -457,10 +482,14 @@ impl Peer {
         at: 0,
         pending: false,
         credits: 0,
+        #[cfg(native_development)]
+        frame_deadline: 0,
     };
 }
 const fn namespace_request_limit(import_phase: u8) -> u32 {
-    if cfg!(native_package_import) {
+    if cfg!(native_development) {
+        8192
+    } else if cfg!(native_package_import) {
         match import_phase {
             4 => 8192,
             5 | 6 => 512,
@@ -610,7 +639,8 @@ impl<K: Control> Channel for Namespace<K> {
                 op == 15 && cfg!(all(native_package_query, native_package_hash_cold));
             let import_mutation = matches!(op, 16 | 17)
                 && cfg!(all(native_package_import, native_package_hash_cold))
-                && self.import_phase == 4;
+                && (self.import_phase == 4
+                    || cfg!(native_development) && self.import_phase == 8 && op == 17);
             if &frame[..8] != b"AFSRPC09"
                 || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation)
             {
@@ -809,6 +839,8 @@ pub struct Runtime<K: AppControl> {
     stdout: usize,
     stderr: usize,
     root_status: Option<i32>,
+    #[cfg(native_development)]
+    recent: [u8; 6],
     mutations: usize,
     trace: [u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
     trace_events: TraceCount,
@@ -867,7 +899,10 @@ impl<K: AppControl> Runtime<K> {
         kernel: K,
         payload: Payload<'static>,
     ) -> Result<&'a mut Self, i64> {
-        let console = [None, Some(source(1)), Some(source(2))];
+        let console = [
+            if cfg!(native_development) { Some(source(0)) } else { None },
+            Some(source(1)), Some(source(2)),
+        ];
         #[cfg(not(native_package_import))]
         let streams = State::new(console, core::array::from_fn(|_| SessionPipe::new()))
             .map_err(i64::from)?;
@@ -895,7 +930,10 @@ impl<K: AppControl> Runtime<K> {
                     rmdir_reply: [0; 6],
                     #[cfg(native_package_import)]
                     rmdir_epoch: 0,
-                    left: 1_000_000 - 12,
+                    // One million transfer/scan credits covered about 89 s
+                    // of the combined serial workload. Bound the whole 330 s
+                    // session separately from the per-frame and RPC deadlines.
+                    left: if cfg!(native_development) { 4_000_000 } else { 1_000_000 } - 12,
                     reserve: 12,
                     deadline,
                     sequence: 0,
@@ -921,6 +959,8 @@ impl<K: AppControl> Runtime<K> {
             put!(stdout, 0);
             put!(stderr, 0);
             put!(root_status, None);
+            #[cfg(native_development)]
+            put!(recent, [0; 6]);
             put!(mutations, 0);
             put!(trace, [0; TRACE_EVENTS * TRACE_EVENT_BYTES]);
             put!(trace_events, 0);
@@ -982,7 +1022,17 @@ impl<K: AppControl> Runtime<K> {
                 Ok(())
             })
             .map_err(fs)?;
+        #[cfg(native_development)]
+        let containing_deadline = self.budget.deadline;
+        #[cfg(native_development)]
+        {
+            self.budget.before(&mut self.kernel)?;
+            self.budget.deadline = Deadline::after(0,
+                self.budget.tick.checked_add(6000).ok_or(-28)?.min(containing_deadline.get()))?;
+        }
         let result = f(files);
+        #[cfg(native_development)]
+        { self.budget.deadline = containing_deadline; }
         #[cfg(native_package_import)]
         if self.failure.is_none() {
             match result {
@@ -1126,12 +1176,15 @@ impl<K: AppControl> Runtime<K> {
             self.files(|f| f.cold(work, caches))?;
             #[cfg(native_package_import)]
             {
-                self.expected_output_len = self
+                #[cfg(not(native_development))]
+                { self.expected_output_len = self
                     .payload
                     .expected_output(&mut self.expected_output)
-                    .map_err(|_| -22)?;
+                    .map_err(|_| -22)?; }
             }
         } else {
+            #[cfg(not(native_development))]
+            {
             let effects = self.payload.seed_mutations();
             // Bootstrap /pkg is engine-local; six other creates, all payload
             // writes and six held-reference lookups precede seven shutdown RPCs.
@@ -1149,10 +1202,12 @@ impl<K: AppControl> Runtime<K> {
             self.start_seed()?;
             self.mutations = self.files(|f| f.seed(work))?;
             self.finish_seed()?;
+            }
         }
         work.fill(0);
         Ok(())
     }
+    #[cfg(not(native_development))]
     fn start_seed(&mut self) -> Result<(), i64> {
         if cfg!(native_package_hash_cold)
             || !matches!(self.phase, RunPhase::Greeting)
@@ -1170,6 +1225,7 @@ impl<K: AppControl> Runtime<K> {
         self.phase = RunPhase::Seed;
         Ok(())
     }
+    #[cfg(not(native_development))]
     fn finish_seed(&mut self) -> Result<(), i64> {
         if cfg!(native_package_hash_cold)
             || !matches!(self.phase, RunPhase::Seed)
@@ -1238,6 +1294,16 @@ impl<K: AppControl> Runtime<K> {
         if !cap.owned || cap.attempted {
             return Err(-9);
         }
+        #[cfg(native_development)]
+        let containing_deadline = self.budget.deadline;
+        #[cfg(native_development)]
+        {
+            self.budget.before(&mut self.kernel)?;
+            self.budget.deadline = Deadline::after(0,
+                self.budget.tick.checked_add(6000).ok_or(-28)?
+                    .min(containing_deadline.get())
+                    .min(if self.peers[i].frame_deadline == 0 { u64::MAX } else { self.peers[i].frame_deadline }))?;
+        }
         let result = stream_transport::transfer(
             &mut Steps {
                 k: &mut self.kernel,
@@ -1247,6 +1313,8 @@ impl<K: AppControl> Runtime<K> {
             bytes,
             writing,
         );
+        #[cfg(native_development)]
+        { self.budget.deadline = containing_deadline; }
         #[cfg(native_package_import)]
         if result == Err(-32) {
             self.failed_io = Some(ImportFailureSource::peer(i + 1, writing, &self.peers[i]));
@@ -1268,9 +1336,12 @@ impl<K: AppControl> Runtime<K> {
             {
                 work[..8].copy_from_slice(b"AENAP004");
                 work[8..16].copy_from_slice(&1200u64.to_le_bytes());
+                #[cfg(not(native_development))]
                 self.payload
                     .launch_arguments((&mut work[16..END]).try_into().unwrap())
                     .map_err(|_| -22)?;
+                #[cfg(native_development)]
+                development::launch_arguments((&mut work[16..END]).try_into().unwrap())?;
             }
             #[cfg(not(native_package_import))]
             {
@@ -1360,10 +1431,12 @@ impl<K: AppControl> Runtime<K> {
             history: [0; PIPE_COUNT],
         };
         plan.bindings[0] = Binding {
-            kind: 6,
-            selector: 1,
+            kind: if cfg!(native_development) { 4 } else { 6 },
+            selector: if cfg!(native_development) { 0 } else { 1 },
             cloexec: 0,
         };
+        #[cfg(native_development)]
+        { plan.sources[0] = source(0); }
         for n in 1..3 {
             plan.bindings[n] = Binding {
                 kind: 4,
@@ -1467,13 +1540,23 @@ impl<K: AppControl> Runtime<K> {
             .validate_context(caller(expected.identity), &plan)
             .map_err(i64::from)?;
         self.validate_files(i, &plan)?;
+        #[cfg(not(native_development))]
         self.trace_room()?;
         let freeze = self.frozen(expected.identity)?;
+        #[cfg(native_development)]
+        if self.trace_events as usize > TRACE_EVENTS - 3 {
+            return self.development_refuse_fork(i, sequence, freeze, -28);
+        }
         if self.budget.left < 40 || self.requests > self.request_limit() - SHUTDOWN_REQUESTS {
             return Err(-28);
         }
         let generation = self.allocate_map()?;
-        let child = self.tree.stage(expected.identity, sequence, generation)?;
+        let child = match self.tree.stage(expected.identity, sequence, generation) {
+            Ok(child) => child,
+            #[cfg(native_development)]
+            Err(-28) => return self.development_refuse_fork(i, sequence, freeze, -28),
+            Err(code) => return Err(code),
+        };
         let c = child.slot as usize - 1;
         self.peers[c] = Peer::EMPTY;
         self.budget.spend(6)?;
@@ -2044,6 +2127,10 @@ impl<K: AppControl> Runtime<K> {
             }
             return Ok(true);
         }
+        #[cfg(native_development)]
+        { return self.development_stream(i, frame); }
+        #[cfg(not(native_development))]
+        {
         if matches!(op, 0x10..=0x1f) || word(frame, 4) == 0x7d000001 {
             let mut reply = [0; 32];
             reply[..4].copy_from_slice(&(-95i32).to_le_bytes());
@@ -2150,6 +2237,7 @@ impl<K: AppControl> Runtime<K> {
                 Ok(true)
             }
         }
+        }
     }
     fn poll(
         &mut self,
@@ -2167,6 +2255,10 @@ impl<K: AppControl> Runtime<K> {
             return Ok(false);
         }
         let at = self.peers[i].at;
+        #[cfg(native_development)]
+        if self.peers[i].frame_deadline != 0 && self.budget.tick >= self.peers[i].frame_deadline {
+            return Err(-110);
+        }
         if at < 16 {
             let raw = self.budget.transfer(
                 &mut self.kernel,
@@ -2187,6 +2279,11 @@ impl<K: AppControl> Runtime<K> {
                     self.failed_io = Some(ImportFailureSource::peer(i + 1, false, &self.peers[i]));
                 }
                 return Err(if raw < 0 { raw } else { -5 });
+            }
+            #[cfg(native_development)]
+            if self.peers[i].frame_deadline == 0 {
+                self.peers[i].frame_deadline = self.budget.tick.checked_add(6000).ok_or(-28)?
+                    .min(self.budget.deadline.get());
             }
             self.peers[i].at += raw as usize;
             if self.peers[i].at < 16 {
@@ -2216,6 +2313,8 @@ impl<K: AppControl> Runtime<K> {
                 };
                 work.fill(0);
                 self.peers[i].at = 0;
+                #[cfg(native_development)]
+                { self.peers[i].frame_deadline = 0; }
                 result?;
                 return Ok(true);
             }
@@ -2237,6 +2336,8 @@ impl<K: AppControl> Runtime<K> {
                     }
                 }
                 let (mut reply, n) = self.files(|f| f.prepare(b, &raw, work))?;
+                #[cfg(native_development)]
+                self.note_request(0x80 | raw[8], word(&reply, 8));
                 let padded = n.div_ceil(64) * 64;
                 work[n..padded].fill(0);
                 self.io(i, &mut reply, true)?;
@@ -2244,6 +2345,8 @@ impl<K: AppControl> Runtime<K> {
                 self.files(|f| f.delivered(b))?;
                 work.fill(0);
                 self.peers[i].at = 0;
+                #[cfg(native_development)]
+                { self.peers[i].frame_deadline = 0; }
                 return Ok(true);
             }
             let mut tail = [0; 16];
@@ -2251,6 +2354,8 @@ impl<K: AppControl> Runtime<K> {
             self.peers[i].frame[16..].copy_from_slice(&tail);
             self.peers[i].at = 32;
         }
+        #[cfg(native_development)]
+        { self.peers[i].frame_deadline = 0; }
         let frame = self.peers[i].frame;
         if &frame[..8] == b"AEZFC001" {
             self.child_ready(i, &frame)?;
@@ -2259,6 +2364,10 @@ impl<K: AppControl> Runtime<K> {
         }
         if p.phase != Phase::Ready {
             return Err(-13);
+        }
+        #[cfg(native_development)]
+        if !self.peers[i].pending {
+            self.note_request(frame[0], 0);
         }
         if self.stream(i, &frame)? {
             self.peers[i].at = 0;
@@ -2270,7 +2379,9 @@ impl<K: AppControl> Runtime<K> {
         }
     }
     fn dispatch(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
-        self.budget.deadline = Deadline::after(0, 24000)?;
+        #[cfg(native_development)]
+        self.budget.observe(&mut self.kernel)?;
+        self.budget.deadline = Deadline::after(0, if cfg!(native_development) { 120000 } else { 24000 })?;
         loop {
             self.budget.observe_as(&mut self.kernel, CreditKind::ControlScan)?;
             let sequence = self.budget.sequence;
@@ -2305,9 +2416,8 @@ impl<K: AppControl> Runtime<K> {
         }
         let (admitted, reclaimed) = self.tree.counts()?;
         if self.root_status != Some(0)
-            || self.stdout != self.output().len()
-            || self.stderr != 0
-            || admitted == 0
+            || !cfg!(native_development) && (self.stdout != self.output().len() || self.stderr != 0)
+            || !cfg!(native_development) && admitted == 0
             || admitted != reclaimed
             || (1..PEER_COUNT).any(|i| self.tree.at(i).is_some())
         {
@@ -2317,7 +2427,9 @@ impl<K: AppControl> Runtime<K> {
         self.streams
             .finish_session(self.peers.map(|p| p.pending))
             .map_err(i64::from)?;
-        let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?.min(30000);
+        self.budget.observe(&mut self.kernel)?;
+        let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?
+            .min(if cfg!(native_development) { 126000 } else { 30000 });
         self.budget.deadline = Deadline::after(0, deadline)?;
         let (terminal, refs, who, mode) = self.tty.as_mut().ok_or(-9)?;
         for reference in [refs.stdin, refs.stdout, refs.stderr] {
@@ -2327,7 +2439,7 @@ impl<K: AppControl> Runtime<K> {
         Ok(())
     }
     fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
-        #[cfg(all(native_package_import, native_package_hash_cold))]
+        #[cfg(all(native_package_import, native_package_hash_cold, not(native_development)))]
         {
             self.mutations = self.files(|f| f.verify_outcome(work))?;
         }
@@ -2352,7 +2464,10 @@ impl<K: AppControl> Runtime<K> {
             return Err(-5);
         }
         self.engine = 0;
+        #[cfg(not(native_development))]
         self.oracle(work)?;
+        #[cfg(native_development)]
+        self.development_receipt(work)?;
         if self.console_attempted {
             return Err(-9);
         }
@@ -2364,6 +2479,7 @@ impl<K: AppControl> Runtime<K> {
         self.kernel.ctl(0x2a002, 0xf002, 0);
         Err(-5) // A returning halt is contained, never replayed.
     }
+    #[cfg(not(native_development))]
     fn oracle(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         let (admitted, reclaimed) = self.tree.counts()?;
         let cold = cfg!(native_package_hash_cold);
@@ -2479,7 +2595,7 @@ impl<K: AppControl> Runtime<K> {
         append(work, &mut length, b"\n")?;
         Ok(length)
     }
-    #[cfg(native_package_import)]
+    #[cfg(all(native_package_import, not(native_development)))]
     fn import_trace_row(
         &self,
         work: &mut [u8; 4096],
@@ -2615,6 +2731,16 @@ impl<K: AppControl> Runtime<K> {
                     .iter()
                     .zip(row[3..15].chunks_exact_mut(2))
                 {
+                    out[0] = HEX[usize::from(byte >> 4)];
+                    out[1] = HEX[usize::from(byte & 15)];
+                }
+            }
+            #[cfg(native_development)]
+            if failure.code == -5 {
+                // Last three operation/status pairs, no paths or typed input.
+                row = *b"IO 000000000000\n";
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                for (byte, out) in self.recent.iter().zip(row[3..15].chunks_exact_mut(2)) {
                     out[0] = HEX[usize::from(byte >> 4)];
                     out[1] = HEX[usize::from(byte & 15)];
                 }
@@ -2839,6 +2965,6 @@ fn query_launch_arguments(raw: &mut [u8; 512], phase: u8) -> Result<(), i64> {
     Ok(())
 }
 
-#[cfg(all(test, native_package_query))]
+#[cfg(all(test, native_package_query, not(native_development)))]
 #[path = "query_runtime_tests.rs"]
 mod query_tests;

@@ -27,6 +27,20 @@ pub const Payload = struct {
         return self.phase >= 4;
     }
 };
+// A single read-only bundle. The Owner authenticates the whole reference.
+// Reuse the installed-image slot of the import mapping, without tool caches.
+pub fn parseDevelopment(raw: []const u8) Error!Payload {
+    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], "AEDEV001")) return error.InvalidPayload;
+    const size: usize = std.mem.readInt(u32, raw[8..12], .little);
+    if (size == 0 or size > 48 * 1024 or raw.len < 64 + size + 1286 or raw.len > 49152 or
+        !std.mem.allEqual(u8, raw[32..64], 0)) return error.InvalidPayload;
+    var result = std.mem.zeroes(Payload);
+    result.raw = raw;
+    result.phase = 8;
+    result.members[16] = .{ .length = size, .offset = 64, .digest = @splat(0) };
+    return result;
+}
+
 pub fn parse(raw: []const u8) Error!Payload {
     if (raw.len < descriptor_bytes or raw.len > maximum_bytes or
         !std.mem.eql(u8, raw[0..8], magic) or
