@@ -344,7 +344,9 @@ def check_hash_runtime(args):
         argv.extend((str(ROOT / source), '-o', str(output)))
         run(name, argv)
         libraries[name] = output
-    selections = ('native_app_runtime',) if args.role in (*query.ROLES, IMPORT_HOST_ROLE) else ('native_app_runtime', 'owner_control', 'owner_region')
+    selections = ('native_app_runtime', 'owner_control')
+    if args.role not in (*query.ROLES, IMPORT_HOST_ROLE):
+        selections += ('owner_region',)
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -365,7 +367,7 @@ def check_hash_runtime(args):
             options = ['query_tests::' if args.role in (*query.ROLES, IMPORT_HOST_ROLE) else
                        'mawk_' if args.role.startswith('mawk-') else 'hash_']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
-        if args.role in query.ROLES:
+        if args.role in query.ROLES and name == 'native_app_runtime':
             required = b'query_namespace_directory_request_has_exact_transfer_and_one_request_credit ... ok'
             if required not in result or b'0 failed' not in result:
                 raise ValueError('query namespace runtime control did not pass')

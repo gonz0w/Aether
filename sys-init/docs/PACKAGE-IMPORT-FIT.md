@@ -10,6 +10,11 @@ and follows the command with `exit $?`. This keeps Zsh from replacing the
 shell with its final command and passes the child's status back to the Owner.
 Only a child can exec. The import startup check accepts this exact command.
 
+The installed executable uses the Owner's separate 48 KiB cache at `0x9c0000`.
+Only the import profile can pass this address to the kernel. The kernel requires
+the exact mapped length for phase 8. The import and query `--runtime-host-tests`
+exercise the Owner call and check that invalid spans never reach the kernel.
+
 From the system root, use the existing pinned SDK, tool lock and offline
 archives. The source builds and host controls do not start a guest.
 

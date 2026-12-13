@@ -297,6 +297,41 @@ mod host_trap {
     }
     #[cfg(native_package_query)]
     #[test]
+    fn installed_cache_is_import_only_and_bounded() {
+        let mut native = Native;
+        let args = [0; FILE_ARGUMENT_BYTES];
+        for (address, length, valid_span) in [
+            (0x9c0000, 27_728, true),
+            (0x9c0000, 1, true),
+            (0x9c0000, 48 * 1024, true),
+            (0x9c0000, 0, false),
+            (0x9c0000, 48 * 1024 + 1, false),
+            (0x9c0001, 27_728, false),
+        ] {
+            LAST.with(|last| *last.borrow_mut() = None);
+            let status = native.exec_cached(0xb0000106, 15, &args, address, length);
+            let expected = if cfg!(native_package_import) && valid_span {
+                assert_eq!(status, 0);
+                Some((
+                    0x2300b,
+                    [
+                        0xa001,
+                        0xb0000106,
+                        address as u64,
+                        15,
+                        args.as_ptr() as u64,
+                        length as u64,
+                    ],
+                ))
+            } else {
+                assert_eq!(status, -22);
+                None
+            };
+            LAST.with(|last| assert_eq!(*last.borrow(), expected));
+        }
+    }
+    #[cfg(native_package_query)]
+    #[test]
     fn actual_query_controls_bind_cache_windows_shell_source_and_packed_root() {
         let mut native = Native;
         let args = [0; FILE_ARGUMENT_BYTES];
@@ -345,7 +380,7 @@ mod host_trap {
                 ))
             )
         });
-        let record = [0; 560];
+        let record = [0; QUERY_LAUNCH_BYTES];
         assert_eq!(native.launch_query(&record, 31, 32), 0);
         LAST.with(|last| {
             assert_eq!(

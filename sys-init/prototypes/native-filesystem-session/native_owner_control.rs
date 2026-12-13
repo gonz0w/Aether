@@ -37,7 +37,13 @@ pub(super) fn exec_file_snapshot(
     length: usize,
 ) -> i64 {
     #[cfg(native_package_query)]
-    let valid = matches!(address, 0x910000 | 0x954000) && (1..=272 * 1024).contains(&length);
+    let valid = match address {
+        0x910000 | 0x954000 => (1..=272 * 1024).contains(&length),
+        // The kernel also requires phase 8 and the exact mapped member length.
+        #[cfg(native_package_import)]
+        0x9c0000 => (1..=48 * 1024).contains(&length),
+        _ => false,
+    };
     #[cfg(native_package_mawk)]
     let valid = address == 0x910000 && (1..=272 * 1024).contains(&length);
     #[cfg(all(
