@@ -20,6 +20,16 @@ PROMPT = b'AETHER-ZSH> '
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 RUN = b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r'
+CHECK_PACKAGES = (
+    b'pkg list; print "LIST $?"\r',
+    b'pkg verify; print "VERIFY $?"\r',
+    b'pkg verify wc; print "WCVERIFY $?"\r',
+    RUN,
+    b'/pkg/wc -l < /home/lines; print "LINES $?"\r',
+    b'/pkg/wc -l < /home/empty; print "EMPTY $?"\r',
+    RUN,
+    b'exit 0\r',
+)
 FIRST = (
     b'print EDITX\x7fED\r',
     INTERRUPT_CHECK,
@@ -32,11 +42,17 @@ FIRST = (
     b'printf %4097s x > full; print "LIMIT $?"\r',
     b'rm full; pkg verify; print "MISSING $?"\r',
     b'pkg import; print "IMPORT $?"\r',
-    b'pkg list; pkg verify; print "VERIFY $?"\r',
-    RUN, RUN, b'exit 0\r',
+    b'pkg verify wc; print "WCMISSING $?"\r',
+    b'pkg import wc; print "WCIMPORT $?"\r',
+    b'pkg import wc; print "REPLACE $?"\r',
+    b"printf 'one\\ntwo\\ntail' > lines\r",
+    b'print -rn -- "" > empty\r',
+    b'/pkg/wc -c < /home/lines; print "BADFLAG $?"\r',
+    b'/pkg/wc -l; print "NOSTDIN $?"\r',
+    b'/pkg/wc -l < /home/absent; print "NOFILE $?"\r',
+    *CHECK_PACKAGES,
 )
-COLD = (b'cat saved; print " SAVED $?"\r', b'pkg verify; print "VERIFY $?"\r',
-        RUN, b'exit 0\r')
+COLD = (b'cat saved; print " SAVED $?"\r', *CHECK_PACKAGES)
 
 
 def check(raw, mode, transport):
@@ -52,18 +68,24 @@ def check(raw, mode, transport):
         return
     text = raw.replace(b'\r', b'')
     first = mode == 'first'
-    require(int(receipt[0][1]) >= (2 if first else 1), 'missing child reclamation')
+    require(int(receipt[0][1]) >= 4, 'missing child reclamation')
     expected = ([b'EDITED', b'longer CREATE 0', b'abcdef APPEND 0', b'MOVE 0',
-                 b'REMOVE 0', b'installed bytecount 0.1', b'IMPORT 0', b'bytecount 0.1']
+                 b'REMOVE 0', b'installed bytecount 0.1', b'IMPORT 0',
+                 b'installed wc 0.8.14', b'WCIMPORT 0']
                 if first else [b'abcdef SAVED 0'])
-    for line in expected + [b'verified bytecount 0.1', b'VERIFY 0']:
+    for line in expected + [b'verified bytecount 0.1', b'VERIFY 0',
+                            b'verified wc 0.8.14', b'WCVERIFY 0',
+                            b'bytecount 0.1\nwc 0.8.14\nLIST 0']:
         require(b'\n' + line + b'\n' in text, f'missing output {line!r}')
     # Kernel child exit and reclamation records share the UART with Zsh.
     runs = re.findall(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', text)
-    require(len(runs) == (2 if first else 1), 'bytecount result mismatch')
+    require(len(runs) == 2, 'bytecount result mismatch')
+    for count, label in [(b'2', b'LINES'), (b'0', b'EMPTY')]:
+        pattern = rb'(?m)^' + count + rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n'
+        require(len(re.findall(pattern, text)) == 1, 'wc result mismatch ' + str(label))
     if first:
         require(b'\nSHOULD_NOT_RUN\n' not in text, 'interrupt failed')
-        for label in (b'DENIED', b'LIMIT', b'MISSING'):
+        for label in (b'DENIED', b'LIMIT', b'MISSING', b'WCMISSING', b'REPLACE', b'BADFLAG', b'NOSTDIN', b'NOFILE'):
             require(re.search(rb'\n' + label + rb' [1-9]\d*\n', text), 'missing refusal ' + str(label))
 
 

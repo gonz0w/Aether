@@ -184,7 +184,11 @@ def build(args):
                 raise ValueError('invalid bytecount application')
             sys.path.insert(0, str(ROOT / 'pkg-mgr'))
             import development_bundle
-            reference = development_bundle.pack(binary, digest(args.tools_lock.read_bytes()))
+            fit = json.loads((args.wc_fit / 'receipt.json').read_bytes())
+            wc = args.wc_fit / 'wc/wc.stripped.elf'
+            if wc.stat().st_size > 100 * 1024 or fit.get('status') != 'linked; development bundle and guest checks required':
+                raise ValueError('missing complete development wc fit')
+            reference = development_bundle.pack_pair(binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit)
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
             pin.write_bytes(hashlib.sha256(reference).digest())
@@ -480,6 +484,7 @@ def main():
     parser.add_argument('--import-descriptor-sha256')
     parser.add_argument('--import-target-sha256')
     parser.add_argument('--zig', type=Path)
+    parser.add_argument('--wc-fit', type=Path)
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
@@ -503,7 +508,7 @@ def main():
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
             if args.role == 'development':
-                required = (*required, 'zig', 'tools_lock')
+                required = (*required, 'zig', 'tools_lock', 'wc_fit')
             elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')
             elif args.role in package_import.ROLES:

@@ -66,12 +66,15 @@ def main():
     run(ROOT / 'userland/experiments/filesystem-service/r1-zsh-source.py',
         '--sdk', sdk, '--sources', sources, '--tools-lock', lock, '--out-dir', shell,
         '--development-only')
+    run(ROOT / 'userland/experiments/package-hash-fit/build.py',
+        '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
+        '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'wc-fit')
     run(ROOT / 'scripts/r1_openzfs_engine.py', 'development', '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock)
     run(HERE / 'build-r1-zsh-owner.py', 'development', '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
-        '--zig', tools['zig'], '--objdump', tools['objdump'], *compiler)
+        '--wc-fit', work / 'wc-fit', '--zig', tools['zig'], '--objdump', tools['objdump'], *compiler)
     assemble(work, tools, engine, shell, owner)
 
 

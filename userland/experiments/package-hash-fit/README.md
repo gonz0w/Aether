@@ -93,6 +93,29 @@ stdout flush failures do have failure paths. The actual-function witness and sco
 defect. Current native pathname/pipe/intake acceptance remains open. The initial
 fit performed no host or guest applet execution.
 
+## Standalone wc for the development image
+
+For [#222](https://github.com/gonz0w/Aether/issues/222), run the following
+from the system root after the guarded SDK step in
+[the source guide](../../../sys-init/docs/R1-ZSH-SOURCE.md).
+Use a fresh output path under userland/build.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/build.py \
+  --profile development-wc --sdk "$work/sdk" --tools-lock "$work/tools.json" \
+  --archive "$sources/toybox-0.8.14.tar.gz" --work "$work/wc-fit"
+```
+
+The target uses the development providers and the pinned standalone
+configuration. It requires exactly APPLET(wc), leaves the upstream sources
+unchanged and checks the original and stripped images with the kernel
+loader. Inspect `wc/wc.stripped.elf`, `wc/package.tsv` and `receipt.json` in the
+fit directory. The receipt's `wc_package.envelope_bytes` includes the header,
+the pinned Toybox license and all package metadata. The local comparison
+against the fit catches mismatched inputs. Source authenticity remains open
+under UL-016.
+No guest or installation is performed by this command.
+
 ## Scoped hash read-error correction
 
 Before changing upstream source, reproduce the negative-read case with the actual

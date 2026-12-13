@@ -14,6 +14,18 @@ int main(void)
     assert(aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     assert(aefd_query_arguments_valid(output));
     assert(output[0] == 2 && output[2] == 6);
+    char *wc[] = {"wc", "-l", NULL, NULL};
+    assert(aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    wc[0] = "/pkg/wc";
+    assert(aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    assert(!aefd_hash_arguments(output, "/pkg/bytecount", wc, environment));
+    wc[2] = "/home/input";
+    assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    wc[2] = NULL;
+    wc[1] = "-c";
+    assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    wc[1] = NULL;
+    assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
     memcpy(before, output, sizeof output);
     const char *denied[] = {"/home/bytecount", "/pm/bin/sh", "/pkg/candidate", "/pkg/../bytecount"};
     for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i) {

@@ -6,7 +6,8 @@ pub const IMPORT_PHASE: usize = 4;
 pub const HASH_SEED_MUTATIONS: usize = 80;
 pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
 pub const QUERY_BYTES: [usize; 19] = [0; 19];
-const PACKAGE_BYTES: usize = 48 * 1024;
+const BYTECOUNT_BYTES: usize = 48 * 1024;
+const WC_BYTES: usize = 100 * 1024;
 const LEASES: usize = 20;
 
 #[derive(Clone, Copy)]
@@ -50,7 +51,8 @@ impl Guard {
     fn flat(&self, parent: Node, name: &[u8]) -> bool {
         valid_name(name)
             && (Self::same(self.home, parent)
-                || Self::same(self.package, parent) && matches!(name, b"candidate" | b"bytecount")
+                || Self::same(self.package, parent)
+                    && matches!(name, b"candidate" | b"bytecount" | b"wc-candidate" | b"wc")
                 || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
     }
     fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
@@ -183,7 +185,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             Mutation::Create(name) | Mutation::Remove(name) => {
                 valid_name(name)
                     && (Guard::same(self.import_guard.home, parent)
-                        || Guard::same(self.import_guard.package, parent) && *name == b"candidate")
+                        || Guard::same(self.import_guard.package, parent)
+                            && matches!(*name, b"candidate" | b"wc-candidate"))
             }
             // The extended rename operation binds the held child and updates provenance.
             Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
@@ -204,10 +207,12 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let lease = self.import_guard.lease(file)?;
         let maximum = if Guard::same(self.import_guard.home, lease.parent) {
             4096
-        } else if Guard::same(self.import_guard.package, lease.parent)
-            && lease.name() == b"candidate"
-        {
-            PACKAGE_BYTES
+        } else if Guard::same(self.import_guard.package, lease.parent) {
+            match lease.name() {
+                b"candidate" => BYTECOUNT_BYTES,
+                b"wc-candidate" => WC_BYTES,
+                _ => return Err(Error::Denied),
+            }
         } else {
             return Err(Error::Denied);
         };
@@ -305,8 +310,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let lease = self.import_guard.lease(file.node)?;
         let required = Rights::new(9)?;
         let publish = Guard::same(self.import_guard.package, source.node)
-            && from == b"candidate"
-            && to == b"bytecount";
+            && matches!(
+                (from, to),
+                (b"candidate", b"bytecount") | (b"wc-candidate", b"wc")
+            );
         if !valid_name(from)
             || !valid_name(to)
             || from == to
@@ -380,6 +387,7 @@ mod development_tests {
         effects: usize,
         fail: bool,
         published: bool,
+        wc_published: bool,
         renamed: bool,
         size: u64,
     }
@@ -410,6 +418,8 @@ mod development_tests {
                 (1, b"home") => Ok(node(3, 1)),
                 (2, b"candidate") if !self.published => Ok(node(4, 0)),
                 (2, b"bytecount") if self.published => Ok(node(4, 0)),
+                (2, b"wc-candidate") if !self.wc_published => Ok(node(6, 0)),
+                (2, b"wc") if self.wc_published => Ok(node(6, 0)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
                 (3, b"saved") if self.renamed => Ok(node(5, self.size)),
                 _ => Err(Error::Backend(2)),
@@ -431,7 +441,7 @@ mod development_tests {
                     },
                 },
                 parent: match n.object {
-                    4 => 2,
+                    4 | 6 => 2,
                     5 => 3,
                     _ => 1,
                 },
@@ -481,6 +491,8 @@ mod development_tests {
                 ImportMutation::Rename { child, .. } => {
                     if child.object == 4 {
                         self.published = true;
+                    } else if child.object == 6 {
+                        self.wc_published = true;
                     } else {
                         self.renamed = true;
                     }
@@ -501,6 +513,7 @@ mod development_tests {
                 effects: 0,
                 fail: false,
                 published: false,
+                wc_published: false,
                 renamed: false,
                 size: 0,
             },
@@ -647,6 +660,101 @@ mod development_tests {
             .namespace(1, admin.session, pkg.handle, Mutation::Remove(b"bytecount"))
             .is_err());
         assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
+    }
+    #[test]
+    fn development_wc_has_separate_limit_and_publication() {
+        let (mut owner, admin, pkg, _home) = setup();
+        let bytecount = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let wc = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"wc-candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let byte_node = owner.handles[owner.open(1, admin.session, bytecount.handle).unwrap()]
+            .unwrap()
+            .node;
+        let wc_node = owner.handles[owner.open(1, admin.session, wc.handle).unwrap()]
+            .unwrap()
+            .node;
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Create(b"wc-candidate")),
+            Ok(())
+        );
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Create(b"wc")),
+            Err(Error::Denied)
+        );
+        assert_eq!(owner.hash_write(byte_node, 48 * 1024 - 1, b"x"), Ok(()));
+        assert_eq!(
+            owner.hash_write(byte_node, 48 * 1024, b"x"),
+            Err(Error::Denied)
+        );
+        assert_eq!(owner.hash_write(wc_node, 100 * 1024 - 1, b"x"), Ok(()));
+        assert_eq!(
+            owner.hash_write(wc_node, 100 * 1024, b"x"),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.hash_write(wc_node, u64::MAX, b"x"),
+            Err(Error::Denied)
+        );
+        for (child, from, to) in [
+            (
+                wc.handle,
+                b"wc-candidate".as_slice(),
+                b"bytecount".as_slice(),
+            ),
+            (bytecount.handle, b"candidate".as_slice(), b"wc".as_slice()),
+        ] {
+            assert_eq!(
+                owner.import_rename(1, admin.session, (pkg.handle, pkg.handle), child, from, to),
+                Err(Error::Denied)
+            );
+        }
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                wc.handle,
+                b"wc-candidate",
+                b"wc",
+            )
+            .unwrap();
+        assert_eq!(owner.import_guard.lease(wc_node).unwrap().name(), b"wc");
+        assert_eq!(owner.hash_write(wc_node, 0, b"x"), Err(Error::Denied));
+        assert_eq!(
+            owner.namespace(1, admin.session, pkg.handle, Mutation::Remove(b"wc")),
+            Err(Error::Denied)
+        );
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                bytecount.handle,
+                b"candidate",
+                b"bytecount",
+            )
+            .unwrap();
+        assert!(
+            owner.backend.as_ref().unwrap().wc_published
+                && owner.backend.as_ref().unwrap().published
+        );
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
     }
     #[test]
     fn development_rename_updates_held_provenance_and_uncertain_effect_retires() {

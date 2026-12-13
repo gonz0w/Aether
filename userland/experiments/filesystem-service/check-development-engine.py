@@ -56,6 +56,11 @@ def main():
                     *['-D' + value for value in defines], *['-I' + str(path) for path in includes],
                     SOURCE / 'development-result-tests.c', '-o', work / 'c-tests'])
     run('c-result', [work / 'c-tests'])
+    run('argv-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                       '-DAEFD_DEVELOPMENT', '-DAEFD_PACKAGE_QUERY', '-DAEFD_PACKAGE_IMPORT',
+                       SOURCE / 'fd-hash-env.c', SOURCE / 'fd-development-env-tests.c',
+                       '-o', work / 'argv-tests'])
+    run('argv', [work / 'argv-tests'])
     print('Development engine controls passed, including the C handoff.')
 
 
