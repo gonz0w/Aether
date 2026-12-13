@@ -5,6 +5,11 @@ Owner. The importer and cold validation use the pinned package scripts. The
 approved limits cover nine applications, seven pipes, a fixed 64 MiB native
 pool and a 1,152-byte launch record. [Issue 18 design and decision](https://github.com/gonz0w/Aether/issues/18#issuecomment-7259709925)
 
+For both installed runs, the root shell redirects bytecount's input and output
+and follows the command with `exit $?`. This keeps Zsh from replacing the
+shell with its final command and passes the child's status back to the Owner.
+Only a child can exec. The import startup check accepts this exact command.
+
 From the system root, use the existing pinned SDK, tool lock and offline
 archives. The source builds and host controls do not start a guest.
 

@@ -615,7 +615,7 @@ static int import_entry_arguments(int argc, char **argv)
                (argc == 5 && !strcmp(argv[1], "/pm/mk/state.sh") &&
                 !strcmp(argv[2], "files") && !strcmp(argv[3], "/pkg") && !strcmp(argv[4], "bytecount")) ||
                (argc == 3 && !strcmp(argv[1], "-c") &&
-                !strcmp(argv[2], "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output"));
+                !strcmp(argv[2], "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output; exit $?"));
     }
     if (startup.identity.slot < 2 || startup.identity.slot > AEFD_PEER_COUNT) return 0;
     if (!strcmp(argv[1], "/pm/mk/check-root.sh"))

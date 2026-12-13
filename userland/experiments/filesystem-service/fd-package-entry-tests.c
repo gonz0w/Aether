@@ -114,7 +114,10 @@ int main(void)
          "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
          "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210");
     FORM(1, IMPORT, "sh", "/pm/mk/state.sh", "verify", "/pkg");
-    FORM(1, IMPORT, "sh", "-c", "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output");
+    FORM(1, IMPORT, "sh", "-c", "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output; exit $?");
+    FORM(1, 0, "sh", "-c", "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output");
+    FORM(1, 0, "sh", "-c", "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output; exit 0");
+    FORM(2, 0, "sh", "-c", "/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output; exit $?");
     FORM(2, IMPORT, "sh", "/pm/mk/state.sh", "verify", "/pkg/.binary-work.Abc123/candidate");
     FORM(2, IMPORT, "sh", "/pm/mk/state.sh", "register", "/pkg/.binary-work.Abc123/candidate",
          "/pkg/.binary-work.Abc123/manifest.tsv", "/pkg/.binary-work.Abc123/build.kv", "/pkg/.binary-work.Abc123/deps");

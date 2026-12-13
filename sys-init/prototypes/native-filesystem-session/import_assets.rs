@@ -209,10 +209,11 @@ impl<'a> Payload<'a> {
             5 => &[b"sh", b"/pm/mk/state.sh", b"list", b"/pkg"],
             6 => &[b"sh", b"/pm/mk/state.sh", b"files", b"/pkg", b"bytecount"],
             7 => &[b"sh", b"/pm/mk/state.sh", b"verify", b"/pkg"],
+            // Keep the final external command in a child. Slot 1 cannot exec.
             8 => &[
                 b"sh",
                 b"-c",
-                b"/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output",
+                b"/pkg/stage/bytecount/usr/local/bin/bytecount --decimal < /pkg/input > /pkg/output; exit $?",
             ],
             _ => return Err(Invalid),
         };
