@@ -88,6 +88,10 @@ two-core messaging, framebuffer graphics and supervised replacement of a failed 
 [architecture guide](docs/ARCHITECTURE.md) explains those experiments and
 their limits.
 
+A separate [serial installer image](docs/NATIVE-INSTALLER.md) boots into
+a native numbered menu. You can check inventory availability and cancel
+to a clean halt. Disk discovery and installation are still pending.
+
 ## One repository, four components
 
 | Component | Responsibility |

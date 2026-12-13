@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Build or run one offline ABI22 serial installer image."""
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+
+from deps import DEPS, LOCK, ROOT, verify
+
+OUT = ROOT / 'userland/build/installer231'
+IMAGE = OUT / 'image'
+ISO = IMAGE / 'aether.iso'
+RUST = ['rustc', '+1.98.0', '--edition=2024']
+CLIENT = ROOT / 'userland/experiments/installer/client.rs'
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run(*args):
+    subprocess.run(args, cwd=ROOT, check=True, timeout=180)
+
+
+def stage(work):
+    # The sys-init command adapter expects its paired owner modules alongside it.
+    for directory, names in (
+        ('native-installer', ('init.rs', 'tests.rs')),
+        ('native-command', ('lifecycle.rs', 'byte_compare.rs')),
+        ('native-supervisor', ('connection_owner.rs', 'service_owner.rs')),
+    ):
+        for name in names:
+            shutil.copyfile(ROOT / 'sys-init/prototypes' / directory / name, work / name)
+    return work / 'init.rs'
+
+
+def check_keyboard():
+    master, slave = os.openpty()
+    try:
+        termios.tcsetwinsize(slave, (12, 32))
+        saved = termios.tcgetattr(slave)
+        for key in (b'2', b'\x03'):
+            try:
+                with keyboard(slave):
+                    os.write(master, key)
+                    if not select.select([slave], [], [], 1)[0] or os.read(slave, 1) != key:
+                        raise RuntimeError('Key was not delivered')
+                    if key == b'\x03':
+                        raise KeyboardInterrupt
+            except KeyboardInterrupt:
+                if key != b'\x03':
+                    raise
+            # Exercise normal line input after restoration. On macOS the
+            # kernel clears its transient PENDIN flag at the next input.
+            os.write(master, b'ok\n')
+            if (not select.select([slave], [], [], 1)[0] or os.read(slave, 3) != b'ok\n'
+                    or termios.tcgetattr(slave) != saved):
+                raise RuntimeError('Terminal settings changed')
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def check():
+    check_keyboard()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        for source in (stage(work), CLIENT):
+            tests = work / source.stem
+            run(*RUST, '--test', source, '-o', tests)
+            run(tests)
+
+
+def prepare():
+    verify()
+    OUT.mkdir(mode=0o700, parents=True)
+    IMAGE.mkdir()
+    rust = [*RUST, '--target', 'x86_64-unknown-none', '-Cpanic=abort',
+            '-Crelocation-model=static', '-Copt-level=s', '-Clto=fat',
+            '-Ccodegen-units=1', '-Cstrip=symbols']
+    owner = IMAGE / 'init.raw'
+    client = IMAGE / 'installer.elf'
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        run(*rust, '-Clink-arg=-Tuser/native-connections/large-linker.ld',
+            '-Clink-arg=--oformat=binary', f'--emit=link={owner},asm={IMAGE / "init.s"}', stage(Path(tmp)))
+    run(*rust, '-Clink-arg=-Tuser/native-init/sustained-worker.ld', CLIENT, '-o', client)
+    # ABI22 requires three image entries. There is only one executable choice.
+    worker = client.read_bytes()
+    code = owner.read_bytes()
+    header = struct.pack('<8sIIIIQ', b'AENSI001', *([len(worker)] * 3), len(code), 0)
+    bundle = IMAGE / 'init.bin'
+    bundle.write_bytes(header + os.urandom(48) + worker * 3 + code)
+    cache = ['--cache-dir', OUT / 'zig', '--global-cache-dir', OUT / 'global']
+    run('zig', 'test', '--test-filter', 'installer admission', '--dep', 'bundle',
+        '-Mroot=kernel/native_installer_fit.zig', f'-Mbundle={bundle}', *cache)
+    run('zig', 'build', '-Dsmp=false', '-Dnative-init-sustained=true',
+        f'-Dnative-c-image={bundle}', '-p', IMAGE, *cache)
+    for path in (owner, client, bundle, ISO):
+        print(digest(path), path.name, path.stat().st_size)
+
+
+BOUNDARY = b'NATIVE SUPERVISION: sys-init owns launch/retry policy; bounded local grants\n'
+MENU = b'Aether installer\r\n1. Disk inventory\r\n2. Cancel\r\nChoice> '
+BLOCKED = b'\r\n[BLOCKED] No disk inventory\r\nChoice> '
+INVALID = b'\r\nChoose 1 or 2\r\nChoice> '
+CLOSED = (b'\r\nNATIVE terminal slot=0 generation=1 kind=1 detail=0\n'
+          b'[CANCELLED] Installer closed\r\n')
+HALT = rb'NATIVE init halted ticks=[0-9]+ idle=[0-9]+ reclaimed=1\n'
+
+
+@contextmanager
+def keyboard(fd):
+    if fd is None:
+        yield
+        return
+    saved = termios.tcgetattr(fd)
+    mode = termios.tcgetattr(fd)
+    tty.cfmakecbreak(mode)
+    mode[3] &= ~termios.ISIG  # Deliver Ctrl-C to the guest as a cancel key.
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, mode)
+        yield
+    finally:
+        termios.tcsetattr(fd, termios.TCSANOW, saved)
+
+
+def interact(process, live, log, keys):
+    deadline = time.monotonic() + 30
+    data = bytearray()
+    expected = MENU
+    cancelled = False
+    shown = 0
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError('QEMU exited before the installer halted')
+        if select.select([process.stdout], [], [], 0.05)[0]:
+            part = os.read(process.stdout.fileno(), 4096)
+            if not part or len(data) + len(part) > 4 * 1024 * 1024:
+                raise RuntimeError('Serial stream lost or too large')
+            log.write(part)
+            data.extend(part)
+        if b'AETHER PANIC:' in data or b'NATIVE fault' in data:
+            raise RuntimeError('Guest fault')
+        if BOUNDARY not in data:
+            continue
+        # Firmware output is logged but never replayed to the operator.
+        serial = bytes(data.partition(BOUNDARY)[2])
+        if not expected.startswith(serial):
+            if (cancelled and serial.startswith(expected)
+                    and re.fullmatch(HALT, serial[len(expected):])):
+                sys.stdout.buffer.write(serial[shown:])
+                sys.stdout.buffer.flush()
+                return
+            if not (cancelled and serial.startswith(expected) and b'\n' not in serial[len(expected):]):
+                raise RuntimeError('Unexpected installer output or cleanup')
+            continue
+        if len(serial) > shown:
+            sys.stdout.buffer.write(serial[shown:])
+            sys.stdout.buffer.flush()
+            shown = len(serial)
+        if serial != expected or cancelled:
+            continue
+        if live:
+            if not select.select([sys.stdin], [], [], 0.05)[0]:
+                continue
+            key = os.read(sys.stdin.fileno(), 1)
+            if not key:
+                raise RuntimeError('Missing keyboard input')
+            if key in (b'\r', b'\n'):
+                continue
+        else:
+            key = b'1' if not keys else b'2'
+        if os.write(process.stdin.fileno(), key) != 1:
+            raise RuntimeError('Serial input failed')
+        # Keep the action and prompt offset, never arbitrary operator text.
+        cancelled = key in (b'2', b'\x03')
+        action = 'cancel' if cancelled else 'inventory' if key == b'1' else 'invalid'
+        keys.append([len(data), action])
+        expected += CLOSED if cancelled else BLOCKED if key == b'1' else INVALID
+    raise TimeoutError('Installer did not halt within 30 seconds')
+
+
+def boot(expected, live):
+    verify()
+    if digest(ISO) != expected:
+        raise ValueError('Image differs from the reviewed SHA-256')
+    if live and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise ValueError('Interactive mode requires a terminal')
+    qemu = shutil.which('qemu-system-x86_64')
+    if not qemu or subprocess.check_output([qemu, '--version'], text=True).splitlines()[0] != (
+            'QEMU emulator version ' + LOCK['qemu']):
+        raise ValueError('QEMU version mismatch')
+    (OUT / 'attempted').touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        variables = Path(tmp) / 'vars.fd'
+        shutil.copyfile(DEPS / 'firmware/vars.fd', variables)
+        args = [qemu, '-machine', 'pc-q35-11.1', '-accel', 'tcg', '-cpu', 'qemu64',
+                '-smp', '1', '-m', '256M', '-nic', 'none',
+                '-drive', f'if=pflash,format=raw,readonly=on,file={DEPS / "firmware/code.fd"}',
+                '-drive', f'if=pflash,format=raw,file={variables}', '-cdrom', str(ISO),
+                '-boot', 'order=d,strict=on', '-vga', 'std', '-display', 'none',
+                '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-no-shutdown']
+        keys = []
+        (OUT / 'qemu.json').write_text(json.dumps(args) + '\n')
+        with (OUT / 'serial.log').open('xb') as log, (OUT / 'qemu.log').open('xb') as errors:
+            with keyboard(sys.stdin.fileno() if live else None), subprocess.Popen(
+                    args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as process:
+                try:
+                    interact(process, live, log, keys)
+                finally:
+                    stopping = process.poll() is None
+                    if stopping:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=3)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait(timeout=3)
+                    (OUT / 'stop.json').write_text(json.dumps({
+                        'actions': keys, 'qemu_exit': process.returncode,
+                        'iso_sha256': expected, 'qemu_sha256': digest(Path(qemu)),
+                    }) + '\n')
+                if not stopping or process.returncode not in (0, -signal.SIGTERM):
+                    raise RuntimeError('Unexpected QEMU stop status')
+
+
+USAGE = 'Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256'
+
+
+def main(args):
+    if args == ['--help']:
+        print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
+              'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
+              'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
+    elif args == ['--version']:
+        print('aether-installer-experiment 1')
+    elif args == ['check']:
+        check()
+    elif args == ['prepare']:
+        prepare()
+    elif len(args) == 2 and args[0] in ('boot', 'live') and re.fullmatch('[0-9a-f]{64}', args[1]):
+        boot(args[1], args[0] == 'live')
+    else:
+        print(USAGE, file=sys.stderr)
+        return 64
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except (ValueError, FileExistsError) as error:
+        print('[BLOCKED]', error, file=sys.stderr)
+        sys.exit(2)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        print('[FAILED]', error, file=sys.stderr)
+        sys.exit(1)

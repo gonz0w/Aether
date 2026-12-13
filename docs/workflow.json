@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-INSTALLER.md": {
+      "status": "experimental-reference",
+      "validation": "Run the installer host controls, check ABI22 fit and observe one reviewed offline boot.",
+      "gap": "Serial menu and cancellation only. No storage grant, installation or release acceptance."
+    },
     "docs/NATIVE-FIREWALL.md": {
       "status": "experimental-reference",
       "validation": "Check -Dnative-firewall=true for live revocation or -Dnative-firewall-restart=true for two generations with one private peer.",
@@ -260,6 +265,11 @@
     }
   },
   "tools": {
+    "scripts/native_installer.py": {
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "manual": "excluded-internal",
+      "reason": "Build and run the single-use offline serial installer experiment."
+    },
     "scripts/native_tcp.py": {
       "reference": "docs/NATIVE-TCP.md",
       "manual": "excluded-internal",
@@ -518,6 +528,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-NATIVE-INSTALLER",
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "owner": "sys-init and userland",
+      "budget_seconds": 180,
+      "command": "python3 -B scripts/native_installer.py check then prepare. After approval and review run boot SHA256 once within 30 seconds.",
+      "invariants": "One ABI22 client, two one-way channels, supervisor-only serial grant, no data disk or network.",
+      "oracle": "Denied launch, early exit, input loss, terminal restoration, exact numbered menu, blocked inventory, cancel, one reclaim and clean halt.",
+      "gaps": "No disk enumeration, installation, persistence or general shell integration."
+    },
     {
       "id": "AT-HOST",
       "reference": "docs/DEVELOPMENT.md",
