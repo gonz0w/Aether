@@ -409,6 +409,8 @@ const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
 const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @import("build_options").native_virtio_net;
 const Net = @import("virtio_net.zig");
+const Firewall = @import("../../native_firewall.zig");
+const firewall = @hasDecl(@import("build_options"), "native_firewall") and @import("build_options").native_firewall;
 const socket_link = @hasDecl(@import("build_options"), "native_socket_link") and @import("build_options").native_socket_link;
 const ipv4_link = @hasDecl(@import("build_options"), "native_ipv4") and @import("build_options").native_ipv4;
 const loopback = @hasDecl(@import("build_options"), "native_loopback") and @import("build_options").native_loopback;
@@ -554,7 +556,7 @@ const State = struct {
     }
 };
 const pipeline_capacity = @import("build_options").native_pipeline_capacity;
-var states: [if (combined_profile) FsRoles.domain_count else if (pipeline_capacity) 6 else 4]State = @splat(.{});
+var states: [if (combined_profile) FsRoles.domain_count else if (firewall) Firewall.workers + 1 else if (pipeline_capacity) 6 else 4]State = @splat(.{});
 var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
@@ -748,7 +750,7 @@ var program_profile = false;
 var connections_profile = false;
 var connections_large = false;
 fn supervisorSlot() usize {
-    return if (combined_profile) FsRoles.owner_slot else if (pipeline_capacity) 5 else if (program_profile) 3 else 2;
+    return if (combined_profile) FsRoles.owner_slot else if (firewall) Firewall.supervisor else if (pipeline_capacity) 5 else if (program_profile) 3 else 2;
 }
 fn workerCount() usize {
     return supervisorSlot();
@@ -758,7 +760,7 @@ var third_bytes: [application_image_bytes]u8 = undefined;
 var third_len: usize = 0;
 var third_image: elf.Image = undefined;
 var observation: @import("../../native_wait.zig").Wait = .{};
-const Channels = [if (combined_profile) FsRoles.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
+const Channels = [if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
 var channels: Channels = initChannels();
 fn initChannels() Channels {
     var result_channels: Channels = @splat(.{});
@@ -766,7 +768,7 @@ fn initChannels() Channels {
     return result_channels;
 }
 fn channelCount() usize {
-    return if (combined_profile) FsRoles.channel_count else if (@import("build_options").native_service_channel) 2 else if (pipeline_capacity) 10 else if (connections_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 4) else 6) else if (coexist_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 2) else 4) else if (file_profile) 2 else 1;
+    return if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (@import("build_options").native_service_channel) 2 else if (pipeline_capacity) 10 else if (connections_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 4) else 6) else if (coexist_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 2) else 4) else if (file_profile) 2 else 1;
 }
 var second_bytes: [application_image_bytes]u8 = undefined;
 var second_len: usize = 0;
@@ -803,7 +805,7 @@ var pipeline_session = false;
 var session_observations: u8 = 0;
 var session_report_reclaimed: usize = 0;
 fn lifetimeLimit() u64 {
-    return if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
+    return if (firewall) 1 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
 }
 var console_profile = false;
 var console_closed = false;
@@ -824,7 +826,7 @@ var engine_bytes: [if (combined_profile) 8 * 1024 * 1024 else 0]u8 = undefined;
 var engine_len: usize = 0;
 var engine_image: elf.Image = undefined;
 var engine_entropy: [32]u8 = undefined;
-var bootstrap: [if (importEnabled()) (FsRoles.domain_count - 1) * 16 else if (pipeline_capacity) 80 else 48]u8 = undefined;
+var bootstrap: [if (importEnabled()) (FsRoles.domain_count - 1) * 16 else if (firewall or pipeline_capacity) 80 else 48]u8 = undefined;
 var reclaimed: usize = 0;
 var total_ticks: usize = 0;
 var physical: u64 = 0;
@@ -988,7 +990,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         _ = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
-    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (socket_link) "AENPG001" else "AENIN001"));
+    if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (firewall) "AENFW001" else if (socket_link) "AENPG001" else "AENIN001"));
     if (socket_link) require(!@import("build_options").native_coexist_small_pool and !@import("build_options").native_exec_denial);
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
@@ -1024,7 +1026,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
     io_profile = std.mem.eql(u8, envelope[0..8], "AENFD001");
     connections_large = pipeline_capacity or connections_console or std.mem.eql(u8, envelope[0..8], "AENMX002");
     connections_profile = connections_large or std.mem.eql(u8, envelope[0..8], "AENMX001");
-    program_profile = connections_profile or std.mem.eql(u8, envelope[0..8], "AENPG001");
+    program_profile = firewall or connections_profile or std.mem.eql(u8, envelope[0..8], "AENPG001");
     coexist_profile = program_profile or std.mem.eql(u8, envelope[0..8], "AENCO001");
     init_composed = std.mem.eql(u8, envelope[0..8], "AENIN003");
     init_large = init_composed or std.mem.eql(u8, envelope[0..8], "AENIN002");
@@ -2432,7 +2434,7 @@ fn startSupervised(envelope: []const u8) noreturn {
         supervisor_code = bundle.session.supervisor;
         hash_reference = bundle.boot_reference;
     } else if (launch_profile) {
-        const bundle = (if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
+        const bundle = (if (firewall) launch.firewallBundle(envelope) else if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
         service_len = bundle.images[0].len;
         second_len = bundle.images[1].len;
         @memcpy(service_bytes[0..service_len], bundle.images[0]);
@@ -4035,6 +4037,7 @@ fn appClockOperation(f: *const Frame) *const Frame {
 // Request then reply. Caller ownership has already been checked and both
 // transfers commit with interrupts masked. Never reuse the seed-bearing slot.
 fn networkLaunch(f: *const Frame) bool {
+    if (firewall) return Firewall.launchAllowed(&channels, &states, .{ .op = f.rax, .image = f.rsi, .slot = @intCast(f.rdx), .reader = f.r8, .writer = f.r9 });
     if (socket_link and f.rdx == 2) {
         if (f.rsi != 0xc003) return false;
         // No endpoints for the probes before admission and after reclaim.
@@ -4134,6 +4137,10 @@ fn launchOperation(f: *const Frame) *const Frame {
     if (virtio_net and @import("build_options").native_socket_link and slot == 1) {
         require(channels[2].transfer(active, 0xd1020101, slot));
         require(channels[3].transfer(active, 0xd1030102, slot));
+        if (firewall) for ([_]usize{ 4, 6 }) |first| {
+            require(channels[first].transfer(active, channels[first].cap(0), slot));
+            require(channels[first + 1].transfer(active, channels[first + 1].cap(1), slot));
+        };
     }
     launchStack(s, &args, image);
     for (&states) |*owner| aliases(owner, false);
@@ -4234,7 +4241,8 @@ fn channelOperation(f: *const Frame) *const Frame {
     }
     if (f.rax == 0x24003) {
         // The demo also depends on the protocol service retaining its grants.
-        if (virtio_net and (active == 0 or (@import("build_options").native_network_demo and active == 1))) _ = Net.stop();
+        if (virtio_net and (active == 0 or (@import("build_options").native_network_demo and active == 1 and
+            (!firewall or Firewall.serviceDriverEndpoint(f.rdi))))) _ = Net.stop();
         const queued_before_close = selected.stream.count;
         const closed = selected.close(active, f.rdi);
         if (af09_enabled) af09Closed(selected, queued_before_close, closed);

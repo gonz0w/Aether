@@ -237,9 +237,9 @@ of each request from the one dedicated kernel channel. Its binding pairs
 the private launch seed and driver reader with that client reader. The
 reader identifies both grants within this single launch. Never export the
 seed or accept an identity from request bytes. Channel loss terminates
-the service. A future control channel needs a separate public revision
-identity. The native build installs the nine explicit pilot permissions
-once. Only the host harness supplies synthetic replacements.
+the service. The fixed worker installs nine explicit pilot permissions
+once. The separate [control profile](../../../docs/NATIVE-FIREWALL.md)
+starts denied and exposes only a channel-local revision number.
 
 The [filter](src/tcp/filter.rs) admits a complete flow before TCP connect
 or publication of a staged UDP bind. The UDP binding still starts during
@@ -258,6 +258,26 @@ both UDP queues or stops polling the retired TCP socket, including pending
 ACK, FIN, retry and reset work. Only a fresh connect on the other port can
 reuse TCP storage, which smoltcp resets before use. A failed handoff ends
 the service. No socket opcode installs policy.
+
+## Check control and counters
+
+Use the frozen cache above from this directory. Run
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/firewall218/cargo"
+cargo +1.98.0 test --frozen --features filtered-link --lib -- tcp::control:: tcp::tests::managed firewall::state::
+cargo +1.98.0 test --frozen --features filtered-link --example tcp_peer
+cargo +1.98.0 clippy --frozen --features filtered-link --lib --tests --example tcp_peer --no-deps -- -D warnings
+```
+
+The [service test](src/tcp/control_tests.rs) drives the channel adapter,
+socket requests and copied frames together. It checks all nine effective
+rule totals and reason counts, including a lost acknowledgement, a stale
+update and administrator loss. The [record tests](src/tcp/control.rs)
+cover malformed candidates, interrupted input, saturation and revision
+isolation. The [native build](../../../docs/NATIVE-FIREWALL.md#build-and-check)
+checks the kernel grant matrix and loader fit separately. Remove the
+owned target directory after recording results.
 
 ## Why this adapter
 

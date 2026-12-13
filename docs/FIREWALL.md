@@ -6,8 +6,9 @@ IPv4 pilot. The [design comparison](https://github.com/gonz0w/Aether/issues/191#
 records the alternatives and sources. The [current demo](NATIVE-NETWORK-DEMO.md)
 still uses fixed checks. The [opt-in Rust service](../userland/experiments/network/README.md#check-the-filtered-service)
 enforces stateful policy on socket requests, copied Ethernet frames and
-queued delivery. The host peer can change policy between service turns.
-Guest control, counters and activation remain separate work.
+queued delivery. The [control profile](NATIVE-FIREWALL.md) separates administration,
+observation and application access. Host tests cover policy replacement
+and rule counters. Guest verification remains separate work.
 The design below describes the
 acceptance contract for [#192](https://github.com/gonz0w/Aether/issues/192).
 Ordinary boot stays offline.
@@ -31,8 +32,8 @@ One service can change a flow and its authorization together without a
 second TCP implementation or another IPC round trip per packet. The service
 and driver are trusted. A compromised driver could bypass service checks.
 Keep the link isolated. The [existing four channels](NATIVE-UDP.md#grants-and-lifetime)
-are occupied. Review and size independent control permissions before
-guest integration. A client opcode cannot confer administrative authority.
+are occupied. The control build adds two dedicated pairs and private
+worker slots for the administrator and observer. A client opcode cannot confer administrative authority.
 
 ## Rule evaluation
 

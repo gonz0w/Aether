@@ -92,6 +92,11 @@ impl Socket {
         }
     }
 
+    #[cfg(feature = "filtered-link")]
+    pub(super) fn receive_pending(&self) -> bool {
+        self.rx.is_some()
+    }
+
     /// Both admitted generations have closed and no datagram remains owned.
     pub fn closed(&self) -> bool {
         self.issued == 2

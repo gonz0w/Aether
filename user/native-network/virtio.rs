@@ -29,6 +29,10 @@ mod socket;
 #[path = "demo.rs"]
 mod demo;
 
+#[cfg(all(firewall_control, socket_client))]
+#[path = "controls.rs"]
+mod controls;
+
 const START: u64 = 0x2c000;
 const RX_POST: u64 = 0x2c001;
 const TX_SUBMIT: u64 = 0x2c002;
@@ -176,6 +180,8 @@ fn peer(start: &Startup, input: &mut Input) {
 
 #[cfg(all(socket_link, socket_client))]
 pub(super) fn run(start: Startup) -> ! {
+    #[cfg(firewall_control)]
+    controls::dispatch(&start);
     #[cfg(udp_link)]
     udp::client(start);
     #[cfg(tcp_link)]

@@ -18,6 +18,20 @@ use super::{Startup, check, exit};
 #[cfg(socket_client)]
 const LIMIT: usize = 10_000_000;
 
+#[cfg(all(firewall_control, not(socket_client)))]
+struct ControlChannels;
+
+#[cfg(all(firewall_control, not(socket_client)))]
+impl aether_network::tcp::control::Channels for ControlChannels {
+    fn read(&mut self, reader: u64, dst: &mut [u8]) -> i64 {
+        call(0x24001, reader, dst.as_mut_ptr() as u64, dst.len() as u64)
+    }
+
+    fn write(&mut self, writer: u64, src: &[u8]) -> i64 {
+        call(0x24002, writer, src.as_ptr() as u64, src.len() as u64)
+    }
+}
+
 #[cfg(not(socket_client))]
 pub(super) fn protocol(start: &Startup, driver: &mut Input) {
     let clock = ticks(start);
@@ -36,8 +50,10 @@ pub(super) fn protocol(start: &Startup, driver: &mut Input) {
     };
     let outcome = aether_network::tcp::run(
         start.seed,
-        #[cfg(filtered_link)]
+        #[cfg(all(filtered_link, not(firewall_control)))]
         aether_network::tcp::filter::Control::fixed(binding),
+        #[cfg(firewall_control)]
+        aether_network::tcp::filter::Control::managed(binding, &mut ControlChannels),
         clock,
         || {
             let frame = poll(start, &mut driver.borrow_mut());

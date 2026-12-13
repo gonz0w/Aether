@@ -197,6 +197,13 @@ pub fn bundle(raw: []const u8) Error!Bundle {
     if (a == 0 or a > 1024 * 1024 or b == 0 or b > 1024 * 1024 or c == 0 or c > (if (std.mem.eql(u8, raw[0..8], "AENIN003")) @as(usize, 16384) else if (std.mem.eql(u8, raw[0..8], "AENIN002")) @as(usize, 8192) else 4096) or std.mem.readInt(u32, raw[20..24], .little) != 0 or raw.len != 56 + a + b + c) return error.InvalidLaunch;
     return .{ .images = .{ raw[56..][0..a], raw[56 + a ..][0..b], &.{} }, .supervisor = raw[56 + a + b ..], .entropy = raw[24..56] };
 }
+/// The isolated firewall profile alone accepts five startup entropy blocks.
+/// Three images serve five separate worker address spaces.
+pub fn firewallBundle(raw: []const u8) Error!Bundle {
+    if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENFW001")) return error.InvalidLaunch;
+    return threeImageBundleLimit(raw, 112, 4096, 1024 * 1024);
+}
+
 /// Candidate five-worker envelope only. The normal bundle/start path continues
 /// to reject this magic until the separate native capacity profile is qualified.
 pub fn pipelineBundle(raw: []const u8) Error!Bundle {
@@ -769,4 +776,37 @@ test "import Owner code limit applies only to its selected bundle" {
     _ = try bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024]);
     std.mem.writeInt(u32, raw[20..24], 124 * 1024 + 1, .little);
     try std.testing.expectError(error.InvalidLaunch, bytecountApplicationBundle(raw[0 .. 112 + 3 + 124 * 1024 + 1]));
+}
+
+test "firewall envelope has five private seeds and an exact bounded body" {
+    var raw = [_]u8{0} ** 116;
+    @memcpy(raw[0..8], "AENFW001");
+    for ([_]usize{ 8, 12, 16, 20 }) |i| raw[i] = 1;
+    for (0..5) |slot| @memset(raw[32 + slot * 16 ..][0..16], @intCast(slot + 1));
+    const parsed = try firewallBundle(&raw);
+    try std.testing.expectEqual(@as(usize, 80), parsed.entropy.len);
+    for (0..5) |slot| for (parsed.entropy[slot * 16 ..][0..16]) |v| {
+        try std.testing.expectEqual(slot + 1, v);
+    };
+    try std.testing.expectEqual(@as(usize, 1), parsed.images[2].len);
+    try std.testing.expectEqual(@as(usize, 1), parsed.supervisor.len);
+    try std.testing.expectError(error.InvalidLaunch, bundle(&raw));
+    try std.testing.expectError(error.InvalidLaunch, pipelineBundle(&raw));
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(raw[0..115]));
+    raw[24] = 1;
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+    raw[24] = 0;
+    raw[28] = 1;
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+    raw[28] = 0;
+    for ([_]usize{ 8, 12, 16, 20 }) |i| {
+        raw[i] = 0;
+        try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+        raw[i] = 1;
+    }
+    std.mem.writeInt(u32, raw[20..24], 4097, .little);
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
+    std.mem.writeInt(u32, raw[20..24], 1, .little);
+    @memcpy(raw[0..8], "AENPG001");
+    try std.testing.expectError(error.InvalidLaunch, firewallBundle(&raw));
 }

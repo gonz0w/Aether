@@ -74,20 +74,23 @@ const LINK: Endpoints = Endpoints::Link {
     peer: PEER_IP,
 };
 
-fn approve(policy: &Policy<'_>, revision: Revision, handle: Handle) -> Option<Approval> {
+fn approve(
+    policy: &Policy<'_>,
+    revision: Revision,
+    handle: Handle,
+) -> Result<Approval, Option<u16>> {
     let allowed = |op, endpoints| {
         let d = policy.evaluate(op, endpoints);
-        if d.action == Action::Allow {
-            d.rule_id
-        } else {
-            None
+        match (d.action, d.rule_id) {
+            (Action::Allow, Some(id)) => Ok(id),
+            _ => Err(d.rule_id),
         }
     };
     let pair = Endpoints::Flow {
         local: handle.local,
         peer: handle.peer,
     };
-    Some(match handle.grant.protocol {
+    Ok(match handle.grant.protocol {
         Protocol::Tcp => Approval {
             revision,
             open: allowed(TcpConnect, pair)?,
@@ -154,15 +157,22 @@ impl<W> Slot<W> {
         }
     }
 
-    fn refresh(&mut self, policy: &Policy<'_>, revision: Revision) {
+    fn refresh(&mut self, policy: &Policy<'_>, revision: Revision) -> Result<(), Option<u16>> {
         if let Some(flow) = &mut self.flow {
             match approve(policy, revision, flow.handle) {
-                Some(approval) => flow.approval = approval,
-                None => self.flow = None,
+                Ok(approval) => flow.approval = approval,
+                Err(id) => {
+                    self.flow = None;
+                    return Err(id);
+                }
             }
         }
+        Ok(())
     }
 }
+
+#[cfg(feature = "filtered-link")]
+pub(crate) mod counters;
 
 /// W is one bounded service work item, such as a pending datagram or retry.
 /// Work stays here until synchronous handoff or retirement of the entire slot.
@@ -170,6 +180,8 @@ pub struct Owner<W: Copy> {
     revision: Revision,
     rules: [Rule; MAX_RULES],
     count: usize,
+    #[cfg(feature = "filtered-link")]
+    pub(crate) counters: counters::Counters,
     previous: Option<u64>,
     session_end: u64,
     tcp: Slot<W>,
@@ -206,6 +218,8 @@ impl<W: Copy> Owner<W> {
                 local_port: None,
             }; MAX_RULES],
             count: 0,
+            #[cfg(feature = "filtered-link")]
+            counters: counters::Counters::default(),
             previous: Some(now),
             session_end: now.saturating_add(SESSION_TICKS),
             tcp: slot(Protocol::Tcp, tcp_grant),
@@ -215,6 +229,21 @@ impl<W: Copy> Owner<W> {
 
     pub fn revision(&self) -> Revision {
         self.revision
+    }
+
+    #[cfg(feature = "filtered-link")]
+    pub(crate) fn rules(&self) -> &[Rule] {
+        &self.rules[..self.count]
+    }
+
+    #[cfg(feature = "filtered-link")]
+    pub(crate) fn occupancy(&self) -> (u8, u8) {
+        (self.tcp.flow.is_some() as u8, self.udp.flow.is_some() as u8)
+    }
+
+    #[cfg(feature = "filtered-link")]
+    pub(crate) fn hit(&mut self, id: u16, bytes: usize) {
+        self.counters.hit(&self.rules[..self.count], id, bytes);
     }
 
     fn slot(&mut self, protocol: Protocol) -> &mut Slot<W> {
@@ -238,8 +267,15 @@ impl<W: Copy> Owner<W> {
             return Err(Error::Clock);
         }
         self.previous = Some(now);
-        self.tcp.expire(now);
-        self.udp.expire(now);
+        for slot in [&mut self.tcp, &mut self.udp] {
+            #[cfg(feature = "filtered-link")]
+            let live = slot.flow.is_some();
+            slot.expire(now);
+            #[cfg(feature = "filtered-link")]
+            if live && slot.flow.is_none() {
+                self.counters.count(counters::Reason::Expired);
+            }
+        }
         Ok(())
     }
 
@@ -258,8 +294,17 @@ impl<W: Copy> Owner<W> {
         let number = expected.number.checked_add(1).ok_or(Error::Exhausted)?;
         let policy = Policy::validate(rules).map_err(Error::Invalid)?;
         let next = Revision { number, ..expected };
-        self.tcp.refresh(&policy, next);
-        self.udp.refresh(&policy, next);
+        #[cfg(feature = "filtered-link")]
+        self.counters.new_revision();
+        for slot in [&mut self.tcp, &mut self.udp] {
+            if let Err(_id) = slot.refresh(&policy, next) {
+                #[cfg(feature = "filtered-link")]
+                {
+                    self.counters.count(counters::Reason::Revoked);
+                    self.counters.deny(rules, _id);
+                }
+            }
+        }
         self.rules[..rules.len()].copy_from_slice(rules);
         self.count = rules.len();
         self.revision = next;
@@ -299,11 +344,17 @@ impl<W: Copy> Owner<W> {
             peer,
         };
         let policy = Policy(&self.rules[..self.count]);
-        let approval = approve(&policy, self.revision, handle).ok_or(Error::Denied)?;
+        let approval = approve(&policy, self.revision, handle).map_err(|_id| {
+            #[cfg(feature = "filtered-link")]
+            self.counters.deny(&self.rules[..self.count], _id);
+            Error::Denied
+        })?;
         let expires = until.min(self.session_end);
         if expires <= now {
             return Err(Error::Denied);
         }
+        #[cfg(feature = "filtered-link")]
+        self.hit(approval.open, 0);
         let slot = self.slot(grant.protocol);
         slot.issued = handle.socket;
         slot.last_port = Some(local.port());

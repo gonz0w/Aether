@@ -105,19 +105,22 @@ fn run_client(
     writer: u64,
     generation: u64,
     status: i64,
+    #[cfg(firewall_control)] slot: u64,
 ) {
+    #[cfg(not(firewall_control))]
+    let slot = 2;
     let record = args(mode);
     let handle = call(
         if reader == 0 { 0x23000 } else { 0x23002 },
         factory,
         image,
-        2,
+        slot,
         &record as *const Args as u64,
         reader,
         writer,
     )
     .0 as u64;
-    check(handle == 0xb0000003 | generation << 8, 616);
+    check(handle == 0xb0000000 | (slot + 1) | generation << 8, 616);
     if reader != 0 {
         check(
             ctl(0x24003, reader).0 == -13 && ctl(0x24003, writer).0 == -13,
@@ -173,6 +176,19 @@ pub extern "C" fn _start(
         );
         (a, b)
     };
+    #[cfg(firewall_control)]
+    let (admin_request, admin_reply, observer_request, observer_reply) = {
+        let pairs = [
+            ctl(0x24000, channels),
+            ctl(0x24000, channels),
+            ctl(0x24000, channels),
+            ctl(0x24000, channels),
+        ];
+        for (index, pair) in pairs.iter().enumerate() {
+            check(pair.0 == 0xd1040101 + ((index as i64) << 16), 623);
+        }
+        (pairs[0], pairs[1], pairs[2], pairs[3])
+    };
     check(
         request.0 == 0xd1000101 && response.0 == 0xd1010101 && ctl(0x24000, channels).0 == -16,
         603,
@@ -212,7 +228,7 @@ pub extern "C" fn _start(
         605,
     );
     ready(user);
-    #[cfg(socket_link)]
+    #[cfg(all(socket_link, not(firewall_control)))]
     {
         // Only the service received the request reader and reply writer.
         check(
@@ -248,6 +264,55 @@ pub extern "C" fn _start(
             41,
         );
     }
+    #[cfg(firewall_control)]
+    {
+        for cap in [
+            socket_request.0 as u64,
+            socket_reply.1,
+            admin_request.0 as u64,
+            admin_reply.1,
+            observer_request.0 as u64,
+            observer_reply.1,
+        ] {
+            check(ctl(0x24003, cap).0 == -13, 624);
+        }
+        for pair in [socket_request, admin_request, observer_request] {
+            check(ctl(0x24002, pair.1).0 == -13, 625);
+        }
+        for pair in [socket_reply, admin_reply, observer_reply] {
+            check(ctl(0x24001, pair.0 as u64).0 == -13, 625);
+        }
+        run_client(
+            factory,
+            _third,
+            b"admin",
+            admin_reply.0 as u64,
+            admin_request.1,
+            1,
+            46,
+            3,
+        );
+        run_client(
+            factory,
+            _third,
+            b"observer",
+            observer_reply.0 as u64,
+            observer_request.1,
+            1,
+            47,
+            4,
+        );
+        run_client(
+            factory,
+            _third,
+            b"user",
+            socket_reply.0 as u64,
+            socket_request.1,
+            1,
+            41,
+            2,
+        );
+    }
     // The demo's protocol worker exits without a stop request. The driver
     // must observe EOF and confirm device revocation before it can exit.
     terminal(user, if cfg!(network_demo) { 42 } else { 29 });
@@ -256,7 +321,7 @@ pub extern "C" fn _start(
         ctl(0x20002, user).0 == 0 && ctl(0x20002, server).0 == 0,
         606,
     );
-    #[cfg(socket_link)]
+    #[cfg(all(socket_link, not(firewall_control)))]
     run_client(factory, _third, b"xprobe", 0, 0, 3, 43);
     #[cfg(not(socket_link))]
     {

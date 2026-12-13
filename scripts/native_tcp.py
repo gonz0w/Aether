@@ -70,7 +70,15 @@ def observe_tcp(process, peer, serial):
 
 if __name__ == '__main__':
     args = sys.argv[2:] if DEMO else sys.argv[1:]
-    if args == ['prepare']:
+    if sys.argv[1:] == ['firewall', 'prepare']:
+        verify()
+        out = ROOT / 'userland/build/firewall218'
+        (out / 'image').mkdir(mode=0o700, parents=True)
+        library = build_protocol(out, '--features', 'filtered-link')
+        build_network_image(out / 'image', '-Dnative-firewall=true',
+                            ['--cfg', 'virtio_net', '--cfg', 'ipv4_link', '--cfg', 'tcp_link',
+                             '--cfg', 'filtered_link', *library])
+    elif args == ['prepare']:
         prepare()
     elif len(args) == 3 and args[0] == 'boot':
         if digest(PEER) != args[2]:
