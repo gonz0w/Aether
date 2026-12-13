@@ -12,6 +12,8 @@ pub mod client;
 #[cfg(feature = "ipv4-link")]
 pub mod ipv4;
 pub mod service;
+#[cfg(feature = "udp-link")]
+pub mod udp;
 
 const MTU: usize = 1500;
 pub const LOCAL: IpAddress = IpAddress::v4(127, 0, 0, 1);

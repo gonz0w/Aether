@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-UDP.md": {
+      "status": "experimental-reference",
+      "validation": "Run the focused Rust datagram checks and one reviewed -Dnative-udp=true QEMU session with the private peer.",
+      "gap": "One client, one peer, 0–18 bytes per datagram. No public network or general sockets."
+    },
     "docs/NATIVE-IPV4.md": {
       "status": "experimental-reference",
       "validation": "Run the focused Rust link checks and one reviewed -Dnative-ipv4=true QEMU session with the private peer.",
@@ -240,6 +245,11 @@
     }
   },
   "tools": {
+    "scripts/native_udp.py": {
+      "reference": "docs/NATIVE-UDP.md",
+      "manual": "excluded-internal",
+      "reason": "Build one isolated UDP image and check each frame against the private peer."
+    },
     "scripts/native_ipv4.py": {
       "reference": "docs/NATIVE-IPV4.md",
       "manual": "excluded-internal",
@@ -2400,6 +2410,16 @@
       "invariants": "Explicit matched AF09 home activation; source/root/home attachment before one readiness publication, publication before first bounded-queue send, both grants before Report.ready, root3/home15, exact errors/cleanup/failure latch, no replay or new authority/resources.",
       "oracle": "Real Owner/service/Client exchange, both greeting stages and callback/malformed/loss cases, named compiling controls, old activation and home-wire regressions, strict host/no_std builds, profile/API/unmatched actual native-entry denials.",
       "gaps": "No matched native-home entry, pre-greeting mutation/provisioning receipts, actual engine/helper/image preparation, native readiness/peak/authority/guest proof, libc write, recovery or R1/release acceptance."
+    },
+    {
+      "id": "AT-NATIVE-UDP",
+      "reference": "docs/NATIVE-UDP.md",
+      "owner": "Aether and Aether-userland",
+      "budget_seconds": 180,
+      "command": "Run the documented udp-link host checks, python3 -B scripts/native_udp.py prepare and then python3 -B scripts/native_udp.py boot SHA256 with the reviewed digest and execution authority. Guest timeout is 30 seconds.",
+      "invariants": "Isolate the driver, service and client. Bind and send to fixed endpoints only. Bound each direction to one datagram.",
+      "oracle": "Require two denial probes, four exact guest frames, fresh and empty datagrams, queue pressure, cancellation, rebind and five reclaims.",
+      "gaps": "No device TCP, configurable policy, external network or throughput claims."
     },
     {
       "id": "AT-NATIVE-IPV4",

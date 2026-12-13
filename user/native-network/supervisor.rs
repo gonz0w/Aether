@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! Bounded loopback launcher. Startup and terminal readiness are separate checks.
+//! Bounded network launcher. Startup and terminal readiness are separate checks.
 #![no_std]
 #![no_main]
 
@@ -53,6 +53,7 @@ fn check(ok: bool, status: u64) {
     }
 }
 
+#[cfg(not(udp_link))]
 fn now() -> u64 {
     let ticks = ctl(0x25000, 0xe001).0;
     check(ticks >= 0, 614);
@@ -60,36 +61,83 @@ fn now() -> u64 {
 }
 
 fn ready(handle: u64) {
+    #[cfg(not(udp_link))]
     let deadline = now() + 100;
-    loop {
+    for _ in 0..100_000 {
         let state = ctl(0x20001, handle);
         check(state.0 >= 0, 611);
         if state.1 == 1 {
             return;
         }
-        check(state.0 == 0 && now() < deadline, 612);
+        check(state.0 == 0, 612);
+        #[cfg(not(udp_link))]
+        check(now() < deadline, 612);
         ctl(0x1fffe, 0);
     }
+    end(612)
 }
 
 fn terminal(handle: u64, expected: i64) {
+    #[cfg(not(udp_link))]
     let deadline = now() + 2800;
-    loop {
+    for _ in 0..100_000 {
         let state = ctl(0x20001, handle);
         if state.0 != 0 {
             check(state.0 == expected + 1 && state.2 == 1, 613);
             return;
         }
+        #[cfg(not(udp_link))]
         check(now() < deadline, 615);
         ctl(0x1fffe, 0);
     }
+    end(615)
+}
+
+#[cfg(udp_link)]
+fn run_client(
+    factory: u64,
+    image: u64,
+    mode: &[u8],
+    reader: u64,
+    writer: u64,
+    generation: u64,
+    status: i64,
+) {
+    let record = args(mode);
+    let handle = call(
+        if reader == 0 { 0x23000 } else { 0x23002 },
+        factory,
+        image,
+        2,
+        &record as *const Args as u64,
+        reader,
+        writer,
+    )
+    .0 as u64;
+    check(handle == 0xb0000003 | generation << 8, 616);
+    if reader != 0 {
+        check(
+            ctl(0x24003, reader).0 == -13 && ctl(0x24003, writer).0 == -13,
+            617,
+        );
+        ready(handle);
+    }
+    terminal(handle, status);
+    check(ctl(0x20002, handle).0 == 0, 618);
 }
 
 #[unsafe(no_mangle)]
 #[unsafe(link_section = ".text.entry")]
-pub extern "C" fn _start(abi: u64, factory: u64, service: u64, client: u64, channels: u64) -> ! {
+pub extern "C" fn _start(
+    abi: u64,
+    factory: u64,
+    service: u64,
+    client: u64,
+    channels: u64,
+    _third: u64,
+) -> ! {
     check(
-        abi == 6
+        abi == if cfg!(udp_link) { 8 } else { 6 }
             && factory == 0xa001
             && service == 0xc001
             && client == 0xc002
@@ -112,6 +160,16 @@ pub extern "C" fn _start(abi: u64, factory: u64, service: u64, client: u64, chan
     );
     let request = ctl(0x24000, channels);
     let response = ctl(0x24000, channels);
+    #[cfg(udp_link)]
+    let (socket_request, socket_reply) = {
+        let a = ctl(0x24000, channels);
+        let b = ctl(0x24000, channels);
+        check(
+            _third == 0xc003 && a.0 == 0xd1020101 && b.0 == 0xd1030101,
+            619,
+        );
+        (a, b)
+    };
     check(
         request.0 == 0xd1000101 && response.0 == 0xd1010101 && ctl(0x24000, channels).0 == -16,
         603,
@@ -151,26 +209,67 @@ pub extern "C" fn _start(abi: u64, factory: u64, service: u64, client: u64, chan
         605,
     );
     ready(user);
+    #[cfg(udp_link)]
+    {
+        // Only the service received the request reader and reply writer.
+        check(
+            ctl(0x24003, socket_request.0 as u64).0 == -13 && ctl(0x24003, socket_reply.1).0 == -13,
+            620,
+        );
+        check(
+            ctl(0x24002, socket_request.1).0 == -13 && ctl(0x24001, socket_reply.0 as u64).0 == -13,
+            622,
+        );
+        let attempt = args(b"udp");
+        check(
+            call(
+                0x23002,
+                factory,
+                _third,
+                2,
+                &attempt as *const Args as u64,
+                socket_reply.0 as u64,
+                socket_request.1,
+            )
+            .0 == -13,
+            621,
+        );
+        run_client(factory, _third, b"probe", 0, 0, 1, 33);
+        run_client(
+            factory,
+            _third,
+            b"udp",
+            socket_reply.0 as u64,
+            socket_request.1,
+            2,
+            41,
+        );
+    }
     terminal(user, 29);
     terminal(server, 17);
     check(
         ctl(0x20002, user).0 == 0 && ctl(0x20002, server).0 == 0,
         606,
     );
-    let probe_args = args(b"probe");
-    let probe = call(
-        0x23000,
-        factory,
-        client,
-        1,
-        &probe_args as *const Args as u64,
-        0,
-        0,
-    )
-    .0 as u64;
-    check(probe == 0xb0000202, 607);
-    terminal(probe, 33);
-    check(ctl(0x20002, probe).0 == 0, 608);
+    #[cfg(udp_link)]
+    run_client(factory, _third, b"xprobe", 0, 0, 3, 43);
+    #[cfg(not(udp_link))]
+    {
+        let probe_args = args(b"probe");
+        let probe = call(
+            0x23000,
+            factory,
+            client,
+            1,
+            &probe_args as *const Args as u64,
+            0,
+            0,
+        )
+        .0 as u64;
+        check(probe == 0xb0000202, 607);
+        terminal(probe, 33);
+        check(ctl(0x20002, probe).0 == 0, 608);
+    }
     end(100)
 }
 

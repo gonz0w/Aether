@@ -7,6 +7,18 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Scoped UDP decision (2026-12-13)
+
+For [#203](https://github.com/gonz0w/Aether/issues/203#issuecomment-7678360390)
+the maintainer approved an opt-in image with the existing three worker
+slots and four channels. Isolate the driver, protocol service and UDP
+client. Grant one local bind and one private peer. Allow one queued
+datagram each way with 0–18 payload bytes. Retain the 32 KiB DMA limit.
+Use one reviewed QEMU boot with the inherited socket pair, focused failure
+checks, offline and loopback builds, separate review and required CI.
+No host networking, data disk or external traffic. Diagnose, correct and
+review before any further attempt. #141 remains open.
+
 ## Isolated IPv4 decision (2026-12-13)
 
 For [#202](https://github.com/gonz0w/Aether/issues/202#issuecomment-7678136310)

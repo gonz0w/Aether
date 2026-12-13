@@ -1,4 +1,4 @@
-# Rust loopback and isolated IPv4
+# Rust loopback, isolated IPv4 and UDP
 
 This isolated experiment evaluates [smoltcp 0.14.0](https://docs.rs/smoltcp/0.14.0/smoltcp/)
 for [Aether networking](../../../docs/NETWORKING.md). It compiles a
@@ -8,7 +8,8 @@ The [native TCP experiment](../../../docs/NATIVE-LOOPBACK.md) links the
 client and service into separate executables for a single-use QEMU image.
 The separate [static IPv4 experiment](../../../docs/NATIVE-IPV4.md) uses
 smoltcp wire types to exchange ARP and ICMP echo with a private QEMU peer.
-The ordinary boot images stay unchanged.
+The [UDP image](../../../docs/NATIVE-UDP.md) adds an isolated native client
+with one permitted bind and destination. Ordinary boot stays offline.
 
 ## Run the experiment
 
@@ -59,6 +60,23 @@ returns at most one frame. The native caller waits for TX completion before
 advancing. The [guest procedure](../../../docs/NATIVE-IPV4.md) checks the
 actual queue limits, endpoint rights and independent peer. Remove the
 owned target directory after recording results.
+
+## Check scoped UDP
+
+From the same directory with the same Cargo cache, run
+
+```sh
+export CARGO_TARGET_DIR="$PWD/../../build/net203/cargo"
+cargo +1.98.0 test --frozen --features udp-link --lib udp
+```
+
+The [UDP checks](src/udp/tests.rs) cover atomic endpoint checks, malformed
+packets, an empty datagram, short receives, one queued datagram per direction,
+cancellation, expiry and socket reuse. The [service](src/udp.rs) uses the
+`ipv4-link` wire types and a fixed record per datagram. The
+[QEMU procedure](../../../docs/NATIVE-UDP.md) checks grants and delivery
+against an independent peer. Keep the dependency cache and remove the
+owned target directory after collecting results.
 
 ## Why this adapter
 

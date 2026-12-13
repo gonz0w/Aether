@@ -5,9 +5,10 @@ const elf = @import("native_elf.zig");
 
 test "native loopback admission" {
     const raw = @embedFile("bundle");
-    try std.testing.expectEqualStrings("AENIN001", raw[0..8]);
+    const udp = std.mem.eql(u8, raw[0..8], "AENPG001");
+    if (!udp) try std.testing.expectEqualStrings("AENIN001", raw[0..8]);
     const bundle = try launch.bundle(raw);
-    for (bundle.images[0..2], 0..) |bytes, slot| {
+    for (bundle.images[0..if (udp) 3 else 2], 0..) |bytes, slot| {
         const image = try elf.parse(bytes);
         try launch.layout(&image);
         const pages = try launch.backingPages(&image);

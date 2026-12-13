@@ -13,6 +13,10 @@ use super::{Input, Startup, call, check, close, exit};
 #[path = "ipv4.rs"]
 mod ipv4;
 
+#[cfg(all(udp_link, not(service)))]
+#[path = "udp.rs"]
+mod udp;
+
 const START: u64 = 0x2c000;
 const RX_POST: u64 = 0x2c001;
 const TX_SUBMIT: u64 = 0x2c002;
@@ -158,6 +162,12 @@ fn peer(start: &Startup, input: &mut Input) {
     signal(start.writer, b'A');
 }
 
+#[cfg(all(udp_link, udp_client))]
+pub(super) fn run(start: Startup) -> ! {
+    udp::client(start)
+}
+
+#[cfg(not(udp_client))]
 pub(super) fn run(start: Startup) -> ! {
     if start.mode == b'p' {
         check(start.reader == 0 && start.writer == 0, 178);
@@ -188,8 +198,10 @@ pub(super) fn run(start: Startup) -> ! {
         check(start.mode == b'c', 179);
         #[cfg(not(ipv4_link))]
         peer(&start, &mut input);
-        #[cfg(ipv4_link)]
+        #[cfg(all(ipv4_link, not(udp_link)))]
         ipv4::peer(&start, &mut input);
+        #[cfg(udp_link)]
+        udp::protocol(&start, &mut input);
     }
     close(start.reader);
     #[cfg(ipv4_link)]

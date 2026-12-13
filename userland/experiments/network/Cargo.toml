@@ -8,6 +8,7 @@ publish = false
 
 [features]
 ipv4-link = ["smoltcp/medium-ethernet"]
+udp-link = ["ipv4-link"]
 
 [dependencies]
 smoltcp = { version = "=0.14.0", default-features = false, features = [

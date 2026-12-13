@@ -7,8 +7,10 @@ service on 127.0.0.1. The [host checks](../userland/experiments/network/README.m
 also exercise UDP. A separate [VirtIO image](NATIVE-VIRTIO-NET.md) exchanges
 Ethernet frames with a private QEMU peer and verifies DMA cleanup.
 The [static IPv4 image](NATIVE-IPV4.md) runs a separate protocol worker
-and exchanges ARP and ICMP echo in both directions. The development
-image has no network interface or firewall.
+and exchanges ARP and ICMP echo in both directions. The
+[UDP image](NATIVE-UDP.md) lets a separate native client exchange 0–18 byte
+datagrams with a fixed peer. The development image has no network interface
+or firewall.
 
 The goal is a native client exchanging UDP datagrams and TCP streams with one
 controlled QEMU peer. The experiment must remain isolated from external
@@ -78,7 +80,10 @@ checks incoming frames before updating the neighbor or accepting a reply.
 It checks every generated frame before the service passes it to the driver.
 This includes ARP and echo replies. Malformed, unsupported and unexpected
 input cannot refresh state. The driver and service are trusted for this
-private link. Future socket authority checks must precede this packet path.
+private link. The [UDP service](NATIVE-UDP.md#datagram-contract) also checks
+the authenticated channel, bind, generation and peer before allowing client
+traffic. Its one-slot queues distinguish cancellation, local submission,
+device completion and receive overflow.
 
 ## PF-inspired policy
 

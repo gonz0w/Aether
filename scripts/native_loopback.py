@@ -50,17 +50,24 @@ def build_network_image(image, profile, worker_args):
     rust = ['rustc', '+1.98.0', '--edition=2024', '--target', TARGET,
             '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols']
-    command([*rust, '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
+    udp = profile == '-Dnative-udp=true'
+    command([*rust, *(['--cfg', 'udp_link'] if udp else []),
+             '-Clink-arg=-Tuser/native-launch/linker.ld', '-Clink-arg=--oformat=binary',
              'user/native-network/supervisor.rs', '-o', image / 'supervisor.raw'])
-    for name in ('service', 'client'):
-        command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld',
-                 *worker_args, *(['--cfg', 'service'] if name == 'service' else []),
+    workers = {'service': ['--cfg', 'service'], 'client': []}
+    if udp:
+        workers['udp-client'] = ['--cfg', 'udp_client']
+    for name, role in workers.items():
+        command([*rust, '-Clink-arg=-Tuser/native-network/worker.ld', *worker_args, *role,
                  'user/native-network/worker.rs', '-o', image / f'{name}.elf'])
-    files = [image / name for name in ('service.elf', 'client.elf', 'supervisor.raw')]
+    files = [image / f'{name}.elf' for name in workers] + [image / 'supervisor.raw']
     parts = [path.read_bytes() for path in files]
     bundle = image / 'init.bin'
-    header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
-    bundle.write_bytes(header + os.urandom(32) + b''.join(parts))
+    if udp:
+        header = struct.pack('<8sIIIIQ', b'AENPG001', *map(len, parts), 0)
+    else:
+        header = struct.pack('<8sIIII', b'AENIN001', *map(len, parts), 0)
+    bundle.write_bytes(header + os.urandom(16 * len(workers)) + b''.join(parts))
     command(['zig', 'test', '--test-filter', 'native loopback admission', '--dep', 'bundle',
              '-Mroot=kernel/native_loopback_fit.zig', f'-Mbundle={bundle}', *cache])
     command(['zig', 'build', '-Dsmp=false', profile,
