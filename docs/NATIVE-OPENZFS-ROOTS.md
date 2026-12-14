@@ -30,7 +30,7 @@ namespace and prevent automatic mounting, including after a partial failure.
 Only the engine owner may call `aether_zpl_initialize_roots` once on a
 fresh, exclusively held pool. The owner must verify the [selected GPT
 partition](NATIVE-STORAGE-GPT.md), exclude existing pools, obtain the
-partition grant and register `aether_zpl_accounting_init` before pool
+[partition grant](NATIVE-STORAGE-PARTITION.md) and register `aether_zpl_accounting_init` before pool
 creation. The owner supplies the open pool and its creation GUID. Neither
 the pool name nor its GUID proves freshness or grants access. Keep the pool
 borrowed and prevent concurrent dataset changes, rename, import or export

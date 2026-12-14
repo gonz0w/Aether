@@ -787,6 +787,9 @@ const Claim = @import("../../native_storage_claim.zig");
 var disk_claim: if (claim_profile) Claim.Owner else void = if (claim_profile) .{} else {};
 const metadata_profile = @hasDecl(@import("build_options"), "native_storage_gpt") and @import("build_options").native_storage_gpt;
 const Metadata = @import("../../native_metadata_claim.zig");
+const Partition = @import("../../native_partition.zig");
+const partition_profile = @hasDecl(@import("build_options"), "native_storage_root") and @import("build_options").native_storage_root;
+var partition_owner: if (partition_profile) Partition.Owner else void = if (partition_profile) .{} else {};
 var metadata_owner: if (metadata_profile) Metadata.Owner else void = if (metadata_profile) .{} else {};
 var session_lifecycle = false;
 
@@ -802,6 +805,7 @@ fn ownerEventsEnabled() bool {
     return lifecycleEnabled() or storageLifetime();
 }
 fn storageMagic() []const u8 {
+    if (partition_profile) return "AENRT001";
     return if (storageLifetime()) "AENBD005" else if (@import("build_options").native_service_channel_wait) "AENBD004" else "AENBD003";
 }
 const TickProjectionError = error{Overflow};
@@ -1070,8 +1074,12 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         require(direct_native);
         @import("entropy.zig").initialize(pbase, vbase);
     }
-    if (block_profile) @import("block.zig").initialize(pbase, vbase);
-    if (block_regions) {
+    // A creation image never attaches the ordinary whole-device transport.
+    // Only a successful supervisor transfer may start its reserved queue.
+    if (partition_profile) {
+        require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], "AENRT001"));
+    } else if (block_profile) @import("block.zig").initialize(pbase, vbase);
+    if (!partition_profile and block_regions) {
         block_base = 0;
         block_count = @import("block.zig").sectorCount();
     }
@@ -2036,6 +2044,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
     if (virtio_net and (active == 0 or active == supervisorSlot() or
         (@import("build_options").native_network_demo and active == 1))) _ = Net.stop();
     if (supervised and active == supervisorSlot()) {
+        if (partition_profile) partition_owner.revoke(partitionDriver());
         if (init_profile) closeInit();
         @panic("native supervisor terminated");
     }
@@ -2599,6 +2608,7 @@ fn control(frame: *const Frame) *const Frame {
             result(caller, -38);
             return select();
         }
+        if (partition_profile) partition_owner.revoke(partitionDriver());
         var b: [100]u8 = undefined;
         if (worker_clock) {
             var clock_note: [160]u8 = undefined;
@@ -2609,7 +2619,9 @@ fn control(frame: *const Frame) *const Frame {
         if (@import("build_options").native_exec_denial) require(connections_profile and states[0].generation == 1 and states[1].generation == 1 and states[2].generation == 2);
         require(frame.rdi == 100);
         if (virtio_net) require(Net.cleaned());
-        if (pipeline_session) {
+        if (partition_profile) {
+            require(partition_owner.phase == .closed and reclaimed == 1 and states[0].terminal_kind == 1 and states[0].status == 0);
+        } else if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
         } else require(reclaimed == (if (firewall_restart) @as(usize, 10) else if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
         for (states[0..workerCount()]) |*worker| require(!worker.admitted);
@@ -2638,6 +2650,10 @@ fn control(frame: *const Frame) *const Frame {
             return select();
         }
         const slot: usize = @intCast(frame.rsi);
+        if (partition_profile and (slot != 0 or states[0].generation != 0)) {
+            result(caller, -13);
+            return select();
+        }
         if (combined_profile and slot != FsRoles.engine_slot) {
             result(caller, -13);
             return select();
@@ -2856,8 +2872,23 @@ fn entropyOperation(f: *const Frame) *const Frame {
 
 // BSP-only copied block transport. IF stays clear through validation and DMA
 // completion; user mappings cannot change between validation and copying.
+fn partitionDriver() Partition.Driver {
+    return .{ .device = metadataDriver() };
+}
+fn storageCaller(slot: usize) Claim.Caller {
+    const s = &states[slot];
+    return .{ .slot = slot, .generation = s.generation, .live = s.admitted and !s.terminal };
+}
+fn partitionOperation(f: *const Frame) i64 {
+    const recipient = if (f.rax == 0x27005) lookup(f.rsi) else null;
+    return partition_owner.call(storageCaller(active), if (recipient) |slot| storageCaller(slot) else null, f.rax, f.rdi, f.rsi, f.rdx, f.r10, MetadataMemory{ .state = &states[active] }, partitionDriver());
+}
 fn blockOperation(f: *const Frame) *const Frame {
     const s = &states[active];
+    if (partition_profile) {
+        result(s, partitionOperation(f));
+        return select();
+    }
     const owns = if (block_recipient) |owner|
         active == owner.slot and s.admitted and !s.terminal and s.generation == owner.generation
     else
@@ -2998,15 +3029,24 @@ fn metadataDriver() Metadata.Driver {
 const MetadataMemory = struct {
     state: *State,
 
+    pub fn read(self: MetadataMemory, address: usize, output: []u8) bool {
+        return readUserBytes(self.state, address, output);
+    }
+
     pub fn writable(self: MetadataMemory, address: usize, count: usize) bool {
         if (address > std.math.maxInt(usize) - count) return false;
-        for (0..count) |i| _ = byte(self.state, address + i, true) orelse return false;
+        var offset: usize = 0;
+        while (offset < count) {
+            const at = address + offset;
+            _ = byte(self.state, at, true) orelse return false;
+            offset += @min(count - offset, 4096 - at % 4096);
+        }
         return true;
     }
 
     pub fn publish(self: MetadataMemory, address: usize, bytes: []const u8) void {
         // IF=0 keeps all preflighted pages stable across the synchronous read.
-        for (bytes, 0..) |v, i| byte(self.state, address + i, true).?.* = v;
+        copy(self.state, address, bytes);
     }
 
     pub fn matches(self: MetadataMemory, address: usize, bytes: []const u8) bool {
@@ -4402,6 +4442,7 @@ fn ownedChannel(owner: usize, value: u64) ?*@import("../../native_channel.zig").
 }
 fn closeChannels(owner: usize) void {
     // Exit, fault and forced stop all pass through here before slot reuse.
+    if (partition_profile and owner == 0) partition_owner.revoke(partitionDriver());
     if (claim_profile and owner == 0) disk_claim.revoke();
     if (metadata_profile and owner == 0) metadata_owner.revoke(metadataDriver());
     for (channels[0..channelCount()]) |*c| {

@@ -8,7 +8,7 @@ const Block = @import("arch/x86_64/block.zig");
 
 const sectors = 1048576;
 const slot = 6;
-const locations = [_]u64{ sectors - 33, sectors - 1, 2, 1, 0 };
+pub const locations = [_]u64{ sectors - 33, sectors - 1, 2, 1, 0 };
 pub const payload: comptime_int = 512 * locations.len;
 pub const inspection = 48 + payload;
 const Plan = [120 + inspection]u8;
@@ -17,7 +17,7 @@ pub const Driver = struct {
     physical: u64,
     virtual: u64,
 
-    fn current(_: Driver, review: *const Inventory.Observation, attached: bool) bool {
+    pub fn current(_: Driver, review: *const Inventory.Observation, attached: bool) bool {
         const now = Inventory.read() orelse return false;
         var pci = review.pci;
         // Attachment enables I/O and bus mastering and masks INTx.
@@ -26,7 +26,7 @@ pub const Driver = struct {
             (!attached or Block.bindingCurrent(slot, pci.bars[1], sectors));
     }
 
-    fn start(self: Driver, bar: u32) void {
+    pub fn start(self: Driver, bar: u32) void {
         Block.beginClaim(self.physical, self.virtual, slot, bar, sectors);
     }
     fn ids(_: Driver) ?[48]u8 {
@@ -35,18 +35,18 @@ pub const Driver = struct {
     fn approved(_: Driver, plan: *Plan) bool {
         return Inventory.metadataApproval(plan);
     }
-    fn read(_: Driver, at: u64, bytes: *[512]u8) void {
+    pub fn read(_: Driver, at: u64, bytes: *[512]u8) void {
         Block.readClaim(at, bytes);
     }
-    fn write(_: Driver, at: u64, bytes: *const [512]u8) bool {
+    pub fn write(_: Driver, at: u64, bytes: *const [512]u8) bool {
         Block.writeClaim(at, bytes);
         return true;
     }
-    fn flush(_: Driver) bool {
+    pub fn flush(_: Driver) bool {
         Block.flushClaim();
         return true;
     }
-    fn stop(_: Driver) void {
+    pub fn stop(_: Driver) void {
         Block.endClaim(slot);
     }
 };
