@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-UEFI-BUNDLE.md": {
+      "status": "experimental-reference",
+      "validation": "Check the native FAT32 generator, compare the complete preview and inspect its files independently.",
+      "gap": "Host preview only. No partition writes, firmware launch or installed-root runtime."
+    },
     "docs/NATIVE-ROOT-POOL.md": {
       "status": "experimental-reference",
       "validation": "Check failure handling and grant restrictions, then create, export and read the same partition in a fresh offline guest.",
@@ -295,6 +300,11 @@
     }
   },
   "tools": {
+    "scripts/uefi_bundle.py": {
+      "reference": "docs/NATIVE-UEFI-BUNDLE.md",
+      "manual": "excluded-internal",
+      "reason": "Inspect a development build and prepare or verify a private EFI preview."
+    },
     "scripts/native_installer.py": {
       "reference": "docs/NATIVE-INSTALLER.md",
       "manual": "excluded-internal",
@@ -563,6 +573,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-UEFI-BUNDLE",
+      "reference": "docs/NATIVE-UEFI-BUNDLE.md",
+      "owner": "userland and image assembly",
+      "budget_seconds": 180,
+      "command": "python3 -B tests/test_uefi_bundle.py and the Rust host and bare-target commands in the reference.",
+      "invariants": "Bind the selected target and installation to the reviewed payload. Compare every sector. Preserve existing previews.",
+      "oracle": "Match the independent directory and FAT walk. Reject changes to files, target, metadata, padding or length.",
+      "gaps": "Development build preview. No disk grant, UEFI execution or persistence claim."
+    },
     {
       "id": "AT-FIRST-BOOT",
       "reference": "sys-init/docs/FIRST-BOOT.md",

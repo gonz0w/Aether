@@ -8,7 +8,8 @@ versioned records. Selection, operator confirmation and workflow belong
 to the installer. Neither partition is formatted. Pool creation, boot files,
 swap, resizing, repair and physical disks are outside this profile.
 The separate [OpenZFS root initializer](NATIVE-OPENZFS-ROOTS.md) has no
-access to the disk from this command.
+access to the disk from this command. The [UEFI boot bundle](NATIVE-UEFI-BUNDLE.md)
+can be prepared and checked separately as a private preview of the EFI partition.
 
 ## Layout and destructive scope
 
