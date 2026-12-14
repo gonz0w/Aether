@@ -6,19 +6,37 @@ extern int aether_root_pool(uint64_t *, uint64_t *);
 extern int aether_engine_utc_start(int, int);
 extern void aether_pool_failure_site(unsigned);
 
+#if defined(AETHER_ROOT_SETTINGS) && defined(AETHER_ROOT_GUID)
+static int root_settings_output(void)
+{
+    extern int aether_install_settings_read(unsigned char *, size_t);
+    unsigned char settings[80];
+    if (aether_install_settings_read(settings, sizeof(settings)))
+        return 108;
+    for (size_t offset = 0; offset < sizeof(settings); offset += 16)
+        if (write(1, settings + offset, 16) != 16)
+            return 109;
+    return 0;
+}
+#endif
+
 int main(void)
 {
     const uint64_t grant = 0xf101;
 #ifdef AETHER_ROOT_GUID
     const int mode = 1; /* SPA_MODE_READ */
-#ifdef AETHER_ROOT_INSTALL
+#ifdef AETHER_ROOT_SETTINGS
+    const unsigned char tag = 'H';
+#elif defined(AETHER_ROOT_INSTALL)
     const unsigned char tag = 'K';
 #else
     const unsigned char tag = 'V';
 #endif
 #else
     const int mode = 3; /* SPA_MODE_READ | SPA_MODE_WRITE */
-#ifdef AETHER_ROOT_INSTALL
+#ifdef AETHER_ROOT_SETTINGS
+    const unsigned char tag = 'S';
+#elif defined(AETHER_ROOT_INSTALL)
     const unsigned char tag = 'P';
 #else
     const unsigned char tag = 'C';
@@ -74,5 +92,10 @@ int main(void)
         engine_finish() || aether_runtime_live() || owner_tls != 17)
         return 107;
     engine_observe('R');
+#if defined(AETHER_ROOT_SETTINGS) && defined(AETHER_ROOT_GUID)
+    int settings_error = root_settings_output();
+    if (settings_error)
+        return settings_error;
+#endif
     return 0;
 }

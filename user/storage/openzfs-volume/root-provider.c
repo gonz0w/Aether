@@ -12,7 +12,11 @@ int aether_zpl_install_create(aether_zpl_view *view, uint64_t directory,
     aether_zpl_node *created, aether_zpl_write_result *result)
 {
     static const char *const names[] = {
-        "filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin", "installed.json"};
+        "filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin",
+#ifdef AETHER_ROOT_SETTINGS
+        "first-boot.bin",
+#endif
+        "installed.json"};
     if (created)
         memset(created, 0, sizeof(*created));
     if (result)
@@ -33,7 +37,7 @@ int aether_zpl_install_available(aether_zpl_view *view, uint64_t *available)
         return EROFS;
     uint64_t referenced = 0, used_objects = 0, free_objects = 0;
     dmu_objset_space(view->os, &referenced, available, &used_objects, &free_objects);
-    return free_objects >= 6 ? 0 : ENOSPC;
+    return free_objects >= AETHER_INSTALL_FILES + 1 ? 0 : ENOSPC;
 }
 
 int aether_zpl_install_getattr(aether_zpl_view *view, uint64_t object,

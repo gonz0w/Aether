@@ -51,6 +51,24 @@ class BaseInstall(unittest.TestCase):
         self.assertEqual((offsets[0], offsets[-1]), (0, len(packed)))
         self.assertEqual([zlib.decompress(packed[i:j]) for i, j in zip(offsets, offsets[1:])], chunks)
 
+    def test_settings_are_private_and_covered_by_the_last_record(self):
+        source = self.source
+        settings = b'AEBT0001' + bytes([1] * 4 + [0] * 4) + b'node-1'.ljust(64, bytes(1))
+        v1, original = base_install.installation(source.root, source.pin)
+        v2, items = base_install.installation(source.root, source.pin, settings=settings)
+        self.assertEqual(items[:4], original[:4])
+        self.assertEqual(items[4], settings)
+        self.assertEqual(len(items), 6)
+        record = json.loads(items[-1])
+        self.assertEqual(record['schema'], 'aether-installed-base-v2')
+        self.assertEqual(record['files'][4], dict(name='first-boot.bin', type='regular',
+                         mode='0600', uid=0, gid=0, bytes=80, sha256=hashlib.sha256(settings).hexdigest()))
+        self.assertEqual(v2['first_boot_sha256'], record['files'][4]['sha256'])
+        self.assertEqual(v2['payload_bytes'], sum(map(len, items)))
+        self.assertNotEqual(v1['record_sha256'], v2['record_sha256'])
+        with self.assertRaises(ValueError):
+            base_install.installation(source.root, source.pin, settings=settings[:-1])
+
     def test_mismatched_input_never_emits_a_record(self):
         source = self.source
         (source.inputs / 'boot-data.bin').write_bytes(b'not the reviewed bundle')

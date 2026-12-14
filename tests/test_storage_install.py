@@ -85,6 +85,32 @@ class Installation(unittest.TestCase):
                         roots.plan(args)
                     view.assert_not_called()
 
+    def test_first_boot_requires_exact_publication_and_native_handoff(self):
+        identity = {**INSTALL, 'first_boot_sha256': 'd' * 64}
+        build = {'installation': identity}
+        staged = {**build, 'installation_state': 'published', 'first_boot_state': 'staged'}
+        self.assertEqual(roots.match_installation(build, staged, PIN, published=True), identity)
+        for invalid in ({**build, 'installation_state': 'published'},
+                        {**staged, 'first_boot_state': 'prepared'},
+                        {**staged, 'installation': INSTALL},
+                        {**staged, 'installation': {**identity, 'first_boot_sha256': 'e' * 64}}):
+            with self.assertRaises(ValueError):
+                roots.match_installation(build, invalid, PIN, published=True)
+        with self.assertRaises(ValueError):
+            roots.installation({'installation': {**INSTALL, 'first_boot_sha256': None}}, PIN)
+        for legacy, pin in (({}, None), ({'installation': INSTALL}, PIN)):
+            with self.assertRaises(ValueError):
+                roots.installation({**legacy, 'first_boot_state': 'staged'}, pin)
+        for cold, old, new in [(False, 'P', 'S'), (True, 'K', 'H')]:
+            plain = serial(cold)
+            handoff = plain.replace(f'offset=24 byte={ord(old)}', f'offset=24 byte={ord(new)}')
+            roots.trace(handoff, cold, 101, 202, installation=True, settings=True)
+            for bad in (plain, handoff.replace('result=100', 'result=401')):
+                with self.assertRaises(ValueError):
+                    roots.trace(bad, cold, 101, 202, installation=True, settings=True)
+            with self.assertRaises(ValueError):
+                roots.trace(handoff, cold, 101, 202, installation=True)
+
     def test_installer_and_proof_traces_cannot_substitute(self):
         for cold in (False, True):
             self.assertEqual(roots.trace(serial(cold), cold, 101, 202, installation=True)['pool_guid'], 101)
@@ -96,21 +122,24 @@ class Installation(unittest.TestCase):
             roots.trace(serial(True), True, 101, 203, installation=True)
 
     def test_launch_retains_identity_and_never_accepts_lost_completion(self):
-        cases = [(cold, failure) for cold in (False, True)
+        cases = [(cold, settings, failure) for cold in (False, True) for settings in (False, True)
                  for failure in (None, 'deadline', 'proof', 'reconciliation')]
-        for cold, failure in cases:
-            with self.subTest(cold=cold, failure=failure), tempfile.TemporaryDirectory() as tmp:
+        for cold, settings, failure in cases:
+            with self.subTest(cold=cold, settings=settings, failure=failure), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 out = root / ('cold-run' if cold else 'run')
                 out.mkdir()
+                identity = {**INSTALL, 'first_boot_sha256': 'd' * 64} if settings else INSTALL
                 build = dict(role='root-read' if cold else 'root-create', iso_sha256='i' * 64,
                              pool_guid=101 if cold else 0, leaf_guid=202 if cold else 0,
-                             installation=INSTALL)
+                             installation=identity)
                 review = dict(role=build['role'], iso_sha256='i' * 64, build_sha256='d' * 64,
-                              plan_sha256='e' * 64, records=[], installation=INSTALL,
+                              plan_sha256='e' * 64, records=[], installation=identity,
                               creation_receipt_sha256='f' * 64, reconciliation_sha256='0' * 64)
-                creation = dict(pool_guid=101, leaf_guid=202, installation=INSTALL,
+                creation = dict(pool_guid=101, leaf_guid=202, installation=identity,
                                 installation_state='published')
+                if settings:
+                    creation['first_boot_state'] = 'staged'
                 def record(path, pin=None):
                     name = str(path)
                     if name.endswith('root.json'):
@@ -129,6 +158,10 @@ class Installation(unittest.TestCase):
                     self.assertTrue(kwargs['installation'])
                     if failure == 'deadline':
                         raise TimeoutError('synthetic incomplete install')
+                    if settings and failure != 'proof':
+                        tag = ord('H' if cold else 'S')
+                        return serial(cold).replace(f"offset=24 byte={ord('K' if cold else 'P')}",
+                                                   f"offset=24 byte={tag}")
                     return serial(cold, install=failure != 'proof')
                 args = SimpleNamespace(media=root, role='cold' if cold else 'create',
                                        review_sha256='r' * 64, iso_sha256='i' * 64,
@@ -148,7 +181,11 @@ class Installation(unittest.TestCase):
                         with redirect_stdout(io.StringIO()):
                             roots.launch(args)
                         receipt = save.call_args.args[1]
-                        self.assertEqual(receipt['installation'], INSTALL)
+                        self.assertEqual(receipt['installation'], identity)
+                        if settings:
+                            self.assertEqual(receipt['first_boot_state'], 'prepared' if cold else 'staged')
+                        else:
+                            self.assertNotIn('first_boot_state', receipt)
                         self.assertEqual(receipt['installation_state'], 'verified' if cold else 'published')
 
     def test_installer_deadline_keeps_offline_child_and_reap_contract(self):

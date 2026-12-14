@@ -564,6 +564,16 @@
   },
   "test_groups": [
     {
+      "id": "AT-FIRST-BOOT",
+      "reference": "sys-init/docs/FIRST-BOOT.md",
+      "owner": "sys-init, pkg-mgr and storage",
+      "budget_seconds": 120,
+      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_first_boot test_root_install test_storage_install",
+      "invariants": "Only a complete offline selection can be staged. The cold supervisor prepares shell arguments only from verified private target bytes.",
+      "oracle": "Reject credentials, unsupported choices, partial publication, missing settings, corrupt bytes, mixed profiles and interrupted completion.",
+      "gaps": "See the reference for Rust and packer checks. Guest verification requires separately reviewed media. Disk boot and recovery remain separate."
+    },
+    {
       "id": "AT-BASE-INSTALL",
       "reference": "pkg-mgr/docs/BASE-INSTALL.md",
       "owner": "pkg-mgr and storage",

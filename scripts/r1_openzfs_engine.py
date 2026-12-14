@@ -48,6 +48,12 @@ def build(args):
     install = install_source is not None
     need(install == (pin is not None) and (not install or root_role),
          'base installation requires a root role, development build and reviewed lock pin')
+    settings_path = getattr(args, 'first_boot_settings', None)
+    settings = None
+    if settings_path is not None:
+        need(install, 'first-boot settings require a pinned base installation')
+        import first_boot
+        settings = first_boot.read(settings_path)
     pool, leaf = getattr(args, 'pool_guid', 0), getattr(args, 'leaf_guid', 0)
     if args.role == 'root-read':
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
@@ -143,7 +149,7 @@ def build(args):
         sys.path.insert(0, str(ROOT / 'pkg-mgr'))
         import base_install
         try:
-            installation = base_install.seal(install_source, pin, work)
+            installation = base_install.seal(install_source, pin, work, settings=settings)
         except base_install.offline_base.Blocked as error:
             raise ValueError(str(error)) from error
     generated = render(roots['zfs'], sdk, work,
@@ -153,7 +159,7 @@ def build(args):
     actions = recipe['actions']
     if root_role:
         import root_image
-        root_image.select(recipe, pool, leaf, install=install)
+        root_image.select(recipe, pool, leaf, install=install, settings=settings is not None)
     if args.role == 'note':
         for index, action in recipe['note_overrides'].items():
             actions[int(index)] = action
@@ -245,6 +251,7 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=('root-create', 'root-read', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')
     parser.add_argument('--install-lock-sha256', help='independently reviewed development artifact lock')
     parser.add_argument('--pool-guid', type=int, default=0)

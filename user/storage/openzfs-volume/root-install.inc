@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Closed installer operation. Every name and byte comes from the sealed build.
  * No call accepts a client path. Once a mutation is assigned, any error retires
- * the entire engine. The receipt is written only after the four payloads match.
+ * the entire engine. The receipt is written only after all preceding payloads match.
  */
 #include <sys/arc.h>
 #include "base-payload.h"
@@ -11,8 +11,27 @@
 #define ROOT_INSTALL_MAX (8U * 1024U * 1024U)
 static const unsigned char install_directory[] = "aether-base";
 static const char *const install_files[] = {
-    "filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin", "installed.json"};
+    "filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin",
+#ifdef AETHER_ROOT_SETTINGS
+    "first-boot.bin",
+#endif
+    "installed.json"};
 static unsigned char install_readback[4096];
+#ifdef AETHER_ROOT_SETTINGS
+static unsigned char install_settings[AETHER_INSTALL_SETTINGS_BYTES];
+static int install_settings_ready;
+
+/* Only successful cold verification publishes the bytes copied from disk. */
+int aether_install_settings_read(unsigned char *out, size_t length)
+{
+    if (!out || length != sizeof(install_settings))
+        return EINVAL;
+    if (!install_settings_ready)
+        return EIO;
+    memcpy(out, install_settings, sizeof(install_settings));
+    return 0;
+}
+#endif
 
 static int install_metadata(aether_zpl_view *view, const aether_zpl_node *node,
                               uint64_t parent, uint64_t mode, uint64_t size,
@@ -71,6 +90,13 @@ static int install_contents(spa_t *spa, aether_zpl_view *view,
                 return error;
             if (got != wanted || memcmp(install_readback, bytes + copied, wanted))
                 return EIO;
+#ifdef AETHER_ROOT_SETTINGS
+            if (!spa_writeable(spa) && index == 4) {
+                if (size != sizeof(install_settings) || offset + copied + wanted > size)
+                    return EIO;
+                memcpy(install_settings + offset + copied, install_readback, wanted);
+            }
+#endif
             copied += wanted;
         }
         arc_flush(spa, B_FALSE);
@@ -83,7 +109,7 @@ static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
                                     const aether_zpl_node *directory,
                                     unsigned files)
 {
-    uint64_t objects[5] = {0};
+    uint64_t objects[AETHER_INSTALL_FILES] = {0};
     for (unsigned i = 0; i < files; ++i) {
         aether_zpl_node file = {0};
         int error = aether_zpl_lookup(view, directory->object,
@@ -109,6 +135,10 @@ static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
 static int verify_install(spa_t *spa)
 {
     int error = 0;
+#ifdef AETHER_ROOT_SETTINGS
+    install_settings_ready = 0;
+    memset(install_settings, 0, sizeof(install_settings));
+#endif
     for (unsigned i = 0; !error && i < 3; ++i) {
         aether_zpl_view *view = NULL;
         aether_zpl_node root = {0}, directory = {0};
@@ -120,11 +150,14 @@ static int verify_install(spa_t *spa)
         if (!error && i != 1)
             error = install_metadata(view, &root, root.object, S_IFDIR | 0755, 2, 2);
         if (!error && i == 1)
-            error = install_child(view, &root, 5, &directory);
+            error = install_child(view, &root, AETHER_INSTALL_FILES, &directory);
         if (!error && i == 1)
-            error = install_verify_payload(spa, view, &directory, 5);
+            error = install_verify_payload(spa, view, &directory, AETHER_INSTALL_FILES);
         aether_zpl_close(&view);
     }
+#ifdef AETHER_ROOT_SETTINGS
+    install_settings_ready = !error && !spa_writeable(spa);
+#endif
     return error;
 }
 
@@ -153,8 +186,8 @@ static int install_file(spa_t *spa, const struct timespec *now, unsigned index)
     if (!error)
         error = install_child(view, &root, index, &directory);
     /* Receipt creation is allowed only after every earlier payload matches. */
-    if (!error && index == 4)
-        error = install_verify_payload(spa, view, &directory, 4);
+    if (!error && index == AETHER_INSTALL_RECORD)
+        error = install_verify_payload(spa, view, &directory, AETHER_INSTALL_RECORD);
     if (!error)
         error = aether_zpl_install_create(view, directory.object,
             directory.generation, index, now->tv_sec, now->tv_nsec, &file, &result);
@@ -212,7 +245,7 @@ static int create_install(spa_t *spa, const struct timespec *now)
     if (!error)
         error = install_metadata(view, &directory, root.object, S_IFDIR | 0700, 2, 2);
     error = install_retire(&view, error, &result, 0);
-    for (unsigned i = 0; !error && i < 5; ++i)
+    for (unsigned i = 0; !error && i < AETHER_INSTALL_FILES; ++i)
         error = install_file(spa, now, i);
     return error;
 }

@@ -10,11 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / 'user/storage/service-runtime'
 
 
-def select(recipe, pool, leaf, *, install=False):
+def select(recipe, pool, leaf, *, install=False, settings=False):
     """Specialize the two frontend objects, provider, label and link."""
     actions = recipe['actions']
     flags = recipe['flags']
     defines = ['-DAETHER_ROOT_POOL=1']
+    if settings:
+        if not install:
+            raise ValueError('First-boot settings require an installation')
+        defines.append('-DAETHER_ROOT_SETTINGS=1')
     if install:
         # Leave the fixed ELF admission and backing ceilings intact. Only
         # optimize the installer's two large OpenZFS source groups for size.
@@ -50,13 +54,25 @@ def image(work, tools, engine, role, pool, leaf, digest, installation=None):
     for name in ('zig', 'xorriso'):
         if digest(Path(tools[name]['path'])) != tools[name]['sha256']:
             raise ValueError('root image tool mismatch: ' + name)
+    settings = installation is not None and 'first_boot_sha256' in installation
+    env = os.environ.copy()
+    if settings:
+        config = work / 'first-boot.bin'
+        if digest(config) != installation['first_boot_sha256']:
+            raise ValueError('First-boot record changed before supervisor build')
+        env['AETHER_FIRST_BOOT_FILE'] = str(config.resolve())
+    # Cold launch preparation uses statically linked copy and compare routines.
+    # Sys-init's two-page map keeps their resolved GOT in the immutable image.
+    linker = (ROOT / 'sys-init/prototypes/native-supervisor/init-large.ld'
+              if settings and cold else SERVICE / 'activation-linker.ld')
     raw = work / 'supervisor.raw'
     subprocess.run([tools['rustc']['path'], '--edition=2024', '--target=x86_64-unknown-none',
                     '-Clinker=' + tools['lld']['path'], '-Copt-level=z', '-Clto=fat', '-Ccodegen-units=1', '-Cpanic=abort',
-                    '-Crelocation-model=static', '-Clink-arg=-T' + str(SERVICE / 'activation-linker.ld'),
+                    '-Crelocation-model=static', '-Clink-arg=-T' + str(linker),
                     '-Clink-arg=--oformat=binary', *(['--cfg', 'root_read'] if cold else []),
                     *(['--cfg', 'root_install'] if installation else []),
-                    SERVICE / 'root-supervisor.rs', '-o', raw], check=True, cwd=ROOT, timeout=30)
+                    *(['--cfg', 'root_settings'] if settings else []),
+                    SERVICE / 'root-supervisor.rs', '-o', raw], check=True, cwd=ROOT, timeout=30, env=env)
     supervisor = raw.read_bytes()
     if not 0 < len(supervisor) <= 8192:
         raise ValueError('root supervisor exceeds the activation budget')

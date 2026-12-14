@@ -6,9 +6,9 @@
     {
       "id": "base-install",
       "sources": ["base_install.py", "tests/base_install_test.py"],
-      "references": ["docs/BASE-INSTALL.md", "../docs/NATIVE-ROOT-POOL.md"],
+      "references": ["docs/BASE-INSTALL.md", "../docs/NATIVE-ROOT-POOL.md", "../sys-init/docs/FIRST-BOOT.md"],
       "tests": ["tests/base_install_test.py"],
-      "oracle": "Recheck the pinned build and round-trip the exact four members, metadata and final record.",
+      "oracle": "Recheck the pinned build and check the four members, optional first-boot settings, metadata and final record.",
       "gap": "The host packer cannot establish target publication or cold persistence."
     },
     {

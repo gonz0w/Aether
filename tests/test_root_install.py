@@ -19,10 +19,63 @@ class RootInstall(unittest.TestCase):
             work = Path(temp)
             (work / 'root-install.inc').write_text(source)
             binary = work / 'install'
+            for settings in (False, True):
+                with self.subTest(settings=settings):
+                    subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
+                                    '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
+                                    *(['-DAETHER_ROOT_SETTINGS=1'] if settings else []),
+                                    str(ROOT / 'tests/fixtures/root_install.c'), '-o', str(binary)],
+                                   check=True, timeout=30)
+                    subprocess.run([str(binary)], check=True, timeout=5)
+
+    def test_cold_settings_output_is_exact_and_stops_on_short_write(self):
+        import sys
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        from openzfs_elapsed import function
+        source = function((ROOT / 'user/storage/service-runtime/root-engine.inc').read_text(),
+                          'root_settings_output')
+        fixture = r"""
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <sys/types.h>
+static unsigned calls, failed_read, short_at;
+static int aether_install_settings_read(unsigned char *out, size_t length) {
+    assert(length == 80);
+    if (failed_read) return EIO;
+    for (unsigned i = 0; i < length; ++i) out[i] = (unsigned char)i;
+    return 0;
+}
+static ssize_t write(int fd, const void *buffer, size_t length) {
+    const unsigned char *raw = buffer;
+    assert(fd == 1 && length == 16 && calls < 5);
+    for (unsigned i = 0; i < length; ++i) assert(raw[i] == calls * 16 + i);
+    ++calls;
+    return calls == short_at ? 15 : 16;
+}
+#include "settings-output.inc"
+int main(void) {
+    assert(!root_settings_output() && calls == 5);
+    for (unsigned at = 1; at <= 5; ++at) {
+        calls = 0; short_at = at;
+        assert(root_settings_output() == 109 && calls == at);
+    }
+    calls = 0; failed_read = 1;
+    assert(root_settings_output() == 108 && !calls);
+    return 0;
+}
+"""
+        clang = '/opt/homebrew/Cellar/llvm@21/21.1.8/bin/clang'
+        sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True, timeout=5).strip()
+        with tempfile.TemporaryDirectory(prefix='aether-settings-output-') as temp:
+            work = Path(temp)
+            (work / 'settings-output.inc').write_text(source)
+            (work / 'output.c').write_text(fixture)
+            binary = work / 'output'
             subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
-                            '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
-                            str(ROOT / 'tests/fixtures/root_install.c'), '-o', str(binary)],
-                           check=True, timeout=30)
+                            '-Wextra', '-Werror', '-I', str(work),
+                            str(work / 'output.c'), '-o', str(binary)], check=True, timeout=30)
             subprocess.run([str(binary)], check=True, timeout=5)
 
     def test_provider_index_modes_and_metadata(self):
@@ -54,7 +107,7 @@ typedef struct {unsigned type, flags, mask;} zfs_ace_hdr_t;
 typedef int sa_handle_t;
 struct aether_zpl_view {int *os; int attributes[2];};
 static int os, readonly, fail_sa, bad_count, bad_size;
-static uint64_t free_bytes=17000000, free_objects=6;
+static uint64_t free_bytes=17000000, free_objects=AETHER_INSTALL_FILES+1;
 static aether_zpl_metadata observed;
 static zfs_ace_hdr_t acl[3];
 static int called;
@@ -62,10 +115,14 @@ static int hash_create_mode(aether_zpl_view *view,uint64_t dir,uint64_t gen,
     const unsigned char *name,size_t len,uint64_t uid,uint64_t gid,
     uint64_t sec,uint64_t ns,aether_zpl_node *out,aether_zpl_write_result *r,
     uint64_t mode) {
-    const char *names[]={"filesystem.elf","owner.bin","zsh.elf","boot-data.bin","installed.json"};
+    const char *names[]={"filesystem.elf","owner.bin","zsh.elf","boot-data.bin",
+#ifdef AETHER_ROOT_SETTINGS
+        "first-boot.bin",
+#endif
+        "installed.json"};
     assert(view && dir==2 && gen==3 && !uid && !gid && sec==200 && !ns && out && r);
-    unsigned i=0;while(i<5 && (len!=strlen(names[i]) || memcmp(name,names[i],len)))++i;
-    assert(i<5 && mode==(i<3?0700:0600));++called;return 0;
+    unsigned i=0;while(i<AETHER_INSTALL_FILES && (len!=strlen(names[i]) || memcmp(name,names[i],len)))++i;
+    assert(i<AETHER_INSTALL_FILES && mode==(i<3?0700:0600));++called;return 0;
 }
 static int *dmu_objset_spa(int *arg) {assert(arg==&os);return arg;}
 static int spa_writeable(int *arg) {assert(arg==&os);return !readonly;}
@@ -94,12 +151,12 @@ static void good(void) {
 int main(void) {
     aether_zpl_view view={&os,{ZPL_DACL_COUNT,ZPL_DACL_ACES}};
     aether_zpl_node node={0};aether_zpl_write_result r={0};
-    for(unsigned i=0;i<5;++i)assert(!aether_zpl_install_create(&view,2,3,i,200,0,&node,&r));
-    assert(called==5);node.object=999;r.txg=999;
-    assert(aether_zpl_install_create(&view,2,3,5,200,0,&node,&r)==EINVAL && !node.object && !r.txg && called==5);
+    for(unsigned i=0;i<AETHER_INSTALL_FILES;++i)assert(!aether_zpl_install_create(&view,2,3,i,200,0,&node,&r));
+    assert(called==AETHER_INSTALL_FILES);node.object=999;r.txg=999;
+    assert(aether_zpl_install_create(&view,2,3,AETHER_INSTALL_FILES,200,0,&node,&r)==EINVAL && !node.object && !r.txg && called==AETHER_INSTALL_FILES);
     uint64_t available=0;
     assert(!aether_zpl_install_available(&view,&available) && available==free_bytes);
-    free_objects=5;assert(aether_zpl_install_available(&view,&available)==ENOSPC);
+    free_objects=AETHER_INSTALL_FILES;assert(aether_zpl_install_available(&view,&available)==ENOSPC);
     readonly=1;assert(aether_zpl_install_available(&view,&available)==EROFS && !available);
     aether_zpl_metadata metadata;good();assert(!aether_zpl_install_getattr(&view,2,3,&metadata));
     for(unsigned i=0;i<6;++i){good();observed.flags|=1u<<i;assert(aether_zpl_install_getattr(&view,2,3,&metadata)==EACCES && !metadata.node.object);}
@@ -119,7 +176,10 @@ int main(void) {
             (work / 'provider-functions.inc').write_text(selected)
             (work / 'provider.c').write_text(fixture)
             binary = work / 'provider'
-            subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
-                            '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
-                            str(work / 'provider.c'), '-o', str(binary)], check=True, timeout=30)
-            subprocess.run([str(binary)], check=True, timeout=5)
+            for settings in (False, True):
+                with self.subTest(settings=settings):
+                    subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
+                                    '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
+                                    *(['-DAETHER_ROOT_SETTINGS=1'] if settings else []),
+                                    str(work / 'provider.c'), '-o', str(binary)], check=True, timeout=30)
+                    subprocess.run([str(binary)], check=True, timeout=5)
