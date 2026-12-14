@@ -4,7 +4,11 @@ The installer can use this bounded storage operation to create a private
 root on a disposable QEMU target. The installer repository owns selection,
 confirmation and presentation. No filesystems enter the live namespace.
 The verification guest boots its own ISO. Booting the installed system,
-formatting the ESP and installing packages remain separate work.
+formatting the ESP and installing optional applications remain separate work.
+The default proof below writes one file. The separately selected
+[offline base installation](../pkg-mgr/docs/BASE-INSTALL.md) replaces that
+file with a private development runtime and installation record. See that
+guide for the extra pins, deadlines and failure handling.
 
 ## Disk and dataset contract
 

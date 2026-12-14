@@ -4,6 +4,8 @@ Use this read-only host tool to size a proposed x86_64 Aether install from
 a completed [serial development build](../../sys-init/docs/DEVELOPMENT-IMAGE.md).
 It produces one JSON report for the installer. It never opens the destination,
 starts a service or authorizes installation.
+See [offline base installation](BASE-INSTALL.md) for the separately
+authorized creation-only profile and its additional space requirements.
 
 ## Run the inspection
 

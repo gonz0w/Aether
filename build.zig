@@ -245,6 +245,9 @@ pub fn build(b: *std.Build) void {
     const partition_readonly = b.option(bool, "native-storage-root-readonly", "Private ABI26 read-only cold root partition") orelse false;
     if (partition_readonly and !partition) @panic("cold root requires the root partition profile");
     options.addOption(bool, "native_storage_root_readonly", partition_readonly);
+    const install = b.option(bool, "native-storage-install", "Install or verify the sealed development base") orelse false;
+    if (install and !partition) @panic("base installation requires the root partition profile");
+    options.addOption(bool, "native_storage_install", install);
     if (native_fs_session and (release_artifact or native_c_image == null or smp or
         !native_session_lifecycle or !native_service_activation or !service_zpl_budget or
         !native_service_workers or !native_service_block or !service_cleanup_trace or

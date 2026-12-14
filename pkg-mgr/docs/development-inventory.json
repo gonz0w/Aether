@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "base-install",
+      "sources": ["base_install.py", "tests/base_install_test.py"],
+      "references": ["docs/BASE-INSTALL.md", "../docs/NATIVE-ROOT-POOL.md"],
+      "tests": ["tests/base_install_test.py"],
+      "oracle": "Recheck the pinned build and round-trip the exact four members, metadata and final record.",
+      "gap": "The host packer cannot establish target publication or cold persistence."
+    },
+    {
       "id": "offline-base",
       "sources": ["offline_base.py", "development_bundle.py", "tests/offline_base_test.py"],
       "references": ["docs/OFFLINE-BASE.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],

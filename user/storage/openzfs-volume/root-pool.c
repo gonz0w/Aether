@@ -23,8 +23,10 @@ static int root_consumed;
 static const char *const root_names[] = {
     "rpool/ROOT", "rpool/ROOT/default", "rpool/ROOT/home"};
 static const char *const root_mounts[] = {"none", "/", "/home"};
+#ifndef AETHER_ROOT_INSTALL
 static const unsigned char marker_name[] = "aether-install-proof";
 static const unsigned char marker_bytes[] = "Aether root pool persists\n";
+#endif
 
 static int pool_empty(void)
 {
@@ -121,8 +123,15 @@ static int properties(spa_t *spa, int create)
     return error;
 }
 
+#ifdef AETHER_ROOT_INSTALL
+#include "root-install.inc"
+#endif
+
 static int verify_files(spa_t *spa)
 {
+#ifdef AETHER_ROOT_INSTALL
+    return verify_install(spa);
+#else
     for (size_t i = 0; i < 3; ++i) {
         aether_zpl_view *view = NULL;
         aether_zpl_node root, file;
@@ -155,6 +164,7 @@ static int verify_files(spa_t *spa)
             return error;
     }
     return 0;
+#endif
 }
 
 #ifndef AETHER_ROOT_GUID
@@ -186,6 +196,7 @@ done:
     return error;
 }
 
+#ifndef AETHER_ROOT_INSTALL
 static int create_file(spa_t *spa, const struct timespec *now)
 {
     aether_zpl_view *view = NULL;
@@ -237,6 +248,7 @@ static int create_file(spa_t *spa, const struct timespec *now)
                      result.bytes_staged, result.state, sizeof(marker_bytes) - 1);
     return error;
 }
+#endif
 #else
 #if !defined(AETHER_ROOT_LEAF) || AETHER_ROOT_GUID == 0 || AETHER_ROOT_LEAF == 0
 #error "Cold root import requires both recorded nonzero GUIDs"
@@ -308,7 +320,11 @@ int aether_root_pool(uint64_t *pool_guid, uint64_t *leaf_guid)
     if (!error)
         error = properties(spa, 1);
     if (!error)
+#ifdef AETHER_ROOT_INSTALL
+        error = create_install(spa, &now);
+#else
         error = create_file(spa, &now);
+#endif
 #else
     if (!error)
         error = properties(spa, 0);

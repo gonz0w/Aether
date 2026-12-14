@@ -10,11 +10,18 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / 'user/storage/service-runtime'
 
 
-def select(recipe, pool, leaf):
+def select(recipe, pool, leaf, *, install=False):
     """Specialize the two frontend objects, provider, label and link."""
     actions = recipe['actions']
     flags = recipe['flags']
     defines = ['-DAETHER_ROOT_POOL=1']
+    if install:
+        # Leave the fixed ELF admission and backing ceilings intact. Only
+        # optimize the installer's two large OpenZFS source groups for size.
+        for group in (2, 7):
+            flags[group][flags[group].index('-O2')] = '-Os'
+        defines.append('-DAETHER_ROOT_INSTALL=1')
+        flags[1].extend(['-I@work', '-I@support/zlib-1.3.2'])
     if pool:
         defines += [f'-DAETHER_ROOT_GUID={pool}ULL', f'-DAETHER_ROOT_LEAF={leaf}ULL']
     for group in (0, 1, 8, 9):
@@ -25,7 +32,7 @@ def select(recipe, pool, leaf):
     actions[0][1] = '@work/launch/root-engine.c'
     actions[1][1] = volume + 'root-pool.c'
     actions[178][1] = volume + 'pool-label.c'
-    actions[179][1] = volume + 'zpl-mutate.c'
+    actions[179][1] = '@work/launch/root-provider.c' if install else volume + 'zpl-mutate.c'
     actions[182][1].remove('@work/home-engine-rust/filesystem-home.o')
     link = actions[-1][1]
     link.remove('@work/home-engine-rust/rustc/launch-home-owner.o')
@@ -38,7 +45,7 @@ def select(recipe, pool, leaf):
         link.insert(link.index('@work/launch/home-import.o'), obj)
 
 
-def image(work, tools, engine, role, pool, leaf, digest):
+def image(work, tools, engine, role, pool, leaf, digest, installation=None):
     cold = role == 'root-read'
     for name in ('zig', 'xorriso'):
         if digest(Path(tools[name]['path'])) != tools[name]['sha256']:
@@ -48,6 +55,7 @@ def image(work, tools, engine, role, pool, leaf, digest):
                     '-Clinker=' + tools['lld']['path'], '-Copt-level=z', '-Clto=fat', '-Ccodegen-units=1', '-Cpanic=abort',
                     '-Crelocation-model=static', '-Clink-arg=-T' + str(SERVICE / 'activation-linker.ld'),
                     '-Clink-arg=--oformat=binary', *(['--cfg', 'root_read'] if cold else []),
+                    *(['--cfg', 'root_install'] if installation else []),
                     SERVICE / 'root-supervisor.rs', '-o', raw], check=True, cwd=ROOT, timeout=30)
     supervisor = raw.read_bytes()
     if not 0 < len(supervisor) <= 8192:
@@ -60,12 +68,16 @@ def image(work, tools, engine, role, pool, leaf, digest):
     envelope = work / 'root.bin'
     payload = engine.read_bytes()
     magic = b'AENRT002' if cold else b'AENRT001'
+    if installation:
+        magic = b'AENBI002' if cold else b'AENBI001'
     envelope.write_bytes(struct.pack('<8sII', magic, len(payload), len(supervisor))
                          + os.urandom(32) + payload + supervisor)
     options = ('memory memory-large image-large backing service-memory threads thread-pair '
                'thread-reuse thread-origin service-workers clock entropy rtc service-block '
                'service-cleanup-trace service-channel service-channel-wait service-activation '
                'service-zpl-budget storage-root').split()
+    if installation:
+        options.append('storage-install')
     if cold:
         options.append('storage-root-readonly')
     subprocess.run([zig, 'build', '-p', work, *cache, '-Dsmp=false', f'-Dnative-c-image={envelope}',
@@ -74,5 +86,7 @@ def image(work, tools, engine, role, pool, leaf, digest):
     record = dict(role=role, pool_guid=pool, leaf_guid=leaf, iso_sha256=digest(work / 'aether.iso'),
                   engine_sha256=digest(engine), supervisor_bytes=len(supervisor),
                   supervisor_sha256=digest(raw), envelope_sha256=digest(envelope))
+    if installation:
+        record['installation'] = installation
     (work / 'root.json').write_text(json.dumps(record, indent=2) + '\n')
     print(json.dumps(record))

@@ -50,6 +50,12 @@ pub extern "C" fn _start(abi: u64, factory: u64, block: u64) -> ! {
     check(worker > 0);
     let worker = worker as u64;
     let cold = cfg!(root_read);
+    let expected = match (cfg!(root_install), cold) {
+        (true, true) => b'K',
+        (true, false) => b'P',
+        (false, true) => b'V',
+        (false, false) => b'C',
+    };
     let region = [0u64, 520192, if cold { 1 } else { 7 }];
     check(call(0x27005, block, worker, region.as_ptr() as u64, 24).0 == 0);
     // The operation is fixed by the sealed image. No requests can follow.
@@ -70,7 +76,7 @@ pub extern "C" fn _start(abi: u64, factory: u64, block: u64) -> ! {
                 0 => check(tag == b'B'),
                 1 => check(tag == b'T'),
                 2 => check(tag == b'I'),
-                3 => check(tag == if cold { b'V' } else { b'C' }),
+                3 => check(tag == expected),
                 20 => check(tag == b'R' && byte(worker, at + 1) == 0),
                 _ => ids[((row - 4) / 8) as usize] |= (tag as u64) << (8 * ((row - 4) % 8)),
             }

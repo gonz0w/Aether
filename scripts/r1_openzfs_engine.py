@@ -43,6 +43,11 @@ def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     root_role = args.role in ('root-create', 'root-read')
+    install_source = getattr(args, 'install_base', None)
+    pin = getattr(args, 'install_lock_sha256', None)
+    install = install_source is not None
+    need(install == (pin is not None) and (not install or root_role),
+         'base installation requires a root role, development build and reviewed lock pin')
     pool, leaf = getattr(args, 'pool_guid', 0), getattr(args, 'leaf_guid', 0)
     if args.role == 'root-read':
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
@@ -133,13 +138,22 @@ def build(args):
     def expand(argument):
         return re.sub(r'@([a-z_]+)', lambda match: str(roots[match[1]]), argument)
 
+    installation = None
+    if install:
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        import base_install
+        try:
+            installation = base_install.seal(install_source, pin, work)
+        except base_install.offline_base.Blocked as error:
+            raise ValueError(str(error)) from error
     generated = render(roots['zfs'], sdk, work,
-                       linear_import_buffers=import_role == 'import', root_pool=root_role)
+                       linear_import_buffers=install or import_role == 'import',
+                       root_pool=root_role, install=install)
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
     if root_role:
         import root_image
-        root_image.select(recipe, pool, leaf)
+        root_image.select(recipe, pool, leaf, install=install)
     if args.role == 'note':
         for index, action in recipe['note_overrides'].items():
             actions[int(index)] = action
@@ -224,13 +238,15 @@ def build(args):
         result['development'] = frontend_record['home_engine_rust']['development']
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     if root_role:
-        root_image.image(work, tools, elf, args.role, pool, leaf, sha)
+        root_image.image(work, tools, elf, args.role, pool, leaf, sha, installation)
     print(json.dumps({key: value for key, value in result.items() if key != 'generated'}))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=('root-create', 'root-read', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--install-base', type=Path, help='private build-development.py output')
+    parser.add_argument('--install-lock-sha256', help='independently reviewed development artifact lock')
     parser.add_argument('--pool-guid', type=int, default=0)
     parser.add_argument('--leaf-guid', type=int, default=0)
     parser.add_argument('--package-elf', type=Path)

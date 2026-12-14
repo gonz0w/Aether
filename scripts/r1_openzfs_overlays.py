@@ -54,7 +54,26 @@ def import_memory_arc(text):
     return text + '\n#include "import-memory.inc"\n'
 
 
-def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False):
+def install_provider(write, lifetime):
+    """Specialize only the sealed engine. Preserve the pinned 4 KiB provider."""
+    require(lifetime.count('expected > 4096') == 2, 'installer retirement checks changed')
+    source = (VOLUME / 'zpl-write.c').read_text()
+    start = source.index('    /* Own a stable copy before assignment')
+    end = source.index('    dmu_tx_t *tx =', start)
+    require(source.count('length > 4096') == 1, 'installer write bound changed')
+    write('launch/zpl-write.c', source[:start].replace('length > 4096', 'length > 131072')
+          + '    /* Serialized installer owns the decoded chunk until retirement. */\n'
+          + '    const void *staged = buffer;\n' + source[end:])
+    source = (VOLUME / 'zpl-mutate.c').read_text()
+    allocation = 'DMU_OT_PLAIN_FILE_CONTENTS, 0, DMU_OT_SA'
+    require(source.count(allocation) == 1, 'installer block geometry changed')
+    write('launch/zpl-mutate.c', source.replace(allocation, 'DMU_OT_PLAIN_FILE_CONTENTS, 131072, DMU_OT_SA'))
+    for name in ('zpl-directories.c', 'zpl-metadata.c', 'root-provider.c'):
+        write('launch/' + name, (VOLUME / name).read_text())
+    return lifetime.replace('expected > 4096', 'expected > 131072')
+
+
+def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False, install=False):
     """Use pinned upstream and tracked adapters to render a fresh engine tree."""
     sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
     from bounded_tools import run_tool
@@ -128,7 +147,11 @@ def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False)
     write('base/port/startup-provider.c', failure.instrument((ELAPSED / 'startup.c').read_text(), 'startup')[0])
     write('base/port/vdev_file.c', volume.patch_vdev(pool.patch_pool_vdev(originals['vdev']), write=False))
     write('base/port/pool-vdev-hooks.inc', bulk.bulk_lifetime_hooks((VOLUME / 'pool-vdev-hooks.inc').read_text()))
-    write('base/port/pool-bulk-lifetime.inc', bulk.bulk_lifetime_record((VOLUME / 'pool-lifetime.inc').read_text()))
+    lifetime = bulk.bulk_lifetime_record((VOLUME / 'pool-lifetime.inc').read_text())
+    if install:
+        require(root_pool and linear_import_buffers, 'installer needs exclusive root and linear buffers')
+        lifetime = install_provider(write, lifetime)
+    write('base/port/pool-bulk-lifetime.inc', lifetime)
     spa = volume.patch_pool_workers((upstream / 'module/zfs/spa.c').read_text())[0]
     write('base/port/spa-active.c', spa + '\n#define AETHER_POOL_DIAGNOSTICS 1\n'
           '#define AETHER_POOL_NAMESPACE 1\n#define AETHER_POOL_ZPL_WRITE 1\n'
