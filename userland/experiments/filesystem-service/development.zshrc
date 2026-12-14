@@ -5,7 +5,7 @@ alias mv=zf_mv rm=zf_rm
 pkg() {
     local result operation package
     if (( $# < 1 || $# > 2 )); then
-        print -u2 -r -- 'usage: pkg import|list|verify [bytecount|wc]'
+        print -u2 -r -- 'usage: pkg import|list|verify [bytecount|wc|toybox-dev]'
         return 64
     fi
     operation=$1
@@ -15,7 +15,7 @@ pkg() {
         *) return 64 ;;
     esac
     case $package in
-        bytecount|wc) ;;
+        bytecount|wc|toybox-dev) ;;
         *) return 64 ;;
     esac
     if [[ $operation == list && $# == 1 ]]; then
@@ -28,8 +28,8 @@ pkg() {
         print -rn -- "$result"
         return 0
     fi
-    if [[ $package == wc ]]; then
-        IFS= read -r result < /dev/pkg/wc/$operation || return $?
+    if [[ $package == wc || $package == toybox-dev ]]; then
+        IFS= read -r result < /dev/pkg/$package/$operation || return $?
     elif [[ $operation == list ]]; then
         IFS= read -r result < /dev/pkg/bytecount/list || return $?
     else

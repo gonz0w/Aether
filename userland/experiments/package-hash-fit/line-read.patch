@@ -1,0 +1,28 @@
+--- a/lib/lib.c
++++ b/lib/lib.c
+@@ -1432 +1432,7 @@
+-    len = getdelim(&line, (void *)&len, delim, fp);
++    errno = 0;
++    len = getdelim(&line, (void *)&len, delim, fp);
++    if (ferror(fp) || (len<0 && !feof(fp))) {
++      perror_msg("read");
++      free(line);
++      break;
++    }
+--- a/toys/posix/grep.c
++++ b/toys/posix/grep.c
+@@ -70 +70 @@
+-  int found, tried, delim;
++  int found, tried, delim, read_error;
+@@ -159 +159,6 @@
+-    if (len == -1 && errno) perror_msg_raw(name);
++    if (ferror(file) || (len<0 && !feof(file))) {
++      TT.read_error = 1;
++      perror_msg_raw(name);
++      free(line);
++      break;
++    }
+@@ -547 +552,2 @@
+-  if (TT.tried >= toys.optc || (FLAG(q)&&TT.found)) toys.exitval = !TT.found;
++  if (TT.read_error) toys.exitval = 2;
++  else if (TT.tried >= toys.optc || (FLAG(q)&&TT.found)) toys.exitval = !TT.found;

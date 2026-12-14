@@ -15,14 +15,32 @@ implements truncation by closing all references, unlinking and creating a new
 file. The extended rename operation requires the actual held child and both
 directory handles and refuses an occupied destination.
 
-The package grant admits `candidate` and `bytecount` with a 49152-byte staging
-limit, and `wc-candidate` and `wc` with a 102400-byte staging limit. Only the two
-candidate names admit writes. Publication moves `candidate` to the unoccupied
-`bytecount` name or `wc-candidate` to the unoccupied `wc` name. Cross-publication,
-replacement and writes or removal of either installed package are refused.
-The package Owner must verify its artifact and persisted bytes before publication
-and execution. The storage engine enforces
-object identity and authority. Installation grants no service or device access.
+The package grant admits these exact candidate and installed names.
+
+| Candidate | Installed name | Staging limit |
+| --- | --- | ---: |
+| candidate | bytecount | 49,152 bytes |
+| wc-candidate | wc | 102,400 bytes |
+| toybox-dev-candidate | toybox-dev | 200,704 bytes |
+
+Only candidate names admit writes. Publication moves a candidate to its
+matching unoccupied installed name. Cross-publication, replacement and
+writes or removal of an installed package are refused. The toybox-dev
+object holds one executable for the two commands. Its package Owner
+verifies the artifact, both notices and persisted records before
+publication and execution. The storage engine enforces object identity
+and authority. Installation grants no service or device access.
+
+Creating toybox-dev-candidate requires at least 51 mutation attempts
+remaining before any provider effect. This covers one create, at most
+49 writes of 4 KiB and one publication rename at the package size limit.
+It is a preflight check without reservation. Later operations still
+consume the live ledger and can exhaust it. Install the existing packages
+on an earlier boot so startup, cleanup and ordinary home activity leave
+sufficient capacity. An interrupted candidate remains private. Its
+explicit removal is allowed, subject to the ordinary handle and mutation
+checks, before a fresh attempt. No automatic replacement or resume is
+supported.
 
 The per-boot ledger permits at most 80 mutation attempts, including first-boot
 root creation, and 8192 namespace requests. The engine retains provenance for at
@@ -50,9 +68,9 @@ operation. It cannot establish that a transaction is absent.
 | Requirement | [Scripted import](import-engine-policy.rs) | [Interactive image](development-engine-policy.rs) |
 | --- | --- | --- |
 | Identify the installation | Phase 4 publishes a directory at `/pkg/stage/bytecount` and a v2 record at `/pkg/state/packages/bytecount.tsv`. The policy admits `state/world`. | The [package client](../../../pkg-mgr/development.rs) compares each installed file to the selected bytes. It has no separate v2 package tree or editable dependency roots. |
-| Bind paths | Leases track object, generation, parent and component. Moving a child requires the held source, destination and child. | The package root accepts four file names. Observed files must have one link, matching owner and parent. Home authority cannot move a package. |
+| Bind paths | Leases track object, generation, parent and component. Moving a child requires the held source, destination and child. | The package root accepts six file names. Observed files must have one link, matching owner and parent. Home authority cannot move a package. |
 | Withdraw stage and record | Publication moves only from the invocation's candidate to fixed destinations, in that order. Private scratch moves cannot withdraw either installed object. | Publication only moves each candidate to its matching final name. Reversing the move is denied. |
-| Clean up | The importer may remove its own private work and eligible newly staged objects before record publication. That exception ends for the published package when the record moves. | Only the two candidate names permit package unlink. Removing installed files and directories is denied. |
+| Clean up | The importer may remove its own private work and eligible newly staged objects before record publication. That exception ends for the published package when the record moves. | Only the three candidate names permit package unlink. Removing installed files and directories is denied. |
 | Bound resources | Phase 4 allows 80 mutation attempts and 107 provenance entries. Components tracked by the policy fit 64 bytes and reconstructed paths fit 255 bytes. | The per-boot limits above include home and bootstrap work. Neither profile reserves space for removal or receipt retention. |
 
 ### What the storage layer provides

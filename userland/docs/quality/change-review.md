@@ -1,5 +1,43 @@
 # Change review outline
 
+2026-12-13 [#253](https://github.com/gonz0w/Aether/issues/253)
+[development package](../../../sys-init/docs/DEVELOPMENT-IMAGE.md).
+Two separate copies exceed the mutation ledger and duplicate the
+program. One physical object keeps both command bindings consistent
+and reuses the existing bounded publication path, removing the need
+for aliases, new grants to the package root or another execution cache.
+The Owner pins all bytes, reads back the installed object and selects
+only the matched ELF length. The development-only limits are 196 KiB
+for the third record, 344 KiB total and 176 KiB shared execution buffer.
+Keep nondevelopment limits and the 64 MiB pool. Reject wrong tags,
+selectors, stale evidence, direct writes and oversized inputs before
+effects. Require separate review before serial installation and restart.
+The two-package parser and old command and storage policies rejected
+the new tests first. Expanded host, parser and target fit controls passed.
+No installer or general package removal changes.
+
+2026-12-13 [#250 comparison](../../experiments/package-hash-fit/README.md#opt-in-line-read-comparison).
+A status-only check missed real partial publication. Reuse the existing
+private host fit and manifest helper, with a model of the header branch.
+Keep the original build path and require exact inputs for a comparison,
+avoiding a general patch engine or a second builder. The missing patch
+check failed first. After a results-path shadowing fix and added empty
+file controls, both host runs completed. The correction passed the
+command and manifest cases. The unchanged conditional remains unsafe.
+Static capacity estimates require owner review. No runtime change.
+
+2026-12-13 [#250](https://github.com/gonz0w/Aether/issues/250)
+[grep and cut](../../experiments/package-hash-fit/README.md#development-grep-and-cut).
+Reusing the 19-command import selection would pull unrelated commands
+and patches into this measurement. A fixed profile reuses the existing
+SDK, providers, table and ELF checks without another builder or new
+runtime mechanism. No existing command can be removed. Require rejection
+of selection drift, preserved wc fit and truthful read errors. The
+selection tests first failed on missing checks, then passed. The target
+pair linked and wc retained its previous size. The host fault cases
+failed their status oracles. Keep both applications out of runtime use.
+No installer, budget, authority, unsafe runtime or release change.
+
 2026-12-13 [#230](https://github.com/gonz0w/Aether/issues/230) package storage.
 Check the [removal contract](../../../pkg-mgr/docs/REMOVAL.md) against both
 existing storage policies. Extend the two host publication fixtures with the

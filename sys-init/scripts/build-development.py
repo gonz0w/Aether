@@ -69,12 +69,17 @@ def main():
     run(ROOT / 'userland/experiments/package-hash-fit/build.py',
         '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
         '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'wc-fit')
+    fit = ROOT / 'userland/experiments/package-hash-fit'
+    run(fit / 'build.py', '--profile', 'development-grep-cut',
+        '--line-read-patch', fit / 'line-read.patch', '--sdk', sdk, '--tools-lock', lock,
+        '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
     run(ROOT / 'scripts/r1_openzfs_engine.py', 'development', '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock)
     run(HERE / 'build-r1-zsh-owner.py', 'development', '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
-        '--wc-fit', work / 'wc-fit', '--zig', tools['zig'], '--objdump', tools['objdump'], *compiler)
+        '--wc-fit', work / 'wc-fit', '--pair-fit', work / 'pair-fit',
+        '--zig', tools['zig'], '--objdump', tools['objdump'], *compiler)
     assemble(work, tools, engine, shell, owner)
 
 

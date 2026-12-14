@@ -2631,10 +2631,10 @@
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",
       "budget_seconds": 1080,
-      "command": "Follow the linked offline build-development.py procedure. Run check-development-engine.py and development_bundle_test.py, then run-development.py --check first, cold and failure as documented. Each guest has 360 seconds including cleanup.",
+      "command": "Follow the linked offline build-development.py procedure. Run check-development-engine.py and development_bundle_test.py, then run-development.py --check first, install, cold and failure as documented. Each guest has 360 seconds including cleanup.",
       "invariants": "One development ISO, private grants, verified installed executable, clean resource reuse, no device or service authority on import, stopped media identity on reboot.",
-      "oracle": "Serial edit and interrupt, home mutations, refusals, import/list/verify and repeated bytecount, export and clean halt. Reopen saved home and run installed bytes on the same disk. Blank disk fails before prompt and remains unchanged.",
-      "gaps": "Single bounded package and fixture. No general recovery, package removal or release qualification."
+      "oracle": "Serial edit and interrupt, home mutations, refusals, import/list/verify and repeated bytecount, export and clean halt. Reopen saved home, add toybox-dev on a later boot, verify all three records and run wc, grep and cut on the same disk again after export. Blank disk fails before prompt and remains unchanged.",
+      "gaps": "Three fixed packages and one disposable fixture. No general recovery, package removal or release qualification."
     },
     {
       "id": "AT-FS-HOME-NATIVE",

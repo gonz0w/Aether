@@ -57,17 +57,89 @@ def apply_id_patch(tree, run):
     return expected
 
 
+GREP_CUT = ('cut', 'grep')
+
+
+LINE_PATCH = '15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462'
+LINE_SOURCES = {
+    'lib/lib.c': (
+        'b01c3ff78efe2b7d3e9501949229e8088bbdf9d5fade3c2abaa7fc25fc316579',
+        '9a70f75a17c3e039252e272252f080d1d2c26e9a4b7db6c663c2585b7e9e8540'),
+    'toys/posix/grep.c': (
+        'a4af55f98c96af7a83264ea1921f0f13eadeb1ca511577ab5e71861ef2955fc6',
+        'fe629a74b356333c03d092f828041a700458ae43d1646d0b477c13b995d7ac29'),
+}
+
+
+def check_lines(tree, patched):
+    for name, hashes in LINE_SOURCES.items():
+        if sha(tree / name) != hashes[int(patched)]:
+            raise ValueError('line-read source changed: ' + name)
+
+
+def apply_line_patch(tree, candidate, run):
+    data = candidate.read_bytes()
+    if hashlib.sha256(data).hexdigest() != LINE_PATCH:
+        raise ValueError('line-read patch input changed')
+    check_lines(tree, patched=False)
+    tool = Path('/usr/bin/patch')
+    if sha(tool) != '66cbc7f30b7bd9469e1b7297c8423e78d3e2af7ca81e6a9bfc1bd65e4cbd9ce7':
+        raise ValueError('existing pinned patch utility changed')
+    checked = tree.parent / 'line-read.patch'
+    with checked.open('xb') as output:
+        output.write(data)
+    run([tool, '-p1', '-F', '0', '-f', '-i', checked], tree,
+        {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    check_lines(tree, patched=True)
+    return dict(sha256=LINE_PATCH, tool_sha256=sha(tool), before_after=LINE_SOURCES)
+
+
+def check_grep_cut(text):
+    """Accept only the selected effective settings, including hidden defaults."""
+    expected = {name: 'y' for name in (
+        'TOYBOX', 'TOYBOX_HELP', 'TOYBOX_HELP_DASHDASH', 'TOYBOX_LSM_NONE',
+        'TOYBOX_FORK', 'CUT', 'GREP')}
+    expected.update(TOYBOX_UID_SYS='100', TOYBOX_UID_USR='500')
+    disabled = {'EGREP', 'FGREP', 'TOYBOX_SUID', 'TOYBOX_LIBCRYPTO',
+                'TOYBOX_LIBZ', 'TOYBOX_ZHELP'}
+    seen = set()
+    for line in text.splitlines():
+        if line.startswith('# CONFIG_') and line.endswith(' is not set'):
+            key = line[9:-11]
+            value = None
+        elif line.startswith('CONFIG_') and '=' in line:
+            key, value = line[7:].split('=', 1)
+        elif not line or (line.startswith('#') and not line.startswith('# CONFIG_')):
+            continue
+        else:
+            raise ValueError('malformed grep/cut setting: ' + line)
+        if key in seen or expected.get(key) != value:
+            raise ValueError('unexpected grep/cut setting: ' + line)
+        seen.add(key)
+    if not (expected.keys() | disabled) <= seen:
+        raise ValueError('missing grep/cut setting')
+
+
+def check_table(effective, names):
+    if effective != '\n'.join('APPLET(' + name + ')' for name in names):
+        raise ValueError('unexpected effective applet table: ' + effective)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('sdk', 'archive', 'tools-lock', 'work'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--applet', choices=('dirname', 'sha256sum'), help='build only the affected provider')
-    parser.add_argument('--profile', choices=('development-wc', 'bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
+    parser.add_argument('--profile', choices=('development-wc', 'development-grep-cut', 'bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
+    parser.add_argument('--line-read-patch', type=Path, help='compare the pinned grep/cut correction only')
     args = parser.parse_args()
     development = args.profile == 'development-wc'
-    if development and args.applet is not None:
-        parser.error('development-wc builds only standalone wc')
+    pair = args.profile == 'development-grep-cut'
+    if args.line_read_patch and not pair:
+        parser.error('line-read comparison requires development-grep-cut')
+    if (development or pair) and args.applet is not None:
+        parser.error('development profiles have a fixed command selection')
     import_role = args.profile == 'state-import'
     multicall = args.profile in ('state-query-fit', 'state-query', 'state-import')
     if multicall and args.applet is not None:
@@ -132,8 +204,9 @@ def main():
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
         report['provider_profile'] = args.profile
-        if development:
-            bound = r1._package_providers('development-wc', sdk / 'musl-1.2.6', work,
+        if development or pair:
+            report['tools_sha256'] = sha(args.tools_lock)
+            bound = r1._package_providers(args.profile, sdk / 'musl-1.2.6', work,
                                           sdk / 'stage/usr/lib', sdk / 'stage/usr/include',
                                           tool=True, mawk=False, query=True,
                                           package_import=True, development=True)
@@ -187,7 +260,10 @@ def main():
         selected_applets = (args.applet,) if args.applet else ('dirname', 'sha256sum')
         if development:
             selected_applets = ('wc',)
-        if multicall:
+        elif pair:
+            selected_applets = ('grep-cut',)
+            state_tools = GREP_CUT
+        elif multicall:
             selected_applets = ('state-import' if import_role else 'state-query',)
         if import_role:
             state_tools = tuple(sorted((*state_tools, 'basename', 'chmod', 'cmp', 'cp',
@@ -198,6 +274,9 @@ def main():
             with tarfile.open(args.archive) as archive:
                 archive.extractall(case, filter='data')
             tree = case / ('toybox-' + source['version'])
+            if args.line_read_patch:
+                report['line_read_patch'] = apply_line_patch(tree, args.line_read_patch, run)
+                report['source'] = dict(source, patches=[LINE_PATCH])
             if applet == 'sha256sum' or multicall:
                 report['sha256_read_error_patch'] = apply_hash_patch(tree, run)
             if multicall:
@@ -206,6 +285,10 @@ def main():
                       else HERE / ('miniconfig-' + applet))
             if development and sha(config) != '9bf90c55c72b9db6b0c048c5aabb6fc768bff889f8ba14a4f875e4483fa78eac':
                 raise ValueError('standalone wc configuration changed')
+            if pair:
+                report['miniconfig_sha256'] = sha(config)
+                if report['miniconfig_sha256'] != '931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19':
+                    raise ValueError('grep/cut configuration changed')
             selected = dict(env, CC=str(targetcc), HOSTCC=str(hostcc), CPUS='2',
                             SED=gsed['path'], VERSION=source['version'], NOSTRIP='1', NOBUILD='1',
                             KCONFIG_ALLCONFIG=str(config), KCONFIG_CONFIG='.config',
@@ -217,12 +300,14 @@ def main():
             text = generated.read_text()
             if text.splitlines().count('CONFIG_TOYBOX=y') != 1:
                 raise ValueError('standalone hidden TOYBOX anchor changed')
-            # The two old profiles keep their standalone dispatch. The query
-            # fit deliberately retains one multicall dispatcher for its tools.
-            if not multicall:
+            if pair:
+                check_grep_cut(text)
+            elif not multicall:
                 generated.write_text(text.replace('CONFIG_TOYBOX=y', '# CONFIG_TOYBOX is not set'))
             run(['/bin/bash', 'scripts/make.sh'], tree, selected)
             active = [line for line in generated.read_text().splitlines() if line.endswith('=y')]
+            if pair:
+                check_grep_cut(generated.read_text())
             if development:
                 required = {'CONFIG_WC=y', 'CONFIG_TOYBOX_FLOAT=y', 'CONFIG_TOYBOX_HELP=y',
                             'CONFIG_TOYBOX_HELP_DASHDASH=y'}
@@ -231,8 +316,8 @@ def main():
                     raise ValueError('unexpected standalone wc settings')
             if 'CONFIG_TOYBOX_LIBCRYPTO=y' in active:
                 raise ValueError('selected SHA patch requires the builtin hash implementation')
-            allowed = tuple('CONFIG_' + name.upper() + '=' for name in
-                            (('toybox', *state_tools) if multicall else (applet,)))
+            names = ('toybox', *state_tools) if multicall or pair else (applet,)
+            allowed = tuple('CONFIG_' + name.upper() + '=' for name in names)
             unexpected = [line for line in active if not line.startswith((*allowed, 'CONFIG_TOYBOX_', 'CONFIG_IS_'))]
             if unexpected:
                 raise ValueError('unselected applets: ' + str(unexpected))
@@ -240,12 +325,12 @@ def main():
             table = case / 'table.c'
             table.write_text('#include "generated/config.h"\n#define NEWTOY(name,...) APPLET(name)\n#define OLDTOY(name,...) APPLET(name)\n#include "generated/newtoys.h"\n')
             effective = run([*common, '-I' + str(tree), '-E', '-P', table], tree, env).decode().strip()
-            expected = 'APPLET(' + applet + ')'
-            if multicall:
-                expected = '\n'.join('APPLET(' + name + ')' for name in ('toybox', *state_tools))
-            if effective != expected:
-                raise ValueError('unexpected effective applet table: ' + effective)
-            if multicall:
+            check_table(effective, names)
+            if pair:
+                report['selection'] = dict(active_config=active, effective_table=effective,
+                                           config_sha256=sha(generated))
+                applet_sources = [tree / 'toys/posix' / (name + '.c') for name in GREP_CUT]
+            elif multicall:
                 applet_sources = [*(tree / ('toys/posix/' + name + '.c') for name in
                                     ('cat', 'dirname', 'find', 'id', 'ls', 'rm', 'sort')),
                                   tree / 'toys/lsb/mktemp.c', tree / 'toys/lsb/md5sum.c']
@@ -332,11 +417,12 @@ pub fn main() !void {
                                    intake_96k_fits=stripped.stat().st_size <= 98304,
                                    program_headers_identical=True, tls_bytes_identical=True,
                                    load_byte_changes_only_section_metadata_at=changed)
+            if pair:
+                row['two_regular_files_bytes'] = len(GREP_CUT) * len(after)
             report['candidates'][applet] = row
             if development:
                 sys.path.insert(0, str(ROOT / 'pkg-mgr'))
                 import development_bundle as bundle
-                report['tools_sha256'] = sha(args.tools_lock)
                 members = bundle.wc_fit_members(after, report['tools_sha256'], report)
                 (case / 'package.tsv').write_bytes(members[3])
                 report['wc_package'] = dict(
@@ -348,6 +434,7 @@ pub fn main() !void {
                 not row['stripped']['intake_96k_fits'] for row in report['candidates'].values()):
             raise ValueError('matched hash tool exceeds the approved 96 KiB intake')
         report['status'] = {
+            'development-grep-cut': 'linked; command grants and native checks required',
             'development-wc': 'linked; development bundle and guest checks required',
             'state-query-fit': 'linked; state query command authority and native APIs require integration',
             'state-query': 'linked; full package query workload requires matched native qualification',

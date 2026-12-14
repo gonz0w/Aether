@@ -1963,6 +1963,24 @@
       ],
       "reviewer": "Separate peer agents reviewed the issue100 host source and evidence; reader, native fit and release reviews remain open.",
       "exclusion": null
+    },
+    {
+      "id": "UD-grep-cut-fit",
+      "surface": "Development grep and cut fit and read failure controls",
+      "kind": "workflow",
+      "owner": "Aether-userland",
+      "status": "draft",
+      "revision": null,
+      "documents": [
+        "experiments/package-hash-fit/README.md"
+      ],
+      "evidence": [
+        "experiments/package-hash-fit/check-grep-cut.py",
+        "experiments/package-hash-fit/check-grep-cut-host.py",
+        "experiments/package-hash-fit/line-fault.c"
+      ],
+      "reviewer": null,
+      "exclusion": null
     }
   ]
 }
