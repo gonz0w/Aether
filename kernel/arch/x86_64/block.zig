@@ -190,12 +190,49 @@ fn claimRequest(kind: u32, sector: u64) void {
 
 // Sole caller holds the exclusive claim with interrupts disabled. This is
 // the only queue lifetime in the image. Failure never frees or retries DMA.
-pub fn applyClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64, sector: u64, value: u8) void {
+pub fn beginClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64) void {
     const device = 0x80000000 | (@as(u32, slot) << 11);
     if (port != 0 or config(device, 0) != 0x10011af4 or config(device, 0x10) != bar) @panic("claim device changed");
     physical = pbase;
     virtual = vbase;
     attach(device, sectors);
+}
+
+pub fn bindingCurrent(slot: u8, bar: u32, sectors: u64) bool {
+    const device = 0x80000000 | (@as(u32, slot) << 11);
+    return port != 0 and config(device, 0) == 0x10011af4 and config(device, 0x10) == bar and
+        config(device, 4) & 0x405 == 0x405 and read8(port + 18) == 7 and
+        read32(port) & (1 << 5) == 0 and read32(port + 40) == 512 and read8(port + 44) == 0 and
+        (@as(u64, read32(port + 20)) | (@as(u64, read32(port + 24)) << 32)) == sectors;
+}
+
+pub fn readClaim(sector: u64, destination: *[512]u8) void {
+    claimRequest(0, sector);
+    @memcpy(destination, &data);
+}
+
+pub fn writeClaim(sector: u64, source: *const [512]u8) void {
+    @memcpy(&data, source);
+    claimRequest(1, sector);
+}
+
+pub fn flushClaim() void {
+    claimRequest(4, 0);
+}
+
+pub fn endClaim(slot: u8) void {
+    const device = 0x80000000 | (@as(u32, slot) << 11);
+    serial.out(port + 18, 0);
+    const reset = read8(port + 18) == 0;
+    const command: u16 = @truncate(config(device, 4));
+    write16(0xcfc, command & ~@as(u16, 4));
+    if (!reset or config(device, 4) & 4 != 0 or read32(port + 8) != 0)
+        @panic("claim shutdown uncertain; DMA retained");
+    // Static DMA backing remains reserved even after confirmed shutdown.
+}
+
+pub fn applyClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64, sector: u64, value: u8) void {
+    beginClaim(pbase, vbase, slot, bar, sectors);
     claimRequest(0, sector);
     for (data) |byte| if (byte != 0) @panic("claim target no longer blank");
     @memset(&data, value);
@@ -205,13 +242,7 @@ pub fn applyClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64, sect
     claimRequest(0, sector);
     for (data) |byte| if (byte != value) @panic("claim readback failed; reconcile media");
 
-    serial.out(port + 18, 0);
-    const reset = read8(port + 18) == 0;
-    const command: u16 = @truncate(config(device, 4));
-    write16(0xcfc, command & ~@as(u16, 4));
-    if (!reset or config(device, 4) & 4 != 0 or read32(port + 8) != 0)
-        @panic("claim shutdown uncertain; DMA retained");
-    // Static DMA backing remains reserved even after confirmed shutdown.
+    endClaim(slot);
 }
 
 pub fn experiment(pbase: u64, vbase: u64, verify: bool) noreturn {

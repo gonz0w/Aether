@@ -18,6 +18,6 @@ SECTIONS {
     .data : { *(.data .data.*) }
     .bss : { *(.bss .bss.*) *(COMMON) }
     /DISCARD/ : { *(.eh_frame*) *(.comment*) *(.note*) }
-    ASSERT(SIZEOF(.text) > 0 && SIZEOF(.text) <= 4096, "worker exceeds code page")
+    ASSERT(SIZEOF(.text) > 0 && SIZEOF(.text) <= (DEFINED(gpt_worker) ? 8192 : 4096), "worker exceeds code budget")
     ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "worker has writable statics")
 }

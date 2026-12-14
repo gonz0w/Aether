@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: BSD-2-Clause
+//! Fixed, ordered metadata extents. The trusted launcher supplies the approved
+//! bytes. The native tool owns GPT encoding, interpretation and partition policy.
+const std = @import("std");
+const Inventory = @import("arch/x86_64/storage_inventory.zig");
+const Claim = @import("native_storage_claim.zig");
+const Block = @import("arch/x86_64/block.zig");
+
+const sectors = 1048576;
+const slot = 6;
+const locations = [_]u64{ sectors - 33, sectors - 1, 2, 1, 0 };
+pub const payload: comptime_int = 512 * locations.len;
+pub const inspection = 48 + payload;
+const Plan = [120 + inspection]u8;
+
+pub const Driver = struct {
+    physical: u64,
+    virtual: u64,
+
+    fn current(_: Driver, review: *const Inventory.Observation, attached: bool) bool {
+        const now = Inventory.read() orelse return false;
+        var pci = review.pci;
+        // Attachment enables I/O and bus mastering and masks INTx.
+        if (attached) pci.command[1] |= 0x405;
+        return std.meta.eql(pci, now.pci) and std.mem.eql(u8, &review.snapshot, &now.snapshot) and
+            (!attached or Block.bindingCurrent(slot, pci.bars[1], sectors));
+    }
+
+    fn start(self: Driver, bar: u32) void {
+        Block.beginClaim(self.physical, self.virtual, slot, bar, sectors);
+    }
+    fn ids(_: Driver) ?[48]u8 {
+        return Inventory.metadataIds();
+    }
+    fn approved(_: Driver, plan: *Plan) bool {
+        return Inventory.metadataApproval(plan);
+    }
+    fn read(_: Driver, at: u64, bytes: *[512]u8) void {
+        Block.readClaim(at, bytes);
+    }
+    fn write(_: Driver, at: u64, bytes: *const [512]u8) bool {
+        Block.writeClaim(at, bytes);
+        return true;
+    }
+    fn flush(_: Driver) bool {
+        Block.flushClaim();
+        return true;
+    }
+    fn stop(_: Driver) void {
+        Block.endClaim(slot);
+    }
+};
+
+// The 62 remaining sectors must be all zero in this two-entry profile.
+// Preserve them on disk. Never present a truncated array as a valid one.
+fn scan(driver: anytype, bytes: *[payload]u8) bool {
+    var tail: [512]u8 = undefined;
+    for (locations, 0..) |at, i| {
+        driver.read(at, bytes[i * 512 ..][0..512]);
+        if (i == 0 or i == 2) {
+            for (1..32) |offset| {
+                driver.read(at + offset, &tail);
+                if (!std.mem.allEqual(u8, &tail, 0)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+pub const Owner = struct {
+    reviewed: ?Inventory.Observation = null,
+    attached: bool = false,
+    phase: enum { idle, blank, held, pending, spent, unknown, closed } = .idle,
+    // Single BSP, IF=0. No buffer here is DMA-visible or shared with the caller.
+    plan: Plan = undefined,
+    identifiers: [48]u8 = undefined,
+
+    pub fn revoke(self: *Owner, driver: anytype) void {
+        if (self.attached) driver.stop();
+        self.attached = false;
+        self.phase = .closed;
+    }
+
+    fn approval(self: *Owner, driver: anytype, snapshot: *const Inventory.Snapshot) bool {
+        return driver.approved(&self.plan) and std.mem.eql(u8, self.plan[0..8], "AEGPT001") and
+            std.mem.eql(u8, self.plan[8..120], snapshot) and std.mem.eql(u8, self.plan[120..168], &self.identifiers);
+    }
+
+    // Memory is the checked native page adapter. It never lends a user pointer
+    // to the device or retains one after the trap returns.
+    pub fn call(self: *Owner, caller: Claim.Caller, op: u64, cap: u64, a: u64, b: u64, reserved: u64, memory: anytype, driver: anytype) i64 {
+        if (!caller.live or caller.slot != 0 or caller.generation != 1) return -13;
+        const required: u64 = switch (op) {
+            0x27020, 0x27023 => 0xf105,
+            0x27021 => 0xf106,
+            0x27022 => 0xf107,
+            else => return -22,
+        };
+        if (cap != required) return -13;
+        if (reserved != 0) return -22;
+        if (self.phase == .closed) return -9;
+        if (op == 0x27023) {
+            if (a != 0 or b != 0) return -22;
+            self.revoke(driver);
+            return 0;
+        }
+        if (self.phase == .pending or self.phase == .unknown) return -5;
+        const review = &(self.reviewed orelse return -13);
+        const raw = &review.snapshot;
+        if (!Claim.eligible(raw, sectors * 512)) return -13;
+        if (op == 0x27020) {
+            if (b != inspection) return -22;
+            if (!memory.writable(a, inspection)) return -14;
+            if (!driver.current(review, self.attached)) return -116;
+            const ids = driver.ids() orelse return -5;
+            if (!self.attached) {
+                driver.start(review.pci.bars[1]);
+                self.attached = true;
+                self.identifiers = ids;
+            } else if (!std.mem.eql(u8, &self.identifiers, &ids)) return -116;
+            if (!driver.current(review, true)) return -116;
+            @memcpy(self.plan[120..168], &ids);
+            if (!scan(driver, self.plan[168..])) {
+                self.phase = .spent;
+                return -74;
+            }
+            if (self.phase == .idle or self.phase == .blank)
+                self.phase = if (std.mem.allEqual(u8, self.plan[168..], 0)) .blank else .spent;
+            memory.publish(a, self.plan[120..]);
+            return inspection;
+        }
+        if (op == 0x27021) {
+            if (self.phase == .held) return -16;
+            if (self.phase != .blank) return -9;
+            if (a != std.mem.readInt(u64, raw[80..88], .little)) return -13;
+            if (b != std.mem.readInt(u64, raw[8..16], .little)) return -116;
+            self.phase = .held;
+            if (!driver.current(review, true) or !self.approval(driver, raw)) {
+                self.phase = .spent;
+                return -13;
+            }
+            return 0xf107;
+        }
+        if (self.phase != .held) return -9;
+        self.phase = .spent; // Even a failed apply consumes this one-shot grant.
+        if (b != payload) return -22;
+        if (!driver.current(review, true)) return -116;
+        if (!scan(driver, self.plan[168..]) or !std.mem.allEqual(u8, self.plan[168..], 0)) return -116;
+        const ids = driver.ids() orelse return -116;
+        if (!std.mem.eql(u8, &self.identifiers, &ids) or !self.approval(driver, raw)) return -13;
+        if (!memory.matches(a, self.plan[168..])) return -13;
+        if (!driver.current(review, true)) return -116;
+        self.phase = .pending;
+        for (locations, 0..) |at, i| {
+            if (!driver.write(at, self.plan[168 + i * 512 ..][0..512]) or
+                ((i == 1 or i == 4) and !driver.flush()))
+            {
+                self.phase = .unknown;
+                return -5;
+            }
+        }
+        self.phase = .spent;
+        return payload;
+    }
+};
+
+const Fixture = struct {
+    owner: Owner = .{ .reviewed = Claim.testObservation(sectors * 512) },
+    permit: bool = true,
+    unchanged: bool = true,
+    exact: bool = true,
+    tail: bool = false,
+    reads: usize = 0,
+    checks: usize = 0,
+    stopped: bool = false,
+    effects: [7]u64 = @splat(0),
+    count: usize = 0,
+    fail_at: usize = 0,
+
+    fn current(self: *Fixture, _: *const Inventory.Observation, _: bool) bool {
+        return self.unchanged;
+    }
+    fn start(_: *Fixture, _: u32) void {}
+    fn stop(self: *Fixture) void {
+        self.stopped = true;
+    }
+    fn ids(_: *Fixture) ?[48]u8 {
+        return @splat(7);
+    }
+    fn approved(self: *Fixture, plan: *Plan) bool {
+        self.checks += 1;
+        @memcpy(plan[0..8], "AEGPT001");
+        @memcpy(plan[8..120], &self.owner.reviewed.?.snapshot);
+        @memset(plan[120..168], 7);
+        @memset(plan[168..], 9);
+        return self.permit;
+    }
+    fn read(self: *Fixture, at: u64, dest: *[512]u8) void {
+        self.reads += 1;
+        @memset(dest, 0);
+        if (self.tail and at == 33) dest[511] = 1;
+    }
+    fn write(self: *Fixture, at: u64, bytes: *const [512]u8) bool {
+        std.debug.assert(std.mem.allEqual(u8, bytes, 9));
+        self.effects[self.count] = at;
+        self.count += 1;
+        return self.count != self.fail_at;
+    }
+    fn flush(self: *Fixture) bool {
+        self.effects[self.count] = 0xffff;
+        self.count += 1;
+        return self.count != self.fail_at;
+    }
+    fn writable(_: *Fixture, _: u64, _: usize) bool {
+        return true;
+    }
+    fn publish(_: *Fixture, _: u64, _: []const u8) void {}
+    fn matches(self: *Fixture, _: u64, _: []const u8) bool {
+        return self.exact;
+    }
+    fn call(self: *Fixture, op: u64, cap: u64, a: u64, b: u64) i64 {
+        return self.owner.call(.{ .slot = 0, .generation = 1, .live = true }, op, cap, a, b, 0, self, self);
+    }
+    fn preview(self: *Fixture) !void {
+        try std.testing.expectEqual(inspection, self.call(0x27020, 0xf105, 0, inspection));
+        try std.testing.expectEqual(67, self.reads);
+        try std.testing.expectEqual(0, self.checks);
+    }
+};
+
+test "read-only inspection and stale, competing or edited requests have no effects" {
+    var denied = Fixture{ .permit = false };
+    try denied.preview();
+    try std.testing.expectEqual(-13, denied.call(0x27021, 0xf106, 3, 7));
+    try std.testing.expectEqual(0, denied.count);
+    for (0..5) |mode| {
+        var f = Fixture{};
+        try f.preview();
+        try std.testing.expectEqual(-13, f.call(0x27021, 0xf106, 2, 7));
+        try std.testing.expectEqual(-116, f.call(0x27021, 0xf106, 3, 8));
+        try std.testing.expectEqual(0xf107, f.call(0x27021, 0xf106, 3, 7));
+        try std.testing.expectEqual(-16, f.call(0x27021, 0xf106, 3, 7));
+        try std.testing.expectEqual(-13, f.owner.call(.{ .slot = 1, .generation = 1, .live = true }, 0x27022, 0xf107, 0, payload, 0, &f, &f));
+        switch (mode) {
+            0 => f.permit = false,
+            1 => f.unchanged = false,
+            2 => f.exact = false,
+            3 => f.tail = true,
+            else => f.owner.revoke(&f),
+        }
+        try std.testing.expect(f.call(0x27022, 0xf107, 0, payload) < 0);
+        try std.testing.expectEqual(-9, f.call(0x27022, 0xf107, 0, payload));
+        try std.testing.expectEqual(0, f.count);
+    }
+}
+
+test "ordered metadata commits stop at every failed write or flush without replay" {
+    const order = [_]u64{ 1048543, 1048575, 0xffff, 2, 1, 0, 0xffff };
+    for (0..8) |failure| {
+        var f = Fixture{ .fail_at = failure };
+        try f.preview();
+        try std.testing.expectEqual(0xf107, f.call(0x27021, 0xf106, 3, 7));
+        const expected: i64 = if (failure == 0) payload else -5;
+        try std.testing.expectEqual(expected, f.call(0x27022, 0xf107, 0, payload));
+        try std.testing.expect(f.call(0x27022, 0xf107, 0, payload) < 0);
+        try std.testing.expect(f.call(0x27021, 0xf106, 3, 7) < 0);
+        try std.testing.expectEqual(if (failure == 0) order.len else failure, f.count);
+        try std.testing.expectEqualSlices(u64, order[0..f.count], f.effects[0..f.count]);
+        try std.testing.expectEqual(0, f.call(0x27023, 0xf105, 0, 0));
+        try std.testing.expect(f.stopped);
+        try std.testing.expectEqual(-9, f.call(0x27020, 0xf105, 0, inspection));
+    }
+}

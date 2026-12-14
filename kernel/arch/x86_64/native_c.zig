@@ -785,6 +785,9 @@ var inventory_closed = false;
 const claim_profile = @hasDecl(@import("build_options"), "native_storage_claim") and @import("build_options").native_storage_claim;
 const Claim = @import("../../native_storage_claim.zig");
 var disk_claim: if (claim_profile) Claim.Owner else void = if (claim_profile) .{} else {};
+const metadata_profile = @hasDecl(@import("build_options"), "native_storage_gpt") and @import("build_options").native_storage_gpt;
+const Metadata = @import("../../native_metadata_claim.zig");
+var metadata_owner: if (metadata_profile) Metadata.Owner else void = if (metadata_profile) .{} else {};
 var session_lifecycle = false;
 
 // Lifecycle scheduling is shared; identity and resource profiles remain distinct.
@@ -1154,6 +1157,14 @@ pub fn exception(frame: *const Frame) *const Frame {
     if (@import("build_options").native_entropy and frame.rax >= 0x2b000 and frame.rax <= 0x2b001) return entropyOperation(frame);
     if (inventory_profile and (frame.rax == 0x27010 or frame.rax == 0x27011)) {
         result(s, inventoryOperation(frame));
+        return select();
+    }
+    if (metadata_profile and frame.rax >= 0x27020 and frame.rax <= 0x27023) {
+        result(s, metadata_owner.call(.{
+            .slot = active,
+            .generation = s.generation,
+            .live = inventory_closed and s.admitted and !s.terminal and !s.on_child,
+        }, frame.rax, frame.rdi, frame.rsi, frame.rdx, frame.r10 | frame.r8 | frame.r9, MetadataMemory{ .state = s }, metadataDriver()));
         return select();
     }
     if (claim_profile and frame.rax >= 0x27012 and frame.rax <= 0x27014) {
@@ -2980,6 +2991,34 @@ fn blockOperation(f: *const Frame) *const Frame {
     return select();
 }
 
+fn metadataDriver() Metadata.Driver {
+    return .{ .physical = physical, .virtual = virtual };
+}
+
+const MetadataMemory = struct {
+    state: *State,
+
+    pub fn writable(self: MetadataMemory, address: usize, count: usize) bool {
+        if (address > std.math.maxInt(usize) - count) return false;
+        for (0..count) |i| _ = byte(self.state, address + i, true) orelse return false;
+        return true;
+    }
+
+    pub fn publish(self: MetadataMemory, address: usize, bytes: []const u8) void {
+        // IF=0 keeps all preflighted pages stable across the synchronous read.
+        for (bytes, 0..) |v, i| byte(self.state, address + i, true).?.* = v;
+    }
+
+    pub fn matches(self: MetadataMemory, address: usize, bytes: []const u8) bool {
+        if (address > std.math.maxInt(usize) - bytes.len) return false;
+        for (bytes, 0..) |v, i| {
+            const source = byte(self.state, address + i, false) orelse return false;
+            if (source.* != v) return false;
+        }
+        return true;
+    }
+};
+
 fn inventoryOperation(f: *const Frame) i64 {
     const Inventory = @import("storage_inventory.zig");
     if (!sustained or active != supervisorSlot() or f.rdi != 0xf102) return -13;
@@ -2997,6 +3036,7 @@ fn inventoryOperation(f: *const Frame) i64 {
     for (0..Inventory.size) |i| _ = byte(s, f.rsi + i, true) orelse return -14;
     const discovery = Inventory.read() orelse return -5;
     if (claim_profile) disk_claim.reviewed = discovery;
+    if (metadata_profile) metadata_owner.reviewed = discovery;
     for (discovery.snapshot, 0..) |value, i| byte(s, f.rsi + i, true).?.* = value;
     return Inventory.size;
 }
@@ -4363,6 +4403,7 @@ fn ownedChannel(owner: usize, value: u64) ?*@import("../../native_channel.zig").
 fn closeChannels(owner: usize) void {
     // Exit, fault and forced stop all pass through here before slot reuse.
     if (claim_profile and owner == 0) disk_claim.revoke();
+    if (metadata_profile and owner == 0) metadata_owner.revoke(metadataDriver());
     for (channels[0..channelCount()]) |*c| {
         const before = c.stream.count;
         c.closeOwner(owner);

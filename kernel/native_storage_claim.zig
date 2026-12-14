@@ -17,7 +17,7 @@ fn number(bytes: *const [8]u8) u64 {
 
 // Only the trusted launcher can publish approval. Require the exact live,
 // reserved and verified-zero roles, with three distinct direct backings.
-fn matches(raw: *const Inventory.Snapshot, plan: *const Approval) bool {
+pub fn eligible(raw: *const Inventory.Snapshot, target_bytes: u64) bool {
     const live = number(raw[16..24]);
     const pool = number(raw[48..56]);
     const blank = number(raw[80..88]);
@@ -28,9 +28,13 @@ fn matches(raw: *const Inventory.Snapshot, plan: *const Approval) bool {
         std.mem.eql(u8, raw[40..48], &.{ 0, 15, 255, 255, 0, 0, 0, 0 }) and
         number(raw[56..64]) == 1024 * 1024 * 1024 and number(raw[64..72]) == (512 | (512 << 32)) and
         std.mem.eql(u8, raw[72..80], &.{ 5, 13, 0, 1, 0, 0, 0, 0 }) and
-        number(raw[88..96]) == capacity and number(raw[96..104]) == (512 | (512 << 32)) and
-        std.mem.eql(u8, raw[104..112], &.{ 6, 24, 0, 0, 0, 0, 0, 0 }) and
-        std.mem.eql(u8, plan[0..8], "AECLM001") and std.mem.eql(u8, plan[8..120], raw) and
+        number(raw[88..96]) == target_bytes and number(raw[96..104]) == (512 | (512 << 32)) and
+        std.mem.eql(u8, raw[104..112], &.{ 6, 24, 0, 0, 0, 0, 0, 0 });
+}
+
+fn matches(raw: *const Inventory.Snapshot, plan: *const Approval) bool {
+    const blank = number(raw[80..88]);
+    return eligible(raw, capacity) and std.mem.eql(u8, plan[0..8], "AECLM001") and std.mem.eql(u8, plan[8..120], raw) and
         number(plan[120..128]) == blank and number(plan[128..136]) == sector and
         std.mem.readInt(u32, plan[136..140], .little) == length and
         std.mem.eql(u8, plan[140..144], &.{ fill, 0, 0, 0 });
@@ -119,6 +123,12 @@ pub const Owner = struct {
         }
     }
 };
+
+pub fn testObservation(target_bytes: u64) Observation {
+    var observed = Fixture.init().observed;
+    std.mem.writeInt(u64, observed.snapshot[88..96], target_bytes, .little);
+    return observed;
+}
 
 const client = Caller{ .slot = 0, .generation = 1, .live = true };
 const Fixture = struct {

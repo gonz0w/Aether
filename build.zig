@@ -98,6 +98,9 @@ pub fn build(b: *std.Build) void {
     const claim = b.option(bool, "native-storage-claim", "One approved ABI22 QEMU sector claim") orelse false;
     if (claim and !inventory) @panic("claim requires the private storage inventory profile");
     options.addOption(bool, "native_storage_claim", claim);
+    const gpt = b.option(bool, "native-storage-gpt", "Private fixed GPT metadata profile") orelse false;
+    if (gpt and (!inventory or claim)) @panic("GPT requires private inventory without the single-sector claim");
+    options.addOption(bool, "native_storage_gpt", gpt);
     const native_process_freeze = b.option(bool, "native-process-freeze", "Opt-in cooperating process freeze boundary") orelse false;
     if (native_process_freeze and (native_c_image == null or smp)) @panic("native process freeze requires a native image and -Dsmp=false");
     options.addOption(bool, "native_process_freeze", native_process_freeze);

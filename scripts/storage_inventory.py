@@ -72,24 +72,24 @@ def descriptor_sets(stack, files):
     return args, fds
 
 
-def validate(records, expected):
+def validate(records, expected, blank_bytes=BLANK_BYTES):
     iso, pool, blank = records
     zero = hashlib.sha256()
-    for _ in range(BLANK_BYTES // (1024 * 1024)):
+    for _ in range(blank_bytes // (1024 * 1024)):
         zero.update(bytes(1024 * 1024))
     if (iso[-1] != expected or not iso[1] or iso[1] % 2048
             or pool[1] != FIXTURE_BYTES or pool[-1] != FIXTURE_IMAGE_SHA256
-            or blank[1] != BLANK_BYTES or blank[-1] != zero.hexdigest()):
+            or blank[1] != blank_bytes or blank[-1] != zero.hexdigest()):
         raise ValueError('Unverified live, seed or blank image')
 
 
-def prepare(out=OUT):
+def prepare(out=OUT, blank_bytes=BLANK_BYTES):
     prepare_fixture(out, archive=ROOT / '.deps/source-inputs/testpool_zstd.tar.gz')
     with (out / 'blank.raw').open('xb') as disk:
-        disk.truncate(BLANK_BYTES)
+        disk.truncate(blank_bytes)
     with ExitStack() as stack:
         records = observe(open_media(stack, out))
-        validate(records, records[0][-1])
+        validate(records, records[0][-1], blank_bytes)
     (out / 'bindings.json').write_text(json.dumps(records) + '\n')
     print('Verified ISO, testpool_zstd and blank', records)
 

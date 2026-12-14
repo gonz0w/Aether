@@ -7,14 +7,24 @@
 #[path = "../storage-inventory.rs"]
 mod storage;
 
+#[cfg(storage_gpt)]
+#[path = "../gpt.rs"]
+mod gpt;
+
+#[cfg(any(
+    all(storage_gpt, not(storage_inventory)),
+    all(storage_gpt, storage_claim)
+))]
+compile_error!("storage_gpt requires inventory and excludes storage_claim");
+
 #[cfg(all(storage_claim, not(storage_inventory)))]
 compile_error!("storage_claim requires storage_inventory");
 
-#[cfg(not(storage_claim))]
+#[cfg(not(any(storage_claim, storage_gpt)))]
 const MENU: &[u8] = b"Aether installer\r\n1. Disk inventory\r\n2. Cancel\r\nChoice> ";
 #[cfg(not(storage_inventory))]
 const INVENTORY: &[u8] = b"\r\n[BLOCKED] No disk inventory\r\nChoice> ";
-#[cfg(not(storage_claim))]
+#[cfg(not(any(storage_claim, storage_gpt)))]
 const INVALID: &[u8] = b"\r\nChoose 1 or 2\r\nChoice> ";
 
 trait Console {
@@ -22,7 +32,7 @@ trait Console {
     fn read(&mut self) -> Result<Option<u8>, ()>;
 }
 
-#[cfg(all(storage_inventory, not(storage_claim)))]
+#[cfg(all(storage_inventory, not(any(storage_claim, storage_gpt))))]
 fn observations(console: &mut impl Console, snapshot: storage::Snapshot<'_>) -> Result<(), ()> {
     fn number(
         console: &mut impl Console,
@@ -82,7 +92,7 @@ fn observations(console: &mut impl Console, snapshot: storage::Snapshot<'_>) -> 
     console.write(b"Choice> ")
 }
 
-#[cfg(not(storage_claim))]
+#[cfg(not(any(storage_claim, storage_gpt)))]
 fn run(console: &mut impl Console) -> u64 {
     #[cfg(storage_inventory)]
     let mut raw = [0; storage::BYTES];
@@ -333,11 +343,15 @@ mod native {
         } else if channels.reader == 0 || channels.writer == 0 {
             65
         } else {
+            #[cfg(storage_gpt)]
+            {
+                gpt::run(&mut channels, call)
+            }
             #[cfg(storage_claim)]
             {
                 run_claim(&mut channels, call)
             }
-            #[cfg(not(storage_claim))]
+            #[cfg(not(any(storage_claim, storage_gpt)))]
             {
                 run(&mut channels)
             }
@@ -432,7 +446,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, storage_inventory, not(storage_claim)))]
+#[cfg(all(test, storage_inventory, not(any(storage_claim, storage_gpt))))]
 mod inventory_tests {
     use super::*;
 
