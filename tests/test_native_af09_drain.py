@@ -43,6 +43,8 @@ var channels:[12]C.Channel=@splat(.{});
 var import_channel_phase:u32=0;
 var active:usize=6;var idle=false;var idle_ticks:usize=0;var total_ticks:usize=0;var sustained_events:Sustained.Events=.{};
 var console_closed=true;var block_closed=true;var reclaimed:usize=0;
+const partition_profile=false;const partition_owner=@compileError("OFFLINE_PARTITION");
+const partitionDriver=@compileError("OFFLINE_PARTITION_DRIVER");
 const inventory_profile=false;const inventory_closed=true;
 const metadata_profile=false;const metadata_owner=@compileError("OFFLINE_METADATA");
 const metadataDriver=@compileError("OFFLINE_METADATA_DRIVER");

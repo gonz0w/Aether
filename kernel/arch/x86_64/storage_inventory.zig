@@ -69,6 +69,10 @@ pub fn metadataApproval(bytes: *[2728]u8) bool {
     return readFile("opt/org.aether/claim", bytes);
 }
 
+pub fn rootApproval(bytes: *[2728]u8) bool {
+    return readFile("opt/org.aether/roots", bytes);
+}
+
 pub fn approval() ?[144]u8 {
     return file("opt/org.aether/claim", 144);
 }

@@ -237,6 +237,11 @@ pub fn build(b: *std.Build) void {
     const service_lifetime = b.option(bool, "native-service-lifetime", "Separate private storage idle lifetime; AENBD005 owner ABI27") orelse false;
     if (service_lifetime and (!native_service_activation or !service_zpl_budget or release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or native_session_lifecycle)) @panic("storage lifetime requires the separate private activation writer closure");
     options.addOption(bool, "native_service_lifetime", service_lifetime);
+    const partition = b.option(bool, "native-storage-root", "Private ABI26 OpenZFS creation partition") orelse false;
+    if (partition and (!native_service_activation or !service_zpl_budget or service_lifetime or
+        native_fs_session or inventory or service_skip_budget or native_process_copy))
+        @panic("root partition requires the isolated ABI26 storage writer");
+    options.addOption(bool, "native_storage_root", partition);
     if (native_fs_session and (release_artifact or native_c_image == null or smp or
         !native_session_lifecycle or !native_service_activation or !service_zpl_budget or
         !native_service_workers or !native_service_block or !service_cleanup_trace or

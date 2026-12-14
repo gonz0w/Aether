@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-STORAGE-PARTITION.md": {
+      "status": "experimental-reference",
+      "validation": "Check the one-time transfer, relative sector bounds, host media binding and retirement. Compile the isolated kernel.",
+      "gap": "Host substitutes only. Creation, export and cold import still require engine integration and a reviewed guest."
+    },
     "docs/NATIVE-OPENZFS-ROOTS.md": {
       "status": "experimental-reference",
       "validation": "Create three child roots with the existing writable provider over host doubles and compile both target objects.",
@@ -548,6 +553,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-STORAGE-PARTITION",
+      "reference": "docs/NATIVE-STORAGE-PARTITION.md",
+      "owner": "kernel and storage launch owner",
+      "budget_seconds": 120,
+      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_native_partition test_storage_partition",
+      "invariants": "Only the first live engine gets the reviewed blank ZFS partition. Protect the ISO, live pool, GPT and ESP.",
+      "oracle": "Reject stale, aliased, nonblank and out-of-range requests. Check relative I/O, page crossings, retirement and no replay.",
+      "gaps": "Synthetic device and media. No guest or physical disk."
+    },
     {
       "id": "AT-OPENZFS-ROOTS",
       "reference": "docs/NATIVE-OPENZFS-ROOTS.md",
