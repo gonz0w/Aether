@@ -73,6 +73,10 @@ pub fn rootApproval(bytes: *[2728]u8) bool {
     return readFile("opt/org.aether/roots", bytes);
 }
 
+pub fn installedApproval(bytes: *[2728]u8) bool {
+    return readFile("opt/org.aether/installed-plan", bytes);
+}
+
 pub fn approval() ?[144]u8 {
     return file("opt/org.aether/claim", 144);
 }
@@ -83,19 +87,27 @@ pub const Devices = struct {
 };
 
 fn devices() ?Devices {
-    var observed: Devices = undefined;
+    return devicesFor(false, config);
+}
+
+fn devicesFor(comptime installed: bool, comptime configuration: anytype) ?Devices {
+    var observed: Devices = .{ .bars = .{ 0, 0 }, .command = .{ 0, 0 } };
     var found: usize = 0;
     for (0..256) |index| {
         const function: u32 = @intCast(index);
-        if (config(function, 0) != 0x10011af4) continue;
-        if (found >= 2 or index != (5 + found) * 8) return null;
-        const bar = config(function, 0x10);
+        const id = configuration(function, 0);
+        if (installed and id == 0x10421af4) return null;
+        if (id != 0x10011af4) continue;
+        if (found >= (if (installed) @as(usize, 1) else 2) or
+            index != (if (installed) @as(usize, 6) else 5 + found) * 8) return null;
+        const at = if (installed) 1 else found;
+        const bar = configuration(function, 0x10);
         if (bar & 3 != 1 or bar <= 1 or bar > 0xffff) return null;
-        observed.bars[found] = bar;
-        observed.command[found] = config(function, 4);
+        observed.bars[at] = bar;
+        observed.command[at] = configuration(function, 4);
         found += 1;
     }
-    if (found != 2 or observed.bars[0] == observed.bars[1]) return null;
+    if (found != (if (installed) @as(usize, 1) else 2) or observed.bars[0] == observed.bars[1]) return null;
     return observed;
 }
 
@@ -119,6 +131,20 @@ pub fn read() ?Observation {
     return .{ .snapshot = first, .pci = a };
 }
 
+fn installedConsistent(a: Devices, first: *const Snapshot, b: Devices, second: *const Snapshot) bool {
+    return std.meta.eql(a, b) and a.bars[0] == 0 and a.command[0] == 0 and
+        std.mem.eql(u8, first, second) and std.mem.eql(u8, first[0..8], "AEINS001");
+}
+
+pub fn readInstalled() ?Observation {
+    const a = devicesFor(true, config) orelse return null;
+    const first = file("opt/org.aether/installed-snapshot", size) orelse return null;
+    const second = file("opt/org.aether/installed-snapshot", size) orelse return null;
+    const b = devicesFor(true, config) orelse return null;
+    if (!installedConsistent(a, &first, b, &second)) return null;
+    return .{ .snapshot = first, .pci = a };
+}
+
 test "inventory rejects a moved slot or changed configuration or generation" {
     var raw: Snapshot = @splat(0);
     @memcpy(raw[0..8], "AEINV001");
@@ -135,4 +161,45 @@ test "inventory rejects a moved slot or changed configuration or generation" {
     try std.testing.expect(!consistent(old, &raw, old, &next));
     raw[72] = 6;
     try std.testing.expect(!consistent(old, &raw, old, &raw));
+}
+
+test "installed inventory requires one stable legacy disk at slot six" {
+    const Fake = struct {
+        var slot: u32 = 48;
+        var extra: u32 = 0;
+        var bar: u32 = 0x6041;
+        fn configuration(function: u32, offset: u8) u32 {
+            if (function == 40 and offset == 0) return extra;
+            if (function != slot) return 0xffffffff;
+            return switch (offset) {
+                0 => 0x10011af4,
+                4 => 1,
+                0x10 => bar,
+                else => 0,
+            };
+        }
+    };
+    var raw: Snapshot = @splat(0);
+    @memcpy(raw[0..8], "AEINS001");
+    const current = devicesFor(true, Fake.configuration).?;
+    try std.testing.expect(current.bars[0] == 0 and current.command[0] == 0 and current.bars[1] == 0x6041);
+    try std.testing.expect(installedConsistent(current, &raw, current, &raw));
+    for ([_]u32{ 0x10011af4, 0x10421af4 }) |id| {
+        Fake.extra = id;
+        try std.testing.expect(devicesFor(true, Fake.configuration) == null);
+    }
+    Fake.extra = 0;
+    Fake.slot = 56;
+    try std.testing.expect(devicesFor(true, Fake.configuration) == null);
+    Fake.slot = 48;
+    Fake.bar = 0x6040;
+    try std.testing.expect(devicesFor(true, Fake.configuration) == null);
+    var changed = current;
+    changed.command[1] |= 4;
+    try std.testing.expect(!installedConsistent(current, &raw, changed, &raw));
+    var next = raw;
+    next[8] = 1;
+    try std.testing.expect(!installedConsistent(current, &raw, current, &next));
+    raw[0] ^= 1;
+    try std.testing.expect(!installedConsistent(current, &raw, current, &raw));
 }

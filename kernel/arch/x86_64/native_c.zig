@@ -790,9 +790,13 @@ var disk_claim: if (claim_profile) Claim.Owner else void = if (claim_profile) .{
 const metadata_profile = @hasDecl(@import("build_options"), "native_storage_gpt") and @import("build_options").native_storage_gpt;
 const Metadata = @import("../../native_metadata_claim.zig");
 const Partition = @import("../../native_partition.zig");
-const partition_profile = @hasDecl(@import("build_options"), "native_storage_root") and @import("build_options").native_storage_root;
+const installed_profile = @hasDecl(@import("build_options"), "native_installed") and @import("build_options").native_installed;
+const partition_profile = installed_profile or (@hasDecl(@import("build_options"), "native_storage_root") and @import("build_options").native_storage_root);
 const partition_readonly = @hasDecl(@import("build_options"), "native_storage_root_readonly") and @import("build_options").native_storage_root_readonly;
-var partition_owner: if (partition_profile) Partition.Owner else void = if (partition_profile) .{ .readonly = partition_readonly } else {};
+var partition_owner: if (partition_profile) Partition.Owner else void = if (partition_profile) .{
+    .readonly = partition_readonly,
+    .installed = if (installed_profile) &@import("build_options").native_installed_pins else null,
+} else {};
 var metadata_owner: if (metadata_profile) Metadata.Owner else void = if (metadata_profile) .{} else {};
 var session_lifecycle = false;
 
@@ -1004,8 +1008,9 @@ fn select() *const Frame {
 }
 pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) noreturn {
     // Reject the selected complete composition before reservation or device setup.
+    if (installed_profile) require(Partition.payloadMatches(partition_owner.installed.?, envelope));
     if (combined_application_profile) {
-        _ = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
+        _ = (if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
     }
     require(envelope.len > 40);
     if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (firewall_restart) "AENFW002" else if (firewall) "AENFW001" else if (socket_link) "AENPG001" else "AENIN001"));
@@ -1013,7 +1018,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
     if (mktemp_reader) require(std.mem.eql(u8, envelope[0..8], "AENBD002"));
     const service_block = @import("build_options").native_service_block;
     const service_channel = @import("build_options").native_service_channel;
-    const service_magic = if (combined_profile) (if (development) FsSession.development_magic else if (importEnabled()) FsSession.import_magic else if (queryEnabled()) FsSession.query_magic else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.mawk_magic else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
+    const service_magic = if (combined_profile) (if (installed_profile) FsSession.installed_magic else if (development) FsSession.development_magic else if (importEnabled()) FsSession.import_magic else if (queryEnabled()) FsSession.query_magic else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.mawk_magic else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.hash_magic else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.bytecount_magic else if (combined_operator_note) FsSession.operator_note_magic else if (combined_application_profile) FsSession.application_magic else if (combined_owner_stack) FsSession.owner_stack_magic else if (combined_owner_data) FsSession.owner_data_magic else if (combined_init) FsSession.init_magic else FsSession.magic) else storageMagic();
     if (service_memory) require(std.mem.eql(u8, envelope[0..8], if (service_channel) service_magic else if (service_block) "AENBD002" else "AENSUP01"));
     const direct_native = std.mem.eql(u8, envelope[0..8], "AENATC01") or
         std.mem.eql(u8, envelope[0..8], "AENSUP01") or
@@ -1078,10 +1083,12 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         require(direct_native);
         @import("entropy.zig").initialize(pbase, vbase);
     }
-    // A creation image never attaches the ordinary whole-device transport.
+    // Partition images never attach the ordinary whole-device transport.
     // Only a successful supervisor transfer may start its reserved queue.
     if (partition_profile) {
-        require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], storageMagic()));
+        if (installed_profile) {
+            require(block_regions and supervisorSlot() == FsRoles.owner_slot and std.mem.eql(u8, envelope[0..8], FsSession.installed_magic));
+        } else require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], storageMagic()));
     } else if (block_profile) @import("block.zig").initialize(pbase, vbase);
     if (!partition_profile and block_regions) {
         block_base = 0;
@@ -2469,7 +2476,7 @@ fn startSupervised(envelope: []const u8) noreturn {
     var supervisor_code: []const u8 = undefined;
     var hash_reference: []const u8 = &.{};
     if (combined_profile) {
-        const bundle = (if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
+        const bundle = (if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
         engine_len = bundle.engine.len;
         @memcpy(engine_bytes[0..engine_len], bundle.engine);
         engine_image = parseStartup(engine_bytes[0..engine_len]) catch @panic("invalid filesystem engine ELF");
@@ -2881,7 +2888,7 @@ fn entropyOperation(f: *const Frame) *const Frame {
 // BSP-only copied block transport. IF stays clear through validation and DMA
 // completion; user mappings cannot change between validation and copying.
 fn partitionDriver() Partition.Driver {
-    return .{ .device = .{ .physical = physical, .virtual = virtual, .readonly = partition_readonly } };
+    return .{ .device = .{ .physical = physical, .virtual = virtual, .readonly = partition_readonly, .installed = installed_profile } };
 }
 fn storageCaller(slot: usize) Claim.Caller {
     const s = &states[slot];
@@ -4708,7 +4715,11 @@ fn sustainedOperation(f: *const Frame) *const Frame {
             result(owner, -38);
             return select();
         }
-        var busy = sustained_events.occupied or !console_closed or (combined_profile and !block_closed) or (inventory_profile and !inventory_closed);
+        const storage_busy = if (installed_profile)
+            partition_owner.phase != .closed or states[0].generation != 1 or states[0].terminal_kind != 1 or states[0].status != 0
+        else
+            combined_profile and !block_closed;
+        var busy = sustained_events.occupied or !console_closed or storage_busy or (inventory_profile and !inventory_closed);
         for (states[0..workerCount()]) |*worker| busy = busy or worker.admitted;
         for (channels[0..channelCount()]) |*channel| busy = busy or channel.owners[0] != null or channel.owners[1] != null or channel.stream.count != 0;
         if (busy) {

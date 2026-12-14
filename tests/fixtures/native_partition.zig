@@ -4,12 +4,17 @@ const std = @import("std");
 const Claim = @import("partition");
 const expect = std.testing.expect;
 const sustained = false;
+const installed_profile = true;
+const combined_profile = true;
+const block_closed = false;
 const Sustained = @compileError("unexpected sustained path");
 const Frame = struct { rax: u64, rdi: u64 = 0xf101, rsi: u64, rdx: u64, r10: u64 };
 const Page = struct { address: usize, flags: u64 = 7 };
 const State = struct {
     admitted: bool = true,
     terminal: bool = false,
+    terminal_kind: u64 = 0,
+    status: u64 = 0,
     generation: u64 = 1,
     count: usize = 2,
     pages: [2]Page = .{ .{ .address = 0x1000 }, .{ .address = 0x2000 } },
@@ -21,7 +26,10 @@ fn workerCount() usize {
 
 const original = @embedFile("plan.bin")[0..2728].*;
 var plan = original;
-var states: [3]State = undefined;
+const pins = @embedFile("pins.bin")[0..64].*;
+const installed = @embedFile("installed.bin")[0..2728].*;
+var snapshot = original[8..120].*;
+var states: [11]State = undefined;
 var active: usize = undefined;
 var partition_owner: Claim.Owner = .{};
 var device: Device = .{};
@@ -73,7 +81,7 @@ const Device = struct {
 const Fake = struct {
     device: *Device,
     pub fn observe(_: Fake) ?Claim.Observation {
-        return .{ .snapshot = original[8..120].*, .pci = .{ .bars = .{ 0x6001, 0x6041 }, .command = .{ 1, 1 } } };
+        return .{ .snapshot = snapshot, .pci = .{ .bars = .{ 0x6001, 0x6041 }, .command = .{ 1, 1 } } };
     }
     pub fn approved(_: Fake, dest: *[2728]u8) bool {
         dest.* = plan;
@@ -88,6 +96,7 @@ fn partitionDriver() Fake {
 }
 fn reset() void {
     plan = original;
+    snapshot = original[8..120].*;
     device = .{};
     states = @splat(.{});
     partition_owner = .{};
@@ -222,4 +231,80 @@ test "cold grant requires its own plan and rights, denies writes and flush" {
     try expect(device.writes == 0 and device.flushes == 0);
     try expect(call(0, 0x27004, 0, 0, 0) == 0 and device.stops == 1);
     try expect(call(0, 0x27000, 0, 0x1f00, 512) == -9 and grant() == -9);
+}
+
+fn resetInstalled() void {
+    reset();
+    partition_owner.installed = &pins;
+    plan = installed;
+    snapshot = plan[8..120].*;
+    states[10] = states[2];
+    states[10].generation = 0;
+}
+
+fn transfer() i64 {
+    return call(10, 0x27005, handle(0), 0x1000, 24);
+}
+
+test "installed session requires the pinned pair, target and matching fresh observations" {
+    try expect(Claim.payloadMatches(&pins, "AENFS015paired"));
+    try expect(!Claim.payloadMatches(&pins, "AENFS015changed"));
+    try expect(!Claim.payloadMatches(&pins, "AENFS014paired"));
+    for ([_]usize{ 0, 8, 24, 32, 72, 80, 88, 120, 168, 2727 }) |index| {
+        resetInstalled();
+        plan[index] ^= 1;
+        snapshot = plan[8..120].*;
+        try expect(transfer() == -13 and transfer() == -9 and device.reads == 0);
+    }
+    for ([_]usize{ 8, 32 }) |at| {
+        resetInstalled();
+        snapshot[at] ^= 1;
+        try expect(transfer() == -13 and device.reads == 0);
+        resetInstalled();
+        @memset(snapshot[at..][0..if (at == 8) @as(usize, 8) else 32], 0);
+        plan[8..120].* = snapshot;
+        try expect(transfer() == -13 and device.reads == 0);
+    }
+    resetInstalled();
+    plan = original;
+    snapshot = plan[8..120].*;
+    try expect(transfer() == -13 and device.reads == 0);
+    resetInstalled();
+    device.corrupt = 33;
+    try expect(transfer() == -116 and device.stops == 1 and device.writes == 0);
+}
+
+test "only installed sys-init delegates and only generation one uses the region" {
+    resetInstalled();
+    try expect(grant() == -13);
+    states[10].generation = 1;
+    try expect(transfer() == -13);
+    states[10].generation = 0;
+    states[0].generation = 2;
+    try expect(transfer() == -13);
+    states[0].generation = 1;
+    try expect(transfer() == 0 and transfer() == -9);
+    try expect(call(10, 0x27002, 0, 0, 0) == -13);
+    try expect(call(1, 0x27001, 0, 0x1f00, 512) == -13);
+    try expect(call(0, 0x27000, 0, 0x1000, 512) == 512 and device.last == 526336);
+    try expect(call(0, 0x27001, 520192, 0x1f00, 512) == -22);
+    try expect(call(0, 0x27001, 520191, 0x1f00, 512) == 512 and device.last == 1046527);
+    try expect(call(0, 0x27002, 0, 0, 0) == 0);
+    try expect(call(0, 0x27004, 0, 0, 0) == 0 and partition_owner.phase == .closed);
+    partition_owner.revoke(partitionDriver());
+    try expect(device.stops == 1 and device.writes == 1 and device.flushes == 1);
+    try expect(storageBusy());
+    states[0].terminal_kind = 1;
+    try expect(!storageBusy());
+    states[0].status = 1;
+    try expect(storageBusy());
+    states[0].status = 0;
+    states[0].generation = 2;
+    try expect(storageBusy());
+    resetInstalled();
+    try expect(transfer() == 0);
+    partition_owner.revoke(partitionDriver());
+    states[0].terminal_kind = 1;
+    try expect(storageBusy() and partition_owner.phase == .retired and device.stops == 1 and transfer() == -9);
+    try expect(call(0, 0x27004, 0, 0, 0) == -9);
 }

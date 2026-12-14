@@ -302,7 +302,7 @@ def tool_pins(args):
     return {name: {'path': str(path), 'sha256': identity(path)} for name, path in paths.items()}
 
 
-def check_source_geometry(role, work, zig, environment):
+def check_source_geometry(role, work, zig, environment, *, installed=False):
     imports = role == 'development' or role in package_import_payload.ROLES
     view = work / 'kernel-view'
     view.mkdir()
@@ -318,7 +318,8 @@ def check_source_geometry(role, work, zig, environment):
         + ('pub const query=@import("native_fs_package_query.zig");\n' if role.startswith('query-') else '')
         + ('pub const package=@import("native_fs_package_import.zig");\n'
            'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
-    parser = ('parseDevelopmentApplication' if role == 'development' else 'parseImportApplication' if imports else
+    parser = ('parseInstalledApplication' if installed else
+              'parseDevelopmentApplication' if role == 'development' else 'parseImportApplication' if imports else
               'parseQueryApplication' if role.startswith('query-') else
               'parseMawkApplication' if role.startswith('mawk-') else
               'parseHashApplication' if role.startswith('hash-') else

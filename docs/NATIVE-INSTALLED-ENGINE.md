@@ -40,19 +40,77 @@ Only the expected lengths and SHA-256 digests go into the verification
 table. The service verifies the original development engine on the root.
 The early engine and sys-init executables are separate from the development
 copies on the root. The builder uses the pinned terminal data and original
-package bundle for sys-init. It checks the combined layout with the kernel
-development parser, then discards that temporary envelope. Never boot these
-binaries under the live disk grant. The pins establish consistency with trusted inputs.
-Release authentication and freshness remain open.
+package bundle for sys-init. It checks the combined layout with the installed
+kernel parser. Without a target selection it discards the temporary envelope.
+Never boot these binaries under the live disk grant. The pins establish
+consistency with trusted inputs. Release authentication remains open.
+
+## Installed partition profile
+
+To build the paired kernel as well, append both options to the installed
+build command above. Use a fresh work directory.
+
+```sh
+--installed-backing "$backing" --installed-gpt "$gpt_guids"
+```
+
+Use the nonzero decimal backing identity from the stopped direct file's
+[storage observation](../scripts/storage_inventory.py) and the 96 lowercase
+hex digits of the disk, EFI and ZFS GUIDs in GPT byte order. Example
+identities are suitable for a build check only. Neither option opens media.
+The builder selects the existing interactive geometry and invokes
+`zig build installed-kernel` with `-Dnative-installed` and two SHA-256
+pins. Check `session.kernel` in `engine.json` against the reviewed selection,
+`bin/aether` and `envelope.bin`. These two files still need integration into
+the EFI bundle. The live profile cannot admit the installed envelope.
+
+The first pin covers the exact `AENFS015` envelope including the selected
+engine and supervisor. The kernel verifies it before launching sys-init.
+The second covers the backing identity, capacity, pool and leaf GUIDs,
+GPT GUIDs and canonical GPT metadata, in that order. All integer fields
+are unsigned little-endian 64-bit values. The target pin remains stable
+across an export on that backing. Copying to another backing requires a
+new selection.
+
+### Required launch contract
+
+The trusted QEMU launcher remains work for #238. It must verify the last
+successful export and the staged payload, lock and reobserve the stopped
+direct file, and hold the verified descriptor until confirmed shutdown.
+Exclude hotplug, alternate disks and outside writers. Supply one legacy
+VirtIO block device at PCI slot 6 on bus 0 with 1,048,576 sectors of 512
+bytes. Use a fresh nonzero generation on each boot.
+
+Use [launch_plan](../scripts/installed_partition.py) with that observation,
+generation and selected identities, envelope and pins. Provide its 2,728
+bytes as `opt/org.aether/installed-plan` in fw_cfg and the observed 112-byte
+snapshot as `opt/org.aether/installed-snapshot`. The plan contains
+`AEZFI001`, the snapshot, GPT GUIDs and the five canonical GPT sectors.
+The snapshot at plan bytes 8 through 119 contains `AEINS001`, generation,
+backing identity, byte capacity, stopped disk SHA-256, pool and leaf GUIDs
+and the envelope SHA-256. The kernel checks agreement and stability.
+Only the launcher can establish descriptor identity, the stopped disk
+digest and freshness across boots. Replaying both records together cannot
+be detected by a stateless guest.
+
+Sys-init in slot 10 can transfer the partition once to the live slot 0
+engine of generation one. The kernel starts the reserved queue on that
+transfer, compares all 67 GPT sectors with the approved layout and checks
+the device binding again. Only the engine can use relative sectors 0
+through 520,191, mapped to 526,336 through 1,046,527, and flush. No raw
+disk handle or whole-device fallback exists. Close, termination and fault
+retire access. Clean halt requires confirmed close, normal engine exit
+with zero status, reclamation and the existing console and channel cleanup.
+Uncertain binding, I/O or shutdown requires a stop and reconciliation.
+Never reuse the queue or automatically retry the import.
 
 ## Service boundary
 
 - Require an exclusive 520,192-sector grant with read, write and flush.
   The engine checks all four exported labels before writable import.
   Opening a pool writable can change it even when later checks fail.
-  A future launcher must bind the backing, GPT partition and generation
-  before transfer. The existing creation and read-only grants cannot be
-  used to start this service.
+  The installed profile requires the launch bindings above before transfer.
+  The existing creation and read-only grants cannot start this service.
 - Validate the pool, single leaf, features, dataset properties and selected
   `rpool/ROOT/default` bootfs. Check the private directory, ownership,
   modes, links, parents and exact contents of all six files including
@@ -74,6 +132,17 @@ Release authentication and freshness remain open.
   uncertainty as a stop for reconciliation. Never retry automatically.
 
 ## Focused host checks
+
+For the partition and its shared shutdown path, use the pinned Zig and
+Python from the repository root.
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest -v test_native_partition test_installed_engine
+zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+PYTHONPATH=tests python3 -B -m unittest -v test_storage_lifetime.StorageLifetime.test_actual_kernel_bodies_and_compiling_failure_controls test_native_af09_drain.NativeAf09Drain.test_pending_counter_arrival_orders
+```
+
+For the wider engine checks, use the following group.
 
 ```sh
 PYTHONPATH=tests python3 -B -m unittest -v test_installed_engine test_root_pool test_root_install test_storage_install

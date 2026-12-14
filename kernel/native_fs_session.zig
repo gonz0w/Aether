@@ -19,6 +19,7 @@ pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
 pub const mawk_magic = "AENFS010";
 pub const development_magic = "AENFS014";
+pub const installed_magic = "AENFS015";
 pub const development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.development_maximum_bytes;
 pub const import_magic = "AENFS012";
 pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + import_roles.owner_code_limit + import_reference.maximum_bytes;
@@ -89,21 +90,27 @@ pub fn parseImportApplication(raw: []const u8) Error!Bundle {
 pub fn parseDevelopmentApplication(raw: []const u8) Error!Bundle {
     return parseReferenceApplication(raw, .development);
 }
+pub fn parseInstalledApplication(raw: []const u8) Error!Bundle {
+    return parseWithMagic(raw, .development, installed_magic);
+}
 const Reference = enum { hash, mawk, query, package_import, development };
 fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error!Bundle {
+    return parseWithMagic(raw, profile, switch (profile) {
+        .hash => hash_magic,
+        .mawk => mawk_magic,
+        .query => query_magic,
+        .package_import => import_magic,
+        .development => development_magic,
+    });
+}
+fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *const [8:0]u8) Error!Bundle {
     const reference_contract = switch (profile) {
         .hash => hash,
         .mawk => mawk,
         .query => query,
         .package_import, .development => import_reference,
     };
-    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], switch (profile) {
-        .hash => hash_magic,
-        .mawk => mawk_magic,
-        .query => query_magic,
-        .package_import => import_magic,
-        .development => development_magic,
-    }) or
+    if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], tag) or
         std.mem.readInt(u32, raw[20..24], .little) != 0 or
         std.mem.readInt(u64, raw[56..64], .little) != 0)
         return error.InvalidComposition;

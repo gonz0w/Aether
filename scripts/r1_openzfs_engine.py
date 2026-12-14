@@ -58,6 +58,15 @@ def build(args):
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     root_role = args.role in ('root-create', 'root-read')
     installed = args.role == 'installed'
+    backing = getattr(args, 'installed_backing', None)
+    gpt_ids = getattr(args, 'installed_gpt', None)
+    if backing is not None or gpt_ids is not None:
+        need(installed and backing is not None and 0 < backing < 2**64
+             and re.fullmatch('[0-9a-f]{96}', gpt_ids or ''),
+             'installed kernel requires one backing identity and three GPT IDs in disk byte order')
+        import storage_gpt
+        gpt_ids = bytes.fromhex(gpt_ids)
+        storage_gpt.validate_guids(gpt_ids)
     record_pin = getattr(args, 'install_record_sha256', None)
     install_source = getattr(args, 'install_base', None)
     pin = getattr(args, 'install_lock_sha256', None)
@@ -274,7 +283,7 @@ def build(args):
         import installed_session
         try:
             result['session'] = installed_session.build(
-                work, install_source.absolute(), settings, result, tools)
+                work, install_source.absolute(), settings, result, tools, backing, gpt_ids)
         except base_install.offline_base.Blocked as error:
             raise ValueError(str(error)) from error
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -290,6 +299,8 @@ def main():
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')
     parser.add_argument('--install-record-sha256', help='reviewed installed.json v2 digest')
     parser.add_argument('--install-lock-sha256', help='independently reviewed development artifact lock')
+    parser.add_argument('--installed-backing', type=int, help='direct backing identity for installed kernel')
+    parser.add_argument('--installed-gpt', help='disk, EFI and ZFS GUID bytes in on-disk order as lowercase hex')
     parser.add_argument('--pool-guid', type=int, default=0)
     parser.add_argument('--leaf-guid', type=int, default=0)
     parser.add_argument('--package-elf', type=Path)

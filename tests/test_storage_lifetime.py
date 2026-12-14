@@ -12,6 +12,7 @@ import storage_lifetime as profile
 SCAFFOLD='''
 var admission_failed=false;const service_memory=true;const combined_profile=false;const combined_application_profile=false;const combined_init=false;const combined_owner_data=false;const combined_owner_stack=false;
 const FsSession=struct{const magic="AENFS002";const init_magic="AENFS003";const owner_data_magic="AENFS004";};var block_closed=false;
+const partition_owner=@compileError("OFFLINE_PARTITION");
 const inventory_profile=false;const inventory_closed=true;
 fn require(ok:bool)void{admission_failed=admission_failed or !ok;}
 const std=@import("std");const TickProjectionError=error{Overflow};const Sustained=@import("events");
@@ -90,7 +91,8 @@ class StorageLifetime(unittest.TestCase):
         admission='fn admit(envelope:[]const u8)bool{admission_failed=false;\n'+prefix+'\nreturn !admission_failed;}\n'
         # The admission prefix also references default-off network and package profiles.
         selectors = ('firewall_restart', 'firewall', 'socket_link', 'mktemp_reader',
-                     'development', 'combined_operator_note')
+                     'development', 'combined_operator_note', 'installed_profile',
+                     'partition_profile', 'partition_readonly', 'installing_base')
         defaults = ''.join(next(line for line in native.splitlines()
                                 if line.startswith('const ' + name + ' = ')) + '\n'
                            for name in selectors)
