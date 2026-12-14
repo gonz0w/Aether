@@ -3,7 +3,7 @@
 use super::*;
 #[path = "../../../pkg-mgr/development.rs"]
 mod package;
-pub use package::{Caches, Payload};
+pub use package::{Caches, Package, Payload};
 pub const PM: u8 = 1; // initial /home cwd
 const ROOT: u8 = 0;
 const PKG: u8 = 2;
@@ -19,7 +19,15 @@ const WC_LIST: u8 = 11;
 const WC_VERIFY: u8 = 12;
 const WC_COMMAND: u8 = 13;
 const ALL_LIST: u8 = 14;
-const BASE: u8 = 15;
+pub(super) const TOOLS_IMPORT: u8 = 15;
+const TOOLS_LIST: u8 = 16;
+const TOOLS_VERIFY: u8 = 17;
+const GREP_COMMAND: u8 = 18;
+const CUT_COMMAND: u8 = 19;
+const BASE: u8 = 20;
+pub(super) fn import_node(node: u8) -> bool {
+    matches!(node, WC_IMPORT | TOOLS_IMPORT)
+}
 const LIMIT: usize = 4096;
 #[derive(Clone, Copy)]
 pub struct Open {
@@ -58,10 +66,10 @@ pub struct Source<T: Channel> {
     image: &'static mut [u8],
     workspace: [u8; 4096],
     leaves: [Leaf; 16],
-    listing: [u8; 28],
+    listing: [u8; 46],
     listing_len: usize,
-    wc_next: Option<usize>,
-    wc_published: bool,
+    install_next: Option<(Package, usize)>,
+    install_published: bool,
 }
 fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     let name = if let Some(n) = path.strip_prefix(b"/home/") {
@@ -91,6 +99,9 @@ fn contents(node: u8) -> &'static [u8] {
         WC_IMPORT => b"installed wc 0.8.14\n",
         WC_LIST => b"wc 0.8.14\n",
         WC_VERIFY => b"verified wc 0.8.14\n",
+        TOOLS_IMPORT => b"installed toybox-dev 0.8.14\n",
+        TOOLS_LIST => b"toybox-dev 0.8.14\n",
+        TOOLS_VERIFY => b"verified toybox-dev 0.8.14\n",
         _ => b"",
     }
 }
@@ -103,10 +114,10 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).image).write(&mut []);
             core::ptr::addr_of_mut!((*p).workspace).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*p).leaves).write([Leaf::EMPTY; 16]);
-            core::ptr::addr_of_mut!((*p).listing).write([0; 28]);
+            core::ptr::addr_of_mut!((*p).listing).write([0; 46]);
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
-            core::ptr::addr_of_mut!((*p).wc_next).write(None);
-            core::ptr::addr_of_mut!((*p).wc_published).write(false);
+            core::ptr::addr_of_mut!((*p).install_next).write(None);
+            core::ptr::addr_of_mut!((*p).install_published).write(false);
         }
     }
     pub fn cold(&mut self, _: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
@@ -160,18 +171,23 @@ impl<T: Channel> Source<T> {
             b"/dev/pkg/wc/import" => Ok(WC_IMPORT),
             b"/dev/pkg/wc/list" => Ok(WC_LIST),
             b"/dev/pkg/wc/verify" => Ok(WC_VERIFY),
-            b"/pkg/bytecount" | b"/pkg/wc" => {
-                let wc = path == b"/pkg/wc";
+            b"/dev/pkg/toybox-dev/import" => Ok(TOOLS_IMPORT),
+            b"/dev/pkg/toybox-dev/list" => Ok(TOOLS_LIST),
+            b"/dev/pkg/toybox-dev/verify" => Ok(TOOLS_VERIFY),
+            b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut" => {
+                let (package, node, name): (_, _, &[u8]) = match path {
+                    b"/pkg/bytecount" => (Package::Bytecount, COMMAND, b"bytecount"),
+                    b"/pkg/wc" => (Package::Wc, WC_COMMAND, b"wc"),
+                    b"/pkg/grep" => (Package::ToyboxDev, GREP_COMMAND, b"toybox-dev"),
+                    _ => (Package::ToyboxDev, CUT_COMMAND, b"toybox-dev"),
+                };
                 let root = self.client.root().map_err(error)?;
-                let e = self
-                    .client
-                    .lookup(root, if wc { b"wc" } else { b"bytecount" }, 18)
-                    .map_err(error)?;
+                let e = self.client.lookup(root, name, 18).map_err(error)?;
                 self.client.close(e.handle).map_err(error)?;
-                if e.kind != Kind::File || e.size != self.payload.selected(wc).1.len() as u64 {
+                if e.kind != Kind::File || e.size != self.payload.selected(package).1.len() as u64 {
                     return Err(-8);
                 }
-                Ok(if wc { WC_COMMAND } else { COMMAND })
+                Ok(node)
             }
             _ => {
                 if path.starts_with(b"/") && !path.starts_with(b"/home/") {
@@ -197,6 +213,7 @@ impl<T: Channel> Source<T> {
             PM => (0o40700, 0),
             COMMAND => (0o100500, self.payload.image.len() as u64),
             WC_COMMAND => (0o100500, self.payload.wc_image.len() as u64),
+            GREP_COMMAND | CUT_COMMAND => (0o100500, self.payload.tools_image.len() as u64),
             ALL_LIST => (0o100400, self.listing_len as u64),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
             _ => (0o100400, contents(node).len() as u64),
@@ -265,22 +282,35 @@ impl<T: Channel> Source<T> {
         } else {
             match node {
                 IMPORT => self.install_bytecount().map_err(error)?,
-                WC_IMPORT => {
-                    if self.wc_next.is_some() {
+                WC_IMPORT | TOOLS_IMPORT => {
+                    if self.install_next.is_some() {
                         return Err(-16);
                     }
-                    self.begin_install(true).map_err(error)?;
-                    self.wc_next = Some(0);
-                    self.wc_published = false;
+                    let package = if node == WC_IMPORT {
+                        Package::Wc
+                    } else {
+                        Package::ToyboxDev
+                    };
+                    self.begin_install(package).map_err(error)?;
+                    self.install_next = Some((package, 0));
+                    self.install_published = false;
                 }
-                VERIFY | LIST | WC_VERIFY | WC_LIST => {
-                    self.verify(matches!(node, WC_VERIFY | WC_LIST))
-                        .map_err(error)?;
+                VERIFY | LIST | WC_VERIFY | WC_LIST | TOOLS_VERIFY | TOOLS_LIST => {
+                    let package = match node {
+                        WC_VERIFY | WC_LIST => Package::Wc,
+                        TOOLS_VERIFY | TOOLS_LIST => Package::ToyboxDev,
+                        _ => Package::Bytecount,
+                    };
+                    self.verify(package).map_err(error)?;
                 }
                 ALL_LIST => {
                     self.listing_len = 0;
-                    for (wc, entry) in [(false, contents(LIST)), (true, contents(WC_LIST))] {
-                        match self.verify(wc) {
+                    for (package, entry) in [
+                        (Package::Bytecount, contents(LIST)),
+                        (Package::Wc, contents(WC_LIST)),
+                        (Package::ToyboxDev, contents(TOOLS_LIST)),
+                    ] {
+                        match self.verify(package) {
                             Ok(()) => {
                                 let start = self.listing_len;
                                 self.listing[start..start + entry.len()].copy_from_slice(entry);
@@ -291,7 +321,7 @@ impl<T: Channel> Source<T> {
                         }
                     }
                 }
-                COMMAND | WC_COMMAND => return Err(-13),
+                COMMAND | WC_COMMAND | GREP_COMMAND | CUT_COMMAND => return Err(-13),
                 _ => (),
             }
             None
@@ -390,10 +420,15 @@ impl<T: Channel> Store for Source<T> {
         }
         // Never return the success line until the whole staged package was
         // verified, renamed without replacement, and reread from disk.
-        if h.node == WC_IMPORT && n > 0 && !self.wc_published {
-            self.wc_published = self.wc_progress(off)?;
-            if !self.wc_published {
-                out[0] = contents(WC_IMPORT)[off as usize];
+        if import_node(h.node) && n > 0 && !self.install_published {
+            let package = if h.node == WC_IMPORT {
+                Package::Wc
+            } else {
+                Package::ToyboxDev
+            };
+            self.install_published = self.install_progress(package, off)?;
+            if !self.install_published {
+                out[0] = contents(h.node)[off as usize];
                 return Ok(1);
             }
         }
@@ -411,8 +446,8 @@ impl<T: Channel> Store for Source<T> {
         Ok(word(&self.metadata(h.node), 0))
     }
     fn close(&mut self, h: Open) -> Result<(), Error> {
-        if h.node == WC_IMPORT {
-            self.wc_next = None;
+        if import_node(h.node) {
+            self.install_next = None;
         }
         if let Some(handle) = h.physical {
             self.client.close(handle)?;

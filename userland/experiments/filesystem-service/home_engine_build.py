@@ -329,7 +329,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
 
     if development:
         env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS='80')
-        record['home_engine_rust']['development'] = dict(package_file_bytes={"bytecount": 49152, "wc": 102400}, mutation_limit=80, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=4096, observed_objects=20)
+        record['home_engine_rust']['development'] = dict(package_file_bytes={"bytecount": 49152, "wc": 102400, "toybox-dev": 200704}, mutation_limit=80, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=4096, observed_objects=20)
     if hash_payload is not None:
         if import_role is not None:
             names = payload['NAMES']

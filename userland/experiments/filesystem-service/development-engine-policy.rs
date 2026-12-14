@@ -8,6 +8,9 @@ pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
 pub const QUERY_BYTES: [usize; 19] = [0; 19];
 const BYTECOUNT_BYTES: usize = 48 * 1024;
 const WC_BYTES: usize = 100 * 1024;
+const TOYBOX_BYTES: usize = 196 * 1024;
+// One create, at most 49 writes excluding the envelope header, one rename.
+const TOYBOX_INSTALL_MUTATIONS: usize = 2 + (TOYBOX_BYTES - 64).div_ceil(4096);
 const LEASES: usize = 20;
 
 #[derive(Clone, Copy)]
@@ -52,7 +55,15 @@ impl Guard {
         valid_name(name)
             && (Self::same(self.home, parent)
                 || Self::same(self.package, parent)
-                    && matches!(name, b"candidate" | b"bytecount" | b"wc-candidate" | b"wc")
+                    && matches!(
+                        name,
+                        b"candidate"
+                            | b"bytecount"
+                            | b"wc-candidate"
+                            | b"wc"
+                            | b"toybox-dev-candidate"
+                            | b"toybox-dev"
+                    )
                 || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
     }
     fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
@@ -186,17 +197,31 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 valid_name(name)
                     && (Guard::same(self.import_guard.home, parent)
                         || Guard::same(self.import_guard.package, parent)
-                            && matches!(*name, b"candidate" | b"wc-candidate"))
+                            && matches!(
+                                *name,
+                                b"candidate" | b"wc-candidate" | b"toybox-dev-candidate"
+                            ))
             }
             // The extended rename operation binds the held child and updates provenance.
             Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
         };
-        (allowed
-            && self
+        if !allowed
+            || !self
                 .identity
-                .is_some_and(|id| id.credentials() == (1000, 1000)))
-        .then_some(())
-        .ok_or(Error::Denied)
+                .is_some_and(|id| id.credentials() == (1000, 1000))
+        {
+            return Err(Error::Denied);
+        }
+        // Refuse a new candidate before any provider effect when a complete
+        // bounded installation cannot fit the current ledger. This does not
+        // reserve attempts or exempt later operations from normal accounting.
+        if Guard::same(self.import_guard.package, parent)
+            && matches!(operation, Mutation::Create(b"toybox-dev-candidate"))
+            && MUTATION_LIMIT.saturating_sub(self.writes) < TOYBOX_INSTALL_MUTATIONS
+        {
+            return Err(Error::WriteLimit);
+        }
+        Ok(())
     }
     pub(super) fn hash_write(
         &mut self,
@@ -211,6 +236,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             match lease.name() {
                 b"candidate" => BYTECOUNT_BYTES,
                 b"wc-candidate" => WC_BYTES,
+                b"toybox-dev-candidate" => TOYBOX_BYTES,
                 _ => return Err(Error::Denied),
             }
         } else {
@@ -312,7 +338,9 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let publish = Guard::same(self.import_guard.package, source.node)
             && matches!(
                 (from, to),
-                (b"candidate", b"bytecount") | (b"wc-candidate", b"wc")
+                (b"candidate", b"bytecount")
+                    | (b"wc-candidate", b"wc")
+                    | (b"toybox-dev-candidate", b"toybox-dev")
             );
         if !valid_name(from)
             || !valid_name(to)
@@ -388,6 +416,8 @@ mod development_tests {
         fail: bool,
         published: bool,
         wc_published: bool,
+        gc_published: bool,
+        gc_occupied: bool,
         renamed: bool,
         size: u64,
     }
@@ -420,6 +450,9 @@ mod development_tests {
                 (2, b"bytecount") if self.published => Ok(node(4, 0)),
                 (2, b"wc-candidate") if !self.wc_published => Ok(node(6, 0)),
                 (2, b"wc") if self.wc_published => Ok(node(6, 0)),
+                (2, b"toybox-dev-candidate") if !self.gc_published => Ok(node(7, 0)),
+                (2, b"toybox-dev") if self.gc_published => Ok(node(7, 0)),
+                (2, b"toybox-dev") if self.gc_occupied => Ok(node(8, 0)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
                 (3, b"saved") if self.renamed => Ok(node(5, self.size)),
                 _ => Err(Error::Backend(2)),
@@ -441,7 +474,7 @@ mod development_tests {
                     },
                 },
                 parent: match n.object {
-                    4 | 6 => 2,
+                    4 | 6 | 7 | 8 => 2,
                     5 => 3,
                     _ => 1,
                 },
@@ -493,6 +526,8 @@ mod development_tests {
                         self.published = true;
                     } else if child.object == 6 {
                         self.wc_published = true;
+                    } else if child.object == 7 {
+                        self.gc_published = true;
                     } else {
                         self.renamed = true;
                     }
@@ -514,6 +549,8 @@ mod development_tests {
                 fail: false,
                 published: false,
                 wc_published: false,
+                gc_published: false,
+                gc_occupied: false,
                 renamed: false,
                 size: 0,
             },
@@ -783,6 +820,192 @@ mod development_tests {
         }
         assert_eq!(owner.mutation_attempts(), 2);
         assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+    }
+    #[test]
+    fn development_toybox_candidate_preflights_remaining_mutations() {
+        let (mut owner, admin, pkg, _home) = setup();
+        let operation = Mutation::Create(b"toybox-dev-candidate");
+        owner.writes = 29;
+        assert_eq!(owner.hash_namespace(node(2, 0), &operation), Ok(()));
+        for used in [30, 79, 80] {
+            owner.writes = used;
+            assert_eq!(
+                owner.namespace(
+                    1,
+                    admin.session,
+                    pkg.handle,
+                    Mutation::Create(b"toybox-dev-candidate")
+                ),
+                Err(Error::WriteLimit)
+            );
+            assert_eq!(owner.mutation_attempts(), used);
+            assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        }
+        // Creation preflight is not a reservation. Existing candidates remain
+        // readable/removable and later effects still consume the live ledger.
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Remove(b"toybox-dev-candidate")),
+            Ok(())
+        );
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Create(b"wc-candidate")),
+            Ok(())
+        );
+    }
+    #[test]
+    fn development_toybox_has_separate_bounds_and_exact_publication() {
+        let (mut owner, admin, pkg, home) = setup();
+        let gc = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"toybox-dev-candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let wc = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"wc-candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let bytecount = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let gc_node = owner.handles[owner.open(1, admin.session, gc.handle).unwrap()]
+            .unwrap()
+            .node;
+        assert_eq!(owner.hash_write(gc_node, 196 * 1024 - 1, b"x"), Ok(()));
+        for (offset, bytes) in [
+            (196 * 1024, b"x".as_slice()),
+            (196 * 1024 - 1, b"xy"),
+            (u64::MAX, b"x"),
+        ] {
+            assert_eq!(owner.hash_write(gc_node, offset, bytes), Err(Error::Denied));
+        }
+        assert_eq!(owner.hash_write(node(99, 0), 0, b"x"), Err(Error::Denied));
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Create(b"toybox-dev")),
+            Err(Error::Denied)
+        );
+        for (child, from, to) in [
+            (
+                gc.handle,
+                b"toybox-dev-candidate".as_slice(),
+                b"wc".as_slice(),
+            ),
+            (gc.handle, b"toybox-dev-candidate", b"bytecount"),
+            (wc.handle, b"wc-candidate", b"toybox-dev"),
+            (bytecount.handle, b"candidate", b"toybox-dev"),
+            (wc.handle, b"toybox-dev-candidate", b"toybox-dev"),
+        ] {
+            assert_eq!(
+                owner.import_rename(1, admin.session, (pkg.handle, pkg.handle), child, from, to),
+                Err(Error::Denied)
+            );
+        }
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, home.handle),
+                gc.handle,
+                b"toybox-dev-candidate",
+                b"toybox-dev"
+            ),
+            Err(Error::Denied)
+        );
+        owner.writes = 80;
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                gc.handle,
+                b"toybox-dev-candidate",
+                b"toybox-dev"
+            ),
+            Err(Error::WriteLimit)
+        );
+        assert_eq!(
+            owner.import_guard.lease(gc_node).unwrap().name(),
+            b"toybox-dev-candidate"
+        );
+        owner.writes = 0;
+        owner.backend.as_mut().unwrap().gc_occupied = true;
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                gc.handle,
+                b"toybox-dev-candidate",
+                b"toybox-dev"
+            ),
+            Err(Error::Backend(17))
+        );
+        owner.backend.as_mut().unwrap().gc_occupied = false;
+        assert_eq!(owner.mutation_attempts(), 0);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                gc.handle,
+                b"toybox-dev-candidate",
+                b"toybox-dev",
+            )
+            .unwrap();
+        assert!(owner.backend.as_ref().unwrap().gc_published);
+        assert_eq!(
+            owner.import_guard.lease(gc_node).unwrap().name(),
+            b"toybox-dev"
+        );
+        assert_eq!(owner.hash_write(gc_node, 0, b"x"), Err(Error::Denied));
+        assert_eq!(
+            owner.namespace(
+                1,
+                admin.session,
+                pkg.handle,
+                Mutation::Remove(b"toybox-dev")
+            ),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                gc.handle,
+                b"toybox-dev",
+                b"toybox-dev-candidate"
+            ),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                gc.handle,
+                b"toybox-dev-candidate",
+                b"toybox-dev"
+            ),
+            Err(Error::Denied)
+        );
+        assert_eq!(owner.mutation_attempts(), 1);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
     }
     #[test]
     fn development_rename_updates_held_provenance_and_uncertain_effect_retires() {

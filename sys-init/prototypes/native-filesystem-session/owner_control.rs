@@ -307,7 +307,9 @@ mod host_trap {
             (0x9c0000, 0, false),
             (0x9c0000, 48 * 1024 + 1, cfg!(native_development)),
             (0x9c0000, 100 * 1024, cfg!(native_development)),
-            (0x9c0000, 100 * 1024 + 1, false),
+            (0x9c0000, 100 * 1024 + 1, cfg!(native_development)),
+            (0x9c0000, 176 * 1024, cfg!(native_development)),
+            (0x9c0000, 176 * 1024 + 1, false),
             (0x9c0001, 27_728, false),
         ] {
             LAST.with(|last| *last.borrow_mut() = None);

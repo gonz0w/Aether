@@ -52,7 +52,32 @@ FIRST = (
     b'/pkg/wc -l < /home/absent; print "NOFILE $?"\r',
     *CHECK_PACKAGES,
 )
-COLD = (b'cat saved; print " SAVED $?"\r', *CHECK_PACKAGES)
+GREP = b'/pkg/grep \'GENERATE_STDIO_H_FALSE"]=""\''
+TOOLS = (
+    b'pkg verify toybox-dev; print "TV $?"\r',
+    b'pkg list toybox-dev; print "TL $?"\r',
+    b'/pkg/cut -f3 < /home/rows; print "FIELDS $?"\r',
+    GREP + b' < /home/conf; print "HIT $?"\r',
+    GREP + b' < /home/lines; print "MISS $?"\r',
+    b'/pkg/cut -f3 < /home/empty; print "ZERO $?"\r',
+    b'/pkg/cut -f2 < /home/rows; print "FLAG $?"\r',
+    b'/pkg/grep bogus < /home/conf; print "PATTERN $?"\r',
+    b'/pkg/cut -f3; print "INPUT $?"\r',
+    b'/pkg/cut -f3 /home/rows; print "OPERAND $?"\r',
+    b'/pkg/grep -f3 < /home/rows; print "SWAPPED $?"\r',
+    b'/pkg/toybox cut -f3 < /home/rows; print "ALIAS $?"\r',
+    *CHECK_PACKAGES,
+)
+INSTALL = (
+    b'cat saved; print " SAVED $?"\r',
+    b'pkg verify toybox-dev; print "ABSENT $?"\r',
+    b'pkg import toybox-dev; print "ADD $?"\r',
+    b'pkg import toybox-dev; print "DUP $?"\r',
+    b"""print -r -- 'S["GENERATE_STDIO_H_FALSE"]=""' > conf\r""",
+    b"printf 'aaa\\t1\\tusr/bin/grep\\nbbb\\t2\\ta b\\n' > rows\r",
+    *TOOLS,
+)
+COLD = (b'cat saved; print " SAVED $?"\r', *TOOLS)
 
 
 def check(raw, mode, transport):
@@ -73,9 +98,10 @@ def check(raw, mode, transport):
                  b'REMOVE 0', b'installed bytecount 0.1', b'IMPORT 0',
                  b'installed wc 0.8.14', b'WCIMPORT 0']
                 if first else [b'abcdef SAVED 0'])
+    listing = b'bytecount 0.1\nwc 0.8.14\n' + (b'' if first else b'toybox-dev 0.8.14\n')
     for line in expected + [b'verified bytecount 0.1', b'VERIFY 0',
                             b'verified wc 0.8.14', b'WCVERIFY 0',
-                            b'bytecount 0.1\nwc 0.8.14\nLIST 0']:
+                            listing + b'LIST 0']:
         require(b'\n' + line + b'\n' in text, f'missing output {line!r}')
     # Kernel child exit and reclamation records share the UART with Zsh.
     runs = re.findall(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', text)
@@ -83,6 +109,21 @@ def check(raw, mode, transport):
     for count, label in [(b'2', b'LINES'), (b'0', b'EMPTY')]:
         pattern = rb'(?m)^' + count + rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n'
         require(len(re.findall(pattern, text)) == 1, 'wc result mismatch ' + str(label))
+    if not first:
+        for line in (b'verified toybox-dev 0.8.14\nTV 0', b'toybox-dev 0.8.14\nTL 0',
+                     b'MISS 1', b'ZERO 0'):
+            require(text.count(b'\n' + line + b'\n') == 1, f'missing output {line!r}')
+        for output, label in [(b'usr/bin/grep\na b', b'FIELDS'), (b'S["GENERATE_STDIO_H_FALSE"]=""', b'HIT')]:
+            pattern = rb'(?m)^' + re.escape(output) + rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n'
+            require(len(re.findall(pattern, text)) == 1, 'wrong tool result ' + str(label))
+        denied = [b'FLAG', b'PATTERN', b'INPUT', b'OPERAND', b'SWAPPED', b'ALIAS']
+        if mode == 'install':
+            require(text.count(b'\ninstalled toybox-dev 0.8.14\nADD 0\n') == 1, 'missing package publication')
+            denied.extend([b'ABSENT', b'DUP'])
+        else:
+            require(b'\ninstalled ' not in text, 'unexpected cold installation')
+        for label in denied:
+            require(re.search(rb'\n' + label + rb' [1-9]\d*\n', text), 'missing refusal ' + str(label))
     if first:
         require(b'\nSHOULD_NOT_RUN\n' not in text, 'interrupt failed')
         for label in (b'DENIED', b'LIMIT', b'MISSING', b'WCMISSING', b'REPLACE', b'BADFLAG', b'NOSTDIN', b'NOFILE'):
@@ -123,7 +164,8 @@ def run(args):
         else:
             previous = boot.read_json(state)
             require(previous['iso'] == report['iso_sha256'] and previous['disk'] == boot.identity(disk)
-                    and (mode != 'cold' or previous['mode'] == 'first'), 'session identity mismatch')
+                    and (mode != 'install' or previous['mode'] == 'first')
+                    and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
             before = boot.written_native_media_snapshot(disk, previous['after'])
         identity = boot.identity(disk)
         stage = session / f'boot-{len(list(session.glob("boot-*"))) + 1}'
@@ -138,7 +180,7 @@ def run(args):
             state.rename(stage / 'prior.json')
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
-                                 inputs={'first': FIRST, 'cold': COLD}.get(mode, ()))
+                                 inputs={'first': FIRST, 'install': INSTALL, 'cold': COLD}.get(mode, ()))
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
@@ -159,7 +201,7 @@ if __name__ == '__main__':
     parser.add_argument('session', type=Path)
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
-    parser.add_argument('--check', choices=('first', 'cold', 'failure'))
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure'))
     options = parser.parse_args()
     if options.check and (options.check == 'first') != bool(options.fixture):
         parser.error('only first boot requires --fixture')

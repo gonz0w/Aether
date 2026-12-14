@@ -49,7 +49,13 @@ static int query_path(const char *path, char *const argv[])
             !strcmp(argv[1], "--decimal")) ||
            (!strcmp(path, "/pkg/wc") &&
             (!strcmp(argv[0], path) || !strcmp(argv[0], "wc")) &&
-            !strcmp(argv[1], "-l"));
+            !strcmp(argv[1], "-l")) ||
+           (!strcmp(path, "/pkg/cut") &&
+            (!strcmp(argv[0], path) || !strcmp(argv[0], "cut")) &&
+            !strcmp(argv[1], "-f3")) ||
+           (!strcmp(path, "/pkg/grep") &&
+            (!strcmp(argv[0], path) || !strcmp(argv[0], "grep")) &&
+            !strcmp(argv[1], "GENERATE_STDIO_H_FALSE\"]=\"\""));
 #else
     static const char *const tools[] = {
         "awk", "cat", "dirname", "find", "id", "ls", "mktemp", "rm", "sha256sum", "sort"

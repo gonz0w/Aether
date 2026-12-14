@@ -423,6 +423,7 @@ const FsQuery = if (importEnabled()) @import("../../native_fs_package_import.zig
 var query_cache_lengths: [2]usize = .{ 0, 0 };
 var import_installed_length: usize = 0;
 var development_wc_length: usize = 0;
+var development_pair_length: usize = 0;
 var import_channel_phase: u32 = 0;
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
@@ -2380,8 +2381,9 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
     };
     require(file_bytes <= (if (importEnabled()) @as(usize, 24) else 16) * 4096);
     const wc_length = if (development) data.members[17].length else 0;
+    const pair_length = if (development) data.members[18].length else 0;
     const installed_pages = if (comptime importEnabled())
-        (if (data.phase == 8) (@max(data.members[16].length, wc_length) + 4095) / 4096 else 0)
+        (if (data.phase == 8) (@max(data.members[16].length, wc_length, pair_length) + 4095) / 4096 else 0)
     else
         0;
     const file_pages = (file_bytes + 4095) / 4096;
@@ -2403,7 +2405,10 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
     }
     if (data.cold()) {
         if (comptime importEnabled()) {
-            if (development) development_wc_length = wc_length;
+            if (development) {
+                development_wc_length = wc_length;
+                development_pair_length = pair_length;
+            }
             import_installed_length = if (data.phase == 8) data.members[16].length else 0;
             if (installed_pages != 0) {
                 require(byte(s, 0x9bf000, false) == null and byte(s, 0x9c0000 + installed_pages * 4096, false) == null);
@@ -3894,7 +3899,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -22);
         return select();
     }
-    if ((queryEnabled() and !((f.rdx == FsQuery.cache_bases[0] and f.r9 == query_cache_lengths[0]) or (f.rdx == FsQuery.cache_bases[1] and f.r9 == query_cache_lengths[1]) or (importEnabled() and import_installed_length != 0 and f.rdx == 0x9c0000 and (f.r9 == import_installed_length or (development and f.r9 == development_wc_length))))) or
+    if ((queryEnabled() and !((f.rdx == FsQuery.cache_bases[0] and f.r9 == query_cache_lengths[0]) or (f.rdx == FsQuery.cache_bases[1] and f.r9 == query_cache_lengths[1]) or (importEnabled() and import_installed_length != 0 and f.rdx == 0x9c0000 and (f.r9 == import_installed_length or (development and (f.r9 == development_wc_length or f.r9 == development_pair_length)))))) or
         (hashEnabled() and !queryEnabled() and f.rdx != FsHash.snapshot_base) or (package_bytecount and f.rdx != FsRoles.bytecount_snapshot_base))
     {
         result(caller, -14);

@@ -116,6 +116,152 @@ against the fit catches mismatched inputs. Source authenticity remains open
 under UL-016.
 No guest or installation is performed by this command.
 
+## Development grep and cut
+
+[Issue 250](https://github.com/gonz0w/Aether/issues/250) measures a fixed
+development pair with the same providers as wc. This is an offline target
+build experiment. It creates no guest bundle or installer input. From the
+repository root use a fresh, private work directory and the same guarded
+SDK, tool lock and source directory as the wc command above.
+
+```sh
+d=userland/experiments/package-hash-fit
+python3 -B "$d/check-grep-cut.py" -v
+python3 -B "$d/build.py" --profile development-grep-cut \
+  --sdk "$work/sdk" --tools-lock "$work/tools.json" \
+  --archive "$sources/toybox-0.8.14.tar.gz" --work "$work/pair"
+python3 -B "$d/check-grep-cut-host.py" --fit "$work/pair"
+```
+
+The last command compiles and executes a macOS reference using the local
+fit's trusted tool paths and source tree. Use only a fresh fit you just
+produced. Do not supply another party's output. It deliberately exits
+nonzero while late read errors can pass as successful queries. Inspect
+host-reference/results.json separately from the target receipt.json.
+Keep compact measurements and failures before cleaning the owned run.
+
+The [miniconfig](miniconfig-grep-cut) enables the dispatcher, grep, cut
+and uncompressed help. Explicit =n disables both hidden aliases. Require
+the exact enabled settings and UID defaults, then check the preprocessed
+table in order (toybox, cut, grep). No hash or numeric-id patch applies.
+As in the other fits, source approval remains pending under
+[issue 28](https://github.com/gonz0w/Aether/issues/28).
+
+On 2026-12-13 the 209,784-byte ELF and 176,896-byte stripped ELF passed
+the kernel parser and layout checks with four segments and 67 backing
+pages including the 64 KiB stack. There were no unresolved symbols or
+syscall instructions. This does not prove runtime resource fit. Two
+stripped regular copies need 353,792 bytes before any metadata or notices.
+Even one is larger than the current combined 148 KiB development intake.
+The standalone wc control measured 97,472 bytes stripped and 100,178
+bytes framed. Existing caps and admitted commands remain unchanged.
+
+The reference checks argv[0] dispatch, header conditions and tab-separated
+paths with spaces. Match, no-match, both missing files and complete
+projection behaved as expected. The original [host fault control](line-fault.c)
+returns -1 with errno EIO on the second getdelim call. It tests the
+return and errno path only. It does not set the stream error indicator
+or emulate the native filesystem. Grep diagnosed EIO but returned 0 or 1
+instead of 2. Cut emitted just the first path and returned 0. Do not use
+these results to generate headers or publish a manifest. Require truthful
+status and caller rejection of partial results, native denial and output
+failure tests, reviewed package layout and command grants before use.
+
+### Opt-in line-read comparison
+
+For [#250](https://github.com/gonz0w/Aether/issues/250), keep the preceding
+vanilla fit. For a second fresh fit use the same inputs with a distinct
+work directory and add `--line-read-patch "$candidate"` to the builder.
+This requires a separately supplied, reviewed test input with SHA-256
+`15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462`.
+For [#253](https://github.com/gonz0w/Aether/issues/253) the development
+image selects [this correction](line-read.patch). Only the pair accepts it. Before generators
+run, check the tool, exact patch and both source hashes, apply with zero
+fuzz and check both results. Record the patch separately from the source
+archive. Regenerate globals and run the same host checks on each fit.
+Neither profile enables an exception by default.
+
+| Same guarded SDK | ELF | Stripped | Backing pages |
+| --- | ---: | ---: | ---: |
+| Vanilla pair | 209,784 | 176,896 | 67 |
+| Comparison pair | 210,152 | 177,152 | 67 |
+| Standalone wc | 124,232 | 97,472 | 47 |
+
+Only the generated config timestamp differed. The effective settings,
+dispatch and four segments agreed.
+The vanilla target hashes repeated. The wc binary repeated and its
+envelope remained 100,178 bytes. The record digest changed because
+it includes the builder hash. Never reuse a prior distribution pin.
+
+The current host check adds a second fault that puts a write-only pipe
+under an unbuffered stream and requires libc to report a stream error.
+It also checks empty and unterminated files, multiple operands, quiet
+match and broken output pipes. Both references terminated on SIGPIPE.
+In both read modes the patched grep returned 2 after a match, after a
+miss and across operands. Cut returned 1. The actual
+[manifest helper](../../../pkg-mgr/mk/phase.sh) published both paths on
+success. With either error it preserved the previous manifest only with
+the correction. Vanilla published a truncated file and failed twelve
+command and caller expectations across both modes.
+
+The shell model records the original header conditional separately.
+It still reaches generation on a grep error even with the correction.
+Only a decision that accepts 0 and 1 and propagates other statuses
+stopped safely with the corrected tool. No Make bootstrap, native FILE
+behavior, other do_lines users or general error handling is qualified.
+
+### Development package
+
+The [development build](../../../sys-init/docs/DEVELOPMENT-IMAGE.md)
+uses the approved correction explicitly. The default fit stays vanilla.
+The correction is original BSD-2-Clause work against the pinned 0BSD
+Toybox sources. Keep upstream notices and the separate kconfig terms.
+Retire the patch when an approved vanilla source passes both read-error
+controls. The new package has two logical mode 0555 files backed by one
+ELF. The third frame holds that ELF, the concatenated 666-byte license
+and 17,986-byte GPL text, descriptor, record, target bindings and modes.
+The immutable reference covers the complete ordered frames. Metadata
+cannot grant execution. Only the matched Owner selects the two paths,
+checks argv and stdin and compares installed bytes before execution.
+
+### Development capacity proposal
+
+The following estimates describe the earlier #250 decision input.
+The #253 development-only limits and serial procedure are documented
+in the image guide above.
+
+Keep the [two existing records](../../../pkg-mgr/development_bundle.py)
+and their order. A single new package would store one immutable stripped
+ELF and both notices. Bind two exact command names to this object, with
+the Owner choosing argv[0] and validating arguments and input for each.
+No exposed dispatcher, links, arbitrary selectors or shared trust between
+packages. Install, verify, recover and remove the pair as one unit.
+Version the layout separately. The current six-member parser, two
+installed selectors and boolean command choice cannot represent it.
+
+A planning allowance of 4,096 bytes for all framing, records and command
+bindings is larger than wc's measured 2,040 bytes excluding notice and
+ELF. Reserve 18,652 bytes for notices. The corrected shared case then
+needs 199,900 bytes, against 377,052 for two copies with the same allowance.
+These are estimates, not serialized records. At proposed ceilings of
+196 KiB for the third record, 344 KiB combined and a single 176 KiB
+execution buffer, the Owner model is 33 code + 4 stack + 9 fixed +
+86 reference + 44 buffer = 176 of 208 pages. The app's 67 pages are
+separate. See [import roles](../../../kernel/arch/x86_64/native_import_roles.zig)
+and [mapping](../../../kernel/arch/x86_64/native_c.zig). Recheck actual
+code size, guards, pool, transfer and deadline limits before admission.
+
+The current 148 KiB pair and even the [outer 72-page limit](../../../kernel/native_fs_package_import.zig)
+fail. A future development-only change would need matched composition,
+kernel, Owner, filesystem and shell checks. Do not relax other profiles.
+With 4 KiB writes plus create and rename, the third install alone costs
+up to 51 mutations. Separate it from initial imports on a later clean
+boot under the [80-attempt budget](../filesystem-service/DEVELOPMENT-ENGINE.md).
+Preflight the remaining ledger and preserve interrupted candidates for
+explicit recovery. No additional capacity, grants or installation
+behavior was active at the comparison checkpoint. Require exact serialization, malformed and stale
+input tests, full caller checks, first and cold boots before use.
+
 ## Scoped hash read-error correction
 
 Before changing upstream source, reproduce the negative-read case with the actual

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Focused host envelope/metadata controls for the development image."""
 import hashlib
+import copy
 import importlib.util
 from pathlib import Path
 import struct
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('development_bundle', ROOT / 'development_bundle.py')
@@ -110,6 +112,162 @@ class DevelopmentBundleTests(unittest.TestCase):
                 bundle.wc_fit_members(binary, tools, {**fit, field: value})
         with self.assertRaises(ValueError):
             bundle.wc_fit_members(executable() + b'xx', tools, fit)
+
+
+    def pair_fit(self, binary, tools):
+        recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+        config = 'c' * 64
+        row = dict(effective_table='APPLET(toybox)\nAPPLET(cut)\nAPPLET(grep)',
+                   config_sha256=config, active_config=bundle.PAIR_CONFIG,
+                   undefined_symbols=[], syscall_instruction_sites=0,
+                   stripped=dict(bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest()),
+                   geometry=dict(backing_pages=67, segments=4, stack_bytes=65536))
+        return dict(provider_profile='development-grep-cut',
+                    source=dict(sha256=bundle.WC_SOURCE, patches=[bundle.PAIR_PATCH]),
+                    builder_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                    tools_sha256=tools, candidates={'grep-cut': row},
+                    line_read_patch=dict(sha256=bundle.PAIR_PATCH,
+                                         tool_sha256=bundle.PAIR_PATCH_TOOL,
+                                         before_after=bundle.PAIR_PATCH_SOURCES),
+                    miniconfig_sha256=bundle.PAIR_MINICONFIG,
+                    selection=dict(active_config=bundle.PAIR_CONFIG,
+                                   effective_table=row['effective_table'], config_sha256=config),
+                    sdk_receipt_sha256='d' * 64, sdk_stage_sha256='e' * 64,
+                    commands=[dict(status='passed')],
+                    status='linked; command grants and native checks required')
+
+    def wc_fit(self, binary, tools):
+        recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+        return dict(provider_profile='development-wc',
+                    source=dict(sha256=bundle.WC_SOURCE, patches=[]),
+                    builder_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                    tools_sha256=tools, candidates={'wc': dict(
+                        effective_table='APPLET(wc)', undefined_symbols=[], syscall_instruction_sites=0,
+                        stripped=dict(bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest()))})
+
+    def test_pair_frame_has_one_elf_and_four_logical_files(self):
+        tools = 'a' * 64
+        binary = executable() + b'pair'
+        fit = self.pair_fit(binary, tools)
+        wc = executable() + b'wc'
+        wc_fit = self.wc_fit(wc, tools)
+        prefix = bundle.pack_pair(executable(), wc, tools, wc_fit)
+        raw = bundle.pack_development(executable(), wc, tools, wc_fit, binary, fit)
+        self.assertEqual(raw[:len(prefix)], prefix)
+        third = raw[len(prefix):]
+        header = bundle.HEADER.unpack(third[:64])
+        self.assertEqual(header[0], b'AEDEVGC1')
+        self.assertEqual(third[32:64], bytes(32))
+        self.assertEqual(64 + sum(header[1:]), len(third))
+        self.assertLessEqual(len(third), 196 * 1024)
+        at = 64
+        members = []
+        for n in header[1:]:
+            self.assertGreater(n, 0)
+            members.append(third[at:at+n])
+            at += n
+        image, notice, descriptor, record, target, modes = members
+        self.assertEqual(image, binary)
+        self.assertEqual(len(notice), 18652)
+        self.assertEqual(hashlib.sha256(notice[:666]).hexdigest(), bundle.WC_LICENSE)
+        self.assertEqual(hashlib.sha256(notice[666:]).hexdigest(), bundle.PAIR_GPL)
+        rows = [row.split(b'\t') for row in record.splitlines()]
+        files = [row for row in rows if row[0] == b'file']
+        self.assertEqual([r[3] for r in files], [b'usr/bin/cut', b'usr/bin/grep',
+            b'usr/share/licenses/toybox-dev/gpl-2.0.txt', b'usr/share/licenses/toybox-dev/license.txt'])
+        self.assertEqual(files[0][1:3], files[1][1:3])
+        self.assertEqual([r[4] for r in files], [b'0555', b'0555', b'0600', b'0600'])
+        self.assertEqual(modes, b''.join(r[4] + b'\t' + r[3] + b'\n' for r in files))
+        manifest = b''.join(b'\t'.join(r[1:4]) + b'\n' for r in files)
+        self.assertIn([b'evidence', b'manifest_hash',
+                       b'sha256:' + hashlib.sha256(manifest).hexdigest().encode()], rows)
+        fields = dict(row.split('=', 1) for row in descriptor.decode().splitlines())
+        for name, member in [('record', record), ('target', target), ('modes', modes)]:
+            self.assertEqual(fields[name + '_sha256'], hashlib.sha256(member).hexdigest())
+        for value in [bundle.PAIR_PATCH, fit['selection']['config_sha256'],
+                      fit['sdk_receipt_sha256'], fit['sdk_stage_sha256'], tools]:
+            self.assertIn(value.encode(), target)
+        self.assertIn(b'argument_grep=GENERATE_STDIO_H_FALSE"]=""\n', target)
+        self.assertIn(b'argument_cut=-f3\n', target)
+        self.assertIn(b'stdin=checked-home-file\n', target)
+        fit_hash = hashlib.sha256(bundle.json.dumps(fit, sort_keys=True,
+            separators=(',', ':')).encode('ascii')).hexdigest().encode()
+        self.assertIn(b'fit_sha256=' + fit_hash + b'\n', target)
+        # At these sizes, decimal size fields have the same width.
+        reference = binary.ljust(177152, b'x')
+        measured = bundle.pack_development(executable(), wc, tools, wc_fit,
+                                          reference, self.pair_fit(reference, tools))
+        overhead = len(measured) - len(prefix) - len(reference)
+        for extra in (0, 1):
+            candidate = binary.ljust(196*1024-overhead+extra, b'x')
+            if extra:
+                with self.assertRaises(ValueError):
+                    bundle.pack_development(executable(), wc, tools, wc_fit,
+                                            candidate, self.pair_fit(candidate, tools))
+            else:
+                packed = bundle.pack_development(executable(), wc, tools, wc_fit,
+                                                 candidate, self.pair_fit(candidate, tools))
+                self.assertEqual(len(packed)-len(prefix), 196*1024)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'package.tsv'
+            path.write_bytes(record)
+            subprocess.run(['/usr/bin/awk', '-v', 'mode=record', '-v', 'expected=toybox-dev',
+                            '-f', str(ROOT / 'mk/state-schema.awk'), str(path)], check=True)
+
+    def test_pair_rejects_drift_and_wrong_program(self):
+        tools = 'a' * 64
+        binary = executable() + b'pair'
+        good = self.pair_fit(binary, tools)
+        changes = [
+            ('provider_profile', 'development-wc'), ('source', {}),
+            ('source', dict(sha256=bundle.WC_SOURCE, patches=[])),
+            ('tools_sha256', 'b' * 64), ('builder_sha256', 'b' * 64),
+            ('miniconfig_sha256', 'b' * 64), ('line_read_patch', {}),
+            ('commands', []), ('commands', [dict(status='failed')]),
+            ('status', 'failed'), ('sdk_stage_sha256', 'wrong'),
+        ]
+        for field, value in changes:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                bundle.pair_fit_members(binary, tools, dict(good, **{field:value}))
+        for where, field, value in [
+                ('selection', 'effective_table', 'APPLET(grep)'),
+                ('selection', 'active_config', []),
+                ('selection', 'config_sha256', 'b' * 64),
+                ('line_read_patch', 'before_after', {}),
+                ('candidates', 'extra', {}),
+                ('candidate', 'effective_table', 'APPLET(cut)'),
+                ('candidate', 'undefined_symbols', ['missing']),
+                ('candidate', 'syscall_instruction_sites', 1)]:
+            changed = copy.deepcopy(good)
+            (changed['candidates']['grep-cut'] if where=='candidate' else changed[where])[field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                bundle.pair_fit_members(binary, tools, changed)
+        with self.assertRaises(ValueError):
+            bundle.pair_fit_members(binary + b'x', tools, good)
+        too_big = binary.ljust(176 * 1024 + 1, b'x')
+        with self.assertRaises(ValueError):
+            bundle.pair_fit_members(too_big, tools, self.pair_fit(too_big, tools))
+        wc = executable() + b'wc'
+        with self.assertRaises(ValueError):
+            bundle.pack_development(executable(), wc, tools, self.wc_fit(wc, tools),
+                                    wc, self.pair_fit(wc, tools))
+        for members in [(b'x',)*5, (b'x',)*5+(b'',), (b'x',)*7]:
+            with patch.object(bundle, 'pair_fit_members', return_value=members):
+                with self.assertRaises(ValueError):
+                    bundle.pack_development(executable(), wc, tools, self.wc_fit(wc, tools), binary, good)
+        with patch.object(bundle, 'pack_pair', return_value=b'x' * (344*1024)):
+            with self.assertRaises(ValueError):
+                bundle.pack_development(executable(), wc, tools, self.wc_fit(wc, tools), binary, good)
+        original = Path.read_bytes
+        def altered(path):
+            data = original(path)
+            return data[:-1] if path.name == 'gpl-2.0.txt' else data
+        with patch.object(Path, 'read_bytes', altered):
+            with self.assertRaisesRegex(ValueError, 'notices'):
+                bundle.pair_fit_members(binary, tools, good)
+        with patch.object(bundle, 'pair_fit_members', return_value=(b'x' * (196*1024),) * 6):
+            with self.assertRaises(ValueError):
+                bundle.pack_development(executable(), wc, tools, self.wc_fit(wc, tools), binary, good)
 
     def test_rejects_wrong_identity_and_size(self):
         for tools in ['', 'A' * 64, 'a' * 63, 'x' * 64, None]:
