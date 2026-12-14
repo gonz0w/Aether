@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-OPENZFS-ROOTS.md": {
+      "status": "experimental-reference",
+      "validation": "Create three child roots with the existing writable provider over host doubles and compile both target objects.",
+      "gap": "Private engine operation only. Pool and partition binding, properties, export and cold guest verification remain open."
+    },
     "docs/NATIVE-STORAGE-GPT.md": {
       "status": "experimental-reference",
       "validation": "Inspect and preview a fresh disk, apply the reviewed GPT, then validate both copies and all media independently.",
@@ -543,6 +548,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-OPENZFS-ROOTS",
+      "reference": "docs/NATIVE-OPENZFS-ROOTS.md",
+      "owner": "OpenZFS engine and userland file service",
+      "budget_seconds": 180,
+      "command": "With the documented SDK, OpenZFS and tool inputs, PYTHONPATH=tests python3 -B -m unittest -v test_openzfs_zpl_roots.FreshRoots.test_create_and_reopen test_openzfs_zpl_roots.FreshRoots.check_target_provider",
+      "invariants": "Fixed dataset names on one approved pool. Require callback success and provider verification before advancing.",
+      "oracle": "Verify the three root directories and cleanup. Reject wrong pool, existing dataset, ENOSPC, incomplete initialization and corrupt readback. Link the target provider objects.",
+      "gaps": "Host API doubles and relocatable link only. No disk effects or guest."
+    },
     {
       "id": "AT-STORAGE-GPT",
       "reference": "docs/NATIVE-STORAGE-GPT.md",
