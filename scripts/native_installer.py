@@ -82,7 +82,7 @@ def check():
             run(tests)
 
 
-def prepare(out=OUT, *, inventory=False, claim=False):
+def prepare(out=OUT, *, inventory=False, claim=False, gpt=False):
     image = out / 'image'
     verify()
     out.mkdir(mode=0o700, parents=True)
@@ -94,12 +94,15 @@ def prepare(out=OUT, *, inventory=False, claim=False):
         rust.extend(['--cfg', 'storage_inventory'])
     if claim:
         rust.extend(['--cfg', 'storage_claim'])
+    if gpt:
+        rust.extend(['--cfg', 'storage_gpt'])
     owner = image / 'init.raw'
     client = image / 'installer.elf'
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         run(*rust, '-Clink-arg=-Tuser/native-connections/large-linker.ld',
             '-Clink-arg=--oformat=binary', f'--emit=link={owner},asm={image / "init.s"}', stage(Path(tmp)))
-    run(*rust, '-Clink-arg=-Tuser/native-init/sustained-worker.ld', CLIENT, '-o', client)
+    run(*rust, *(['-Clink-arg=--defsym=gpt_worker=1'] if gpt else []),
+        '-Clink-arg=-Tuser/native-init/sustained-worker.ld', CLIENT, '-o', client)
     # ABI22 requires three image entries. There is only one executable choice.
     worker = client.read_bytes()
     code = owner.read_bytes()
@@ -112,6 +115,7 @@ def prepare(out=OUT, *, inventory=False, claim=False):
     run('zig', 'build', '-Dsmp=false', '-Dnative-init-sustained=true',
         *(['-Dnative-storage-inventory=true'] if inventory else []),
         *(['-Dnative-storage-claim=true'] if claim else []),
+        *(['-Dnative-storage-gpt=true'] if gpt else []),
         f'-Dnative-c-image={bundle}', '-p', image, *cache)
     for path in (owner, client, bundle, image / 'aether.iso'):
         print(digest(path), path.name, path.stat().st_size)
@@ -145,10 +149,31 @@ def keyboard(fd):
         termios.tcsetattr(fd, termios.TCSANOW, saved)
 
 
-def interact(process, live, log, keys, reply, claim):
+def gpt_commands(plan, preview):
+    target = int.from_bytes(plan[88:96], 'little')
+    generation = int.from_bytes(plan[16:24], 'little')
+    binding = f'id {target:016x} generation {generation:016x} state '
+    refs = (f'AEGPT1 disk-guid {plan[120:136].hex()}\r\n'
+            f'AEGPT1 partition EFI guid {plan[136:152].hex()} start 2048 sectors 524288\r\n'
+            f'AEGPT1 partition ZFS guid {plan[152:168].hex()} start 526336 sectors 520192\r\n')
+    blank = f'AEGPT1 inspect {binding}blank\r\n'
+    yield b'i', 'inspect', blank + 'Choice> '
+    yield b'p', 'preview', (blank + refs +
+                            'AEGPT1 preview writes 1048543,1048575,2,1,0 sectors 1 each\r\nChoice> ')
+    if not preview:
+        yield b'a', 'apply', f'AEGPT1 apply {binding}valid\r\n{refs}Choice> '
+        yield b'i', 'inspect', f'AEGPT1 inspect {binding}valid\r\n{refs}Choice> '
+    yield b'2', 'close', ('\r\nNATIVE terminal slot=0 generation=1 kind=1 detail=0\n'
+                           '[OK] GPT session closed\r\n')
+
+
+def interact(process, live, log, keys, reply, claim, gpt, gpt_preview):
     deadline = time.monotonic() + 30
     data = bytearray()
     expected = CLAIM_READY if claim else MENU
+    if gpt is not None:
+        steps = gpt_commands(gpt, gpt_preview)
+        expected = b'AEGPT1 ready\r\nChoice> '
     cancelled = False
     shown = 0
     while time.monotonic() < deadline:
@@ -181,7 +206,9 @@ def interact(process, live, log, keys, reply, claim):
             shown = len(serial)
         if serial != expected or cancelled:
             continue
-        if live:
+        if gpt is not None:
+            key, operation, response = next(steps)
+        elif live:
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             key = os.read(sys.stdin.fileno(), 1)
@@ -195,6 +222,10 @@ def interact(process, live, log, keys, reply, claim):
             raise RuntimeError('Serial input failed')
         # Keep the action and prompt offset, never arbitrary operator text.
         cancelled = key in (b'2', b'\x03')
+        if gpt is not None:
+            keys.append([len(data), operation])
+            expected += response.encode('ascii')
+            continue
         action = 'cancel' if cancelled else 'inventory' if key == b'1' else 'invalid'
         keys.append([len(data), 'close' if claim else action])
         if claim:
@@ -204,7 +235,8 @@ def interact(process, live, log, keys, reply, claim):
     raise TimeoutError('Installer did not halt within 30 seconds')
 
 
-def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED, claim=False):
+def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED,
+         claim=False, gpt=None, gpt_preview=False):
     verify()
     if digest(iso) != expected:
         raise ValueError('Image differs from the reviewed SHA-256')
@@ -230,7 +262,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
             with keyboard(sys.stdin.fileno() if live else None), subprocess.Popen(
                     args, pass_fds=fds, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors) as process:
                 try:
-                    interact(process, live, log, keys, reply, claim)
+                    interact(process, live, log, keys, reply, claim, gpt, gpt_preview)
                 finally:
                     stopping = process.poll() is None
                     if stopping:
@@ -250,17 +282,42 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
 
 USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256\n'
          '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
-         '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256')
+         '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256\n'
+         '       python3 -B scripts/native_installer.py gpt check | prepare | inspect | preview|boot ISO_SHA256 PLAN_SHA256')
 
 
 def main(args):
     if args == ['--help']:
         print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
               'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
+              'GPT boot writes five approved sectors. See docs/NATIVE-STORAGE-GPT.md.',
               'Claim boot writes one approved sector. See docs/NATIVE-STORAGE-CLAIM.md.',
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
     elif args == ['--version']:
         print('aether-installer-experiment 1')
+    elif args[:1] == ['gpt']:
+        import storage_gpt
+        if args[1:] == ['prepare']:
+            prepare(storage_gpt.OUT, inventory=True, gpt=True)
+            storage_gpt.prepare()
+        elif args[1:] == ['check']:
+            storage_gpt.check()
+            with tempfile.TemporaryDirectory() as tmp:
+                tests = Path(tmp) / 'client'
+                run(*RUST, '--cfg', 'storage_inventory', '--cfg', 'storage_gpt',
+                    '--test', CLIENT, '-o', tests)
+                run(tests)
+                run('zig', 'test', 'kernel/native_metadata_claim.zig',
+                    '--cache-dir', Path(tmp) / 'cache', '--global-cache-dir', Path(tmp) / 'global')
+        elif args[1:] == ['inspect']:
+            if storage_gpt.inspect()['state'] not in ('exact approved GPT', 'blank and unchanged'):
+                return 1
+        elif (len(args) == 4 and args[1] in ('preview', 'boot')
+              and all(re.fullmatch('[0-9a-f]{64}', value) for value in args[2:])):
+            storage_gpt.launch(boot, args[2], args[3], preview=args[1] == 'preview')
+        else:
+            print(USAGE, file=sys.stderr)
+            return 64
     elif args[:1] == ['claim']:
         import storage_claim
         if args[1:] == ['prepare']:

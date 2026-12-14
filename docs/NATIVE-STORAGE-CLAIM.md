@@ -3,7 +3,8 @@
 The [#233](https://github.com/gonz0w/Aether/issues/233) experiment gives
 one native Rust worker authority over one approved extent on a disposable
 QEMU disk. The installer owns operator interaction, target selection and
-layout. Aether enforces the binding and completion rules. The ordinary
+layout. Aether enforces the binding and completion rules. The separate [GPT command](NATIVE-STORAGE-GPT.md) uses a different grant for
+five fixed metadata sectors. The ordinary
 [read-only inventory](NATIVE-STORAGE-INVENTORY.md) has no claim operations.
 
 ## Reviewed plan and trust boundary

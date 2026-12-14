@@ -35,26 +35,38 @@ fn config(function: u32, offset: u8) u32 {
     );
 }
 
-fn file(comptime path: []const u8, comptime length: usize) ?[length]u8 {
+fn readFile(comptime path: []const u8, bytes: []u8) bool {
     selectFile(0x19);
     var count_bytes: [4]u8 = undefined;
     readBytes(&count_bytes);
     const count = std.mem.readInt(u32, &count_bytes, .big);
-    if (count > 256) return null;
+    if (count > 256) return false;
     var selector: ?u16 = null;
     for (0..count) |_| {
         var entry: [64]u8 = undefined;
         readBytes(&entry);
         if (!std.mem.eql(u8, std.mem.sliceTo(entry[8..], 0), path)) continue;
         const key = std.mem.readInt(u16, entry[4..6], .big);
-        if (selector != null or std.mem.readInt(u32, entry[0..4], .big) != length or
-            key < 0x20 or key >= 0x4000 or entry[6] != 0 or entry[7] != 0) return null;
+        if (selector != null or std.mem.readInt(u32, entry[0..4], .big) != bytes.len or
+            key < 0x20 or key >= 0x4000 or entry[6] != 0 or entry[7] != 0) return false;
         selector = key;
     }
-    selectFile(selector orelse return null);
+    selectFile(selector orelse return false);
+    readBytes(bytes);
+    return true;
+}
+
+fn file(comptime path: []const u8, comptime length: usize) ?[length]u8 {
     var bytes: [length]u8 = undefined;
-    readBytes(&bytes);
-    return bytes;
+    return if (readFile(path, &bytes)) bytes else null;
+}
+
+pub fn metadataIds() ?[48]u8 {
+    return file("opt/org.aether/gpt", 48);
+}
+
+pub fn metadataApproval(bytes: *[2728]u8) bool {
+    return readFile("opt/org.aether/claim", bytes);
 }
 
 pub fn approval() ?[144]u8 {

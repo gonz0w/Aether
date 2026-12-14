@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-STORAGE-GPT.md": {
+      "status": "experimental-reference",
+      "validation": "Inspect and preview a fresh disk, apply the reviewed GPT, then validate both copies and all media independently.",
+      "gap": "Fixed 512 MiB QEMU target. No formatting, pool creation, repair or boot from the disk."
+    },
     "docs/NATIVE-STORAGE-CLAIM.md": {
       "status": "experimental-reference",
       "validation": "Check denial and retirement, then verify the approved one-sector write against all three media.",
@@ -538,6 +543,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-STORAGE-GPT",
+      "reference": "docs/NATIVE-STORAGE-GPT.md",
+      "owner": "userland, kernel and sys-init",
+      "budget_seconds": 180,
+      "command": "python3 -B scripts/native_installer.py gpt check then gpt prepare. With review and approval run gpt boot ISO_SHA256 PLAN_SHA256 once within 30 seconds.",
+      "invariants": "Read-only preview. Only the matching first worker may submit the five exact approved sectors once. Flush the backup before publishing the primary.",
+      "oracle": "Deny invalid layouts, stale or changed requests and replay. Match both arrays, checksums, PMBR, stable references, all other bytes, client reclaim and stop.",
+      "gaps": "Interruptions use host controls. Fixed QEMU media only, no formatting or physical durability qualification."
+    },
     {
       "id": "AT-STORAGE-CLAIM",
       "reference": "docs/NATIVE-STORAGE-CLAIM.md",

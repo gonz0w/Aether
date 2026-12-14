@@ -242,7 +242,9 @@ pub extern "C" fn _start(
     let message: &[u8] = match session() {
         #[cfg(storage_claim)]
         Ok(true) => b"[OK] Claim session closed\r\n",
-        #[cfg(not(storage_claim))]
+        #[cfg(storage_gpt)]
+        Ok(true) => b"[OK] GPT session closed\r\n",
+        #[cfg(not(any(storage_claim, storage_gpt)))]
         Ok(true) => b"[CANCELLED] Installer closed\r\n",
         Ok(false) => b"\r\n[FAILED] Installer stopped\r\n",
         Err(()) => end(2),
