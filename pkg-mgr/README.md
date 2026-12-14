@@ -27,6 +27,7 @@ pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
 
 ## Start here
 
+- [Offline base preflight](docs/OFFLINE-BASE.md) checks a pinned development build and sizes optional installs without touching a target.
 - [CLI usage](docs/CLI.md): inspect, import, compare, and finish private-root replacements.
 - [Project direction](.planning/PROJECT.md): goals and boundaries.
 - [Architecture and integration](docs/ARCHITECTURE.md): current command path, Aether, and sys-init responsibilities.
