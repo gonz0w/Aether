@@ -17,9 +17,10 @@ pub const Driver = struct {
     physical: u64,
     virtual: u64,
     readonly: bool = false,
+    installed: bool = false,
 
     pub fn current(self: Driver, review: *const Inventory.Observation, attached: bool) bool {
-        const now = Inventory.read() orelse return false;
+        const now = (if (self.installed) Inventory.readInstalled() else Inventory.read()) orelse return false;
         var pci = review.pci;
         // Attachment enables I/O and bus mastering and masks INTx.
         if (attached) pci.command[1] |= 0x405;

@@ -46,7 +46,18 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_package_mawk", native_package_mawk);
     if (native_package_mawk and !native_package_hash)
         @panic("package mawk requires the package filesystem and shell closure");
-    const development = b.option(bool, "native-development", "Interactive single-package filesystem session") orelse false;
+    const live = b.option(bool, "native-development", "Interactive single-package filesystem session") orelse false;
+    const installed = b.option([]const u8, "native-installed", "Installed session payload and target SHA-256 pins");
+    var pins: [64]u8 = @splat(0);
+    if (installed) |encoded| {
+        if (live or encoded.len != 128) @panic("installed session requires two pins and excludes live development");
+        _ = std.fmt.hexToBytes(&pins, encoded) catch @panic("invalid installed session pins");
+        if (std.mem.allEqual(u8, pins[0..32], 0) or std.mem.allEqual(u8, pins[32..], 0))
+            @panic("missing installed session pin");
+    }
+    options.addOption(bool, "native_installed", installed != null);
+    options.addOption([64]u8, "native_installed_pins", pins);
+    const development = live or installed != null;
     options.addOption(bool, "native_development", development);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
@@ -248,6 +259,9 @@ pub fn build(b: *std.Build) void {
     const install = b.option(bool, "native-storage-install", "Install or verify the sealed development base") orelse false;
     if (install and !partition) @panic("base installation requires the root partition profile");
     options.addOption(bool, "native_storage_install", install);
+    if (installed != null and (!native_fs_application_profile or !native_zsh_home_redirection or
+        inventory or partition or service_skip_budget or native_zsh_operator_note))
+        @panic("installed partition requires the isolated interactive application profile");
     if (native_fs_session and (release_artifact or native_c_image == null or smp or
         !native_session_lifecycle or !native_service_activation or !service_zpl_budget or
         !native_service_workers or !native_service_block or !service_cleanup_trace or
@@ -390,6 +404,11 @@ pub fn build(b: *std.Build) void {
     kernel.entry = .{ .symbol_name = "_start" };
     kernel.setLinkerScript(b.path("kernel/arch/x86_64/linker.ld"));
     b.step("kernel-check", "Compile the selected kernel without install, image assembly or execution").dependOn(&kernel.step);
+    if (installed != null) {
+        b.step("installed-kernel", "Install only the pinned kernel without creating an image")
+            .dependOn(&b.addInstallArtifact(kernel, .{}).step);
+        return;
+    }
     b.installArtifact(kernel);
     const user = b.addSystemCommand(&.{ "python3", "scripts/user.py" });
     const user_image = user.addOutputFileArg("protection.bin");

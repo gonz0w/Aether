@@ -6,6 +6,8 @@ const Metadata = @import("native_metadata_claim.zig");
 const Inventory = @import("arch/x86_64/storage_inventory.zig");
 const Block = @import("arch/x86_64/block.zig");
 
+const Roles = @import("arch/x86_64/native_import_roles.zig");
+const Sha256 = std.crypto.hash.sha2.Sha256;
 const first = 526336;
 const count = 520192;
 const sectors = 1048576;
@@ -16,10 +18,12 @@ pub const Observation = Inventory.Observation;
 pub const Driver = struct {
     device: Metadata.Driver,
 
-    fn observe(_: Driver) ?Observation {
+    fn observe(self: Driver) ?Observation {
+        if (self.device.installed) return Inventory.readInstalled();
         return Inventory.read();
     }
-    fn approved(_: Driver, plan: *Plan) bool {
+    fn approved(self: Driver, plan: *Plan) bool {
+        if (self.device.installed) return Inventory.installedApproval(plan);
         return Inventory.rootApproval(plan);
     }
     fn bound(self: Driver, bar: u32) bool {
@@ -31,13 +35,37 @@ fn number(bytes: *const [8]u8) u64 {
     return std.mem.readInt(u64, bytes, .little);
 }
 
-// The launcher validates the canonical GPT and either blank creation bytes or
-// the stopped export receipt, then holds the descriptors through this boot.
-fn matches(plan: *const Plan, raw: *const Inventory.Snapshot, readonly: bool) bool {
-    if (!Claim.directTarget(raw, sectors * 512) or
+// The trusted launcher owns freshness, the stopped disk digest and descriptor
+// exclusion. Bind the stable selection independently of those per-boot fields.
+pub const Pins = [64]u8;
+
+pub fn payloadMatches(pins: *const Pins, envelope: []const u8) bool {
+    var digest: [32]u8 = undefined;
+    Sha256.hash(envelope, &digest, .{});
+    return std.mem.eql(u8, &digest, pins[0..32]);
+}
+
+fn installedMatches(pins: *const Pins, plan: *const Plan, raw: *const Inventory.Snapshot) bool {
+    if (!std.mem.eql(u8, plan[0..8], "AEZFI001") or !std.mem.eql(u8, raw[0..8], "AEINS001") or
+        number(raw[8..16]) == 0 or number(raw[16..24]) == 0 or number(raw[24..32]) != sectors * 512 or
+        std.mem.allEqual(u8, raw[32..64], 0) or !std.mem.eql(u8, raw[80..112], pins[0..32]) or
+        number(raw[64..72]) == 0 or number(raw[72..80]) == 0 or number(raw[64..72]) == number(raw[72..80])) return false;
+    var hash = Sha256.init(.{});
+    hash.update(raw[16..32]);
+    hash.update(raw[64..80]);
+    hash.update(plan[120..]);
+    var digest: [32]u8 = undefined;
+    hash.final(&digest);
+    return std.mem.eql(u8, &digest, pins[32..]);
+}
+
+fn matches(plan: *const Plan, raw: *const Inventory.Snapshot, readonly: bool, installed: ?*const Pins) bool {
+    if (!std.mem.eql(u8, plan[8..120], raw)) return false;
+    if (installed) |pins| {
+        if (readonly or !installedMatches(pins, plan, raw)) return false;
+    } else if (!Claim.directTarget(raw, sectors * 512) or
         !std.mem.eql(u8, raw[104..112], &.{ 6, 8, 2, 0, 0, 0, 0, 0 }) or
-        !std.mem.eql(u8, plan[0..8], if (readonly) "AEZFR001" else "AEZFS001") or !std.mem.eql(u8, plan[8..120], raw))
-        return false;
+        !std.mem.eql(u8, plan[0..8], if (readonly) "AEZFR001" else "AEZFS001")) return false;
     const disk = plan[120..136];
     const esp = plan[136..152];
     const zfs = plan[152..168];
@@ -70,6 +98,7 @@ fn sameMetadata(device: anytype, plan: *const Plan) bool {
 
 pub const Owner = struct {
     readonly: bool = false,
+    installed: ?*const Pins = null,
     phase: enum { available, retired, attached, held, closed } = .available,
     plan: Plan = undefined,
     bar: u32 = 0,
@@ -88,7 +117,7 @@ pub const Owner = struct {
     fn acquire(self: *Owner, driver: anytype) i64 {
         self.phase = .retired;
         const review = driver.observe() orelse return -116;
-        if (!driver.approved(&self.plan) or !matches(&self.plan, &review.snapshot, self.readonly)) return -13;
+        if (!driver.approved(&self.plan) or !matches(&self.plan, &review.snapshot, self.readonly, self.installed)) return -13;
         if (!driver.device.current(&review, false)) return -116;
         self.bar = review.pci.bars[1];
         driver.device.start(self.bar);
@@ -108,7 +137,10 @@ pub const Owner = struct {
     pub fn call(self: *Owner, caller: Caller, recipient: ?Caller, op: u64, cap: u64, a: u64, b: u64, length: u64, memory: anytype, driver: anytype) i64 {
         if (!caller.live or cap != 0xf101) return -13;
         if (op == 0x27005) {
-            if (caller.slot != 2) return -13;
+            if (self.installed != null) {
+                // The bootstrap supervisor is never replaced and has generation zero.
+                if (caller.slot != Roles.owner_slot or caller.generation != 0) return -13;
+            } else if (caller.slot != 2) return -13;
             if (self.phase != .available) return -9;
             const engine = recipient orelse return -9;
             if (engine.slot != 0 or engine.generation != 1 or !engine.live) return -13;

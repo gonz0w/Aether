@@ -113,11 +113,15 @@ def start_preflight_source(*, omit=False):
     if omit:
         guard = block(prefix, '    if (combined_application_profile)')
         prefix = prefix.replace(guard, '', 1)
-        prefix += '    _ = combined_application_profile; _ = envelope;\n'
+        prefix += '    _ = combined_application_profile;\n'
     prefix = prefix.replace('@import("build_options")', 'O')
     note = '' if omit else '    const combined_operator_note=@hasDecl(O,"native_zsh_operator_note") and O.native_zsh_operator_note;\n'
     prefix = prefix.replace('@panic("invalid filesystem application envelope")', 'return false')
     return r'''const std=@import("std");const FsSession=@import("session");
+const installed_profile=false;const development=false;
+const Partition=@compileError("UNEXPECTED_PARTITION");const partition_owner=@compileError("UNEXPECTED_PARTITION");
+const require=@compileError("UNEXPECTED_PARTITION");
+fn importEnabled()bool{return false;}fn queryEnabled()bool{return false;}
 var effects:usize=0;
 fn check(ok:bool,comptime label:[]const u8)void{if(!ok){std.debug.print("{s}\n",.{label});std.process.exit(91);}}
 fn early(comptime O:type,envelope:[]const u8)bool{

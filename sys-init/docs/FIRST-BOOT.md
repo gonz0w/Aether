@@ -100,7 +100,8 @@ a replacement installation.
 The [installed build](../../docs/NATIVE-INSTALLED-ENGINE.md) pairs a native
 OpenZFS engine with an ABI32 sys-init supervisor. It preserves the original
 development profile and does not supply a bootable image. Running the pair
-requires a future launcher with an exclusive installed partition grant.
+requires the [installed kernel profile](../../docs/NATIVE-INSTALLED-ENGINE.md#installed-partition-profile)
+and a trusted launcher that holds the selected backing exclusively.
 
 1. Sys-init starts the engine and requests a transfer of the 520,192 sectors
    relative to that partition with read, write and flush rights. The engine
