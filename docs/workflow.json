@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-INSTALLED-ENGINE.md": {
+      "status": "experimental-reference",
+      "validation": "Verify the installed service selection and lifecycle on the host and measure native ELF admission.",
+      "gap": "Build only. The installed partition grant, sys-init handoff and guest execution remain separate."
+    },
     "docs/NATIVE-UEFI-BUNDLE.md": {
       "status": "experimental-reference",
       "validation": "Check the native FAT32 generator, compare the complete preview and inspect its files independently.",
@@ -573,6 +578,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-INSTALLED-ENGINE",
+      "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
+      "owner": "storage and filesystem service",
+      "budget_seconds": 120,
+      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_installed_engine test_root_pool test_root_install test_storage_install",
+      "invariants": "Check the exported pool, bootfs and six private files before serving the home dataset.",
+      "oracle": "Deny wrong identities, short reads, partial roots, unconfirmed service outcomes and failed export.",
+      "gaps": "Host controls only. See the reference for native admission. No disk or guest execution."
+    },
     {
       "id": "AT-UEFI-BUNDLE",
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",

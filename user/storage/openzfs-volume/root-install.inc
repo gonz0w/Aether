@@ -70,25 +70,37 @@ static int install_contents(spa_t *spa, aether_zpl_view *view,
                             const aether_zpl_node *file, unsigned index)
 {
     size_t size = base_size(index);
+#ifdef AETHER_INSTALLED_SERVICE
+    SHA2_CTX ctx;
+    SHA2Init(SHA256, &ctx);
+#endif
     for (size_t offset = 0; offset < size;) {
+        size_t count = size - offset;
+        if (count > ROOT_INSTALL_CHUNK)
+            count = ROOT_INSTALL_CHUNK;
+#ifndef AETHER_INSTALLED_SERVICE
         const unsigned char *bytes = NULL;
-        size_t count = 0, expected = size - offset;
-        if (expected > ROOT_INSTALL_CHUNK)
-            expected = ROOT_INSTALL_CHUNK;
-        int error = base_chunk(index, offset, &bytes, &count);
+        size_t decoded = 0;
+        int error = base_chunk(index, offset, &bytes, &decoded);
         if (error)
             return error;
-        if (!bytes || count != expected)
+        if (!bytes || decoded != count)
             return EIO;
+#endif
         for (size_t copied = 0; copied < count;) {
             size_t wanted = count - copied, got = 0;
             if (wanted > sizeof(install_readback))
                 wanted = sizeof(install_readback);
-            error = aether_zpl_read(view, file->object, file->generation,
+            int error = aether_zpl_read(view, file->object, file->generation,
                 offset + copied, install_readback, wanted, &got);
             if (error)
                 return error;
-            if (got != wanted || memcmp(install_readback, bytes + copied, wanted))
+            if (got != wanted)
+                return EIO;
+#ifdef AETHER_INSTALLED_SERVICE
+            SHA2Update(&ctx, install_readback, wanted);
+#else
+            if (memcmp(install_readback, bytes + copied, wanted))
                 return EIO;
 #ifdef AETHER_ROOT_SETTINGS
             if (!spa_writeable(spa) && index == 4) {
@@ -97,12 +109,19 @@ static int install_contents(spa_t *spa, aether_zpl_view *view,
                 memcpy(install_settings + offset + copied, install_readback, wanted);
             }
 #endif
+#endif
             copied += wanted;
         }
         arc_flush(spa, B_FALSE);
         offset += count;
     }
+#ifdef AETHER_INSTALLED_SERVICE
+    unsigned char digest[32];
+    SHA2Final(digest, &ctx);
+    return memcmp(digest, base_files[index].digest, sizeof(digest)) ? EIO : 0;
+#else
     return 0;
+#endif
 }
 
 static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
@@ -132,12 +151,53 @@ static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
     return 0;
 }
 
+#ifdef AETHER_INSTALLED_SERVICE
+/* The dataset is private to the service. Accept pristine storage or both
+ * existing roots, and reject an interrupted or unrelated top-level layout. */
+static int install_home(aether_zpl_view *view, const aether_zpl_node *root)
+{
+    aether_zpl_node children[2] = {0};
+    const char *const names[] = {"pkg", "home"};
+    unsigned found = 0;
+    for (unsigned i = 0; i < 2; ++i) {
+        int error = aether_zpl_lookup(view, root->object, root->generation,
+            (const unsigned char *)names[i], strlen(names[i]), &children[i]);
+        if (error == ENOENT)
+            continue;
+        if (error)
+            return error;
+        aether_zpl_metadata actual = {0};
+        const aether_zpl_node *node = &children[i];
+        error = aether_zpl_getattr(view, node->object, node->generation, &actual);
+        if (error)
+            return error;
+        if (!node->object || !node->generation || node->object == root->object ||
+            (i && node->object == children[0].object) ||
+            actual.node.object != node->object || actual.node.generation != node->generation ||
+            actual.node.mode != (S_IFDIR | 0700) || actual.node.size != node->size ||
+            actual.node.size < 2 || actual.node.size > 4098 || actual.uid != 1000 ||
+            actual.gid != 1000 || actual.parent != root->object || actual.links != 2)
+            return EIO;
+        ++found;
+    }
+    if (found != 0 && found != 2)
+        return EIO;
+    return install_metadata(view, root, root->object, S_IFDIR | 0755,
+                             2 + found, 2 + found);
+}
+#endif
+
 static int verify_install(spa_t *spa)
 {
     int error = 0;
 #ifdef AETHER_ROOT_SETTINGS
     install_settings_ready = 0;
     memset(install_settings, 0, sizeof(install_settings));
+#endif
+#ifdef AETHER_INSTALLED_SERVICE
+    if (!spa_writeable(spa))
+        return EROFS;
+    error = aether_install_validate();
 #endif
     for (unsigned i = 0; !error && i < 3; ++i) {
         aether_zpl_view *view = NULL;
@@ -148,7 +208,12 @@ static int verify_install(spa_t *spa)
         if (!error)
             error = aether_zpl_root(view, &root);
         if (!error && i != 1)
+#ifdef AETHER_INSTALLED_SERVICE
+            error = i == 2 ? install_home(view, &root)
+                : install_metadata(view, &root, root.object, S_IFDIR | 0755, 2, 2);
+#else
             error = install_metadata(view, &root, root.object, S_IFDIR | 0755, 2, 2);
+#endif
         if (!error && i == 1)
             error = install_child(view, &root, AETHER_INSTALL_FILES, &directory);
         if (!error && i == 1)
@@ -156,7 +221,9 @@ static int verify_install(spa_t *spa)
         aether_zpl_close(&view);
     }
 #ifdef AETHER_ROOT_SETTINGS
+#ifndef AETHER_INSTALLED_SERVICE
     install_settings_ready = !error && !spa_writeable(spa);
+#endif
 #endif
     return error;
 }

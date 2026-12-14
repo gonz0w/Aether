@@ -39,27 +39,48 @@ def need(condition, message):
         raise ValueError(message)
 
 
+def installed_index(base_install, source, pin, settings, record_pin, work):
+    """Reconstruct v2 using pkg-mgr, retaining only sizes and trusted digests."""
+    identity, items = base_install.installation(source, pin, settings=settings)
+    need(len(items) == 6 and identity['record_sha256'] == record_pin,
+         'installed base differs from the reviewed v2 record')
+    rows = []
+    for raw in items:
+        checksum = ','.join(map(str, hashlib.sha256(raw).digest()))
+        rows.append(f'    {{{len(raw)}, 0, {{{checksum}}}}},')
+    table = 'static const struct base_file base_files[] = {\n' + '\n'.join(rows) + '\n};\n'
+    (work / 'base-index.inc').write_text(table, encoding='ascii')
+    return identity
+
+
 def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     root_role = args.role in ('root-create', 'root-read')
+    installed = args.role == 'installed'
+    record_pin = getattr(args, 'install_record_sha256', None)
     install_source = getattr(args, 'install_base', None)
     pin = getattr(args, 'install_lock_sha256', None)
     install = install_source is not None
-    need(install == (pin is not None) and (not install or root_role),
+    need(install == (pin is not None) and (not install or root_role or installed),
          'base installation requires a root role, development build and reviewed lock pin')
     settings_path = getattr(args, 'first_boot_settings', None)
+    if installed:
+        need(install and settings_path is not None and re.fullmatch('[0-9a-f]{64}', record_pin or ''),
+             'installed service requires the pinned base, settings and v2 record pin')
+    else:
+        need(record_pin is None, 'only the installed service accepts a v2 record pin')
     settings = None
     if settings_path is not None:
         need(install, 'first-boot settings require a pinned base installation')
         import first_boot
         settings = first_boot.read(settings_path)
     pool, leaf = getattr(args, 'pool_guid', 0), getattr(args, 'leaf_guid', 0)
-    if args.role == 'root-read':
+    if args.role == 'root-read' or installed:
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
     else:
-        need(pool == leaf == 0, 'only cold root import accepts GUIDs')
-    development = args.role == 'development'
+        need(pool == leaf == 0, 'only root import accepts GUIDs')
+    development = args.role == 'development' or installed
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
     query_role = {'query-seed-first': 'seed1', 'query-seed-second': 'seed2',
@@ -149,17 +170,20 @@ def build(args):
         sys.path.insert(0, str(ROOT / 'pkg-mgr'))
         import base_install
         try:
-            installation = base_install.seal(install_source, pin, work, settings=settings)
+            if installed:
+                installation = installed_index(base_install, install_source, pin, settings, record_pin, work)
+            else:
+                installation = base_install.seal(install_source, pin, work, settings=settings)
         except base_install.offline_base.Blocked as error:
             raise ValueError(str(error)) from error
     generated = render(roots['zfs'], sdk, work,
                        linear_import_buffers=install or import_role == 'import',
-                       root_pool=root_role, install=install)
+                       root_pool=root_role or installed, install=install and not installed, installed=installed)
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
-    if root_role:
+    if root_role or installed:
         import root_image
-        root_image.select(recipe, pool, leaf, install=install, settings=settings is not None)
+        root_image.select(recipe, pool, leaf, install=install, settings=settings is not None, installed=installed)
     if args.role == 'note':
         for index, action in recipe['note_overrides'].items():
             actions[int(index)] = action
@@ -180,7 +204,7 @@ def build(args):
                  query_role=query_role, query_inputs=query_files,
                  import_role=import_role, import_inputs=import_files,
                  import_pins=import_pins if import_role is not None else None,
-                 development=development)
+                 development=development, installed=installed)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -242,6 +266,8 @@ def build(args):
         result[key] = frontend_record['home_engine_rust'][key]
     if development:
         result['development'] = frontend_record['home_engine_rust']['development']
+    if installed:
+        result['installed'] = dict(installation, pool_guid=pool, leaf_guid=leaf, dataset='rpool/ROOT/home')
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     if root_role:
         root_image.image(work, tools, elf, args.role, pool, leaf, sha, installation)
@@ -250,9 +276,10 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('root-create', 'root-read', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')
+    parser.add_argument('--install-record-sha256', help='reviewed installed.json v2 digest')
     parser.add_argument('--install-lock-sha256', help='independently reviewed development artifact lock')
     parser.add_argument('--pool-guid', type=int, default=0)
     parser.add_argument('--leaf-guid', type=int, default=0)

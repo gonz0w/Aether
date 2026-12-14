@@ -18,13 +18,22 @@ class RootPool(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='aether-root-pool-') as temp:
             work = Path(temp)
             (work / 'root-pool.inc').write_text(source)
-            for role in ('create', 'cold'):
+            for role in ('create', 'cold', 'installed'):
                 with self.subTest(role=role):
-                    args = ['-DAETHER_ROOT_GUID=42ULL', '-DAETHER_ROOT_LEAF=43ULL'] if role == 'cold' else []
+                    args = ['-DAETHER_ROOT_GUID=42ULL', '-DAETHER_ROOT_LEAF=43ULL'] if role != 'create' else []
+                    if role == 'installed':
+                        args += ['-DAETHER_INSTALLED_SERVICE=1', '-DAETHER_ROOT_POOL=1',
+                                 '-DAETHER_ROOT_INSTALL=1', '-DAETHER_ROOT_SETTINGS=1',
+                                 '-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1',
+                                 '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1',
+                                 '-DAETHER_PACKAGE_IMPORT_PHASE=4',
+                                 '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=80']
                     binary = work / role
                     subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
                                     '-Wextra', '-Werror', '-Wno-unused-function', *args,
                                     '-I', str(work), '-I', str(VOLUME),
+                                    '-I', str(ROOT / 'userland/experiments/filesystem-service'),
+                                    '-I', str(ROOT / 'user/storage/service-runtime'),
                                     str(ROOT / 'tests/fixtures/root_pool.c'), '-o', str(binary)],
                                    check=True, timeout=30)
                     subprocess.run([str(binary)], check=True, timeout=5)

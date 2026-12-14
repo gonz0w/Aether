@@ -73,7 +73,7 @@ def install_provider(write, lifetime):
     return lifetime.replace('expected > 4096', 'expected > 131072')
 
 
-def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False, install=False):
+def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False, install=False, installed=False):
     """Use pinned upstream and tracked adapters to render a fresh engine tree."""
     sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
     from bounded_tools import run_tool
@@ -172,6 +172,21 @@ def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False,
           namespace.accounting_source((upstream / 'module/zfs/zfs_quota.c').read_text()))
     frontend = ROOT / 'userland/experiments/filesystem-service/home_native_source.py'
     home = runpy.run_path(str(frontend))
+    if installed:
+        require(root_pool and linear_import_buffers and not install, 'invalid installed provider')
+        text, _ = home['render'](ROOT / 'user/storage/service-runtime/filesystem-engine.c')
+        anchor = '    out->phases |= AETHER_FS_BLOCK;'
+        text = home['replace_once'](text, anchor, """    struct aether_volume volume;
+    if (aether_volume_bind(grant, &volume) || volume.sectors != 520192 || volume.rights != 7) {
+        error = EACCES;
+        goto failed;
+    }
+    /* As in root-engine.inc, select one ARC sublist before kernel_init. */
+    extern unsigned int zfs_multilist_num_sublists;
+    zfs_multilist_num_sublists = 1;
+""" + anchor)
+        write('launch/home-c/home-filesystem-engine.c', text)
+        return generated
     if root_pool:
         # Reuse the hash-pinned startup, grant and shutdown helpers.
         path = 'user/storage/service-runtime/filesystem-engine.c'

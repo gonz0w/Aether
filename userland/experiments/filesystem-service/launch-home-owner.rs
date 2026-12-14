@@ -306,6 +306,11 @@ pub unsafe extern "C" fn aether_fs_home_launch_serve(
         return 22;
     }
     state.home.flags |= CALLBACK;
+    #[cfg(all(fs_installed_root, not(fs_development)))]
+    compile_error!("installed root requires the development service");
+    #[cfg(fs_installed_root)]
+    const DATASET: &[u8] = b"rpool/ROOT/home\0";
+    #[cfg(not(fs_installed_root))]
     const DATASET: &[u8] = b"testpool_zstd/x86_64\0";
     // SAFETY: immutable NUL dataset, trusted labels/rights, separately aligned
     // writable result and exclusively live SPA satisfy the exact sealed entry.

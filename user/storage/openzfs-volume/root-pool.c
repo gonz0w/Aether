@@ -16,6 +16,15 @@
 #include "zpl-mutate.h"
 #include "pool-bulk-lifetime.h"
 #include "pool-flow-witness.h"
+#ifdef AETHER_INSTALLED_SERVICE
+#include "home-native.h"
+#if !defined(AETHER_ROOT_POOL) || !defined(AETHER_ROOT_GUID) || \
+    !defined(AETHER_ROOT_INSTALL) || !defined(AETHER_ROOT_SETTINGS) || \
+    !defined(AETHER_FS_DEVELOPMENT) || !defined(AETHER_FS_PACKAGE_IMPORT) || \
+    AETHER_PACKAGE_IMPORT_PHASE != 4
+#error "Installed service requires the complete selected root and HOME profile"
+#endif
+#endif
 
 extern int aether_pool_label_read(nvlist_t **);
 extern int aether_pool_label_config(nvlist_t *, nvlist_t **);
@@ -263,8 +272,10 @@ static int import_pool(void)
         error = nvlist_alloc(&props, NV_UNIQUE_NAME, 0);
     if (!error)
         error = nvlist_add_string(props, "cachefile", "none");
+#ifndef AETHER_INSTALLED_SERVICE
     if (!error)
         error = nvlist_add_uint64(props, "readonly", 1);
+#endif
     if (!error)
         error = spa_import("rpool", config, props, 0);
     nvlist_free(props);
@@ -274,6 +285,61 @@ static int import_pool(void)
 }
 #endif
 
+#ifdef AETHER_INSTALLED_SERVICE
+/* The engine owns its partition grant and initialized result. The service can
+ * borrow the writable SPA only after its immutable installation is verified.
+ * A failed service keeps the SPA for the failed-engine stop and reconciliation.
+ */
+int aether_fs_home_engine_import(struct aether_fs_home_launch_state *out)
+{
+    if (!out || out->version != 1 || out->bytes != sizeof(*out))
+        return EINVAL;
+    if (root_consumed)
+        return EALREADY;
+    root_consumed = 1;
+    int error = pool_empty();
+    if (!error)
+        error = import_pool();
+    if (error)
+        return error;
+    spa_t *spa = NULL;
+    error = spa_open("rpool", &spa, FTAG);
+    if (error)
+        return error;
+    out->phases |= AETHER_FS_IMPORT;
+    error = pool_valid(spa, 1, AETHER_ROOT_GUID, AETHER_ROOT_LEAF);
+    if (!error)
+        error = properties(spa, 0);
+    if (!error)
+        error = verify_files(spa);
+    int service_error = 0, protocol = 0, ordered_required = 0;
+    if (!error) {
+        out->phases |= AETHER_FS_SERVICE;
+        service_error = aether_fs_home_launch_serve(spa, out);
+        ordered_required = aether_fs_home_order_required(&out->home, &protocol);
+        if (protocol)
+            service_error = EPROTO;
+    }
+    if (service_error)
+        return service_error;
+    spa_close(spa, FTAG);
+    out->phases |= AETHER_FS_SPA_CLOSED;
+    if (error)
+        return error;
+    dmu_buf_user_evict_wait();
+    nvlist_t *exported = NULL;
+    error = spa_export("rpool", &exported, B_FALSE, B_FALSE);
+    nvlist_free(exported);
+    if (error)
+        return error;
+    int remaining = pool_empty();
+    unsigned order_error = ordered_required ? aether_pool_hooks_check_ordered() : 0;
+    if (remaining || order_error)
+        return EIO;
+    out->phases |= AETHER_FS_EXPORTED;
+    return 0;
+}
+#else
 int aether_root_pool(uint64_t *pool_guid, uint64_t *leaf_guid)
 {
     if (!pool_guid || !leaf_guid || pool_guid == leaf_guid)
@@ -377,3 +443,4 @@ int aether_root_pool(uint64_t *pool_guid, uint64_t *leaf_guid)
     *leaf_guid = leaf;
     return 0;
 }
+#endif

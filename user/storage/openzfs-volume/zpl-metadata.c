@@ -52,8 +52,9 @@ static int hash_checked_acl(aether_zpl_view *view, sa_handle_t *handle,
     return error;
 }
 #endif
-int aether_zpl_getattr(aether_zpl_view *view, uint64_t object,
-                       uint64_t generation, aether_zpl_metadata *out)
+static int metadata_getattr(aether_zpl_view *view, uint64_t object,
+                             uint64_t generation, aether_zpl_metadata *out,
+                             int check_acl)
 {
     if (!out)
         return EINVAL;
@@ -90,7 +91,9 @@ int aether_zpl_getattr(aether_zpl_view *view, uint64_t object,
                      &metadata.birthtime, 16);
     error = sa_bulk_lookup(handle, attrs, n);
 #ifdef AETHER_FS_PACKAGE_HASH
-    if (!error) error = hash_checked_acl(view, handle, &metadata);
+    if (!error && check_acl) error = hash_checked_acl(view, handle, &metadata);
+#else
+    (void)check_acl;
 #endif
     sa_handle_destroy(handle);
     if (error)
@@ -106,6 +109,12 @@ int aether_zpl_getattr(aether_zpl_view *view, uint64_t object,
             return EIO;
     *out = metadata;
     return 0;
+}
+
+int aether_zpl_getattr(aether_zpl_view *view, uint64_t object,
+                       uint64_t generation, aether_zpl_metadata *out)
+{
+    return metadata_getattr(view, object, generation, out, 1);
 }
 
 #ifdef AETHER_FS_PACKAGE_QUERY

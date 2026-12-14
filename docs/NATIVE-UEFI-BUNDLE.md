@@ -6,9 +6,9 @@ It never mounts a filesystem, opens a target disk, starts QEMU or installs
 a boot entry. Keep the installer’s selection and confirmation in the
 installer project. Do not attach the preview as a boot disk.
 
-The preview uses real x86_64 development binaries. The current filesystem
-engine expects the development pool. The target record describes the
-intended installed root, but the engine cannot yet import it. The installed
+The preview uses real x86_64 development binaries. Its filesystem engine
+expects the development pool. The [installed OpenZFS service](NATIVE-INSTALLED-ENGINE.md)
+builds separately and has yet to be included in the bundle. The installed
 runtime must consume the verified settings and open the intended pool before
 starting Zsh. Partition write authority, readback on the virtual disk,
 disk-only boots, persistent package and file checks and recovery from an
