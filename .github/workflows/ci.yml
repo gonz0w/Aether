@@ -109,19 +109,35 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
-      - name: Acquire checksum-pinned Zig host tool
+      - name: Acquire signed, checksum-pinned Zig host tool
         env:
           ZIG_SHA256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
+          # Release key from https://ziglang.org/download/
+          ZIG_KEY: RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/zig-0.16.0.tar.xz"
-          curl --fail --show-error --silent --location --proto '=https' --tlsv1.2 \
-            --max-time 240 --output "$archive" \
-            https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-          echo "$ZIG_SHA256  $archive" | sha256sum --check --strict
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends minisign=0.11-1
+
+          name=zig-x86_64-linux-0.16.0.tar.xz
+          archive="$RUNNER_TEMP/$name"
+          fetch_zig() {
+            local url="$1/$name" comment
+            local -a fetch=(curl -qfsS --proto '=https' --tlsv1.2 --connect-timeout 10)
+            "${fetch[@]}" --max-time 15 --max-filesize 4096 -o "$archive.minisig" \
+              "$url.minisig?source=github-gonz0w-aether" || return 1
+            "${fetch[@]}" --max-time 75 --max-filesize 55478392 -o "$archive" \
+              "$url?source=github-gonz0w-aether" || return 1
+            echo "$ZIG_SHA256  $archive" | sha256sum --check --strict || return 1
+            comment=$(minisign -VQ -P "$ZIG_KEY" -m "$archive") || return 1
+            printf '%s\n' "$comment" | tr '\t' '\n' | grep -Fx "file:$name"
+          }
+
+          # Fixed HTTPS sources from https://ziglang.org/download/community-mirrors.txt
+          fetch_zig https://pkg.hexops.org/zig || fetch_zig https://zig.squirl.dev
           mkdir "$RUNNER_TEMP/zig"
           tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/zig"
-          rm "$archive"
+          rm "$archive" "$archive.minisig"
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
       - name: Exercise bounded kernel models
         run: |
