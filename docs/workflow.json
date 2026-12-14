@@ -564,6 +564,16 @@
   },
   "test_groups": [
     {
+      "id": "AT-OFFLINE-BASE",
+      "reference": "pkg-mgr/docs/OFFLINE-BASE.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 60,
+      "command": "python3 -B pkg-mgr/tests/offline_base_test.py",
+      "invariants": "Inspect a reviewed development build without granting installation or opening any target.",
+      "oracle": "Reject stale pins, incomplete inputs, incompatible executables, inconsistent packages, invalid choices and insufficient capacity.",
+      "gaps": "Host fixtures. The real build check needs independent artifact review. No native install or cold verification."
+    },
+    {
       "id": "AT-ROOT-POOL",
       "reference": "docs/NATIVE-ROOT-POOL.md",
       "owner": "storage engine and launch owner",

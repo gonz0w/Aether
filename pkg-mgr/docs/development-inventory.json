@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "offline-base",
+      "sources": ["offline_base.py", "development_bundle.py", "tests/offline_base_test.py"],
+      "references": ["docs/OFFLINE-BASE.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/offline_base_test.py"],
+      "oracle": "Verify the reviewed envelope, target, Owner bindings and all package records. Check optional selection and exact logical bytes.",
+      "gap": "Read-only development build inspection. No release authentication, free-space measurement, native publication or recovery."
+    },
+    {
       "id": "development-image",
       "sources": ["development_bundle.py", "development.rs", "recipes/wc/LICENSE", "recipes/toybox-dev/gpl-2.0.txt", "tests/development_bundle_test.py"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
