@@ -95,6 +95,33 @@ Keep uncertain targets isolated. Do not activate services, boot a partial
 root, replay writes or manufacture a receipt. Use fresh approved media for
 a replacement installation.
 
+## Installed session
+
+The [installed build](../../docs/NATIVE-INSTALLED-ENGINE.md) pairs a native
+OpenZFS engine with an ABI32 sys-init supervisor. It preserves the original
+development profile and does not supply a bootable image. Running the pair
+requires a future launcher with an exclusive installed partition grant.
+
+1. Sys-init starts the engine and requests a transfer of the 520,192 sectors
+   relative to that partition with read, write and flush rights. The engine
+   verifies the pool, bootfs, all six files and the private home layout.
+   It retains the actual 80 settings bytes read from disk.
+2. With both private roots attached, the engine signals readiness before
+   sending any frames. This lets sys-init drain the 32-byte reply queue.
+   Only the installed pair uses the following prefix on that private channel.
+   The first 64-byte frame carries settings bytes 0–63. The second carries
+   bytes 64–79 and 48 zero bytes. The usual package and home greetings follow.
+3. Sys-init checks the padding and every received byte against its reviewed
+   selection. It decodes the received record into the existing argument
+   buffer. Only after both grant greetings and filesystem admission does it
+   pass that vector to the native Zsh launch operation. No hostname default,
+   new channel, public settings path or optional service is available.
+
+Failed delegation, incomplete frames, a different valid hostname, malformed
+settings or a failed greeting stop startup. A readiness signal alone never
+authorizes shell launch. Follow the existing failed-session cleanup and
+reconcile uncertain media before further use.
+
 ## Focused checks
 
 From the repository root with the pinned compilers, use a fresh temporary
@@ -106,4 +133,21 @@ python3 -B pkg-mgr/tests/base_install_test.py
 PYTHONPATH=tests python3 -B -m unittest -v test_root_install test_storage_install
 rustc +1.98.0 --edition=2024 --test sys-init/prototypes/native-filesystem-session/first_boot.rs -o "$tmp/first-boot"
 "$tmp/first-boot"
+```
+
+After building the installed pair, set `work` to its output directory and
+`check` to a fresh private directory name under `userland/build`. Use the
+pinned Rust and Zig tools. The host test captures the actual 1,200-byte
+sys-init launch request with simulated kernel and storage responses.
+Decode it using the kernel's import parser.
+
+```sh
+python3 -B sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests \
+  --rustc "$(rustup which --toolchain 1.98.0 rustc)" --work "$check" \
+  --terminfo "$work/owner/terminfo" --probe "$work/owner/development.sha256" \
+  --installed-settings "$work/owner/first-boot.bin"
+zig test --test-filter 'installed serial shell launch' --dep app --dep launch --dep settings \
+  -Mroot=tests/installed_launch.zig -Mapp=kernel/native_app.zig \
+  -Mlaunch="$check/launch.bin" -Msettings="$work/owner/first-boot.bin" \
+  --cache-dir .zig-cache --global-cache-dir .zig-cache/global
 ```

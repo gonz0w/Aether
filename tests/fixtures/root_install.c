@@ -163,15 +163,31 @@ int main(void) {
     installed();assert(!verify_install(&pool)&&!views&&!effects);
     unsigned total=count;
     unsigned char actual[AETHER_INSTALL_SETTINGS_BYTES];
-    assert(aether_install_settings_read(actual,sizeof(actual))==EIO);
+    assert(!aether_install_settings_read(actual,sizeof(actual)));
+    assert(!memcmp(actual,stored[4],sizeof(actual)));
+    assert(aether_install_settings_read(actual,sizeof(actual)-1)==EINVAL);
+    assert(aether_install_settings_read(NULL,sizeof(actual))==EINVAL);
     installed();home_present=2;assert(!verify_install(&pool)&&!views&&!effects);
     unsigned populated=count;
-    for(unsigned at=1;at<=total;++at){installed();fail_at=at;assert(verify_install(&pool)&&!views&&!effects);}
-    for(unsigned at=1;at<=populated;++at){installed();home_present=2;fail_at=at;assert(verify_install(&pool)&&!views&&!effects);}
-    for(unsigned i=0;i<AETHER_INSTALL_FILES;++i){installed();stored[i][lengths[i]-1]^=1;assert(verify_install(&pool)&&!views);}
+    for (unsigned filled = 0; filled <= 1; ++filled) {
+        for (unsigned at = 1; at <= (filled ? populated : total); ++at) {
+            installed();
+            home_present = filled ? 2 : 0;
+            fail_at = at;
+            assert(verify_install(&pool) && !views && !effects);
+            assert(aether_install_settings_read(actual, sizeof(actual)) == EIO);
+        }
+    }
+    for (unsigned i = 0; i < AETHER_INSTALL_FILES; ++i) {
+        installed();
+        stored[i][lengths[i] - 1] ^= 1;
+        assert(verify_install(&pool) && !views);
+        assert(aether_install_settings_read(actual, sizeof(actual)) == EIO);
+    }
     unsigned *bad[]={&bad_uid,&bad_parent,&bad_links,&alias,&short_read};
     for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);++i){installed();*bad[i]=1;assert(verify_install(&pool)&&!views);}
     installed();home_present=1;assert(verify_install(&pool)&&!views);
+    assert(aether_install_settings_read(actual,sizeof(actual))==EIO);
     for(unsigned i=1;i<=5;++i){installed();home_present=2;home_bad=i;assert(verify_install(&pool)&&!views);}
     installed();present[AETHER_INSTALL_RECORD]=0;assert(verify_install(&pool)&&!views);
     installed();readonly=1;assert(verify_install(&pool)==EROFS&&!views&&!effects);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Actual grant/service/client logic over synthetic storage and host channels.
+#![cfg_attr(fs_installed_root, allow(dead_code, unused_imports))]
 use super::*;
 use filesystem_client::{Client, MutationOutcome};
 use filesystem_policy::{self as p, Rights};
@@ -251,6 +252,7 @@ impl Channel for Pipe {
         }
     }
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn actual_two_grants_activate_once_and_home_write_readback() {
     let seen = Shared::default();
@@ -318,6 +320,7 @@ fn actual_two_grants_activate_once_and_home_write_readback() {
         (1, 1, 1, 1, 1, 1)
     );
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn invalid_sources_and_epoch_never_publish_or_send() {
     for lane in 0..8 {
@@ -403,6 +406,7 @@ fn invalid_sources_and_epoch_never_publish_or_send() {
         );
     }
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn both_greeting_losses_preserve_error_and_incomplete_ready() {
     for at in [0, 1] {
@@ -433,6 +437,7 @@ fn both_greeting_losses_preserve_error_and_incomplete_ready() {
         );
     }
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn malformed_greeting_fields_at_both_stages_latch() {
     for stage in [0, 1] {
@@ -480,6 +485,7 @@ fn malformed_greeting_fields_at_both_stages_latch() {
         }
     }
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn publication_errors_preserve_raw_and_never_send() {
     for raw in [-91, i64::MIN, 1, i64::MAX] {
@@ -513,6 +519,7 @@ fn publication_errors_preserve_raw_and_never_send() {
         );
     }
 }
+#[cfg(not(fs_installed_root))]
 #[test]
 fn post_greeting_reply_error_latches_without_second_publication() {
     let seen = Shared::default();
@@ -544,6 +551,7 @@ fn post_greeting_reply_error_latches_without_second_publication() {
 }
 
 #[cfg(fs_af09_drain)]
+#[cfg(not(fs_installed_root))]
 #[test]
 fn counter_forward_requires_ready_and_latches_failure_without_retry() {
     for stage in [Stage::Root, Stage::Home, Stage::Failed] {
@@ -575,4 +583,154 @@ fn counter_forward_requires_ready_and_latches_failure_without_retry() {
     assert_eq!(s.counts, [(2, 3), (9, 4)], "AF09_DRAIN_ACTIVATION_LATCH");
     assert!(s.sent.is_empty());
     assert_eq!(s.closes, 1);
+}
+
+#[cfg(fs_installed_root)]
+mod installed {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct Captured {
+        ready: Cell<usize>,
+        sent: RefCell<Vec<Message>>,
+        closes: Cell<usize>,
+        fail: Cell<Option<usize>>,
+    }
+    struct Capture(Rc<Captured>);
+    impl Channel for Capture {
+        fn receive(&mut self, _: &mut Message) -> Result<(), i64> {
+            Err(-32)
+        }
+        fn send(&mut self, frame: &Message) -> Result<(), i64> {
+            assert_eq!(self.0.ready.get(), 1);
+            let index = self.0.sent.borrow().len();
+            self.0.sent.borrow_mut().push(*frame);
+            if self.0.fail.get() == Some(index) {
+                Err(-91)
+            } else {
+                Ok(())
+            }
+        }
+        fn close(&mut self) -> [i64; 2] {
+            self.0.closes.set(self.0.closes.get() + 1);
+            [0, 0]
+        }
+    }
+    fn settings() -> [u8; 80] {
+        let mut raw = [0; 80];
+        raw[..8].copy_from_slice(b"AEBT0001");
+        raw[8..16].copy_from_slice(&[1, 1, 1, 1, 0, 0, 0, 0]);
+        raw[16..22].copy_from_slice(b"node-7");
+        raw
+    }
+    #[test]
+    fn installed_settings_follow_ready_and_precede_both_greetings_once() {
+        let seen = Rc::new(Captured::default());
+        let ready = seen.clone();
+        let mut channel = HomeActivated {
+            inner: Capture(seen.clone()),
+            publish: move || {
+                ready.ready.set(ready.ready.get() + 1);
+                0
+            },
+            epoch: 91,
+            stage: Stage::Root,
+            settings: settings(),
+        };
+        channel.send(&greeting(1)).unwrap();
+        channel.send(&greeting(2)).unwrap();
+        let frame = message(91, 1);
+        channel.send(&frame).unwrap();
+        let sent = seen.sent.borrow();
+        assert_eq!(sent.len(), 5);
+        assert_eq!(&sent[0], &settings()[..64]);
+        assert_eq!(&sent[1][..16], &settings()[64..]);
+        assert_eq!(sent[1][16..], [0; 48]);
+        assert_eq!((sent[2], sent[3], sent[4]), (greeting(1), greeting(2), frame));
+        assert_eq!(seen.ready.get(), 1);
+    }
+    #[test]
+    fn installed_prefix_loss_latches_before_any_greeting_or_replay() {
+        for at in 0..4 {
+            let seen = Rc::new(Captured::default());
+            seen.fail.set(Some(at));
+            let ready = seen.clone();
+            let mut channel = HomeActivated {
+                inner: Capture(seen.clone()),
+                publish: move || {
+                    ready.ready.set(ready.ready.get() + 1);
+                    0
+                },
+                epoch: 91,
+                stage: Stage::Root,
+                settings: settings(),
+            };
+            let first = channel.send(&greeting(1));
+            if at < 3 {
+                assert_eq!(first, Err(-91));
+            } else {
+                assert_eq!(first, Ok(()));
+                assert_eq!(channel.send(&greeting(2)), Err(-91));
+            }
+            assert_eq!(channel.send(&greeting(1)), Err(-5));
+            assert_eq!(seen.sent.borrow().len(), at + 1);
+            assert_eq!(seen.ready.get(), 1);
+            assert_eq!(channel.close(), [0, 0]);
+            assert_eq!(seen.closes.get(), 1);
+        }
+    }
+    #[test]
+    fn installed_invalid_greeting_or_failed_ready_sends_no_settings() {
+        for code in [0, -5, 1] {
+            let seen = Rc::new(Captured::default());
+            let ready = seen.clone();
+            let mut channel = HomeActivated {
+                inner: Capture(seen.clone()),
+                publish: move || {
+                    ready.ready.set(ready.ready.get() + 1);
+                    code
+                },
+                epoch: 91,
+                stage: Stage::Root,
+                settings: settings(),
+            };
+            let mut first = greeting(1);
+            if code == 0 {
+                first[0] ^= 1;
+            }
+            assert!(channel.send(&first).is_err());
+            assert_eq!(channel.send(&greeting(1)), Err(-5));
+            assert!(seen.sent.borrow().is_empty());
+            assert_eq!(seen.ready.get(), usize::from(code != 0));
+        }
+    }
+    #[test]
+    fn installed_prefix_loss_uses_service_cleanup_without_request_admission() {
+        for at in 0..4 {
+            let seen = Shared::default();
+            let (owner, root, home) = owner(seen.clone());
+            let mut io = Script::new(seen.clone());
+            io.fail = Some(at);
+            let ready = seen.clone();
+            let report = run_home(
+                owner, io, 7, root.session, home.handle, 8, 91,
+                move || {
+                    let mut state = ready.lock().unwrap();
+                    state.published += 1;
+                    0
+                },
+                settings(),
+            );
+            assert_eq!(report.stop, Stop::ReplyLost(-91));
+            assert!(!report.ready);
+            assert_eq!(report.cleanup, [-7, -8]);
+            let state = seen.lock().unwrap();
+            assert_eq!(
+                (state.published, state.sent.len(), state.receives, state.closes, state.drops),
+                (1, at + 1, 0, 1, 1)
+            );
+        }
+    }
 }

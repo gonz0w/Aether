@@ -1,8 +1,8 @@
 # Build the installed OpenZFS service
 
 The opt-in `installed` role builds an early x86_64 filesystem service for
-[#238](https://github.com/gonz0w/Aether/issues/238). The result is a standalone
-ELF and a build receipt. This command never opens the target, publishes an
+[#238](https://github.com/gonz0w/Aether/issues/238). It also builds the matching
+sys-init supervisor. This command never opens the target, publishes an
 EFI bundle or starts a guest. The [EFI preview](NATIVE-UEFI-BUNDLE.md) still
 contains the live development engine.
 
@@ -32,12 +32,17 @@ zig test --test-filter 'root engine admission' --dep engine \
   --cache-dir .zig-cache --global-cache-dir .zig-cache/global
 ```
 
-Check `engine.json` against the reviewed identities, byte count and engine
-digest. The builder reconstructs the canonical v2 record with pkg-mgr.
+Check `engine.json` against the reviewed identities and the digests of
+`filesystem.elf`, `owner/owner.bin`, Zsh, its helper and the package
+bundle. Require a successful build and the installed session entry.
+The builder reconstructs the canonical v2 record with pkg-mgr.
 Only the expected lengths and SHA-256 digests go into the verification
 table. The service verifies the original development engine on the root.
-It is a separate early executable, so the record never needs to hash itself
-or the verifier. These pins establish consistency with trusted inputs.
+The early engine and sys-init executables are separate from the development
+copies on the root. The builder uses the pinned terminal data and original
+package bundle for sys-init. It checks the combined layout with the kernel
+development parser, then discards that temporary envelope. Never boot these
+binaries under the live disk grant. The pins establish consistency with trusted inputs.
 Release authentication and freshness remain open.
 
 ## Service boundary
@@ -58,6 +63,10 @@ Release authentication and freshness remain open.
   Its existing bootstrap creates or reopens `pkg` and `home` as separate
   private roots for UID and GID 1000. Clients cannot reach `/aether-base`.
   The normal 4 KiB write limit and service budgets still apply.
+- Once both private grants are attached, the engine signals readiness and
+  sends [verified settings to sys-init](../sys-init/docs/FIRST-BOOT.md#installed-session).
+  The installed supervisor requires those bytes and both grant greetings
+  before it can request a shell. The live supervisor keeps its old startup.
 - On service or protocol failure, retain the pool borrow for failed-engine
   shutdown. Successful completion requires closing the borrow, draining
   evictions, exporting once, checking the empty namespace and any required
@@ -73,5 +82,6 @@ PYTHONPATH=tests python3 -B -m unittest -v test_installed_engine test_root_pool 
 These checks use synthetic inputs and host substitutes. They cover selection,
 admission, short reads, changed bytes, private directory reopening, service
 failure and export. The native build checks image fit and individual C frames.
-Actual memory use, startup, settings delivery to sys-init, persistence after
-reboot and recovery still require separate integration and guest evidence.
+See the [sys-init checks](../sys-init/docs/FIRST-BOOT.md#focused-checks)
+for the launch record. Actual memory use, startup on a target disk, persistence
+after reboot and recovery still require separate integration and guest evidence.

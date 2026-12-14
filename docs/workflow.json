@@ -6,7 +6,7 @@
     "docs/NATIVE-INSTALLED-ENGINE.md": {
       "status": "experimental-reference",
       "validation": "Verify the installed service selection and lifecycle on the host and measure native ELF admission.",
-      "gap": "Build only. The installed partition grant, sys-init handoff and guest execution remain separate."
+      "gap": "The paired sys-init launch is checked on the host. Installed partition authority and guest execution remain separate."
     },
     "docs/NATIVE-UEFI-BUNDLE.md": {
       "status": "experimental-reference",
@@ -586,7 +586,7 @@
       "command": "PYTHONPATH=tests python3 -B -m unittest -v test_installed_engine test_root_pool test_root_install test_storage_install",
       "invariants": "Check the exported pool, bootfs and six private files before serving the home dataset.",
       "oracle": "Deny wrong identities, short reads, partial roots, unconfirmed service outcomes and failed export.",
-      "gaps": "Host controls only. See the reference for native admission. No disk or guest execution."
+      "gaps": "Host controls only. See the reference for native admission and the sys-init launch record check. No disk or guest execution."
     },
     {
       "id": "AT-UEFI-BUNDLE",

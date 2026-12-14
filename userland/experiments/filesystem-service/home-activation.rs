@@ -15,6 +15,8 @@ struct HomeActivated<T, P> {
     publish: P,
     epoch: u64,
     stage: Stage,
+    #[cfg(fs_installed_root)]
+    settings: [u8; 80],
 }
 impl<T: Channel, P: FnMut() -> i64> HomeActivated<T, P> {
     fn fail(&mut self, error: i64) -> Result<(), i64> {
@@ -66,6 +68,19 @@ impl<T: Channel, P: FnMut() -> i64> Channel for HomeActivated<T, P> {
                 if status != 0 {
                     return self.fail(if status < 0 { status } else { -5 });
                 }
+                #[cfg(fs_installed_root)]
+                {
+                    let mut prefix = [0; 64];
+                    prefix.copy_from_slice(&self.settings[..64]);
+                    if let Err(error) = self.inner.send(&prefix) {
+                        return self.fail(error);
+                    }
+                    prefix.fill(0);
+                    prefix[..16].copy_from_slice(&self.settings[64..]);
+                    if let Err(error) = self.inner.send(&prefix) {
+                        return self.fail(error);
+                    }
+                }
             }
         }
         match self.inner.send(frame) {
@@ -97,6 +112,7 @@ pub fn run_home<B: Backend, C: Clock, T: Channel, P: FnMut() -> i64>(
     peer: u64,
     epoch: u64,
     publish: P,
+    #[cfg(fs_installed_root)] settings: [u8; 80],
 ) -> Report {
     filesystem_service::run_home(
         owner,
@@ -105,6 +121,8 @@ pub fn run_home<B: Backend, C: Clock, T: Channel, P: FnMut() -> i64>(
             publish,
             epoch,
             stage: Stage::Root,
+            #[cfg(fs_installed_root)]
+            settings,
         },
         source_peer,
         source_session,

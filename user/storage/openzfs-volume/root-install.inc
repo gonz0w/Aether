@@ -21,7 +21,16 @@ static unsigned char install_readback[4096];
 static unsigned char install_settings[AETHER_INSTALL_SETTINGS_BYTES];
 static int install_settings_ready;
 
-/* Only successful cold verification publishes the bytes copied from disk. */
+static int settings_consumer(spa_t *spa)
+{
+#ifdef AETHER_INSTALLED_SERVICE
+    return spa_writeable(spa);
+#else
+    return !spa_writeable(spa); /* Cold verification only, never creation. */
+#endif
+}
+
+/* Publish disk bytes only after the full selected root passes verification. */
 int aether_install_settings_read(unsigned char *out, size_t length)
 {
     if (!out || length != sizeof(install_settings))
@@ -102,13 +111,13 @@ static int install_contents(spa_t *spa, aether_zpl_view *view,
 #else
             if (memcmp(install_readback, bytes + copied, wanted))
                 return EIO;
+#endif
 #ifdef AETHER_ROOT_SETTINGS
-            if (!spa_writeable(spa) && index == 4) {
+            if (index == 4 && settings_consumer(spa)) {
                 if (size != sizeof(install_settings) || offset + copied + wanted > size)
                     return EIO;
                 memcpy(install_settings + offset + copied, install_readback, wanted);
             }
-#endif
 #endif
             copied += wanted;
         }
@@ -221,9 +230,7 @@ static int verify_install(spa_t *spa)
         aether_zpl_close(&view);
     }
 #ifdef AETHER_ROOT_SETTINGS
-#ifndef AETHER_INSTALLED_SERVICE
-    install_settings_ready = !error && !spa_writeable(spa);
-#endif
+    install_settings_ready = !error && settings_consumer(spa);
 #endif
     return error;
 }
