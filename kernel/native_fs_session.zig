@@ -18,7 +18,8 @@ pub const operator_note_magic = "AENFS007";
 pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
 pub const mawk_magic = "AENFS010";
-pub const development_magic = "AENFS013";
+pub const development_magic = "AENFS014";
+pub const development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.development_maximum_bytes;
 pub const import_magic = "AENFS012";
 pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + import_roles.owner_code_limit + import_reference.maximum_bytes;
 pub const query_magic = "AENFS011";
@@ -113,7 +114,7 @@ fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error
     const owner_limit = if (profile == .package_import or profile == .development) import_roles.owner_code_limit else roles.bytecount_owner_code_limit;
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < nested_header or
         session > nested_header + 3 * elf.application_limits.file_bytes + owner_limit or
-        data > reference_contract.maximum_bytes or raw.len != 64 + engine + session + data)
+        data > (if (profile == .development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];
     const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;

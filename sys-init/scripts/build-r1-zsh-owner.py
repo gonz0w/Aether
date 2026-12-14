@@ -188,7 +188,16 @@ def build(args):
             wc = args.wc_fit / 'wc/wc.stripped.elf'
             if wc.stat().st_size > 100 * 1024 or fit.get('status') != 'linked; development bundle and guest checks required':
                 raise ValueError('missing complete development wc fit')
-            reference = development_bundle.pack_pair(binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit)
+            pair_fit = json.loads((args.pair_fit / 'receipt.json').read_bytes())
+            pair = args.pair_fit / 'grep-cut/grep-cut.stripped.elf'
+            if (pair.stat().st_size > 176 * 1024
+                    or pair_fit.get('status') != 'linked; command grants and native checks required'
+                    or pair_fit.get('sdk_receipt_sha256') != fit.get('sdk_receipt_sha256')
+                    or pair_fit.get('sdk_stage_sha256') != fit.get('sdk_stage_sha256')):
+                raise ValueError('missing or mismatched development grep/cut fit')
+            reference = development_bundle.pack_development(
+                binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
+                pair.read_bytes(), pair_fit)
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
             pin.write_bytes(hashlib.sha256(reference).digest())
@@ -485,6 +494,7 @@ def main():
     parser.add_argument('--import-target-sha256')
     parser.add_argument('--zig', type=Path)
     parser.add_argument('--wc-fit', type=Path)
+    parser.add_argument('--pair-fit', type=Path)
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
@@ -508,7 +518,7 @@ def main():
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
             if args.role == 'development':
-                required = (*required, 'zig', 'tools_lock', 'wc_fit')
+                required = (*required, 'zig', 'tools_lock', 'wc_fit', 'pair_fit')
             elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')
             elif args.role in package_import.ROLES:

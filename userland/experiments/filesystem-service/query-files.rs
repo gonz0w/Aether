@@ -11,10 +11,10 @@ pub mod assets;
 #[cfg(all(fs_package_import, not(fs_development)))]
 #[path = "../../../sys-init/prototypes/native-filesystem-session/import_assets.rs"]
 pub mod assets;
-#[cfg(fs_development)]
-pub use source::Payload;
 #[cfg(not(fs_development))]
 pub use assets::Payload;
+#[cfg(fs_development)]
+pub use source::Payload;
 #[path = "file-descriptions.rs"]
 #[allow(dead_code)]
 mod descriptions;
@@ -518,15 +518,7 @@ impl<T: Channel> Files<T> {
                         .windows(b"/stage/bytecount/".len())
                         .any(|p| p == b"/stage/bytecount/")
             }
-            [
-                _,
-                b"/pm/mk/binary.sh",
-                b"native-import",
-                b"/pkg",
-                b"/bundle",
-                descriptor,
-                target,
-            ] => {
+            [_, b"/pm/mk/binary.sh", b"native-import", b"/pkg", b"/bundle", descriptor, target] => {
                 let digest_matches = |value: &&[u8], id| {
                     let Ok(member) = self.descriptions.source.payload.member(id) else {
                         return false;
@@ -897,6 +889,7 @@ impl<T: Channel> Files<T> {
             && !self.pending[i]
             && self.ticket.is_none()
             && !self.open_node(source::WC_IMPORT)
+            && !self.open_node(source::TOOLS_IMPORT)
             && self.views[1..].iter().all(Option::is_none)
         {
             Ok(())
@@ -928,7 +921,13 @@ impl<T: Channel> Files<T> {
                     && a.args[1] == b"--decimal"
                     || path == b"/pkg/wc"
                         && matches!(a.args[0], b"wc" | b"/pkg/wc")
-                        && a.args[1] == b"-l")
+                        && a.args[1] == b"-l"
+                    || path == b"/pkg/cut"
+                        && matches!(a.args[0], b"cut" | b"/pkg/cut")
+                        && a.args[1] == b"-f3"
+                    || path == b"/pkg/grep"
+                        && matches!(a.args[0], b"grep" | b"/pkg/grep")
+                        && a.args[1] == b"GENERATE_STDIO_H_FALSE\"]=\"\"")
                 || a.envc != 6
                 || ![
                     b"PATH=/pkg".as_slice(),
@@ -943,7 +942,7 @@ impl<T: Channel> Files<T> {
             {
                 return Err(Error::Remote(-13));
             }
-            if path == b"/pkg/wc" {
+            if path != b"/pkg/bytecount" {
                 let selector = stdin.filter(|&v| v < 16).ok_or(Error::Remote(-13))?;
                 let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
                 let (_, cloexec) = self.file_view(b)?;
@@ -955,10 +954,12 @@ impl<T: Channel> Files<T> {
                     return Err(Error::Remote(-13));
                 }
             }
-            let image = self
-                .descriptions
-                .source
-                .executable_for(path == b"/pkg/wc")?;
+            let package = match path {
+                b"/pkg/bytecount" => source::Package::Bytecount,
+                b"/pkg/wc" => source::Package::Wc,
+                _ => source::Package::ToyboxDev,
+            };
+            let image = self.descriptions.source.executable_for(package)?;
             let exec = Exec::Tool {
                 address: image.as_ptr() as usize,
                 length: image.len(),
@@ -1207,7 +1208,9 @@ impl<T: Channel> Files<T> {
             // interactive root alone may ask the package manager to install.
             #[cfg(fs_development)]
             if (!self.shell[i] && !matches!(op, 2..=7 | 14 | 17 | 24))
-                || (i != 0 && matches!(op, 1 | 16) && workspace[..b as usize].starts_with(b"/dev/pkg/"))
+                || (i != 0
+                    && matches!(op, 1 | 16)
+                    && workspace[..b as usize].starts_with(b"/dev/pkg/"))
             {
                 return Err(-13);
             }
@@ -1230,8 +1233,11 @@ impl<T: Channel> Files<T> {
                     #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_open(i, dir, &workspace[..b as usize], flags)?;
                     #[cfg(fs_development)]
-                    if &workspace[..b as usize] == b"/dev/pkg/wc/import"
-                        && self.open_node(source::WC_IMPORT)
+                    if matches!(
+                        &workspace[..b as usize],
+                        b"/dev/pkg/import" | b"/dev/pkg/wc/import" | b"/dev/pkg/toybox-dev/import"
+                    ) && (self.open_node(source::WC_IMPORT)
+                        || self.open_node(source::TOOLS_IMPORT))
                     {
                         return Err(-16);
                     }
@@ -1265,7 +1271,7 @@ impl<T: Channel> Files<T> {
                 }
                 3 => {
                     #[cfg(fs_development)]
-                    if self.handle(i, a)?.1.node == source::WC_IMPORT {
+                    if source::import_node(self.handle(i, a)?.1.node) {
                         return Err(-29);
                     }
                     #[cfg(all(fs_package_import, not(fs_development)))]

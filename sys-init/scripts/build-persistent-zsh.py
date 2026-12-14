@@ -42,7 +42,7 @@ PROFILES = {
         'owner_limit': 90112,
     },
 }
-PROFILES['development'] = dict(magic=b'AENFS013', owner_limit=package_import_payload.OWNER_CODE_CAP)
+PROFILES['development'] = dict(magic=b'AENFS014', owner_limit=package_import_payload.OWNER_CODE_CAP)
 for package_role in ("package-seed", "package-cold"):
     PROFILES[package_role] = dict(magic=b"AENFS008", owner_limit=124 * 1024)
 for hash_role in ('hash-seed', 'hash-cold'):
@@ -251,7 +251,7 @@ def pack_envelope(role, engine, app, expected):
         if imports:
             header, maximum = package_import_payload.HEADER, 72 * 4096
         if role == 'development':
-            header, maximum = 128, 148 * 1024
+            header, maximum = 192, 344 * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role == 'development' and data[:8] != b'AEDEV001'
@@ -347,7 +347,7 @@ pub fn main() !void {
     var cached_pages: usize = 0;
     var file_bytes: usize = 0;
     for (reference.members, 0..) |member, index| {
-        const installed = index == 16 or (DEVELOPMENT and index == 17);
+        const installed = index == 16 or (DEVELOPMENT and (index == 17 or index == 18));
         if (index == 0 or index == 4 or installed) {
             if (reference.cold() and ((reference.phase == 8) == installed)) {
                 const count = (member.length + 4095) / 4096;

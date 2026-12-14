@@ -4,7 +4,7 @@ Use one x86_64 UEFI ISO with one disposable OpenZFS disk. The prompt runs
 inside Aether. A fresh session creates private home and package roots. Later
 boots reopen those roots on the same stopped disk. This is a development
 checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189) and
-[#222](https://github.com/gonz0w/Aether/issues/222).
+[#222](https://github.com/gonz0w/Aether/issues/222) and [#253](https://github.com/gonz0w/Aether/issues/253).
 Full integration qualification remains under [#141](https://github.com/gonz0w/Aether/issues/141).
 
 ## Build
@@ -23,7 +23,7 @@ python3 -B sys-init/scripts/build-development.py "$image" \
 
 Include `toybox-0.8.14.tar.gz` in `$sources` using the
 [existing source pin](../../userland/experiments/toybox-reference/source.lock.json).
-The builder compiles VT100 data, Zsh, bytecount, standalone Toybox wc, the filesystem engine,
+The builder compiles VT100 data, Zsh, bytecount, standalone Toybox wc, the corrected grep/cut package, the filesystem engine,
 the sys-init Owner and kernel. It checks the linked sizes, stack use and
 envelope geometry and writes `iso/image.json` and `iso/image/aether.iso`.
 The build machine and pinned tools are trusted. No signing or source authenticity
@@ -77,6 +77,32 @@ disk identity and stopped media hash against the previous clean export.
 A timeout, interruption or uncertain shutdown blocks automatic reuse. Retain
 the failure receipt and start a different disposable session.
 
+## Install grep and cut on the next boot
+
+After the first clean export, use the same ISO and session without
+`--fixture`. Each boot permits 80 mutation attempts. Installing all three
+packages would need at least 90. Run the new import early in a fresh
+session. It checks for 51 remaining attempts before creating a candidate.
+
+```sh
+pkg import toybox-dev
+pkg list
+pkg verify toybox-dev
+printf 'aaa\t1\tusr/bin/grep\nbbb\t2\ta b\n' > rows
+/pkg/cut -f3 < /home/rows
+print -r -- 'S["GENERATE_STDIO_H_FALSE"]=""' > conf
+/pkg/grep 'GENERATE_STDIO_H_FALSE"]=""' < /home/conf
+exit 0
+```
+
+Expect two paths, `usr/bin/grep` and `a b`, then the matching header
+row. On the next clean boot verify all three and repeat the commands
+without importing. These two exact argument forms use redirected readable
+home files. Other patterns, flags, operands, aliases and a general Toybox
+dispatcher are unavailable. This does not run Make or the build-root
+manifest consumer. The read correction is scoped to this package.
+The vanilla fit remains available for comparison.
+
 ## Boundaries
 
 - One q35 TCG CPU, 256 MiB guest RAM, 64 MiB native pool, serial console,
@@ -97,19 +123,22 @@ the failure receipt and start a different disposable session.
   at 4 million scan and transfer credits or 64 KiB of UART output. Other
   deadlines and limits may stop it sooner. Kernel lifecycle messages appear
   between external command output and the next prompt.
-- The external commands are `/pkg/bytecount --decimal` and `/pkg/wc -l`.
+- Alongside the two commands above, use `/pkg/bytecount --decimal` and `/pkg/wc -l`.
   Use home input redirection. For wc, a readable home file on stdin is
   required. Other wc flags and filename operands are denied. No pipelines, background jobs, service activation, package
   removal, fetching or general storage recovery are supported.
-- The image attaches two ordered local bundles in one read-only reference
+- The image attaches three ordered local bundles in one read-only reference
   to the Owner. The development limits are 48 KiB for bytecount, 100 KiB
-  for wc and 148 KiB together. One execution buffer serves both. Each
+  for wc, 196 KiB for toybox-dev and 344 KiB together. The development
+  envelope AENFS014 keeps the bytecount and wc records first, then
+  AEDEVGC1 with one stripped ELF and both license texts. One reusable
+  execution buffer of at most 176 KiB serves all four commands. Each
   install is independent. Omitted names on import and verify select bytecount.
   Listing without a name checks all installed packages. The build
   packs the native directory records, modes, ELF and notice with no dependencies.
   The Owner pins the complete distribution independently of the mutable disk.
   A private candidate contains the ELF followed by its notice and records.
-  For wc, the shell reads one status line from its private import descriptor.
+  For wc and toybox-dev, the shell reads one status line from its private import descriptor.
   Each partial read stages up to five 4 KiB writes under the existing request
   deadline. Closing early leaves an unpublished candidate. The complete
   success line requires verified publication and installed readback.
@@ -122,9 +151,9 @@ the failure receipt and start a different disposable session.
 
 ## Focused checks
 
-Use fresh private directories under `userland/build`. The first two boots
-use exactly the same ISO and disk. Run the cold check only after a clean
-first boot. The failure check uses a separate blank disk and expects startup
+Use fresh private directories under `userland/build`. The first, install and
+cold boots use exactly the same ISO and disk. Continue only after each
+previous boot succeeds and the emulator stops. The failure check uses a separate blank disk and expects startup
 to stop before the shell, with the disk unchanged.
 
 ```sh
@@ -134,6 +163,8 @@ python3 -B pkg-mgr/tests/development_bundle_test.py
 qemu="$(command -v qemu-system-x86_64)"
 python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/check" \
   --qemu "$qemu" --check first --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/check" \
+  --qemu "$qemu" --check install
 python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/check" \
   --qemu "$qemu" --check cold
 python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/blank" \

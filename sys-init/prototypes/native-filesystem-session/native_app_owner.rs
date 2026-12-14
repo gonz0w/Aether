@@ -24,7 +24,8 @@ pub extern "C" fn owner_main(
                 abi, factory, block, image, channels, cleanup, base, bytes,
             ])?;
             let n = number(env!("AETHER_QUERY_REFERENCE_BYTES"));
-            if !(1024..=72 * 4096).contains(&n) {
+            let maximum = if cfg!(native_development) { 344 * 1024 } else { 72 * 4096 };
+            if !(1024..=maximum).contains(&n) {
                 return Err(owner_region::Error::Bytes);
             }
             let phase = number(env!("AETHER_QUERY_PHASE"));

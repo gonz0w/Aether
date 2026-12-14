@@ -5,6 +5,7 @@ The envelope carries existing native-directory metadata. Its complete digest is
 admitted separately by the image owner. These bytes confer no service authority.
 """
 import hashlib
+import json
 from pathlib import Path
 import re
 import struct
@@ -68,6 +69,118 @@ def pack_pair(bytecount, wc, tools_sha256, fit):
     if len(second) > 100 * 1024:
         raise ValueError('wc bundle exceeds its 100 KiB intake')
     return first + second
+
+
+PAIR_PATCH = '15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462'
+PAIR_PATCH_TOOL = '66cbc7f30b7bd9469e1b7297c8423e78d3e2af7ca81e6a9bfc1bd65e4cbd9ce7'
+PAIR_PATCH_SOURCES = {
+    'lib/lib.c': ['b01c3ff78efe2b7d3e9501949229e8088bbdf9d5fade3c2abaa7fc25fc316579',
+                  '9a70f75a17c3e039252e272252f080d1d2c26e9a4b7db6c663c2585b7e9e8540'],
+    'toys/posix/grep.c': ['a4af55f98c96af7a83264ea1921f0f13eadeb1ca511577ab5e71861ef2955fc6',
+                          'fe629a74b356333c03d092f828041a700458ae43d1646d0b477c13b995d7ac29'],
+}
+PAIR_MINICONFIG = '931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19'
+PAIR_GPL = '59e059925b76ca8d2052ce840c56b19e1f574bf871af4c6a9a4999a743c0615b'
+PAIR_CONFIG = ['CONFIG_CUT=y', 'CONFIG_GREP=y', 'CONFIG_TOYBOX=y',
+               'CONFIG_TOYBOX_LSM_NONE=y', 'CONFIG_TOYBOX_HELP=y',
+               'CONFIG_TOYBOX_HELP_DASHDASH=y', 'CONFIG_TOYBOX_FORK=y']
+PAIR_TABLE = 'APPLET(toybox)\nAPPLET(cut)\nAPPLET(grep)'
+
+
+def pack_development(bytecount, wc, tools_sha256, wc_fit, pair, pair_fit):
+    """Append one fixed two-command package to the unchanged development pair."""
+    prefix = pack_pair(bytecount, wc, tools_sha256, wc_fit)
+    if pair in (bytecount, wc):
+        raise ValueError('development applications must be distinct')
+    members = pair_fit_members(pair, tools_sha256, pair_fit)
+    if len(members) != 6 or any(not member for member in members):
+        raise ValueError('toybox-dev requires six nonempty envelope members')
+    third = HEADER.pack(b'AEDEVGC1', *map(len, members)) + b''.join(members)
+    if len(third) > 196 * 1024 or len(prefix) + len(third) > 344 * 1024:
+        raise ValueError('development packages exceed their approved intake')
+    return prefix + third
+
+
+def pair_fit_members(binary, tools_sha256, fit):
+    """Bind the reviewed read correction and two selectors to one native ELF."""
+    _validate(binary, tools_sha256, 176 * 1024)
+    recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+    source = fit.get('source', {})
+    candidates = fit.get('candidates', {})
+    pair = candidates.get('grep-cut', {})
+    selection = fit.get('selection', {})
+    stripped = pair.get('stripped', {})
+    expected_patch = dict(sha256=PAIR_PATCH, tool_sha256=PAIR_PATCH_TOOL,
+                          before_after=PAIR_PATCH_SOURCES)
+    fingerprints = (selection.get('config_sha256'), fit.get('sdk_receipt_sha256'),
+                    fit.get('sdk_stage_sha256'))
+    geometry = pair.get('geometry', {})
+    if (fit.get('provider_profile') != 'development-grep-cut'
+            or fit.get('tools_sha256') != tools_sha256
+            or fit.get('builder_sha256') != _digest(recipe.read_bytes())
+            or source.get('sha256') != WC_SOURCE or source.get('patches') != [PAIR_PATCH]
+            or fit.get('line_read_patch') != expected_patch
+            or fit.get('miniconfig_sha256') != PAIR_MINICONFIG
+            or _digest(recipe.with_name('miniconfig-grep-cut').read_bytes()) != PAIR_MINICONFIG
+            or set(candidates) != {'grep-cut'}
+            or pair.get('effective_table') != PAIR_TABLE
+            or pair.get('active_config') != PAIR_CONFIG
+            or selection.get('effective_table') != PAIR_TABLE
+            or selection.get('active_config') != PAIR_CONFIG
+            or pair.get('config_sha256') != selection.get('config_sha256')
+            or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v)
+                   for v in fingerprints)
+            or pair.get('undefined_symbols') != [] or pair.get('syscall_instruction_sites') != 0
+            or stripped.get('bytes') != len(binary) or stripped.get('sha256') != _digest(binary)
+            or geometry.get('stack_bytes') != 65536
+            or not 1 <= geometry.get('backing_pages', 0) <= 640
+            or not 1 <= geometry.get('segments', 0) <= 16
+            or not fit.get('commands')
+            or any(step.get('status') != 'passed' for step in fit['commands'])
+            or fit.get('status') != 'linked; command grants and native checks required'):
+        raise ValueError('toybox-dev does not match its corrected development build')
+    notice = (ROOT / 'recipes/wc/LICENSE').read_bytes()
+    gpl = (ROOT / 'recipes/toybox-dev/gpl-2.0.txt').read_bytes()
+    if (len(notice) != 666 or _digest(notice) != WC_LICENSE
+            or len(gpl) != 17986 or _digest(gpl) != PAIR_GPL):
+        raise ValueError('toybox-dev notices differ from the reviewed bytes')
+    files = ((binary, 'usr/bin/cut', '0555'), (binary, 'usr/bin/grep', '0555'),
+             (gpl, 'usr/share/licenses/toybox-dev/gpl-2.0.txt', '0600'),
+             (notice, 'usr/share/licenses/toybox-dev/license.txt', '0600'))
+    manifest = ''.join(f'{_digest(raw)}\t{len(raw)}\t{path}\n'
+                       for raw, path, _ in files).encode('ascii')
+    recipe_path = str(recipe.relative_to(ROOT.parent))
+    evidence = dict(record_type='build', repo_origin='https://github.com/gonz0w/Aether',
+                    namespace='base', package_name='toybox-dev', version='0.8.14',
+                    recipe_path=recipe_path, recipe_revision=fit['builder_sha256'],
+                    source_hash_alg='sha256', source_hash=WC_SOURCE,
+                    manifest_hash='sha256:' + _digest(manifest),
+                    materials_ref='userland/experiments/toybox-reference/source.lock.json',
+                    material_path='toybox-0.8.14.tar.gz', sbom_ref='unavailable',
+                    builder_label='development-grep-cut', phase_label='package',
+                    command_label='development-grep-cut', provenance_confidence='advisory',
+                    verification_result='warn', result_label='reproducible-build-success-not-proven')
+    build = ''.join(f'{key}={value}\n' for key, value in evidence.items()).encode('ascii')
+    record = (f'format\tpkg-state-v2\npackage\ttoybox-dev\t0.8.14\nbuild-record\t{_digest(build)}\n'
+              + ''.join(f'evidence\t{key}\t{value}\n' for key, value in evidence.items())
+              + ''.join(f'file\t{_digest(raw)}\t{len(raw)}\t{path}\t{mode}\n'
+                        for raw, path, mode in files)).encode('ascii')
+    fit_hash = _digest(json.dumps(fit, sort_keys=True, separators=(',', ':')).encode('ascii'))
+    target = (f'format=aether-native-target-v1\ntarget=x86_64-aether\n'
+              f'runtime=aether-native-v1\nsource_sha256={WC_SOURCE}\ntools_sha256={tools_sha256}\n'
+              f'patch_sha256={PAIR_PATCH}\nminiconfig_sha256={PAIR_MINICONFIG}\n'
+              f'config_sha256={selection["config_sha256"]}\n'
+              f'sdk_receipt_sha256={fit["sdk_receipt_sha256"]}\n'
+              f'sdk_stage_sha256={fit["sdk_stage_sha256"]}\nfit_sha256={fit_hash}\n'
+              'modes=recorded-0000-0777\ncommand_cut=usr/bin/cut\nargv0_cut=cut\nargument_cut=-f3\n'
+              'command_grep=usr/bin/grep\nargv0_grep=grep\nargument_grep=GENERATE_STDIO_H_FALSE"]=""\n'
+              'stdin=checked-home-file\n').encode('ascii')
+    modes = ''.join(f'{mode}\t{path}\n' for _, path, mode in files).encode('ascii')
+    descriptor = (f'format=local-native-directory-v1\nrecord_sha256={_digest(record)}\n'
+                  f'target_sha256={_digest(target)}\nmodes_sha256={_digest(modes)}\n'
+                  f'dependencies_sha256={_digest(b"")}\n'
+                  f'authenticity=not-proven\nservice_activation=unsupported\n').encode('ascii')
+    return binary, notice + gpl, descriptor, record, target, modes
 
 
 def wc_fit_members(binary, tools_sha256, fit):

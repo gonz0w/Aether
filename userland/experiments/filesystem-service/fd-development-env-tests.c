@@ -6,12 +6,13 @@
 int main(void)
 {
     char *arguments[] = {"/pkg/bytecount", "--decimal", NULL};
-    char *environment[] = {"PATH=/pkg", "LC_ALL=C", "HOME=/home", "PWD=/home",
-                           "ROOT=/pkg", "TMPDIR=/home", "TERM=vt100",
-                           "ZDOTDIR=/dev", "SHLVL=1", NULL};
+    char *environment[] = {
+        "PATH=/pkg",    "LC_ALL=C",   "HOME=/home",   "PWD=/home", "ROOT=/pkg",
+        "TMPDIR=/home", "TERM=vt100", "ZDOTDIR=/dev", "SHLVL=1",   NULL};
     unsigned char output[AEFD_TOOL_ARG_BYTES], before[AEFD_TOOL_ARG_BYTES];
     memset(output, 0xa5, sizeof output);
-    assert(aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(
+        aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     assert(aefd_query_arguments_valid(output));
     assert(output[0] == 2 && output[2] == 6);
     char *wc[] = {"wc", "-l", NULL, NULL};
@@ -26,27 +27,55 @@ int main(void)
     assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
     wc[1] = NULL;
     assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    char *cut[] = {"cut", "-f3", NULL, NULL};
+    assert(aefd_hash_arguments(output, "/pkg/cut", cut, environment));
+    cut[0] = "/pkg/cut";
+    assert(aefd_hash_arguments(output, "/pkg/cut", cut, environment));
+    assert(!aefd_hash_arguments(output, "/pkg/grep", cut, environment));
+    cut[2] = "/home/input";
+    assert(!aefd_hash_arguments(output, "/pkg/cut", cut, environment));
+    cut[2] = NULL;
+    cut[1] = "-f2";
+    assert(!aefd_hash_arguments(output, "/pkg/cut", cut, environment));
+    char *grep[] = {"grep", "GENERATE_STDIO_H_FALSE\"]=\"\"", NULL, NULL};
+    assert(aefd_hash_arguments(output, "/pkg/grep", grep, environment));
+    grep[0] = "/pkg/grep";
+    assert(aefd_hash_arguments(output, "/pkg/grep", grep, environment));
+    grep[0] = "cut";
+    assert(!aefd_hash_arguments(output, "/pkg/grep", grep, environment));
+    grep[0] = "grep";
+    grep[1] = "-q";
+    assert(!aefd_hash_arguments(output, "/pkg/grep", grep, environment));
+    grep[1] = "GENERATE_STDIO_H_FALSE\"]=\"\"";
+    grep[2] = "/home/input";
+    assert(!aefd_hash_arguments(output, "/pkg/grep", grep, environment));
     memcpy(before, output, sizeof output);
-    const char *denied[] = {"/home/bytecount", "/pm/bin/sh", "/pkg/candidate", "/pkg/../bytecount"};
+    const char *denied[] = {"/home/bytecount", "/pm/bin/sh", "/pkg/candidate",
+                            "/pkg/../bytecount"};
     for (unsigned i = 0; i < sizeof denied / sizeof *denied; ++i) {
         assert(!aefd_hash_arguments(output, denied[i], arguments, environment));
         assert(!memcmp(output, before, sizeof output));
     }
     arguments[1] = "--unknown";
-    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(
+        !aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     arguments[1] = "--decimal";
     arguments[0] = "bytecount";
-    assert(aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(
+        aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     for (unsigned i = 0; i < 6; ++i) {
         char *saved = environment[i];
         environment[i] = "UNRELATED=value";
-        assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+        assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments,
+                                    environment));
         environment[i] = saved;
     }
     environment[6] = "PATH=/pkg";
-    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(
+        !aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     environment[6] = "TERM=vt100";
     environment[3] = "PWD=/pkg";
-    assert(!aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
+    assert(
+        !aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     return 0;
 }
