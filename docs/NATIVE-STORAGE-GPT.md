@@ -7,6 +7,8 @@ layout. A serial operator and a TUI can use the same byte commands and
 versioned records. Selection, operator confirmation and workflow belong
 to the installer. Neither partition is formatted. Pool creation, boot files,
 swap, resizing, repair and physical disks are outside this profile.
+The separate [OpenZFS root initializer](NATIVE-OPENZFS-ROOTS.md) has no
+access to the disk from this command.
 
 ## Layout and destructive scope
 
