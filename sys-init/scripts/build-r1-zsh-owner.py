@@ -101,13 +101,15 @@ def extract_rx(raw, limit):
     return raw[offset:offset + size]
 
 
-def owner_rows(role):
+def owner_rows(role, *, installed=False):
     """One closed role selects existing crates; hash has its own Runtime body."""
     profiles = json.loads((HERE / 'r1-zsh-owner-profiles.json').read_text())
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
     mawk_leaf = role.startswith('mawk-')
     development = role == 'development'
+    if installed and not development:
+        raise ValueError('Installed Owner requires the interactive development service')
     import_role = development or role in (*package_import.ROLES, IMPORT_HOST_ROLE)
     query_role = role in query.ROLES or import_role
     cold = development or role.endswith('-cold') or role in query.ROLES[2:] or role in package_import.ROLES[3:] or role == IMPORT_HOST_ROLE
@@ -153,6 +155,8 @@ def owner_rows(role):
                 cfg.append('native_package_bytecount_cold')
         if development:
             cfg.append('native_development')
+            if installed and name == 'native_app_runtime':
+                cfg.append('native_installed')
             if name in ('filesystem_readonly', 'filesystem_client'):
                 cfg.extend(('fs_development', 'fs_package_import_write'))
             if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
@@ -160,7 +164,7 @@ def owner_rows(role):
         yield name, source, edition, cfg, dependencies
 
 
-def build(args):
+def build(args, *, installed=None):
     inputs = load_inputs(args)
     rustc, linker = (tool.resolve(strict=True) for tool in (args.rustc, args.linker))
     work = args.work.resolve()
@@ -178,7 +182,14 @@ def build(args):
     libraries = {}
     hash_leaf = args.role == 'development' or args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
     if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
-        if args.role == 'development':
+        if installed is not None:
+            # Trusted caller supplies the same verified bundle and settings
+            # used to build the engine. No separate package selection here.
+            reference, settings = installed
+            config = work / 'first-boot.bin'
+            config.write_bytes(settings)
+            environment['AETHER_FIRST_BOOT_FILE'] = str(config)
+        elif args.role == 'development':
             binary = args.probe.read_bytes()
             if not binary.startswith(b'\x7fELF') or len(binary) > 49152:
                 raise ValueError('invalid bytecount application')
@@ -198,6 +209,7 @@ def build(args):
             reference = development_bundle.pack_development(
                 binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
                 pair.read_bytes(), pair_fit)
+        if args.role == 'development':
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
             pin.write_bytes(hashlib.sha256(reference).digest())
@@ -228,7 +240,7 @@ def build(args):
     elif hash_leaf:
         environment.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(inputs['dirname'].stat().st_size),
                            AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(inputs['sha256sum'].stat().st_size))
-    for name, source, edition, cfg, dependencies in owner_rows(args.role):
+    for name, source, edition, cfg, dependencies in owner_rows(args.role, installed=installed is not None):
         output = work / (f'lib{name}.rlib' if name else 'owner.elf')
         argv = [str(rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '--target=x86_64-unknown-none', '-Cpanic=abort', '-Crelocation-model=static',
@@ -299,8 +311,11 @@ pub static LAYOUT: [u64; 2] =
     if args.role in package_import.ROLES:
         result['package_import'] = package_import.describe(reference)
         result['owner_stack_mapping_bytes'] = stack_bytes
+    if installed is not None:
+        result.update(role='installed', first_boot_sha256=digest(settings))
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
+    return result
 
 
 def check_query_files(args):
@@ -371,7 +386,11 @@ def check_hash_runtime(args):
     if args.role == 'development':
         environment.update(AETHER_ZSH_TERMINFO=str(args.terminfo.resolve(strict=True)),
                            AETHER_DEVELOPMENT_PIN=str(args.probe.resolve(strict=True)))
-    rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role))
+    if args.installed_settings:
+        environment['AETHER_FIRST_BOOT_FILE'] = str(args.installed_settings.resolve(strict=True))
+        environment['AETHER_INSTALLED_LAUNCH'] = str(work / 'launch.bin')
+    rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role,
+                           installed=args.installed_settings is not None))
     for name, source, edition, cfg, dependencies in rows:
         if name in (None, 'owner_entry'):
             continue
@@ -410,10 +429,14 @@ def check_hash_runtime(args):
             options = ['query_tests::' if args.role in (*query.ROLES, IMPORT_HOST_ROLE) else
                        'mawk_' if args.role.startswith('mawk-') else 'hash_']
         if args.role == 'development':
-            options = ['development']
+            options = ['installed', 'first_boot::'] if args.installed_settings else ['development']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
-        if args.role == 'development' and (b'mode_grant_is_attached_only_to_original_shell_identity ... ok' not in result or b'0 failed' not in result):
+        required = (b'installed_' if args.installed_settings else
+                    b'mode_grant_is_attached_only_to_original_shell_identity ... ok')
+        if args.role == 'development' and (required not in result or b'0 failed' not in result):
             raise ValueError('development Runtime controls missing')
+        if args.installed_settings and (work / 'launch.bin').stat().st_size != 1200:
+            raise ValueError('Missing installed Zsh launch record')
         if args.role in query.ROLES and name == 'native_app_runtime':
             required = b'query_namespace_directory_request_has_exact_transfer_and_one_request_credit ... ok'
             if required not in result or b'0 failed' not in result:
@@ -493,6 +516,8 @@ def main():
     parser.add_argument('--import-descriptor-sha256')
     parser.add_argument('--import-target-sha256')
     parser.add_argument('--zig', type=Path)
+    parser.add_argument('--installed-settings', type=Path,
+                        help='80-byte expected input for installed Runtime host controls only')
     parser.add_argument('--wc-fit', type=Path)
     parser.add_argument('--pair-fit', type=Path)
     parser.add_argument('--tools-lock', type=Path)
@@ -502,6 +527,8 @@ def main():
         args = parser.parse_args()
         if args.role == IMPORT_HOST_ROLE and not (args.runtime_host_tests or args.host_tests):
             parser.error('import-fit selects only Runtime or filesystem host controls')
+        if args.installed_settings and (args.role != 'development' or not args.runtime_host_tests):
+            parser.error('--installed-settings is only for development --runtime-host-tests')
         if args.runtime_host_tests:
             if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE, 'development') or args.role.startswith(('hash-', 'mawk-'))):
                 parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')

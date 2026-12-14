@@ -25,6 +25,11 @@ use hash_process::{Phase, Role, Settlement, Tree};
 #[cfg(native_development)]
 #[path = "development_runtime.rs"]
 mod development;
+#[cfg(native_installed)]
+#[path = "first_boot.rs"]
+mod first_boot;
+#[cfg(all(native_installed, not(native_development)))]
+compile_error!("Installed startup requires the dedicated interactive service");
 const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
 #[cfg(native_package_import)]
 type TraceCount = u16;
@@ -515,6 +520,29 @@ pub struct Namespace<K: Control> {
     closed: Option<[i64; 2]>,
 }
 impl<K: Control> Namespace<K> {
+    #[cfg(native_installed)]
+    fn installed_settings(
+        &mut self,
+        out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
+    ) -> Result<(), i64> {
+        out.fill(0);
+        let mut settings = [0; first_boot::SETTINGS_BYTES];
+        let mut frame = [0; 64];
+        Channel::receive(self, &mut frame)?;
+        settings[..64].copy_from_slice(&frame);
+        Channel::receive(self, &mut frame)?;
+        if frame[16..].iter().any(|byte| *byte != 0) {
+            return Err(-22);
+        }
+        settings[64..].copy_from_slice(&frame[..16]);
+        let expected: &[u8; first_boot::SETTINGS_BYTES] =
+            include_bytes!(env!("AETHER_FIRST_BOOT_FILE"));
+        if &settings != expected {
+            return Err(-22);
+        }
+        first_boot::prepare(&settings, out).map_err(|_| -22)
+    }
+
     fn disarm(&mut self) {
         self.budget = ptr::null_mut();
         self.count = ptr::null_mut();
@@ -1134,7 +1162,8 @@ impl<K: AppControl> Runtime<K> {
         }
         self.engine = got as u64;
         self.budget.before(&mut self.kernel)?;
-        zero(self.kernel.delegate(self.engine, &[8, 2097152, 7]))?;
+        let region = if cfg!(native_installed) { [0, 520192, 7] } else { [8, 2097152, 7] };
+        zero(self.kernel.delegate(self.engine, &region))?;
         loop {
             let s = self.ctl(0x20001, self.engine, 0)?;
             if s.0 != 0 || s.1 > 1 || s.2 != 0 {
@@ -1146,7 +1175,8 @@ impl<K: AppControl> Runtime<K> {
             self.ctl(0x1fffe, 0, 0)?;
         }
         let import_phase = self.import_phase();
-        let io = Namespace {
+        #[allow(unused_mut)]
+        let mut io = Namespace {
             kernel: self.kernel.clone(),
             reader: caps[2],
             writer: caps[1],
@@ -1159,6 +1189,8 @@ impl<K: AppControl> Runtime<K> {
             closed: None,
         };
         self.phase = RunPhase::Greeting;
+        #[cfg(native_installed)]
+        io.installed_settings(&mut self.arguments)?;
         let files = Files::connect_in_place(&mut self.files, io, caps[0], self.payload)
             .map_err(|e| fs(e.error))?;
         files
@@ -1340,8 +1372,15 @@ impl<K: AppControl> Runtime<K> {
                 self.payload
                     .launch_arguments((&mut work[16..END]).try_into().unwrap())
                     .map_err(|_| -22)?;
-                #[cfg(native_development)]
+                #[cfg(all(native_development, not(native_installed)))]
                 development::launch_arguments((&mut work[16..END]).try_into().unwrap())?;
+                #[cfg(native_installed)]
+                {
+                    // Provision prepared these bytes from the verified private
+                    // prefix before both grant greetings and cold admission.
+                    work[16..END].copy_from_slice(&self.arguments);
+                    self.arguments.fill(0);
+                }
             }
             #[cfg(not(native_package_import))]
             {
@@ -2983,3 +3022,7 @@ fn query_launch_arguments(raw: &mut [u8; 512], phase: u8) -> Result<(), i64> {
 #[cfg(all(test, native_package_query, not(native_development)))]
 #[path = "query_runtime_tests.rs"]
 mod query_tests;
+
+#[cfg(all(test, native_installed))]
+#[path = "installed_runtime_tests.rs"]
+mod development_installed_tests;

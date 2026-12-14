@@ -515,6 +515,26 @@ pub unsafe extern "C" fn aether_fs_home_run(
         }
     };
     owner.set_namespace_identity(Identity::new(uid, gid).unwrap());
+    #[cfg(fs_installed_root)]
+    let settings = {
+        extern "C" {
+            fn aether_install_settings_read(out: *mut u8, length: usize) -> i32;
+        }
+        let mut settings = [0; 80];
+        // SAFETY: the sole engine owns this live, disjoint output. The getter
+        // copies only after the full installation and home admission succeed.
+        let error = unsafe { aether_install_settings_read(settings.as_mut_ptr(), settings.len()) };
+        if error != 0 {
+            fail(output, 2, Error::Backend(error));
+            owner.shutdown();
+            output.flags |= CLOSE_ATTEMPTED;
+            let closes = endpoints.close();
+            output.service.reader_close = closes[0];
+            output.service.writer_close = closes[1];
+            return 5;
+        }
+        settings
+    };
     let (session, home) = match bootstrap(owner, reader, output) {
         Ok(value) => value,
         Err((phase, error)) => {
@@ -546,6 +566,8 @@ pub unsafe extern "C" fn aether_fs_home_run(
             // SAFETY: scalar worker-local ready operation, no retained pointers.
             unsafe { trap(0x20004, 0, 0, 0) }
         },
+        #[cfg(fs_installed_root)]
+        settings,
     );
     output.mutation_attempts = report.mutation_attempts as u64;
     let service = &mut output.service;

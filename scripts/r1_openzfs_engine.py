@@ -138,7 +138,10 @@ def build(args):
         need(sha(sdk / 'lib' / name) == expected, 'SDK link input differs: ' + name)
     pins = json.loads(lock.read_text())
     tools = pins['tools']
-    for name in ('clang', 'lld', 'rustc', 'clippy-driver', 'nm', 'readelf'):
+    required_tools = ('clang', 'lld', 'rustc', 'clippy-driver', 'nm', 'readelf')
+    if installed:
+        required_tools += ('zig', 'objdump', 'objcopy')
+    for name in required_tools:
         need(sha(Path(tools[name]['path'])) == tools[name]['sha256'], 'tool differs: ' + name)
     work.mkdir(mode=0o700)
     headers = work / 'runtime-headers'
@@ -268,6 +271,12 @@ def build(args):
         result['development'] = frontend_record['home_engine_rust']['development']
     if installed:
         result['installed'] = dict(installation, pool_guid=pool, leaf_guid=leaf, dataset='rpool/ROOT/home')
+        import installed_session
+        try:
+            result['session'] = installed_session.build(
+                work, install_source.absolute(), settings, result, tools)
+        except base_install.offline_base.Blocked as error:
+            raise ValueError(str(error)) from error
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
     if root_role:
         root_image.image(work, tools, elf, args.role, pool, leaf, sha, installation)

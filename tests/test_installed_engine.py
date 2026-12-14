@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'pkg-mgr/tests', 'pkg-mgr')]
 import r1_openzfs_engine as engine
 import first_boot
+import installed_session
 import base_install
 import offline_base_test as fixture
 
@@ -33,6 +34,29 @@ class InstalledEngine(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 engine.build(SimpleNamespace(**{**args, **change}))
         self.assertFalse(args['work'].exists())
+
+    def test_early_pair_rejects_changed_members_and_live_profiles(self):
+        digest = base_install.digest
+        files = {'filesystem.elf': b'live engine', 'owner.bin': b'live owner',
+                 'boot-data.bin': b'bundle', 'zsh.elf': b'shell', 'helper.elf': b'shell'}
+        settings = first_boot.encode(first_boot.capabilities()['defaults'])
+        result = dict(role='installed', engine_sha256=digest(b'engine'),
+                      installed=dict(first_boot_sha256=digest(settings)))
+        owner = dict(role='installed', owner_sha256=digest(b'owner'),
+                     first_boot_sha256=digest(settings), reference_sha256=digest(b'bundle'))
+        pair = dict(engine=b'engine', supervisor=b'owner', files=files, settings=settings,
+                    result=result, fit=owner)
+        expected = {**files, 'filesystem.elf': b'engine', 'owner.bin': b'owner'}
+        self.assertEqual(installed_session.checked_members(**pair), expected)
+        for change in (dict(engine=b'other'), dict(supervisor=b'other'), dict(settings=bytes(80)),
+                       dict(files={**files, 'boot-data.bin': b'other'}),
+                       dict(result=dict(result, role='development')),
+                       dict(fit=dict(owner, role='development')),
+                       dict(fit=dict(owner, first_boot_sha256='0' * 64)),
+                       dict(engine=b'live engine', result=dict(result, engine_sha256=digest(b'live engine'))),
+                       dict(supervisor=b'live owner', fit=dict(owner, owner_sha256=digest(b'live owner')))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                installed_session.checked_members(**{**pair, **change})
 
     def test_hash_only_index_requires_matching_settings_and_record(self):
         source = fixture.OfflineBase()

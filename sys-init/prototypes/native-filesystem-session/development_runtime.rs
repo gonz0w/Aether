@@ -9,6 +9,7 @@ pub(super) fn stdin_file(binding: Binding) -> Option<u8> {
     (binding.kind == 3 && binding.cloexec == 0 && binding.selector < 16).then_some(binding.selector)
 }
 
+#[cfg(any(not(native_installed), test))]
 pub(super) fn launch_arguments(
     out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
 ) -> Result<(), i64> {
