@@ -3,6 +3,32 @@
 #![no_std]
 #![no_main]
 
+#[cfg(all(root_settings, root_read))]
+#[path = "../../../sys-init/prototypes/native-filesystem-session/first_boot.rs"]
+mod first_boot;
+
+#[cfg(all(root_settings, root_read))]
+fn settings(worker: u64) {
+    let mut input = [0; first_boot::SETTINGS_BYTES];
+    for (offset, value) in input.iter_mut().enumerate() {
+        *value = byte(worker, 168 + offset as u64);
+    }
+    let expected: &[u8; first_boot::SETTINGS_BYTES] =
+        include_bytes!(env!("AETHER_FIRST_BOOT_FILE"));
+    check(&input == expected);
+    check(call(0x20003, worker, 248, 0, 0).0 == -11);
+    let mut arguments = [0; first_boot::ARGUMENT_BYTES];
+    check(first_boot::prepare(&input, &mut arguments).is_ok());
+    // Require the selected label in the actual shell environment before
+    // attesting preparation. The verifier has no shell launch authority.
+    let host = 128 + u16::from_le_bytes([arguments[74], arguments[75]]) as usize;
+    let end = 128 + u16::from_le_bytes([arguments[76], arguments[77]]) as usize;
+    let label = expected[16..].split(|b| *b == 0).next().unwrap_or_default();
+    check(arguments[..4] == [4, 0, 11, 0] && end == host + 16 + label.len() + 1);
+    check(end <= arguments.len() && &arguments[host..host + 16] == b"AETHER_HOSTNAME=");
+    check(&arguments[host + 16..end - 1] == label && arguments[end - 1] == 0);
+}
+
 fn call(op: u64, a: u64, b: u64, c: u64, d: u64) -> (i64, u64) {
     let status: i64;
     let writer: u64;
@@ -50,11 +76,14 @@ pub extern "C" fn _start(abi: u64, factory: u64, block: u64) -> ! {
     check(worker > 0);
     let worker = worker as u64;
     let cold = cfg!(root_read);
-    let expected = match (cfg!(root_install), cold) {
-        (true, true) => b'K',
-        (true, false) => b'P',
-        (false, true) => b'V',
-        (false, false) => b'C',
+    let expected = match (cfg!(root_settings), cfg!(root_install), cold) {
+        (true, true, true) => b'H',
+        (true, true, false) => b'S',
+        (false, true, true) => b'K',
+        (false, true, false) => b'P',
+        (false, false, true) => b'V',
+        (false, false, false) => b'C',
+        (true, false, _) => finish(401),
     };
     let region = [0u64, 520192, if cold { 1 } else { 7 }];
     check(call(0x27005, block, worker, region.as_ptr() as u64, 24).0 == 0);
@@ -82,6 +111,9 @@ pub extern "C" fn _start(abi: u64, factory: u64, block: u64) -> ! {
             }
         }
         check(ids[0] != 0 && ids[1] != 0 && ids[0] != ids[1]);
+        #[cfg(all(root_settings, root_read))]
+        settings(worker);
+        #[cfg(not(all(root_settings, root_read)))]
         check(call(0x20003, worker, 168, 0, 0).0 == -11);
         check(call(0x20002, worker, 0, 0, 0).0 == 0);
         check(call(0x20001, worker, 0, 0, 0).0 == -9);

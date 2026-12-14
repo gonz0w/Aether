@@ -52,15 +52,20 @@ def save_json(path, value):
 def installation(record, pin):
     """An installer image needs an independent pin at every handoff."""
     if 'installation' not in record:
-        if pin is not None or 'installation_state' in record:
+        if pin is not None or 'installation_state' in record or 'first_boot_state' in record:
             raise ValueError('Installation identity is missing from this profile')
         return None
     value = record['installation']
+    hashes = {'manifest_sha256', 'record_sha256'}
+    if isinstance(value, dict) and 'first_boot_sha256' in value:
+        hashes.add('first_boot_sha256')
+    elif 'first_boot_state' in record:
+        raise ValueError('First-boot result without a settings identity')
     if (not isinstance(value, dict)
-            or set(value) != {'manifest_sha256', 'record_sha256', 'payload_bytes'}
+            or set(value) != hashes | {'payload_bytes'}
             or any(not isinstance(value.get(key), str)
                    or re.fullmatch('[0-9a-f]{64}', value[key]) is None
-                   for key in ('manifest_sha256', 'record_sha256'))
+                   for key in hashes)
             or type(value.get('payload_bytes')) is not int
             or not 0 < value['payload_bytes'] <= 8388608
             or pin != value['record_sha256']):
@@ -72,8 +77,11 @@ def match_installation(record, other, pin, *, published=False):
     value = installation(record, pin)
     if installation(other, pin) != value:
         raise ValueError('Installation identity changed across the handoff')
-    if value is not None and published and other.get('installation_state') != 'published':
-        raise ValueError('Cold verification requires a published installation receipt')
+    if published and value is not None:
+        if other.get('installation_state') != 'published':
+            raise ValueError('Cold verification requires a published installation receipt')
+        if 'first_boot_sha256' in value and other.get('first_boot_state') != 'staged':
+            raise ValueError('First-boot settings are incomplete')
     return value
 
 
@@ -170,7 +178,7 @@ def plan(args):
     print(json.dumps({'review_sha256': digest(path), **review}, indent=2))
 
 
-def trace(serial, cold, expected_pool=0, expected_leaf=0, *, installation=False):
+def trace(serial, cold, expected_pool=0, expected_leaf=0, *, installation=False, settings=False):
     lines = serial.splitlines()
     pattern = r'NATIVE observation slot=0 generation=1 offset=(\d+) byte=(\d+)'
     rows = [re.fullmatch(pattern, line) for line in lines if line.startswith('NATIVE observation ')]
@@ -181,6 +189,10 @@ def trace(serial, cold, expected_pool=0, expected_leaf=0, *, installation=False)
     pool = int.from_bytes(tags[4:12], 'little')
     leaf = int.from_bytes(tags[12:20], 'little')
     tag = (b'K' if cold else b'P') if installation else (b'V' if cold else b'C')
+    if settings:
+        if not installation:
+            raise ValueError('First-boot settings require installation')
+        tag = b'H' if cold else b'S'
     if (tags[:4] != b'BTI' + tag or tags[-1:] != b'R'
             or not pool or not leaf or pool == leaf
             or (cold and (pool, leaf) != (expected_pool, expected_leaf))):
@@ -280,9 +292,11 @@ def launch(args):
         context = partition.handoff(root, root / 'run', review['records'], raw,
                                     args.iso_sha256, args.plan_sha256)
     out = root / ('cold-run' if cold else 'run')
+    settings = installed is not None and 'first_boot_sha256' in installed
     with context as bound:
         result = trace(boot(out, bound, installation=installed is not None), cold,
-                       build.get('pool_guid'), build.get('leaf_guid'), installation=installed is not None)
+                       build.get('pool_guid'), build.get('leaf_guid'),
+                       installation=installed is not None, settings=settings)
     reconciled = checked_json(out / 'reconcile.json')
     expected_state = 'all media unchanged; launch stopped' if cold else 'protected media unchanged; launch stopped'
     if reconciled.get('stopped') is not True or reconciled.get('state') != expected_state:
@@ -292,6 +306,8 @@ def launch(args):
     result.update(role=role, success=True, iso_sha256=args.iso_sha256,
                   plan_sha256=args.plan_sha256, review_sha256=args.review_sha256,
                   gpt_guids=raw[120:168].hex(), after=reconciled['after'])
+    if settings:
+        result['first_boot_state'] = 'prepared' if cold else 'staged'
     save_json(out / 'result.json', result)
     print(json.dumps(result, indent=2))
 

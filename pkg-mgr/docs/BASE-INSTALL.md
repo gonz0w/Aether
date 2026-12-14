@@ -5,6 +5,11 @@ The installer image can populate one new x86_64 Aether root as part of
 the user interface and selection. This profile accepts only the four required
 [preflight](OFFLINE-BASE.md) artifacts. It has no upgrade or resume mode.
 
+To also stage the installer’s [first-boot settings](../../sys-init/docs/FIRST-BOOT.md),
+use the optional six-file layout described there. It adds a private
+`first-boot.bin` before `installed.json`, uses the v2 record and requires
+seven free objects. The default v1 layout below remains available.
+
 ## Runtime layout
 
 The private directory `/aether-base` on `rpool/ROOT/default` has mode 0700.

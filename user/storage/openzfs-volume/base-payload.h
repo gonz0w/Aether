@@ -17,7 +17,7 @@ static unsigned char base_buffer[128 * 1024];
 
 static size_t base_size(unsigned index)
 {
-    return index < 5 ? base_files[index].bytes : 0;
+    return index < sizeof(base_files) / sizeof(base_files[0]) ? base_files[index].bytes : 0;
 }
 
 static int base_chunk(unsigned index, size_t offset,
@@ -47,9 +47,17 @@ static int base_chunk(unsigned index, size_t offset,
 /* Verify every expanded file against the sealed build before spa_create. */
 int aether_install_validate(void)
 {
+    const unsigned files = sizeof(base_files) / sizeof(base_files[0]);
+#ifdef AETHER_ROOT_SETTINGS
+    if (files != 6 || base_size(4) != 80)
+        return EINVAL;
+#else
+    if (files != 5)
+        return EINVAL;
+#endif
     size_t remaining = 8 * 1024 * 1024;
-    for (unsigned i = 0; i < 5; ++i) {
-        if (!base_size(i) || base_size(i) > remaining || (i == 4 && base_size(i) > 4096))
+    for (unsigned i = 0; i < files; ++i) {
+        if (!base_size(i) || base_size(i) > remaining || (i + 1 == files && base_size(i) > 4096))
             return EFBIG;
         remaining -= base_size(i);
         SHA2_CTX ctx;

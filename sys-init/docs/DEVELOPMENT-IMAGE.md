@@ -7,6 +7,9 @@ checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189) and
 [#222](https://github.com/gonz0w/Aether/issues/222) and [#253](https://github.com/gonz0w/Aether/issues/253).
 Full integration qualification remains under [#141](https://github.com/gonz0w/Aether/issues/141).
 
+For installer media, [first-boot settings](FIRST-BOOT.md) describe the
+offline target handoff. This interactive live image keeps its own defaults.
+
 ## Build
 
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)
