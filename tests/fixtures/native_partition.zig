@@ -189,3 +189,37 @@ test "no retry after uncertain write or flush" {
         try expect(device.stops == 1 and device.flushes + device.writes == 1);
     }
 }
+
+test "cold grant requires its own plan and rights, denies writes and flush" {
+    reset();
+    partition_owner.readonly = true;
+    states[2].backing[0][16] = 1;
+    // A creation approval cannot authorize an import, even for the same disk.
+    try expect(grant() == -13 and device.reads == 0);
+    reset();
+    @memcpy(plan[0..8], "AEZFR001");
+    try expect(grant() == -13 and device.reads == 0);
+    reset();
+    partition_owner.readonly = true;
+    @memcpy(plan[0..8], "AEZFR001");
+    try expect(grant() == -22 and device.reads == 0);
+    states[2].backing[0][16] = 1;
+    try expect(grant() == 0 and device.reads == 67);
+    for ([_]u64{ 0x27001, 0x27002 }) |op| {
+        try expect(call(0, op, 0, 0x1f00, 512) == -13);
+        try expect(call(0, op, 0, 0, 0) == -13);
+    }
+    try expect(call(0, 0x27006, 0x1000, 32, 0) == 0);
+    try expect(std.mem.readInt(u64, states[0].backing[0][16..24], .little) == 1);
+    for ([_]u64{ 0, 520191 }) |at| {
+        try expect(call(0, 0x27000, at, 0x1f00, 512) == 512);
+        try expect(device.last == 526336 + at);
+    }
+    try expect(call(0, 0x27000, 520192, 0x1f00, 512) == -22);
+    states[0].generation = 2;
+    try expect(call(0, 0x27000, 0, 0x1f00, 512) == -13);
+    states[0].generation = 1;
+    try expect(device.writes == 0 and device.flushes == 0);
+    try expect(call(0, 0x27004, 0, 0, 0) == 0 and device.stops == 1);
+    try expect(call(0, 0x27000, 0, 0x1f00, 512) == -9 and grant() == -9);
+}

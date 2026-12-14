@@ -54,7 +54,7 @@ def import_memory_arc(text):
     return text + '\n#include "import-memory.inc"\n'
 
 
-def render(upstream, sdk, work, *, linear_import_buffers=False):
+def render(upstream, sdk, work, *, linear_import_buffers=False, root_pool=False):
     """Use pinned upstream and tracked adapters to render a fresh engine tree."""
     sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
     from bounded_tools import run_tool
@@ -139,12 +139,26 @@ def render(upstream, sdk, work, *, linear_import_buffers=False):
         ('graph', 'zio.c', pool.patch_pool_graph),
     ):
         write('base/port/pool-' + name + '.c', patch((upstream / 'module/zfs' / path).read_text()))
-    write('base/port/pool-label-original.inc',
-          pool.pool_label_bodies((upstream / 'lib/libzutil/zutil_import.c').read_text()))
+    labels = pool.pool_label_bodies((upstream / 'lib/libzutil/zutil_import.c').read_text())
+    if root_pool:
+        # Root intake checks every label. Keep only the upstream offset helper.
+        labels, found, _ = labels.partition('static int\nzpool_read_label_slow(')
+        require(found, 'missing original label reader')
+    write('base/port/pool-label-original.inc', labels)
     write('base/port/zpl-quota-original.c',
           namespace.accounting_source((upstream / 'module/zfs/zfs_quota.c').read_text()))
     frontend = ROOT / 'userland/experiments/filesystem-service/home_native_source.py'
-    render_home = runpy.run_path(str(frontend))['render']
+    home = runpy.run_path(str(frontend))
+    if root_pool:
+        # Reuse the hash-pinned startup, grant and shutdown helpers.
+        path = 'user/storage/service-runtime/filesystem-engine.c'
+        source = (ROOT / path).read_bytes()
+        require(digest(source) == home['ORIGINALS'][path], 'root engine lifecycle changed')
+        helpers, entry, _ = source.decode().partition('int aether_fs_engine_run(')
+        require(entry, 'missing engine entry')
+        write('launch/root-engine.c', helpers + '#include "root-engine.inc"\n')
+        return generated
+    render_home = home['render']
     for source in (ROOT / 'user/storage/service-runtime/filesystem-engine.c', VOLUME / 'filesystem-import.c'):
         text, _ = render_home(source)
         write('launch/home-c/home-' + source.name, text)

@@ -278,10 +278,12 @@ def relink(argv, replacements, output, mapping):
     return result + ['-o', str(output)]
 
 
-def check_frames(frames):
+def check_frames(frames, *, root_initializer=False):
     names = {'pool-home-label.su', 'home-provider.su', 'home-engine.su', 'home-import.su'}
+    if root_initializer:
+        names.add('zpl-roots.su')
     if set(frames) != names:
-        raise ValueError('AF09 four C frame units required')
+        raise ValueError('unexpected engine C frame units')
     for text in frames.values():
         rows = [line.split('\t') for line in text.splitlines() if line.strip()]
         if not rows or any(len(row) != 3 or row[2] != 'static'

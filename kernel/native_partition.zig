@@ -22,8 +22,8 @@ pub const Driver = struct {
     fn approved(_: Driver, plan: *Plan) bool {
         return Inventory.rootApproval(plan);
     }
-    fn bound(_: Driver, bar: u32) bool {
-        return Block.bindingCurrent(6, bar, sectors);
+    fn bound(self: Driver, bar: u32) bool {
+        return Block.bindingCurrentMode(6, bar, sectors, self.device.readonly);
     }
 };
 
@@ -31,12 +31,12 @@ fn number(bytes: *const [8]u8) u64 {
     return std.mem.readInt(u64, bytes, .little);
 }
 
-// The launcher validates the canonical GPT, checks all other bytes are zero,
-// and holds the exact descriptors. Bind that decision to this boot and view.
-fn matches(plan: *const Plan, raw: *const Inventory.Snapshot) bool {
+// The launcher validates the canonical GPT and either blank creation bytes or
+// the stopped export receipt, then holds the descriptors through this boot.
+fn matches(plan: *const Plan, raw: *const Inventory.Snapshot, readonly: bool) bool {
     if (!Claim.directTarget(raw, sectors * 512) or
         !std.mem.eql(u8, raw[104..112], &.{ 6, 8, 2, 0, 0, 0, 0, 0 }) or
-        !std.mem.eql(u8, plan[0..8], "AEZFS001") or !std.mem.eql(u8, plan[8..120], raw))
+        !std.mem.eql(u8, plan[0..8], if (readonly) "AEZFR001" else "AEZFS001") or !std.mem.eql(u8, plan[8..120], raw))
         return false;
     const disk = plan[120..136];
     const esp = plan[136..152];
@@ -69,6 +69,7 @@ fn sameMetadata(device: anytype, plan: *const Plan) bool {
 }
 
 pub const Owner = struct {
+    readonly: bool = false,
     phase: enum { available, retired, attached, held, closed } = .available,
     plan: Plan = undefined,
     bar: u32 = 0,
@@ -87,7 +88,7 @@ pub const Owner = struct {
     fn acquire(self: *Owner, driver: anytype) i64 {
         self.phase = .retired;
         const review = driver.observe() orelse return -116;
-        if (!driver.approved(&self.plan) or !matches(&self.plan, &review.snapshot)) return -13;
+        if (!driver.approved(&self.plan) or !matches(&self.plan, &review.snapshot, self.readonly)) return -13;
         if (!driver.device.current(&review, false)) return -116;
         self.bar = review.pci.bars[1];
         driver.device.start(self.bar);
@@ -114,13 +115,14 @@ pub const Owner = struct {
             if (length != 24) return -22;
             var record: [24]u8 = undefined;
             if (!memory.read(b, &record)) return -14;
-            if (number(record[0..8]) != 0 or number(record[8..16]) != count or number(record[16..24]) != 7) return -22;
+            if (number(record[0..8]) != 0 or number(record[8..16]) != count or number(record[16..24]) != (if (self.readonly) @as(u64, 1) else 7)) return -22;
             return self.acquire(driver);
         }
         if (caller.slot != 0 or caller.generation != 1 or op == 0x27003) return -13;
         if (self.phase == .available) return -13;
         if (self.phase != .held) return -9;
         if (!driver.bound(self.bar)) @panic("partition binding lost; DMA retained");
+        if (self.readonly and (op == 0x27001 or op == 0x27002)) return -13;
         switch (op) {
             0x27006 => {
                 if (b != 32 or length != 0) return -22;
@@ -128,7 +130,7 @@ pub const Owner = struct {
                 var info: [32]u8 = @splat(0);
                 std.mem.writeInt(u64, info[0..8], 512, .little);
                 std.mem.writeInt(u64, info[8..16], count, .little);
-                std.mem.writeInt(u64, info[16..24], 7, .little);
+                std.mem.writeInt(u64, info[16..24], if (self.readonly) 1 else 7, .little);
                 memory.publish(a, &info);
                 return 0;
             },

@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import storage_gpt as gpt
 import storage_inventory as inventory
 import storage_partition as partition
+import storage_roots as roots
 
 
 class SyntheticDisk:
@@ -209,3 +210,160 @@ class Partition(unittest.TestCase):
                                        self.plan, None, self.pin):
                     self.fail('Missing ISO pin admitted')
             self.assertTrue((root / 'run').is_dir())
+
+
+class ColdPartition(unittest.TestCase):
+    def setUp(self):
+        self.records, self.guids = sample_inputs()
+        self.plan = partition.make_plan(self.records, 43, self.guids, readonly=True)
+        self.pin = hashlib.sha256(self.plan).hexdigest()
+        self.disk = SyntheticDisk(self.plan)
+        self.disk.changes[partition.FIRST * 512] = 65
+        protected = partition.protected_digest(self.disk)
+        self.creation = {'role': 'root-create', 'success': True, 'pool_guid': 101, 'leaf_guid': 202,
+                         'gpt_guids': self.guids.hex(), 'after': self.records}
+        self.stopped = {'state': 'protected media unchanged; launch stopped', 'stopped': True,
+                        'after': self.records, 'protected_sha256': protected}
+
+    def context(self, root, *, after=None):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(partition, 'cold_media', return_value=(
+            [None, None, self.disk], ['-drive', 'readonly=on'], (101, 102, 103))))
+        stack.enter_context(patch.object(inventory, 'observe', side_effect=[self.records, after or self.records]))
+        return partition.cold_handoff(root, self.records, self.plan, self.records[0][4], self.pin,
+                                      self.creation, self.stopped)
+
+    def test_read_only_plan_is_distinct_and_cannot_replay_creation(self):
+        partition.verify_plan(self.plan, self.records, self.pin, readonly=True)
+        self.assertEqual(self.plan[:8], b'AEZFR001')
+        with self.assertRaises(ValueError):
+            partition.verify_plan(self.plan, self.records, self.pin)
+        original = partition.make_plan(self.records, 43, self.guids)
+        with self.assertRaises(ValueError):
+            partition.verify_plan(original, self.records, hashlib.sha256(original).hexdigest(), readonly=True)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with self.context(root) as bound:
+                self.assertEqual(bound.fds, (101, 102, 103))
+                self.assertEqual((root / 'cold-run/roots.bin').read_bytes(), self.plan)
+                bound.confirm_stopped()
+            result = json.loads((root / 'cold-run/reconcile.json').read_text())
+            self.assertEqual(result['state'], 'all media unchanged; launch stopped')
+            with self.assertRaises(FileExistsError):
+                with self.context(root):
+                    self.fail('Cold handoff reused')
+
+    def test_only_successful_matching_export_can_authorize_cold_import(self):
+        partition.verify_export(self.creation, self.stopped, self.records, self.guids)
+        for field, value in (('role', 'root-read'), ('success', False), ('pool_guid', 0),
+                              ('leaf_guid', True), ('leaf_guid', 101), ('gpt_guids', 'a' * 96),
+                              ('after', [])):
+            changed = {**self.creation, field: value}
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                partition.verify_export(changed, self.stopped, self.records, self.guids)
+        for field, value in (('state', 'reconciliation required'), ('stopped', False),
+                              ('protected_sha256', 'missing')):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                partition.verify_export(self.creation, {**self.stopped, field: value}, self.records, self.guids)
+        replaced = [row[:] for row in self.records]
+        replaced[2][0] += 1
+        with self.assertRaises(ValueError):
+            partition.verify_export(self.creation, self.stopped, replaced, self.guids)
+
+    def test_cold_refuses_changed_gpt_protected_bytes_or_unconfirmed_stop(self):
+        for at in (0, 33 * 512, partition.FIRST * 512 - 1):
+            with self.subTest(at=at), tempfile.TemporaryDirectory() as temp:
+                self.disk.changes[at] = 1
+                with self.assertRaises(ValueError):
+                    with self.context(Path(temp)):
+                        self.fail('Changed protected bytes admitted')
+                del self.disk.changes[at]
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(RuntimeError):
+                with self.context(Path(temp)):
+                    pass
+            result = json.loads((Path(temp) / 'cold-run/reconcile.json').read_text())
+            self.assertEqual(result['state'], 'reconciliation required')
+
+    def test_any_cold_media_write_is_detected_even_inside_the_partition(self):
+        after = [row[:] for row in self.records]
+        after[2][4] = 'f' * 64
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(ValueError):
+                with self.context(Path(temp), after=after) as bound:
+                    bound.confirm_stopped()
+
+    def test_trace_requires_guid_and_complete_ordered_cleanup(self):
+        tags = b'BTIC' + (101).to_bytes(8, 'little') + (202).to_bytes(8, 'little') + b'R'
+        observations = [f'NATIVE observation slot=0 generation=1 offset={i * 8} byte={value}'
+                        for i, value in enumerate(tags)]
+        terminal = 'NATIVE terminal slot=0 generation=1 kind=1 detail=0'
+        cleanup = [f'NATIVE CLEANUP v=1 slot=0 generation=1 phase={phase} '
+                   f'selected={0 if phase == 1 else 2} pages=8192 reclaimed={1 if phase == 7 else 0}'
+                   for phase in range(1, 8)]
+        lines = observations + [terminal, *cleanup, 'NATIVE supervisor result=100 reclaimed=1',
+                                'AETHER NATIVE BLOCK PASS']
+        serial = '\n'.join(lines)
+        self.assertEqual(roots.trace(serial, False)['pool_guid'], 101)
+        cold = serial.replace('offset=24 byte=67', 'offset=24 byte=86')
+        self.assertEqual(roots.trace(cold, True, 101, 202)['leaf_guid'], 202)
+        with self.assertRaises(ValueError):
+            roots.trace(cold, True, 101, 203)
+        for at in (3, 4, 20, 21, 23, 28, 29):
+            changed = lines[:at] + lines[at + 1:]
+            with self.subTest(removed=at), self.assertRaises(ValueError):
+                roots.trace('\n'.join(changed), False)
+        with self.assertRaises(ValueError):
+            roots.trace(serial + '\n' + terminal, False)
+
+    def test_runner_always_reaps_before_confirming_descriptor_release(self):
+        class Child:
+            returncode = None
+            terminated = False
+            waited = False
+            def poll(self):
+                return self.returncode
+            def terminate(self):
+                self.terminated = True
+            def wait(self, timeout):
+                self.assert_timeout = timeout
+                self.waited = True
+                self.returncode = -15
+                return self.returncode
+        for failure in (False, True):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / 'firmware').mkdir()
+                (root / 'firmware/vars.fd').write_bytes(b'control')
+                child = Child()
+                bound = partition.Handoff(['-drive', 'readonly=on'], (101, 102, 103))
+                commands = []
+                def run(command, **options):
+                    commands.append((command, options))
+                    return child
+                def observe(process, serial, timeout, **options):
+                    self.assertIs(process, child)
+                    self.assertEqual(timeout, 60)
+                    serial.write_text('captured serial')
+                    if failure:
+                        raise TimeoutError('synthetic guest deadline')
+                with patch.object(roots, 'DEPS', root), patch.object(roots, 'verify'), \
+                        patch.object(roots.shutil, 'which', return_value='/qemu'), \
+                        patch.object(roots.subprocess, 'check_output', return_value='QEMU emulator version ' + roots.LOCK['qemu']), \
+                        patch.object(roots, 'digest', return_value='a' * 64), \
+                        patch.object(roots.subprocess, 'Popen', side_effect=run), \
+                        patch.object(roots, 'wait_for_boot', side_effect=observe):
+                    if failure:
+                        with self.assertRaises(TimeoutError):
+                            roots.boot(root, bound)
+                    else:
+                        self.assertEqual(roots.boot(root, bound), 'captured serial')
+                self.assertTrue(child.waited and child.terminated and bound.stopped)
+                command, options = commands[0]
+                self.assertEqual(command[command.index('-nic') + 1], 'none')
+                self.assertEqual(command[command.index('-m') + 1], '256M')
+                self.assertTrue(any('virtio-rng-pci' in item and 'addr=0x4' in item for item in command))
+                self.assertEqual(options['pass_fds'], (101, 102, 103))
+                self.assertTrue(options['start_new_session'])
+                self.assertTrue(json.loads((root / 'stop.json').read_text())['stopped'])

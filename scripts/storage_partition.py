@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import os
 
 import storage_claim as claim
 import storage_gpt as gpt
@@ -35,7 +36,7 @@ def validate_records(records, iso_sha=None):
         raise ValueError('Unverified live, seed or target binding')
 
 
-def make_plan(records, generation, guids):
+def make_plan(records, generation, guids, *, readonly=False):
     validate_records(records)
     if type(generation) is not int or not 0 < generation < 2**64:
         raise ValueError('Expected a fresh nonzero launch generation')
@@ -43,16 +44,16 @@ def make_plan(records, generation, guids):
     gpt.validate_guids(guids)
     snapshot = bytearray(inventory.describe(records, (1, 2), generation)[0])
     snapshot[104:112] = bytes([6, 8, 2, 0, 0, 0, 0, 0])
-    return b'AEZFS001' + bytes(snapshot) + guids + gpt.metadata(guids)
+    return (b'AEZFR001' if readonly else b'AEZFS001') + bytes(snapshot) + guids + gpt.metadata(guids)
 
 
-def verify_plan(plan, records, expected):
+def verify_plan(plan, records, expected, *, readonly=False):
     if (not isinstance(plan, bytes) or len(plan) != PLAN_BYTES
             or not isinstance(expected, str) or not re.fullmatch('[0-9a-f]{64}', expected)
             or hashlib.sha256(plan).hexdigest() != expected):
         raise ValueError('Partition plan differs from the reviewed SHA-256')
     generation = int.from_bytes(plan[16:24], 'little')
-    if plan != make_plan(records, generation, plan[120:168]):
+    if plan != make_plan(records, generation, plan[120:168], readonly=readonly):
         raise ValueError('Partition plan differs from reviewed identity or geometry')
 
 
@@ -120,7 +121,7 @@ def handoff(media_root, run_dir, reviewed, plan, iso_sha, plan_sha):
         args.extend(['-fw_cfg', f'name=opt/org.aether/roots,file={run_dir / "roots.bin"}'])
         bound = Handoff(args, fds)
         receipt = {'state': 'reconciliation required', 'stopped': False,
-                   'plan_sha256': plan_sha, 'before': before}
+                   'plan_sha256': plan_sha, 'protected_sha256': protected, 'before': before}
         try:
             yield bound
         finally:
@@ -140,3 +141,94 @@ def handoff(media_root, run_dir, reviewed, plan, iso_sha, plan_sha):
                 raise
             finally:
                 claim.write_new(run_dir / 'reconcile.json', (json.dumps(receipt) + '\n').encode())
+
+
+def verify_metadata(stream, plan):
+    """Check both canonical GPT copies while allowing populated partition data."""
+    for index, lba in enumerate(gpt.WRITE_LBAS):
+        if gpt.read_sector(stream, lba) != plan[168 + index * 512:168 + (index + 1) * 512]:
+            raise ValueError('GPT metadata changed after creation')
+        if index in (0, 2) and any(gpt.read_sector(stream, lba + 1, 31)):
+            raise ValueError('GPT array tail changed after creation')
+
+
+def cold_media(stack, media_root, manifest):
+    """Hold a writable lock handle, inheriting only read-only media descriptors."""
+    lock = stack.enter_context(open(media_root / 'blank.raw', 'r+b', opener=inventory.open_direct))
+    claim.lock_target(lock)
+    files = [stack.enter_context(open(path, 'rb', opener=inventory.open_direct)) for path in (
+        media_root / 'cold-image/aether.iso', media_root / 'namespace-pool.img', media_root / 'blank.raw')]
+    if inventory.identity(os.fstat(lock.fileno())) != inventory.identity(os.fstat(files[2].fileno())):
+        raise ValueError('Target replaced during read-only descriptor binding')
+    fds = tuple(file.fileno() for file in files)
+    args = []
+    for index, fd in enumerate(fds, 1):
+        args.extend(['-add-fd', f'fd={fd},set={index}'])
+    args.extend(['-drive', 'if=ide,media=cdrom,format=raw,readonly=on,file=/dev/fdset/1',
+                 '-fw_cfg', f'name=opt/org.aether/storage,file={manifest}'])
+    for slot, index in ((5, 2), (6, 3)):
+        args.extend(['-drive', f'if=none,id=d{slot},format=raw,readonly=on,file=/dev/fdset/{index}',
+                     '-device', f'virtio-blk-pci,drive=d{slot},addr=0x{slot},disable-modern=on,'
+                     'logical_block_size=512,physical_block_size=512'])
+    return files, args, fds
+
+
+def verify_export(receipt, reconciliation, records, guids):
+    """Bind cold admission to a successful creation and its stopped media view."""
+    if not isinstance(receipt, dict) or not isinstance(reconciliation, dict):
+        raise ValueError('Expected a creation result and stopped reconciliation')
+    validate_records(records)
+    validate_records(receipt.get('after'))
+    if (receipt.get('role') != 'root-create' or receipt.get('success') is not True
+            or type(receipt.get('pool_guid')) is not int or not 0 < receipt['pool_guid'] < 2**64
+            or type(receipt.get('leaf_guid')) is not int or not 0 < receipt['leaf_guid'] < 2**64
+            or receipt['pool_guid'] == receipt['leaf_guid']
+            or receipt.get('gpt_guids') != bytes(guids).hex()
+            or reconciliation.get('state') != 'protected media unchanged; launch stopped'
+            or reconciliation.get('stopped') is not True
+            or receipt.get('after') != reconciliation.get('after')
+            or receipt['after'][1:] != records[1:]):
+        raise ValueError('Cold import requires the exact successfully exported and stopped disk')
+    if not re.fullmatch('[0-9a-f]{64}', reconciliation.get('protected_sha256', '')):
+        raise ValueError('Missing protected-range creation digest')
+
+
+@contextmanager
+def cold_handoff(media_root, reviewed, plan, iso_sha, plan_sha, receipt, reconciliation):
+    """One read-only boot over the exact verified creation backing and contents."""
+    media_root = Path(media_root)
+    out = media_root / 'cold-run'
+    out.mkdir(mode=0o700)
+    validate_records(reviewed, iso_sha)
+    verify_plan(plan, reviewed, plan_sha, readonly=True)
+    verify_export(receipt, reconciliation, reviewed, plan[120:168])
+    with ExitStack() as stack:
+        files, args, fds = cold_media(stack, media_root, out / 'snapshot.bin')
+        before = inventory.observe(files)
+        if before != reviewed:
+            raise ValueError('Cold media differs from the reviewed export')
+        verify_metadata(files[2], plan)
+        if protected_digest(files[2]) != reconciliation['protected_sha256']:
+            raise ValueError('Protected bytes differ from creation')
+        claim.write_new(out / 'snapshot.bin', plan[8:120])
+        claim.write_new(out / 'roots.bin', plan)
+        args.extend(['-fw_cfg', f'name=opt/org.aether/roots,file={out / "roots.bin"}'])
+        bound = Handoff(args, fds)
+        result = {'state': 'reconciliation required', 'stopped': False,
+                  'plan_sha256': plan_sha, 'before': before}
+        try:
+            yield bound
+        finally:
+            try:
+                result['stopped'] = bound.stopped
+                result['after'] = inventory.observe(files)
+                if result['after'] != before:
+                    raise ValueError('Media changed during read-only import')
+                if not bound.stopped:
+                    raise RuntimeError('Cold launch stop unconfirmed; inspect before recovery')
+                result['state'] = 'all media unchanged; launch stopped'
+            except (OSError, ValueError, RuntimeError) as error:
+                result['error'] = str(error)
+                raise
+            finally:
+                claim.write_new(out / 'reconcile.json', (json.dumps(result) + '\n').encode())
