@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include "root-provider.h"
+#include "pool-bulk-lifetime.h"
+#define CHUNK 131072
+struct spa { int unused; };
+typedef struct spa spa_t;
+struct aether_zpl_view { unsigned dataset; };
+static spa_t pool;
+static const char *const root_names[] = {"rpool/ROOT", "rpool/ROOT/default", "rpool/ROOT/home"};
+static const char *const names[] = {"filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin", "installed.json"};
+static const size_t lengths[] = {CHUNK + 17, 111, 201, 350, 71};
+static unsigned char payload[5][CHUNK + 17], stored[5][CHUNK + 17];
+static size_t staged[5];
+static unsigned present[5], directory_present, views, count, fail_at, effects;
+static unsigned creates, writes, retirements, receipt_created, readonly;
+static unsigned corrupt, bad_uid, bad_parent, bad_links, alias, small, chunk_bad;
+#define B_FALSE 0
+static unsigned read_flushes, write_flushes;
+static void arc_flush(spa_t *spa, int retry) {
+    assert(spa == &pool && !retry && effects == retirements);
+    if (views) ++read_flushes;
+    else assert(!readonly && ++write_flushes == writes);
+}
+static unsigned event(void) { return ++count == fail_at ? EIO : 0; }
+static int spa_writeable(spa_t *spa) { assert(spa == &pool); return !readonly; }
+static size_t base_size(unsigned index) { assert(index < 5); return lengths[index]; }
+static int base_chunk(unsigned index, size_t offset, const unsigned char **bytes, size_t *length) {
+    assert(index < 5 && offset < lengths[index] && offset % CHUNK == 0);
+    *bytes = payload[index] + offset;
+    *length = lengths[index] - offset;
+    if (*length > CHUNK) *length = CHUNK;
+    if (chunk_bad) --*length;
+    return 0;
+}
+static unsigned files(void) { unsigned n = 0; for (unsigned i = 0; i < 5; ++i) n += present[i]; return n; }
+static aether_zpl_node root(unsigned dataset) {
+    return (aether_zpl_node){1, 11, 2 + (dataset == 1 ? directory_present : 0), S_IFDIR | 0755};
+}
+static aether_zpl_node child(void) {
+    return (aether_zpl_node){2, 12, 2 + files(), S_IFDIR | 0700};
+}
+static aether_zpl_node file(unsigned index) {
+    return (aether_zpl_node){index + 3, index + 13, staged[index], S_IFREG | (index < 3 ? 0700 : 0600)};
+}
+static int open_view(spa_t *spa, const char *name, aether_zpl_view **out, unsigned write) {
+    assert(spa == &pool && !views && write == !readonly);
+    int error = event(); if (error) return error;
+    *out = calloc(1, sizeof(**out)); assert(*out);
+    (*out)->dataset = !strcmp(name, root_names[0]) ? 0 : !strcmp(name, root_names[1]) ? 1 : 2;
+    ++views; return 0;
+}
+int aether_zpl_open_write(spa_t *spa, const char *name, aether_zpl_view **out) { return open_view(spa, name, out, 1); }
+int aether_zpl_open(spa_t *spa, const char *name, aether_zpl_view **out) { return open_view(spa, name, out, 0); }
+void aether_zpl_close(aether_zpl_view **view) { if (*view) { assert(views == 1); free(*view); *view = NULL; --views; } }
+static void dmu_buf_user_evict_wait(void) { assert(!views); }
+int aether_zpl_root(aether_zpl_view *view, aether_zpl_node *out) { assert(views == 1); int e = event(); if (!e) *out = root(view->dataset); return e; }
+int aether_zpl_install_available(aether_zpl_view *view, uint64_t *bytes) { assert(view && !readonly); int e = event(); if (!e) *bytes = 16 * 1024 * 1024 - small; return e; }
+int aether_zpl_install_getattr(aether_zpl_view *view, uint64_t object, uint64_t generation, aether_zpl_metadata *out) {
+    assert(view && object >= 1 && object <= 7 && generation == object + 10);
+    int e = event(); if (e) return e;
+    aether_zpl_node node = object == 1 ? root(view->dataset) : object == 2 ? child() : file(object - 3);
+    *out = (aether_zpl_metadata){.node = node, .parent = object <= 2 ? 1 : 2,
+        .links = object == 1 ? 2 + (view->dataset == 1 ? directory_present : 0) : object == 2 ? 2 : 1};
+    if (object >= 3) {out->uid = bad_uid; out->parent += bad_parent; out->links += bad_links;}
+    return 0;
+}
+int aether_zpl_lookup(aether_zpl_view *view, uint64_t object, uint64_t generation, const unsigned char *name, size_t length, aether_zpl_node *out) {
+    assert(view && view->dataset == 1 && generation == object + 10);
+    int e = event(); if (e) return e;
+    if (object == 1) {assert(length == 11 && !memcmp(name, "aether-base", 11)); if (!directory_present) return ENOENT; *out = child(); return 0;}
+    assert(object == 2);
+    for (unsigned i = 0; i < 5; ++i) if (length == strlen(names[i]) && !memcmp(name, names[i], length)) {
+        if (!present[i]) return ENOENT;
+        *out = file(alias && i == 1 ? 0 : i); return 0;
+    }
+    return ENOENT;
+}
+int aether_zpl_mkdir(aether_zpl_view *view, uint64_t object, uint64_t generation, const unsigned char *name, size_t length, uint64_t uid, uint64_t gid, uint64_t seconds, uint64_t nanos, aether_zpl_node *out, aether_zpl_write_result *result) {
+    assert(view && view->dataset == 1 && object == 1 && generation == 11 && !readonly && !uid && !gid && seconds == 200 && !nanos && length == 11 && !memcmp(name,"aether-base",11) && !directory_present);
+    int e = event(); if (!e) {++directory_present; ++effects; *out = child(); *result = (aether_zpl_write_result){effects,0,2};} return e;
+}
+int aether_zpl_install_create(aether_zpl_view *view, uint64_t object, uint64_t generation, unsigned index, uint64_t seconds, uint64_t nanos, aether_zpl_node *out, aether_zpl_write_result *result) {
+    assert(view && object == 2 && generation == 12 && !readonly && index < 5 && !present[index] && index == files() && seconds == 200 && !nanos);
+    if (index == 4) {assert(!memcmp(stored[0],payload[0],lengths[0]) && !memcmp(stored[1],payload[1],lengths[1]) && !memcmp(stored[2],payload[2],lengths[2]) && !memcmp(stored[3],payload[3],lengths[3]));}
+    int e = event(); if (!e) {present[index] = 1; ++effects; ++creates; if (index == 4) ++receipt_created; *out = file(index); *result = (aether_zpl_write_result){effects,0,2};} return e;
+}
+int aether_zpl_write(aether_zpl_view *view, uint64_t object, uint64_t generation, uint64_t offset, const void *bytes, size_t length, uint64_t seconds, uint64_t nanos, aether_zpl_write_result *result) {
+    unsigned i = (unsigned)object - 3;
+    assert(view && i < 5 && !readonly && generation == object + 10 && offset == staged[i] && length && length <= CHUNK && offset + length <= lengths[i] && seconds == 200 && !nanos);
+    assert(!memcmp(bytes, payload[i] + offset, length));
+    int e = event(); if (!e) {memcpy(stored[i] + offset, bytes, length); staged[i] += length; ++effects; ++writes; *result = (aether_zpl_write_result){effects,length,2};} return e;
+}
+int aether_zpl_read(aether_zpl_view *view, uint64_t object, uint64_t generation, uint64_t offset, void *bytes, size_t length, size_t *read) {
+    unsigned i = (unsigned)object - 3;
+    assert(view && i < 5 && generation == object + 10 && length && length <= 4096 && offset + length <= staged[i]);
+    int e = event(); if (!e) {memcpy(bytes, stored[i] + offset, length); if (corrupt && i == 0) ((unsigned char *)bytes)[0] ^= 1; *read = length;} return e;
+}
+int aether_pool_namespace0_retire(int error, uint64_t txg, uint64_t staged_bytes, uint64_t state) {
+    assert(!error && !views && txg == effects && !staged_bytes && state == 2); int e = event(); if (!e) ++retirements; return e;
+}
+int aether_pool_service_bytes_retire(int error, uint64_t txg, uint64_t staged_bytes, uint64_t state, uint64_t expected) {
+    assert(!error && !views && txg == effects && expected && expected <= CHUNK && staged_bytes == expected && state == 2); int e = event(); if (!e) ++retirements; return e;
+}
+#include "root-install.inc"
+static void reset(void) {
+    memset(stored,0,sizeof(stored)); memset(staged,0,sizeof(staged)); memset(present,0,sizeof(present));
+    directory_present = views = count = fail_at = effects = creates = writes = retirements = receipt_created = readonly = 0;
+    read_flushes = write_flushes = 0;
+    corrupt = bad_uid = bad_parent = bad_links = alias = small = chunk_bad = 0;
+}
+int main(void) {
+    for (unsigned i = 0; i < 5; ++i) memset(payload[i], 'A' + i, sizeof(payload[i]));
+    struct timespec now = {200,0};
+    reset(); assert(!create_install(&pool,&now)); assert(!verify_install(&pool));
+    assert(!views && creates == 5 && writes == 6 && receipt_created == 1 && effects == retirements);
+    assert(write_flushes == 6 && read_flushes == 11);
+    unsigned complete = count;
+    readonly = 1; assert(!verify_install(&pool));
+    assert(write_flushes == 6 && read_flushes == 17);
+    for (unsigned at = 1; at <= complete; ++at) {reset(); fail_at = at;
+        int e = create_install(&pool,&now); if (!e) e = verify_install(&pool);
+        assert(e && !views);
+    }
+    reset(); small = 1; assert(create_install(&pool,&now) == ENOSPC && !effects && !views);
+    unsigned *bad[] = {&corrupt,&bad_uid,&bad_parent,&bad_links,&chunk_bad};
+    for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); ++i) {reset(); *bad[i] = 1;
+        assert(create_install(&pool,&now) && !receipt_created && !views);
+    }
+    reset(); assert(!create_install(&pool,&now)); alias = 1; assert(verify_install(&pool) && !views);
+    reset(); assert(!create_install(&pool,&now)); stored[4][0] ^= 1; readonly = 1;
+    assert(verify_install(&pool) && !views);
+    reset(); assert(!create_install(&pool,&now)); present[4] = 0;
+    assert(verify_install(&pool) && !views);
+    return 0;
+}

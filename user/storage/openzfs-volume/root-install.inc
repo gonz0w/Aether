@@ -1,0 +1,219 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/* Closed installer operation. Every name and byte comes from the sealed build.
+ * No call accepts a client path. Once a mutation is assigned, any error retires
+ * the entire engine. The receipt is written only after the four payloads match.
+ */
+#include <sys/arc.h>
+#include "base-payload.h"
+#include "root-provider.h"
+
+#define ROOT_INSTALL_CHUNK (128U * 1024U)
+#define ROOT_INSTALL_MAX (8U * 1024U * 1024U)
+static const unsigned char install_directory[] = "aether-base";
+static const char *const install_files[] = {
+    "filesystem.elf", "owner.bin", "zsh.elf", "boot-data.bin", "installed.json"};
+static unsigned char install_readback[4096];
+
+static int install_metadata(aether_zpl_view *view, const aether_zpl_node *node,
+                              uint64_t parent, uint64_t mode, uint64_t size,
+                              uint64_t links)
+{
+    aether_zpl_metadata actual = {0};
+    int error = aether_zpl_install_getattr(view, node->object, node->generation, &actual);
+    if (!error && (actual.node.object != node->object ||
+        actual.node.generation != node->generation || actual.node.mode != mode ||
+        actual.node.size != size || actual.uid || actual.gid ||
+        actual.parent != parent || actual.links != links))
+        error = EIO;
+    return error;
+}
+
+static int install_child(aether_zpl_view *view, const aether_zpl_node *root,
+                           unsigned count, aether_zpl_node *directory)
+{
+    int error = install_metadata(view, root, root->object, S_IFDIR | 0755, 3, 3);
+    if (!error)
+        error = aether_zpl_lookup(view, root->object, root->generation,
+            install_directory, sizeof(install_directory) - 1, directory);
+    if (!error && directory->object == root->object)
+        error = EIO;
+    if (!error)
+        error = install_metadata(view, directory, root->object, S_IFDIR | 0700,
+                                  2 + count, 2);
+    return error;
+}
+
+/* The upstream ARC minimum alone is the size of our entire domain.
+ * After each full comparison or confirmed write retirement, make one
+ * best-effort pass over evictable buffers in this pool. Never wait for
+ * pinned buffers, retry an operation or treat eviction as a sync. */
+static int install_contents(spa_t *spa, aether_zpl_view *view,
+                            const aether_zpl_node *file, unsigned index)
+{
+    size_t size = base_size(index);
+    for (size_t offset = 0; offset < size;) {
+        const unsigned char *bytes = NULL;
+        size_t count = 0, expected = size - offset;
+        if (expected > ROOT_INSTALL_CHUNK)
+            expected = ROOT_INSTALL_CHUNK;
+        int error = base_chunk(index, offset, &bytes, &count);
+        if (error)
+            return error;
+        if (!bytes || count != expected)
+            return EIO;
+        for (size_t copied = 0; copied < count;) {
+            size_t wanted = count - copied, got = 0;
+            if (wanted > sizeof(install_readback))
+                wanted = sizeof(install_readback);
+            error = aether_zpl_read(view, file->object, file->generation,
+                offset + copied, install_readback, wanted, &got);
+            if (error)
+                return error;
+            if (got != wanted || memcmp(install_readback, bytes + copied, wanted))
+                return EIO;
+            copied += wanted;
+        }
+        arc_flush(spa, B_FALSE);
+        offset += count;
+    }
+    return 0;
+}
+
+static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
+                                    const aether_zpl_node *directory,
+                                    unsigned files)
+{
+    uint64_t objects[5] = {0};
+    for (unsigned i = 0; i < files; ++i) {
+        aether_zpl_node file = {0};
+        int error = aether_zpl_lookup(view, directory->object,
+            directory->generation, (const unsigned char *)install_files[i],
+            strlen(install_files[i]), &file);
+        if (!error && file.object == directory->object)
+            error = EIO;
+        for (unsigned j = 0; !error && j < i; ++j)
+            if (file.object == objects[j])
+                error = EIO;
+        if (!error)
+            error = install_metadata(view, &file, directory->object,
+                S_IFREG | (i < 3 ? 0700 : 0600), base_size(i), 1);
+        if (!error)
+            error = install_contents(spa, view, &file, i);
+        if (error)
+            return error;
+        objects[i] = file.object;
+    }
+    return 0;
+}
+
+static int verify_install(spa_t *spa)
+{
+    int error = 0;
+    for (unsigned i = 0; !error && i < 3; ++i) {
+        aether_zpl_view *view = NULL;
+        aether_zpl_node root = {0}, directory = {0};
+        error = spa_writeable(spa)
+            ? aether_zpl_open_write(spa, root_names[i], &view)
+            : aether_zpl_open(spa, root_names[i], &view);
+        if (!error)
+            error = aether_zpl_root(view, &root);
+        if (!error && i != 1)
+            error = install_metadata(view, &root, root.object, S_IFDIR | 0755, 2, 2);
+        if (!error && i == 1)
+            error = install_child(view, &root, 5, &directory);
+        if (!error && i == 1)
+            error = install_verify_payload(spa, view, &directory, 5);
+        aether_zpl_close(&view);
+    }
+    return error;
+}
+
+#ifndef AETHER_ROOT_GUID
+static int install_retire(aether_zpl_view **view, int error,
+                            const aether_zpl_write_result *result, size_t bytes)
+{
+    aether_zpl_close(view);
+    dmu_buf_user_evict_wait();
+    if (error)
+        return error;
+    return bytes ? aether_pool_service_bytes_retire(0, result->txg,
+        result->bytes_staged, result->state, bytes)
+        : aether_pool_namespace0_retire(0, result->txg, result->bytes_staged,
+                                         result->state);
+}
+
+static int install_file(spa_t *spa, const struct timespec *now, unsigned index)
+{
+    aether_zpl_view *view = NULL;
+    aether_zpl_node root = {0}, directory = {0}, file = {0};
+    aether_zpl_write_result result = {0};
+    int error = aether_zpl_open_write(spa, root_names[1], &view);
+    if (!error)
+        error = aether_zpl_root(view, &root);
+    if (!error)
+        error = install_child(view, &root, index, &directory);
+    /* Receipt creation is allowed only after every earlier payload matches. */
+    if (!error && index == 4)
+        error = install_verify_payload(spa, view, &directory, 4);
+    if (!error)
+        error = aether_zpl_install_create(view, directory.object,
+            directory.generation, index, now->tv_sec, now->tv_nsec, &file, &result);
+    if (!error)
+        error = install_metadata(view, &file, directory.object,
+            S_IFREG | (index < 3 ? 0700 : 0600), 0, 1);
+    error = install_retire(&view, error, &result, 0);
+    if (error)
+        return error;
+    for (size_t offset = 0; offset < base_size(index);) {
+        const unsigned char *bytes = NULL;
+        size_t count = 0, expected = base_size(index) - offset;
+        if (expected > ROOT_INSTALL_CHUNK)
+            expected = ROOT_INSTALL_CHUNK;
+        error = base_chunk(index, offset, &bytes, &count);
+        if (!error && (!bytes || count != expected))
+            error = EIO;
+        if (!error)
+            error = aether_zpl_open_write(spa, root_names[1], &view);
+        if (!error)
+            error = install_metadata(view, &file, directory.object,
+                S_IFREG | (index < 3 ? 0700 : 0600), offset, 1);
+        if (!error)
+            error = aether_zpl_write(view, file.object, file.generation,
+                offset, bytes, count, now->tv_sec, now->tv_nsec, &result);
+        error = install_retire(&view, error, &result, count);
+        if (error)
+            return error;
+        arc_flush(spa, B_FALSE);
+        offset += count;
+    }
+    return 0;
+}
+
+static int create_install(spa_t *spa, const struct timespec *now)
+{
+    int error;
+    aether_zpl_view *view = NULL;
+    aether_zpl_node root = {0}, directory = {0};
+    aether_zpl_write_result result = {0};
+    uint64_t available = 0;
+    error = aether_zpl_open_write(spa, root_names[1], &view);
+    if (!error)
+        error = aether_zpl_root(view, &root);
+    if (!error)
+        error = install_metadata(view, &root, root.object, S_IFDIR | 0755, 2, 2);
+    if (!error)
+        error = aether_zpl_install_available(view, &available);
+    if (!error && available < 16U * 1024U * 1024U)
+        error = ENOSPC;
+    if (!error)
+        error = aether_zpl_mkdir(view, root.object, root.generation,
+            install_directory, sizeof(install_directory) - 1, 0, 0,
+            now->tv_sec, now->tv_nsec, &directory, &result);
+    if (!error)
+        error = install_metadata(view, &directory, root.object, S_IFDIR | 0700, 2, 2);
+    error = install_retire(&view, error, &result, 0);
+    for (unsigned i = 0; !error && i < 5; ++i)
+        error = install_file(spa, now, i);
+    return error;
+}
+#endif

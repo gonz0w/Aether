@@ -687,7 +687,8 @@ var clock_scan_ticks: usize = 0;
 var clock_scan_max_contexts: usize = 0;
 var clock_scan_max_ns: u64 = 0;
 var clock_scan_valid = true;
-const native_tick_limit: usize = if (@hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+const installing_base = @hasDecl(@import("build_options"), "native_storage_install") and @import("build_options").native_storage_install;
+const native_tick_limit: usize = if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
@@ -807,6 +808,7 @@ fn ownerEventsEnabled() bool {
     return lifecycleEnabled() or storageLifetime();
 }
 fn storageMagic() []const u8 {
+    if (installing_base) return if (partition_readonly) "AENBI002" else "AENBI001";
     if (partition_profile) return if (partition_readonly) "AENRT002" else "AENRT001";
     return if (storageLifetime()) "AENBD005" else if (@import("build_options").native_service_channel_wait) "AENBD004" else "AENBD003";
 }

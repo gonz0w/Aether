@@ -11,10 +11,18 @@ int main(void)
     const uint64_t grant = 0xf101;
 #ifdef AETHER_ROOT_GUID
     const int mode = 1; /* SPA_MODE_READ */
+#ifdef AETHER_ROOT_INSTALL
+    const unsigned char tag = 'K';
+#else
     const unsigned char tag = 'V';
+#endif
 #else
     const int mode = 3; /* SPA_MODE_READ | SPA_MODE_WRITE */
+#ifdef AETHER_ROOT_INSTALL
+    const unsigned char tag = 'P';
+#else
     const unsigned char tag = 'C';
+#endif
 #endif
     if (consumed || owner_tls != 17)
         return 101;
@@ -30,13 +38,26 @@ int main(void)
     if (aether_engine_utc_start(AETHER_UTC_Q35_RTC_UNAUTHENTICATED, 0))
         return 104;
     engine_observe('T');
+#ifdef AETHER_ROOT_INSTALL
+    /* One CPU needs no randomized choice between eviction sublists.
+     * Configure upstream before ARC, dbuf and metaslab initialization.
+     * Pool identity and salt draws still use the normal entropy grant. */
+    extern unsigned int zfs_multilist_num_sublists;
+    zfs_multilist_num_sublists = 1;
+#endif
     kernel_init(mode);
     aether_zpl_accounting_init();
     if (aether_pool_prepare())
         return 105;
     engine_observe('I');
     uint64_t pool = 0, leaf = 0;
-    int error = aether_root_pool(&pool, &leaf);
+    int error = 0;
+#ifdef AETHER_ROOT_INSTALL
+    extern int aether_install_validate(void);
+    error = aether_install_validate();
+#endif
+    if (!error)
+        error = aether_root_pool(&pool, &leaf);
     if (error || !pool || !leaf || pool == leaf) {
         aether_pool_failure_site('E');
         for (unsigned i = 0; i < 4; ++i)
