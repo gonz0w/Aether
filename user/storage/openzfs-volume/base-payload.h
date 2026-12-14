@@ -2,7 +2,9 @@
 /* Compiled only into the single-use root operation. Serialized caller, no
  * path input. The borrowed chunk remains immutable until the next decode. */
 #include <sys/sha2.h>
+#ifndef AETHER_INSTALLED_SERVICE
 #include <zlib.h>
+#endif
 
 struct base_file {
     unsigned bytes, first;
@@ -10,16 +12,19 @@ struct base_file {
 };
 #include "base-index.inc"
 
+#ifndef AETHER_INSTALLED_SERVICE
 __asm__(".pushsection .rodata.base,\"a\",@progbits\n"
         ".global base_blob\nbase_blob:\n.incbin \"base.z\"\n.popsection\n");
 
 static unsigned char base_buffer[128 * 1024];
+#endif
 
 static size_t base_size(unsigned index)
 {
     return index < sizeof(base_files) / sizeof(base_files[0]) ? base_files[index].bytes : 0;
 }
 
+#ifndef AETHER_INSTALLED_SERVICE
 static int base_chunk(unsigned index, size_t offset,
                       const unsigned char **data, size_t *length)
 {
@@ -43,6 +48,7 @@ static int base_chunk(unsigned index, size_t offset,
     *length = want;
     return 0;
 }
+#endif
 
 /* Verify every expanded file against the sealed build before spa_create. */
 int aether_install_validate(void)
@@ -60,6 +66,10 @@ int aether_install_validate(void)
         if (!base_size(i) || base_size(i) > remaining || (i + 1 == files && base_size(i) > 4096))
             return EFBIG;
         remaining -= base_size(i);
+#ifdef AETHER_INSTALLED_SERVICE
+        if (base_files[i].first)
+            return EINVAL;
+#else
         SHA2_CTX ctx;
         SHA2Init(SHA256, &ctx);
         for (size_t offset = 0; offset < base_size(i);) {
@@ -75,6 +85,7 @@ int aether_install_validate(void)
         SHA2Final(digest, &ctx);
         if (memcmp(digest, base_files[i].digest, sizeof(digest)))
             return EIO;
+#endif
     }
     return 0;
 }

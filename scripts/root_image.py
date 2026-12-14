@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = ROOT / 'user/storage/service-runtime'
 
 
-def select(recipe, pool, leaf, *, install=False, settings=False):
+def select(recipe, pool, leaf, *, install=False, settings=False, installed=False):
     """Specialize the two frontend objects, provider, label and link."""
     actions = recipe['actions']
     flags = recipe['flags']
@@ -19,7 +19,12 @@ def select(recipe, pool, leaf, *, install=False, settings=False):
         if not install:
             raise ValueError('First-boot settings require an installation')
         defines.append('-DAETHER_ROOT_SETTINGS=1')
-    if install:
+    if installed:
+        if not (pool and leaf and settings):
+            raise ValueError('Installed service requires exported identities and settings')
+        defines.extend(['-DAETHER_INSTALLED_SERVICE=1', '-DAETHER_ROOT_INSTALL=1'])
+        flags[1].append('-I@work')
+    elif install:
         # Leave the fixed ELF admission and backing ceilings intact. Only
         # optimize the installer's two large OpenZFS source groups for size.
         for group in (2, 7):
@@ -33,9 +38,13 @@ def select(recipe, pool, leaf, *, install=False, settings=False):
     for group in (1, 8):
         flags[group].remove('-DAETHER_POOL_NAMESPACE=1')
     volume = '@root/user/storage/openzfs-volume/'
-    actions[0][1] = '@work/launch/root-engine.c'
     actions[1][1] = volume + 'root-pool.c'
     actions[178][1] = volume + 'pool-label.c'
+    if installed:
+        # Keep the native Rust service, normal writer and both import/export.
+        actions[179][1] = volume + 'root-provider.c'
+        return
+    actions[0][1] = '@work/launch/root-engine.c'
     actions[179][1] = '@work/launch/root-provider.c' if install else volume + 'zpl-mutate.c'
     actions[182][1].remove('@work/home-engine-rust/filesystem-home.o')
     link = actions[-1][1]

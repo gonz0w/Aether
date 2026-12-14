@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Actual installer operation over bounded in-memory provider substitutes."""
 from pathlib import Path
+import hashlib
 import subprocess
 import tempfile
 import unittest
@@ -19,11 +20,27 @@ class RootInstall(unittest.TestCase):
             work = Path(temp)
             (work / 'root-install.inc').write_text(source)
             binary = work / 'install'
-            for settings in (False, True):
-                with self.subTest(settings=settings):
+            (work / 'sys').mkdir()
+            (work / 'sys/sha2.h').write_text('''#include <CommonCrypto/CommonDigest.h>
+typedef CC_SHA256_CTX SHA2_CTX;
+#define SHA256 1
+#define SHA2Init(kind, ctx) ((void)(kind), CC_SHA256_Init(ctx))
+#define SHA2Update(ctx, data, count) CC_SHA256_Update(ctx, data, (CC_LONG)(count))
+#define SHA2Final(data, ctx) CC_SHA256_Final(data, ctx)
+''')
+            lengths = [131072 + 17, 111, 201, 350, 80, 71]
+            rows = []
+            for i, size in enumerate(lengths):
+                digest = ','.join(map(str, hashlib.sha256(bytes([65 + i]) * size).digest()))
+                rows.append(f'{{{size},0,{{{digest}}}}}')
+            (work / 'base-index.inc').write_text('static const struct base_file base_files[] = {' + ','.join(rows) + '};\n')
+            for settings, installed in ((False, False), (True, False), (True, True)):
+                with self.subTest(settings=settings, installed=installed):
                     subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
                                     '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
                                     *(['-DAETHER_ROOT_SETTINGS=1'] if settings else []),
+                                    *(['-DAETHER_INSTALLED_SERVICE=1', '-DAETHER_ROOT_GUID=1',
+                                       '-Wno-deprecated-declarations', '-Wno-unused-function'] if installed else []),
                                     str(ROOT / 'tests/fixtures/root_install.c'), '-o', str(binary)],
                                    check=True, timeout=30)
                     subprocess.run([str(binary)], check=True, timeout=5)
@@ -130,6 +147,11 @@ static void dmu_objset_space(int *arg,uint64_t *ref,uint64_t *avail,uint64_t *us
     assert(arg==&os);*ref=0;*avail=free_bytes;*used=1;*objects=free_objects;
 }
 int aether_zpl_getattr(aether_zpl_view *v,uint64_t o,uint64_t g,aether_zpl_metadata *out) {assert(v && o==2 && g==3);*out=observed;return 0;}
+#ifdef AETHER_INSTALLED_SERVICE
+static int metadata_getattr(aether_zpl_view *v,uint64_t o,uint64_t g,aether_zpl_metadata *out,int check_acl) {
+    assert(!check_acl);return aether_zpl_getattr(v,o,g,out);
+}
+#endif
 int aether_zpl_root(aether_zpl_view *v,aether_zpl_node *out) {assert(v);*out=(aether_zpl_node){1,1,2,S_IFDIR|0755};return 0;}
 static int sa_handle_get(int *arg,uint64_t object,void *tag,int kind,sa_handle_t **out) {assert(arg==&os && object==2 && !tag && kind==1);*out=&os;return fail_sa?EIO:0;}
 #define SA_HDL_PRIVATE 1
@@ -176,10 +198,11 @@ int main(void) {
             (work / 'provider-functions.inc').write_text(selected)
             (work / 'provider.c').write_text(fixture)
             binary = work / 'provider'
-            for settings in (False, True):
-                with self.subTest(settings=settings):
+            for settings, installed in ((False, False), (True, False), (True, True)):
+                with self.subTest(settings=settings, installed=installed):
                     subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
                                     '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
                                     *(['-DAETHER_ROOT_SETTINGS=1'] if settings else []),
+                                    *(['-DAETHER_INSTALLED_SERVICE=1'] if installed else []),
                                     str(work / 'provider.c'), '-o', str(binary)], check=True, timeout=30)
                     subprocess.run([str(binary)], check=True, timeout=5)

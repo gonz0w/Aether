@@ -11,6 +11,9 @@
 #include "zpl-mutate.h"
 #include "pool-bulk-lifetime.h"
 #include "pool-flow-witness.h"
+#ifdef AETHER_INSTALLED_SERVICE
+#include "home-native.h"
+#endif
 #define B_FALSE 0
 #define FTAG ((void *)1)
 #define SPA_VERSION_FEATURES 5000
@@ -40,6 +43,10 @@ static int failure_error = EIO, create_at, mutation_at, write_at, export_at;
 static int calls, failure, present, borrows, views, exports, evictions, writes;
 static int markers, marker_written, readonly, corrupt, feature, namespace_busy;
 static int root_bad, props_bad, guids_bad, hook_bad;
+#ifdef AETHER_INSTALLED_SERVICE
+static int verified, served, service_error, protocol_bad, ordered_service;
+static int readonly_properties, ordered_checks, export_calls, export_retained;
+#endif
 static struct {const char *vdev_op_type;} leaf_ops = {VDEV_TYPE_FILE};
 static vdev_t disk = {.vdev_guid=43,.vdev_asize=265289728,.vdev_ashift=9,
     .vdev_path=AETHER_VOLUME_PATH};
@@ -61,7 +68,12 @@ static int nvlist_alloc(nvlist_t **out,int flags,int mode) {
     *out=calloc(1,sizeof(**out));assert(*out);return 0;}
 static void nvlist_free(nvlist_t *n) {free(n);}
 static int nvlist_add_string(nvlist_t *n,const char*k,const char*v) {(void)n;assert(k&&v);return event();}
-static int nvlist_add_uint64(nvlist_t*n,const char*k,uint64_t v) {(void)n;(void)v;assert(k);return event();}
+static int nvlist_add_uint64(nvlist_t*n,const char*k,uint64_t v) {
+    (void)n;(void)v;assert(k);
+#ifdef AETHER_INSTALLED_SERVICE
+    if (!strcmp(k,"readonly")) ++readonly_properties;
+#endif
+    return event();}
 static int nvlist_add_nvlist_array(nvlist_t*n,const char*k,const nvlist_t **v,unsigned len) {
     (void)n;assert(!strcmp(k,"children")&&v&&len==1);return event();}
 static int nvlist_lookup_nvlist(nvlist_t*n,const char*k,nvlist_t**out) {
@@ -74,7 +86,13 @@ static int spa_create(const char*n,nvlist_t*r,nvlist_t*p,void*a,void*b) {
     assert(!strcmp(n,"rpool")&&r&&p&&!a&&!b&&!present);create_at=calls+1;int e=event();
     if(!e)present=1;return e;}
 static int spa_import(const char*n,nvlist_t*c,nvlist_t*p,int flags) {
-    assert(!strcmp(n,"rpool")&&c&&p&&!flags&&!present&&readonly);int e=event();
+    assert(!strcmp(n,"rpool")&&c&&p&&!flags&&!present);
+#ifndef AETHER_INSTALLED_SERVICE
+    assert(readonly);
+#else
+    assert(!readonly&&!readonly_properties);
+#endif
+    int e=event();
     if(!e)present=1;return e;}
 static int spa_open(const char*n,spa_t**out,void*tag) {
     assert(!strcmp(n,"rpool")&&tag==FTAG&&present);int e=event();
@@ -82,7 +100,17 @@ static int spa_open(const char*n,spa_t**out,void*tag) {
 static void spa_close(spa_t*s,void*tag) {assert(s==&pool&&tag==FTAG&&borrows==1);--borrows;}
 static int spa_export(const char*n,nvlist_t**out,int a,int b) {
     assert(!strcmp(n,"rpool")&&!a&&!b&&!borrows&&!views&&present&&!readonly);
-    export_at=calls+1;int e=event();if(!e){present=0;++exports;*out=calloc(1,sizeof(**out));}return e;}
+    export_at=calls+1;
+#ifdef AETHER_INSTALLED_SERVICE
+    ++export_calls;
+#endif
+    int e=event();if(!e){
+#ifdef AETHER_INSTALLED_SERVICE
+        present=export_retained;
+#else
+        present=0;
+#endif
+        ++exports;*out=calloc(1,sizeof(**out));}return e;}
 static int spa_refcount_zero(spa_t*s) {assert(s==&pool);return !borrows;}
 static void spa_evict_all(void) {assert(present&&readonly&&!views&&!borrows);present=0;++evictions;}
 static int spa_prop_set(spa_t*s,nvlist_t*p) {assert(s==&pool&&p&&!readonly);return event();}
@@ -122,11 +150,40 @@ int aether_pool_namespace0_retire(int e,uint64_t txg,uint64_t staged,uint64_t st
     assert(!e&&txg==4&&!staged&&state==2&&!views);return event();}
 int aether_pool_service_bytes_retire(int e,uint64_t txg,uint64_t staged,uint64_t state,uint64_t expected) {
     assert(!e&&txg==5&&staged==26&&state==2&&expected==26&&!views);return event();}
-unsigned aether_pool_hooks_check_ordered(void) {return hook_bad;}
+unsigned aether_pool_hooks_check_ordered(void) {
+#ifdef AETHER_INSTALLED_SERVICE
+    ++ordered_checks;
+#endif
+    return hook_bad;}
 int aether_pool_label_read(nvlist_t**out) {int e=event();if(!e)*out=calloc(1,sizeof(**out));return e;}
 int aether_pool_label_config(nvlist_t*label,nvlist_t**out) {assert(label);int e=event();if(!e)*out=calloc(1,sizeof(**out));return e;}
 static int fixture_time(clockid_t clock,struct timespec*out) {assert(clock==CLOCK_REALTIME);out->tv_sec=200;out->tv_nsec=0;return 0;}
 #define clock_gettime fixture_time
+#ifdef AETHER_INSTALLED_SERVICE
+static int verify_install(spa_t *spa) {
+    assert(spa==&pool&&borrows==1&&!readonly);
+    int error=event();
+    if(!error&&corrupt)error=EIO;
+    if(!error)verified=1;
+    return error;
+}
+int aether_fs_home_launch_serve(void *spa,struct aether_fs_home_launch_state *out) {
+    assert(spa==&pool&&verified&&borrows==1&&!views&&!readonly);
+    assert(!served&&out->phases&AETHER_FS_IMPORT&&out->phases&AETHER_FS_SERVICE);
+    ++served;
+    out->home=(struct aether_fs_home_result){.version=1,.bytes=320,.flags=61,
+        .service={.ready=1,.requests=1}};
+    if(ordered_service){
+        out->home.flags|=AETHER_FS_HOME_ORDER_REQUIRED;
+        out->home.mutation_attempts=1;
+        out->home.service.txg=5;
+        out->home.service.state=2;
+    }
+    if(protocol_bad)out->home.flags|=64;
+    int error=event();
+    return error?error:service_error;
+}
+#endif
 #include "root-pool.inc"
 
 static void reset(void) {
@@ -134,10 +191,15 @@ static void reset(void) {
     readonly=corrupt=feature=namespace_busy=root_bad=props_bad=guids_bad=hook_bad=0;
     failure_error=EIO;create_at=mutation_at=write_at=export_at=0;
     root_consumed=0;disk.vdev_ops=(void*)&leaf_ops;
-#ifdef AETHER_ROOT_GUID
+#if defined(AETHER_ROOT_GUID) && !defined(AETHER_INSTALLED_SERVICE)
     readonly=1;markers=marker_written=1;
 #endif
+#ifdef AETHER_INSTALLED_SERVICE
+    verified=served=service_error=protocol_bad=ordered_service=0;
+    readonly_properties=ordered_checks=export_calls=export_retained=0;
+#endif
 }
+#ifndef AETHER_INSTALLED_SERVICE
 int main(void) {
     reset();uint64_t pool_guid=0,leaf_guid=0;
     assert(!aether_root_pool(&pool_guid,&leaf_guid));
@@ -185,3 +247,50 @@ int main(void) {
     }
     return 0;
 }
+#else
+static struct aether_fs_home_launch_state state(void) {
+    return (struct aether_fs_home_launch_state){.version=1,.bytes=384};
+}
+int main(void) {
+    reset();struct aether_fs_home_launch_state out=state();
+    assert(!aether_fs_home_engine_import(&out));
+    assert(verified&&served==1&&exports==1&&!evictions&&!writes&&!present&&!borrows);
+    assert(out.phases==(AETHER_FS_IMPORT|AETHER_FS_SERVICE|AETHER_FS_SPA_CLOSED|AETHER_FS_EXPORTED));
+    assert(!readonly_properties&&!ordered_checks);
+    int complete=calls;
+    assert(aether_fs_home_engine_import(&out)==EALREADY&&calls==complete);
+    for(int i=1;i<=complete;++i){
+        reset();failure=i;out=state();
+        assert(aether_fs_home_engine_import(&out));
+        assert(!exports&&export_calls<=1);
+        if(served&&!(out.phases&AETHER_FS_SPA_CLOSED))
+            assert(verified&&present&&borrows==1);
+        else assert(!borrows);
+        int stopped=calls;
+        assert(aether_fs_home_engine_import(&out)==EALREADY&&calls==stopped);
+    }
+    int *bad[]={&corrupt,&feature,&namespace_busy,&props_bad,&guids_bad};
+    for(size_t i=0;i<sizeof(bad)/sizeof(*bad);++i){
+        reset();*bad[i]=1;out=state();
+        assert(aether_fs_home_engine_import(&out)&&!served&&!exports&&!borrows);
+    }
+    reset();protocol_bad=1;out=state();
+    assert(aether_fs_home_engine_import(&out)==EPROTO);
+    assert(served==1&&present&&borrows==1&&!exports&&!(out.phases&AETHER_FS_SPA_CLOSED));
+    reset();service_error=ECANCELED;out=state();
+    assert(aether_fs_home_engine_import(&out)==ECANCELED);
+    assert(served==1&&present&&borrows==1&&!exports&&!(out.phases&AETHER_FS_SPA_CLOSED));
+    reset();ordered_service=1;out=state();
+    assert(!aether_fs_home_engine_import(&out)&&ordered_checks==1&&exports==1);
+    reset();ordered_service=hook_bad=1;out=state();
+    assert(aether_fs_home_engine_import(&out)==EIO);
+    assert(ordered_checks==1&&exports==1&&!(out.phases&AETHER_FS_EXPORTED));
+    reset();export_retained=1;out=state();
+    assert(aether_fs_home_engine_import(&out)==EIO);
+    assert(exports==1&&present&&!(out.phases&AETHER_FS_EXPORTED));
+    reset();out=state();out.bytes=0;
+    assert(aether_fs_home_engine_import(&out)==EINVAL&&!calls);
+    assert(aether_fs_home_engine_import(NULL)==EINVAL&&!calls);
+    return 0;
+}
+#endif

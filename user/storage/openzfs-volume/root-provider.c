@@ -6,7 +6,12 @@
 #endif
 #include "zpl-metadata.c"
 #include "root-provider.h"
+#ifdef AETHER_INSTALLED_SERVICE
+#include "zpl-context.h"
+#include "zpl-context.inc"
+#endif
 
+#ifndef AETHER_INSTALLED_SERVICE
 int aether_zpl_install_create(aether_zpl_view *view, uint64_t directory,
     uint64_t generation, unsigned index, uint64_t seconds, uint64_t nanos,
     aether_zpl_node *created, aether_zpl_write_result *result)
@@ -39,6 +44,7 @@ int aether_zpl_install_available(aether_zpl_view *view, uint64_t *available)
     dmu_objset_space(view->os, &referenced, available, &used_objects, &free_objects);
     return free_objects >= AETHER_INSTALL_FILES + 1 ? 0 : ENOSPC;
 }
+#endif
 
 int aether_zpl_install_getattr(aether_zpl_view *view, uint64_t object,
     uint64_t generation, aether_zpl_metadata *out)
@@ -47,7 +53,13 @@ int aether_zpl_install_getattr(aether_zpl_view *view, uint64_t object,
         return EINVAL;
     memset(out, 0, sizeof(*out));
     aether_zpl_metadata actual = {0};
+#ifdef AETHER_INSTALLED_SERVICE
+    /* System-file inspection bypasses only the package ACL policy. The
+     * exact root-owned ACL below remains mandatory before publishing data. */
+    int error = metadata_getattr(view, object, generation, &actual, 0);
+#else
     int error = aether_zpl_getattr(view, object, generation, &actual);
+#endif
     if (error)
         return error;
     if (actual.uid || actual.gid ||
