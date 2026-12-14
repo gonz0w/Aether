@@ -75,6 +75,10 @@ fn init() void {
 }
 
 fn attach(device: u32, expected_sectors: ?u64) void {
+    attachMode(device, expected_sectors, false);
+}
+
+fn attachMode(device: u32, expected_sectors: ?u64, readonly: bool) void {
     const bar = config(device, 0x10);
     if (bar & 1 == 0 or bar & 0xfffffffc > 65500 or bar & 0xfffffffc == 0) @panic("block unsupported BAR");
     port = @intCast(bar & 0xfffffffc);
@@ -100,12 +104,13 @@ fn attach(device: u32, expected_sectors: ?u64) void {
     serial.out(port + 18, 1);
     serial.out(port + 18, 3);
     const features = read32(port);
-    if (features & (1 << 5) != 0) @panic("block read-only device");
+    if (features & (1 << 5) != 0 and !readonly) @panic("block read-only device");
+    if (readonly and features & (1 << 5) == 0) @panic("cold root requires read-only device");
     if (features & (1 << 9) == 0) @panic("block flush unsupported");
     if (expected_sectors != null) {
         const geometry = (1 << 6) | (1 << 10); // BLK_SIZE and TOPOLOGY
         if (features & geometry != geometry or port > 65491) @panic("claim geometry unavailable");
-        write32(port + 4, (1 << 9) | geometry);
+        write32(port + 4, (1 << 9) | geometry | (if (readonly) @as(u32, 1 << 5) else 0));
         if (read32(port + 40) != 512 or read8(port + 44) != 0) @panic("claim sector geometry changed");
     } else write32(port + 4, 1 << 9);
     const first = @as(u64, read32(port + 20)) | (@as(u64, read32(port + 24)) << 32);
@@ -191,18 +196,28 @@ fn claimRequest(kind: u32, sector: u64) void {
 // Sole caller holds the exclusive claim with interrupts disabled. This is
 // the only queue lifetime in the image. Failure never frees or retries DMA.
 pub fn beginClaim(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64) void {
+    beginClaimMode(pbase, vbase, slot, bar, sectors, false);
+}
+
+// A cold import requires both the native grant and the device to be read-only.
+// The same reserved queue and verified reset sequence enforce its lifetime.
+pub fn beginClaimMode(pbase: u64, vbase: u64, slot: u8, bar: u32, sectors: u64, readonly: bool) void {
     const device = 0x80000000 | (@as(u32, slot) << 11);
     if (port != 0 or config(device, 0) != 0x10011af4 or config(device, 0x10) != bar) @panic("claim device changed");
     physical = pbase;
     virtual = vbase;
-    attach(device, sectors);
+    attachMode(device, sectors, readonly);
 }
 
 pub fn bindingCurrent(slot: u8, bar: u32, sectors: u64) bool {
+    return bindingCurrentMode(slot, bar, sectors, false);
+}
+
+pub fn bindingCurrentMode(slot: u8, bar: u32, sectors: u64, readonly: bool) bool {
     const device = 0x80000000 | (@as(u32, slot) << 11);
     return port != 0 and config(device, 0) == 0x10011af4 and config(device, 0x10) == bar and
         config(device, 4) & 0x405 == 0x405 and read8(port + 18) == 7 and
-        read32(port) & (1 << 5) == 0 and read32(port + 40) == 512 and read8(port + 44) == 0 and
+        (read32(port) & (1 << 5) != 0) == readonly and read32(port + 40) == 512 and read8(port + 44) == 0 and
         (@as(u64, read32(port + 20)) | (@as(u64, read32(port + 24)) << 32)) == sectors;
 }
 

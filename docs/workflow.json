@@ -3,15 +3,20 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-ROOT-POOL.md": {
+      "status": "experimental-reference",
+      "validation": "Check failure handling and grant restrictions, then create, export and read the same partition in a fresh offline guest.",
+      "gap": "One exact disposable layout and private staging file. No physical disk support or boot from the created pool."
+    },
     "docs/NATIVE-STORAGE-PARTITION.md": {
       "status": "experimental-reference",
       "validation": "Check the one-time transfer, relative sector bounds, host media binding and retirement. Compile the isolated kernel.",
-      "gap": "Host substitutes only. Creation, export and cold import still require engine integration and a reviewed guest."
+      "gap": "Dispatch tests use a simulated device. The separate root-pool operation covers the native path."
     },
     "docs/NATIVE-OPENZFS-ROOTS.md": {
       "status": "experimental-reference",
       "validation": "Create three child roots with the existing writable provider over host doubles and compile both target objects.",
-      "gap": "Private engine operation only. Pool and partition binding, properties, export and cold guest verification remain open."
+      "gap": "Initializer tests cover the three child filesystems. The separate root-pool operation owns properties, export and cold verification."
     },
     "docs/NATIVE-STORAGE-GPT.md": {
       "status": "experimental-reference",
@@ -325,6 +330,11 @@
       "manual": "excluded-internal",
       "reason": "Build-only tool in the documented R1 source workflow."
     },
+    "scripts/storage_roots.py": {
+      "reference": "docs/NATIVE-ROOT-POOL.md",
+      "manual": "excluded-internal",
+      "reason": "Prepare disposable media and run the two separately approved storage operations."
+    },
     "scripts/r1_openzfs_engine.py": {
       "reference": "sys-init/docs/R1-ZSH-SOURCE.md",
       "manual": "excluded-internal",
@@ -553,6 +563,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-ROOT-POOL",
+      "reference": "docs/NATIVE-ROOT-POOL.md",
+      "owner": "storage engine and launch owner",
+      "budget_seconds": 120,
+      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_root_pool test_native_partition test_storage_partition",
+      "invariants": "Creation requires a blank approved partition. Only a clean stopped export authorizes read-only inspection.",
+      "oracle": "Reject failed creation, full storage, export failures, stale identities, write attempts on cold import and uncertain completion.",
+      "gaps": "Host doubles. Real execution needs separately reviewed images, media and two bounded boots."
+    },
     {
       "id": "AT-STORAGE-PARTITION",
       "reference": "docs/NATIVE-STORAGE-PARTITION.md",

@@ -789,7 +789,8 @@ const metadata_profile = @hasDecl(@import("build_options"), "native_storage_gpt"
 const Metadata = @import("../../native_metadata_claim.zig");
 const Partition = @import("../../native_partition.zig");
 const partition_profile = @hasDecl(@import("build_options"), "native_storage_root") and @import("build_options").native_storage_root;
-var partition_owner: if (partition_profile) Partition.Owner else void = if (partition_profile) .{} else {};
+const partition_readonly = @hasDecl(@import("build_options"), "native_storage_root_readonly") and @import("build_options").native_storage_root_readonly;
+var partition_owner: if (partition_profile) Partition.Owner else void = if (partition_profile) .{ .readonly = partition_readonly } else {};
 var metadata_owner: if (metadata_profile) Metadata.Owner else void = if (metadata_profile) .{} else {};
 var session_lifecycle = false;
 
@@ -805,7 +806,7 @@ fn ownerEventsEnabled() bool {
     return lifecycleEnabled() or storageLifetime();
 }
 fn storageMagic() []const u8 {
-    if (partition_profile) return "AENRT001";
+    if (partition_profile) return if (partition_readonly) "AENRT002" else "AENRT001";
     return if (storageLifetime()) "AENBD005" else if (@import("build_options").native_service_channel_wait) "AENBD004" else "AENBD003";
 }
 const TickProjectionError = error{Overflow};
@@ -1077,7 +1078,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
     // A creation image never attaches the ordinary whole-device transport.
     // Only a successful supervisor transfer may start its reserved queue.
     if (partition_profile) {
-        require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], "AENRT001"));
+        require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], storageMagic()));
     } else if (block_profile) @import("block.zig").initialize(pbase, vbase);
     if (!partition_profile and block_regions) {
         block_base = 0;
@@ -2873,7 +2874,7 @@ fn entropyOperation(f: *const Frame) *const Frame {
 // BSP-only copied block transport. IF stays clear through validation and DMA
 // completion; user mappings cannot change between validation and copying.
 fn partitionDriver() Partition.Driver {
-    return .{ .device = metadataDriver() };
+    return .{ .device = .{ .physical = physical, .virtual = virtual, .readonly = partition_readonly } };
 }
 fn storageCaller(slot: usize) Claim.Caller {
     const s = &states[slot];

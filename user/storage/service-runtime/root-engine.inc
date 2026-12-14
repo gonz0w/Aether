@@ -1,0 +1,57 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/* Appended to the pinned filesystem engine's private startup helpers.
+ * A failed operation terminates the domain. Never retry or attempt a second
+ * export after partial progress. The launch owner must reconcile the disk. */
+extern int aether_root_pool(uint64_t *, uint64_t *);
+extern int aether_engine_utc_start(int, int);
+extern void aether_pool_failure_site(unsigned);
+
+int main(void)
+{
+    const uint64_t grant = 0xf101;
+#ifdef AETHER_ROOT_GUID
+    const int mode = 1; /* SPA_MODE_READ */
+    const unsigned char tag = 'V';
+#else
+    const int mode = 3; /* SPA_MODE_READ | SPA_MODE_WRITE */
+    const unsigned char tag = 'C';
+#endif
+    if (consumed || owner_tls != 17)
+        return 101;
+    consumed = 1;
+    if (aether_runtime_init() || aether_runtime_live() != 1 ||
+        aether_runtime_admissions() != 1 || aether_zfs_startup_bind(&startup_fixture))
+        return 102;
+    engine_observe('B');
+    struct aether_volume volume;
+    if (bind_volume(grant) || aether_volume_bind(grant, &volume) ||
+        volume.sectors != 520192 || volume.rights != (mode == 1 ? 1U : 7U))
+        return 103;
+    if (aether_engine_utc_start(AETHER_UTC_Q35_RTC_UNAUTHENTICATED, 0))
+        return 104;
+    engine_observe('T');
+    kernel_init(mode);
+    aether_zpl_accounting_init();
+    if (aether_pool_prepare())
+        return 105;
+    engine_observe('I');
+    uint64_t pool = 0, leaf = 0;
+    int error = aether_root_pool(&pool, &leaf);
+    if (error || !pool || !leaf || pool == leaf) {
+        aether_pool_failure_site('E');
+        for (unsigned i = 0; i < 4; ++i)
+            aether_pool_failure_site(((unsigned)error >> (8 * i)) & 255);
+        return 106;
+    }
+    engine_observe(tag);
+    for (unsigned i = 0; i < 8; ++i)
+        engine_observe((pool >> (8 * i)) & 255);
+    for (unsigned i = 0; i < 8; ++i)
+        engine_observe((leaf >> (8 * i)) & 255);
+    kernel_fini();
+    if (wait_helpers() || close_volume(grant) || aether_utc_close() ||
+        engine_finish() || aether_runtime_live() || owner_tls != 17)
+        return 107;
+    engine_observe('R');
+    return 0;
+}

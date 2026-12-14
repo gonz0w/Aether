@@ -42,6 +42,12 @@ def need(condition, message):
 def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
+    root_role = args.role in ('root-create', 'root-read')
+    pool, leaf = getattr(args, 'pool_guid', 0), getattr(args, 'leaf_guid', 0)
+    if args.role == 'root-read':
+        need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
+    else:
+        need(pool == leaf == 0, 'only cold root import accepts GUIDs')
     development = args.role == 'development'
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
@@ -128,9 +134,12 @@ def build(args):
         return re.sub(r'@([a-z_]+)', lambda match: str(roots[match[1]]), argument)
 
     generated = render(roots['zfs'], sdk, work,
-                       linear_import_buffers=import_role == 'import')
+                       linear_import_buffers=import_role == 'import', root_pool=root_role)
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
+    if root_role:
+        import root_image
+        root_image.select(recipe, pool, leaf)
     if args.role == 'note':
         for index, action in recipe['note_overrides'].items():
             actions[int(index)] = action
@@ -138,19 +147,20 @@ def build(args):
                if isinstance(row[0], int) and not Path(expand(row[1])).is_file()]
     need(not missing, 'missing selected sources: ' + ', '.join(missing))
 
-    helper = ROOT / 'userland/experiments/command-runner/process.py'
-    proc = types.ModuleType('owned')
-    exec(compile(helper.read_bytes(), str(helper), 'exec'), proc.__dict__)
-    frontend = runpy.run_path(str(FILESYSTEM / 'home_engine_build.py'))['build']
-    frontend_record = {}
-    frontend(work, proc, dict(tools), started + 300, frontend_record,
-             terminfo_nine=args.role == 'seed', cold_note=args.role == 'note',
-             source_toolchain=(lock, pins), package=package_role, package_elf=args.package_elf,
-             hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files,
-             query_role=query_role, query_inputs=query_files,
-             import_role=import_role, import_inputs=import_files,
-             import_pins=import_pins if import_role is not None else None,
-             development=development)
+    if not root_role:
+        helper = ROOT / 'userland/experiments/command-runner/process.py'
+        proc = types.ModuleType('owned')
+        exec(compile(helper.read_bytes(), str(helper), 'exec'), proc.__dict__)
+        frontend = runpy.run_path(str(FILESYSTEM / 'home_engine_build.py'))['build']
+        frontend_record = {}
+        frontend(work, proc, dict(tools), started + 300, frontend_record,
+                 terminfo_nine=args.role == 'seed', cold_note=args.role == 'note',
+                 source_toolchain=(lock, pins), package=package_role, package_elf=args.package_elf,
+                 hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files,
+                 query_role=query_role, query_inputs=query_files,
+                 import_role=import_role, import_inputs=import_files,
+                 import_pins=import_pins if import_role is not None else None,
+                 development=development)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -199,7 +209,7 @@ def build(args):
         except subprocess.SubprocessError as error:
             raise ValueError(f'engine action {index} failed. See {logs / f"engine-{index:03d}.log"}') from error
     frames = {path.name: path.read_text() for path in (work / 'launch').glob('*.su')}
-    check_frames(frames)
+    check_frames(frames, root_initializer=args.role == 'root-create')
     elf = work / 'filesystem.elf'
     need(0 < elf.stat().st_size <= 8 * 1024 * 1024, 'engine image exceeds role limit')
     result = dict(role=args.role, engine_sha256=sha(elf), bytes=elf.stat().st_size,
@@ -213,12 +223,16 @@ def build(args):
     if development:
         result['development'] = frontend_record['home_engine_rust']['development']
     (work / 'engine.json').write_text(json.dumps(result, indent=2) + '\n')
+    if root_role:
+        root_image.image(work, tools, elf, args.role, pool, leaf, sha)
     print(json.dumps({key: value for key, value in result.items() if key != 'generated'}))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('role', choices=('root-create', 'root-read', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--pool-guid', type=int, default=0)
+    parser.add_argument('--leaf-guid', type=int, default=0)
     parser.add_argument('--package-elf', type=Path)
     parser.add_argument('--mawk-inputs', type=Path)
     parser.add_argument('--query-inputs', type=Path)

@@ -36,7 +36,9 @@ static int aether_label_stat(struct aether_label_reader *reader,
 {
     zfs_file_attr_t attr;
     int error = zfs_file_getattr(reader->file, &attr);
-#ifdef AETHER_POOL_NAMESPACE
+#if defined(AETHER_ROOT_POOL)
+    if (!error && attr.zfa_size != UINT64_C(266338304))
+#elif defined(AETHER_POOL_NAMESPACE)
     if (!error && attr.zfa_size != UINT64_C(1073741824))
 #else
     if (!error && attr.zfa_size != UINT64_C(67108864))
@@ -69,7 +71,7 @@ static ssize_t aether_label_pread(struct aether_label_reader *reader, void *buf,
  * pinned bodies. No host descriptor, stat structure or libc I/O is used. */
 #include "pool-label-original.inc"
 
-#ifdef AETHER_POOL_NAMESPACE
+#if defined(AETHER_POOL_NAMESPACE) && !defined(AETHER_ROOT_POOL)
 #include "namespace-label.inc"
 #else
 static int aether_label_validate(nvlist_t *label)
@@ -90,7 +92,11 @@ static int aether_label_validate(nvlist_t *label)
         nvlist_lookup_uint64(label, ZPOOL_CONFIG_VDEV_CHILDREN, &children) ||
         children != 1 ||
         nvlist_lookup_string(label, ZPOOL_CONFIG_POOL_NAME, &name) ||
+#ifdef AETHER_ROOT_POOL
+        strcmp(name, "rpool") ||
+#else
         strcmp(name, "aether_pool_probe") ||
+#endif
         nvlist_lookup_nvlist(label, ZPOOL_CONFIG_VDEV_TREE, &leaf) ||
         nvlist_lookup_string(leaf, ZPOOL_CONFIG_TYPE, &type) ||
         strcmp(type, VDEV_TYPE_FILE) ||
@@ -101,6 +107,10 @@ static int aether_label_validate(nvlist_t *label)
         leaf_guid != guid ||
         nvlist_lookup_uint64(leaf, ZPOOL_CONFIG_ASHIFT, &ashift) || ashift != 9)
         return EINVAL;
+#ifdef AETHER_ROOT_GUID
+    if (pool != AETHER_ROOT_GUID || guid != AETHER_ROOT_LEAF)
+        return EXDEV;
+#endif
     uint64_t islog;
     if (nvlist_lookup_uint64(leaf, ZPOOL_CONFIG_IS_LOG, &islog) || islog ||
         nvlist_exists(leaf, ZPOOL_CONFIG_IS_SPARE) ||
@@ -138,7 +148,11 @@ int aether_pool_label_config(nvlist_t *label, nvlist_t **output)
         nvlist_lookup_uint64(source, ZPOOL_CONFIG_METASLAB_SHIFT, &shift) ||
         shift < 20 || shift > 26 ||
         nvlist_lookup_uint64(source, ZPOOL_CONFIG_ASIZE, &asize) || !asize ||
+#ifdef AETHER_ROOT_POOL
+        asize > UINT64_C(266338304) || (asize & 511))
+#else
         asize > UINT64_C(67108864) || (asize & 511))
+#endif
         return EINVAL;
     /* At most64 initial metaslabs from admitted label geometry; original MOS
      * reload must still validate authoritative metadata, not trust this label.
@@ -167,8 +181,12 @@ int aether_pool_label_config(nvlist_t *label, nvlist_t **output)
     LABEL_STEP(nvlist_add_uint64(root, ZPOOL_CONFIG_GUID, pool));
     child[0] = leaf;
     LABEL_STEP(nvlist_add_nvlist_array(root, ZPOOL_CONFIG_CHILDREN, child, 1));
+#ifdef AETHER_ROOT_POOL
+    LABEL_STEP(nvlist_add_string(config, ZPOOL_CONFIG_POOL_NAME, "rpool"));
+#else
     LABEL_STEP(
         nvlist_add_string(config, ZPOOL_CONFIG_POOL_NAME, "aether_pool_probe"));
+#endif
     LABEL_STEP(
         nvlist_add_uint64(config, ZPOOL_CONFIG_VERSION, SPA_VERSION_FEATURES));
     LABEL_STEP(nvlist_add_uint64(config, ZPOOL_CONFIG_POOL_STATE,
@@ -194,6 +212,63 @@ done:
 
 #endif
 
+#ifdef AETHER_ROOT_POOL
+/* Verify every copy. Original slow intake only counts matching leaf GUIDs. */
+static int root_label_copies(struct aether_label_reader *reader,
+                              nvlist_t **output)
+{
+    struct aether_label_size size;
+    if (aether_label_stat(reader, &size))
+        return reader->error;
+    vdev_phys_t *physical = kmem_alloc(sizeof(*physical), KM_SLEEP);
+    nvlist_t *first = NULL;
+    uint64_t expected[9] = {0};
+    int error = 0;
+    for (unsigned i = 0; i < VDEV_LABELS; ++i) {
+        nvlist_t *label = NULL, *config = NULL, *leaf = NULL;
+        uint64_t values[9] = {0};
+        if (aether_label_pread(reader, physical, sizeof(*physical),
+                               label_offset(size.st_size, i) + VDEV_SKIP_SIZE)
+              != sizeof(*physical)) {
+            error = reader->error ? reader->error : EIO;
+            break;
+        }
+        error = nvlist_unpack(physical->vp_nvlist,
+                               sizeof(physical->vp_nvlist), &label, 0);
+        if (!error)
+            error = aether_pool_label_config(label, &config);
+        const char *fields[] = {ZPOOL_CONFIG_POOL_GUID, ZPOOL_CONFIG_GUID,
+            ZPOOL_CONFIG_TOP_GUID, ZPOOL_CONFIG_POOL_TXG,
+            ZPOOL_CONFIG_POOL_STATE, ZPOOL_CONFIG_VERSION};
+        for (size_t f = 0; !error && f < 6; ++f)
+            error = nvlist_lookup_uint64(label, fields[f], &values[f]);
+        if (!error)
+            error = nvlist_lookup_nvlist(label, ZPOOL_CONFIG_VDEV_TREE, &leaf);
+        const char *geometry[] = {ZPOOL_CONFIG_METASLAB_ARRAY,
+            ZPOOL_CONFIG_METASLAB_SHIFT, ZPOOL_CONFIG_ASIZE};
+        for (size_t f = 0; !error && f < 3; ++f)
+            error = nvlist_lookup_uint64(leaf, geometry[f], &values[f + 6]);
+        if (!error && i && memcmp(values, expected, sizeof(values)))
+            error = EIO;
+        nvlist_free(config);
+        if (!error && !i) {
+            memcpy(expected, values, sizeof(values));
+            first = label;
+            label = NULL;
+        }
+        nvlist_free(label);
+        if (error)
+            break;
+    }
+    kmem_free(physical, sizeof(*physical));
+    if (error)
+        nvlist_free(first);
+    else
+        *output = first;
+    return error;
+}
+#endif
+
 int aether_pool_label_read(nvlist_t **output)
 {
     if (!output)
@@ -205,6 +280,10 @@ int aether_pool_label_read(nvlist_t **output)
     if (error)
         return error;
     nvlist_t *label = NULL;
+#ifdef AETHER_ROOT_POOL
+    error = root_label_copies(&reader, &label);
+    zfs_file_close(reader.file);
+#else
     int count = 0;
     int result = zpool_read_label_slow(&reader, &label, &count);
     zfs_file_close(reader.file);
@@ -216,6 +295,7 @@ int aether_pool_label_read(nvlist_t **output)
         error = EIO;
     else
         error = aether_label_validate(label);
+#endif
     if (error) {
         nvlist_free(label);
         return error;

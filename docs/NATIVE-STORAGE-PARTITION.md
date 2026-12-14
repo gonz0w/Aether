@@ -2,9 +2,8 @@
 
 The private `native-storage-root` kernel profile gives the first OpenZFS
 engine a 254 MiB block device inside the [fixed GPT layout](NATIVE-STORAGE-GPT.md).
-It defaults off. No image currently selects it. Pool creation, wiring the
-[root initializer](NATIVE-OPENZFS-ROOTS.md) into the engine, export and a
-fresh guest import remain under [#235](https://github.com/gonz0w/Aether/issues/235).
+It defaults off. The [root-pool command](NATIVE-ROOT-POOL.md) uses this
+grant for creation and a separate read-only grant for cold verification.
 The installer owns selection and confirmation.
 
 ## Launch binding
@@ -68,7 +67,12 @@ and all bytes outside LBAs 526336–1046527. A missing or uncertain stop,
 failed launch, changed protected bytes or incomplete receipt requires
 inspection. Never replay creation. A clean protection record proves
 nothing about data inside the partition. This creation profile rejects a
-populated target. Cold import needs its own identity and content checks.
+populated target. The cold profile additionally requires
+`native-storage-root-readonly`, envelope `AENRT002`, plan `AEZFR001`,
+the exact stopped backing and a read-only VirtIO device. The transfer
+record is `[0, 520192, 1]`. Query reports rights 1. Both writes and
+flushes return access denied before device I/O. Each boot has its own
+approval, ISO, launch generation, queue and one-shot ownership.
 
 ## Focused checks
 

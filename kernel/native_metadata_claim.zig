@@ -16,18 +16,19 @@ const Plan = [120 + inspection]u8;
 pub const Driver = struct {
     physical: u64,
     virtual: u64,
+    readonly: bool = false,
 
-    pub fn current(_: Driver, review: *const Inventory.Observation, attached: bool) bool {
+    pub fn current(self: Driver, review: *const Inventory.Observation, attached: bool) bool {
         const now = Inventory.read() orelse return false;
         var pci = review.pci;
         // Attachment enables I/O and bus mastering and masks INTx.
         if (attached) pci.command[1] |= 0x405;
         return std.meta.eql(pci, now.pci) and std.mem.eql(u8, &review.snapshot, &now.snapshot) and
-            (!attached or Block.bindingCurrent(slot, pci.bars[1], sectors));
+            (!attached or Block.bindingCurrentMode(slot, pci.bars[1], sectors, self.readonly));
     }
 
     pub fn start(self: Driver, bar: u32) void {
-        Block.beginClaim(self.physical, self.virtual, slot, bar, sectors);
+        Block.beginClaimMode(self.physical, self.virtual, slot, bar, sectors, self.readonly);
     }
     fn ids(_: Driver) ?[48]u8 {
         return Inventory.metadataIds();

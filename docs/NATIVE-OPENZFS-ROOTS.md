@@ -7,7 +7,8 @@ userspace build creates an object set without the filesystem metadata
 that the provider requires. This operation creates three child datasets
 with usable ZPL version 5 root directories.
 
-It is a separately compiled engine component. No shipped image calls it.
+The private [root-pool command](NATIVE-ROOT-POOL.md) links the initializer
+for creation. The cold reader verifies the resulting roots independently.
 It adds no disk access or installer command. The [development session](../sys-init/docs/DEVELOPMENT-IMAGE.md)
 continues to use its existing prepared pool.
 
@@ -22,7 +23,7 @@ continues to use its existing prepared pool.
 The mount points and selection of `rpool/ROOT/default` as `bootfs`
 belong to [#235](https://github.com/gonz0w/Aether/issues/235).
 This initializer leaves both properties and the pool's top-level object
-set alone. The eventual caller must keep all datasets out of the live
+set alone. The caller must keep all datasets out of the live
 namespace and prevent automatic mounting, including after a partial failure.
 
 ## Caller contract
