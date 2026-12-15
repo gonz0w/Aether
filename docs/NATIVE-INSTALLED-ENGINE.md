@@ -196,6 +196,41 @@ from failed installation or settings verification. Writable import may
 already have changed the pool. Even with matching digests, `export`
 remains `unknown`. The report cannot authorize a reboot.
 
+### Test missing and corrupt settings on disposable disks
+
+These two destructive test builds are for isolated QEMU qualification.
+Each requires a new, separately reviewed installation. Never attach an
+operator disk, reuse a failed target or select a test build for normal boot.
+
+1. Create the [offline base](../pkg-mgr/docs/BASE-INSTALL.md) with the
+   reviewed settings and complete the standard read-only cold check.
+   Leave the creation and cold profiles unchanged.
+2. Choose `case_name=missing` or `case_name=corrupt`. Append
+   `--settings-fixture "$case_name"` to the bound installed kernel build,
+   then to each installed EFI inspect, prepare, verify and stage command.
+   Check `settings_fixture` in the reviewed engine receipt and the
+   `installed` section of the selection. Verify all staged bytes.
+3. After launch review, append that same option to the
+   [single boot command](#boot-the-staged-disk-once). The case is compiled
+   into the engine. The launcher checks the pinned selection and sends
+   no input. A prompt, timeout, different failure or uncertain stop fails
+   the experiment. Never use save or readback with this option.
+
+The engine first verifies the original installation. It then renames
+`first-boot.bin` to `first-boot.hidden` or flips one bit in byte 16 of
+the file through OpenZFS. It closes the view, retires the transaction,
+checks the result in a fresh view and repeats installed verification
+before service startup. This exercises the changed filesystem in the same
+boot. It does not demonstrate persistence of the fault after power loss.
+
+The command must exit 1 with no success JSON. Follow the
+[failed startup procedure](#if-the-installed-filesystem-fails-to-start).
+Require `failure.json` with the chosen `settings_fixture`,
+`expected_refusal` true, a changed disk digest and unchanged protected
+bytes. Engine exit 201 requires the missing settings lookup. Exit 202
+requires the changed settings digest. Neither code alone qualifies the
+test. Keep both targets detached for the independent live shell check.
+
 ## Verify persistence on a second boot
 
 For a separately approved pair, use a freshly staged disk. Skip the single

@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Installed settings failure fixtures (2026-12-14)
+
+For [#291](https://github.com/gonz0w/Aether/issues/291) Cam approved a
+sealed test writer limited to hiding `first-boot.bin` or changing one
+byte on separate fresh disposable QEMU disks. Use the normal installation,
+cold verification and EFI checks, one reviewed offline installed boot per
+case and detached live recovery. No retries. The production path retains
+its original checks and grants. This decision authorizes no repair or
+reuse of a failed disk.
+
 ## Isolated firewall restart (2026-12-13)
 
 For [#220](https://github.com/gonz0w/Aether/issues/220#issuecomment-7681289945)

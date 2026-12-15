@@ -20,6 +20,9 @@ static unsigned char install_readback[4096];
 #ifdef AETHER_ROOT_SETTINGS
 static unsigned char install_settings[AETHER_INSTALL_SETTINGS_BYTES];
 static int install_settings_ready;
+#ifdef AETHER_SETTINGS_FIXTURE
+static int settings_fixture_refusal;
+#endif
 
 static int settings_consumer(spa_t *spa)
 {
@@ -127,6 +130,10 @@ static int install_contents(spa_t *spa, aether_zpl_view *view,
 #ifdef AETHER_INSTALLED_SERVICE
     unsigned char digest[32];
     SHA2Final(digest, &ctx);
+#ifdef AETHER_SETTINGS_FIXTURE
+    if (index == 4 && memcmp(digest, base_files[index].digest, sizeof(digest)))
+        settings_fixture_refusal = 2;
+#endif
     return memcmp(digest, base_files[index].digest, sizeof(digest)) ? EIO : 0;
 #else
     return 0;
@@ -143,6 +150,10 @@ static int install_verify_payload(spa_t *spa, aether_zpl_view *view,
         int error = aether_zpl_lookup(view, directory->object,
             directory->generation, (const unsigned char *)install_files[i],
             strlen(install_files[i]), &file);
+#ifdef AETHER_SETTINGS_FIXTURE
+        if (i == 4 && error == ENOENT)
+            settings_fixture_refusal = 1;
+#endif
         if (!error && file.object == directory->object)
             error = EIO;
         for (unsigned j = 0; !error && j < i; ++j)
@@ -199,6 +210,9 @@ static int install_home(aether_zpl_view *view, const aether_zpl_node *root)
 static int verify_install(spa_t *spa)
 {
     int error = 0;
+#ifdef AETHER_SETTINGS_FIXTURE
+    settings_fixture_refusal = 0;
+#endif
 #ifdef AETHER_ROOT_SETTINGS
     install_settings_ready = 0;
     memset(install_settings, 0, sizeof(install_settings));
@@ -234,6 +248,104 @@ static int verify_install(spa_t *spa)
 #endif
     return error;
 }
+
+#ifdef AETHER_SETTINGS_FIXTURE
+#if !defined(AETHER_INSTALLED_SERVICE) || !defined(AETHER_ROOT_SETTINGS) || \
+    (AETHER_SETTINGS_FIXTURE != 1 && AETHER_SETTINGS_FIXTURE != 2)
+#error "Settings fixture requires a sealed installed missing or corrupt profile"
+#endif
+static int settings_fixture_consumed;
+
+/* Only the sealed test engine calls this after complete root verification.
+ * It consumes one mutation and always refuses service startup. */
+static int settings_fixture(spa_t *spa)
+{
+    if (settings_fixture_consumed)
+        return 203;
+    settings_fixture_consumed = 1;
+    if (!install_settings_ready || !spa_writeable(spa))
+        return 203;
+    unsigned char wanted[AETHER_INSTALL_SETTINGS_BYTES];
+    memcpy(wanted, install_settings, sizeof(wanted));
+    install_settings_ready = 0;
+    aether_zpl_view *view = NULL;
+    aether_zpl_node root = {0}, directory = {0}, file = {0};
+    aether_zpl_write_result result = {0};
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) || now.tv_sec < 0 ||
+        now.tv_nsec < 0 || now.tv_nsec >= 1000000000)
+        return 203;
+    int error = aether_zpl_open_write(spa, root_names[1], &view);
+    if (!error)
+        error = aether_zpl_root(view, &root);
+    if (!error)
+        error = install_child(view, &root, AETHER_INSTALL_FILES, &directory);
+    if (!error)
+        error = aether_zpl_lookup(view, directory.object, directory.generation,
+            (const unsigned char *)"first-boot.bin", 14, &file);
+    if (!error)
+        error = install_metadata(view, &file, directory.object, S_IFREG | 0600,
+                                  sizeof(wanted), 1);
+#if AETHER_SETTINGS_FIXTURE == 1
+    if (!error)
+        error = aether_zpl_rename(view, directory.object, directory.generation,
+            (const unsigned char *)"first-boot.bin", 14,
+            (const unsigned char *)"first-boot.hidden", 17,
+            file.object, file.generation, now.tv_sec, now.tv_nsec, &result);
+#else
+    wanted[16] ^= 1;
+    if (!error)
+        error = aether_zpl_write(view, file.object, file.generation, 16,
+            wanted + 16, 1, now.tv_sec, now.tv_nsec, &result);
+#endif
+    aether_zpl_close(&view);
+    dmu_buf_user_evict_wait();
+    if (error)
+        return 203;
+#if AETHER_SETTINGS_FIXTURE == 1
+    error = aether_pool_namespace0_retire(0, result.txg, result.bytes_staged, result.state);
+#else
+    error = aether_pool_service_bytes_retire(0, result.txg, result.bytes_staged, result.state, 1);
+#endif
+    if (!error)
+        error = aether_zpl_open_write(spa, root_names[1], &view);
+    aether_zpl_node observed = {0};
+#if AETHER_SETTINGS_FIXTURE == 1
+    if (!error) {
+        int missing = aether_zpl_lookup(view, directory.object, directory.generation,
+            (const unsigned char *)"first-boot.bin", 14, &observed);
+        error = missing == ENOENT ? 0 : EIO;
+    }
+    const unsigned char *name = (const unsigned char *)"first-boot.hidden";
+    size_t length = 17;
+#else
+    const unsigned char *name = (const unsigned char *)"first-boot.bin";
+    size_t length = 14;
+#endif
+    if (!error)
+        error = aether_zpl_lookup(view, directory.object, directory.generation, name, length, &observed);
+    if (!error && (observed.object != file.object || observed.generation != file.generation))
+        error = EIO;
+    if (!error)
+        error = install_metadata(view, &observed, directory.object, S_IFREG | 0600, sizeof(wanted), 1);
+    unsigned char actual[AETHER_INSTALL_SETTINGS_BYTES];
+    size_t got = 0;
+    if (!error)
+        error = aether_zpl_read(view, observed.object, observed.generation, 0, actual, sizeof(actual), &got);
+    if (!error && (got != sizeof(actual) || memcmp(actual, wanted, sizeof(actual))))
+        error = EIO;
+    aether_zpl_close(&view);
+    if (error)
+        return 203;
+    error = verify_install(spa);
+    int refused = error == (AETHER_SETTINGS_FIXTURE == 1 ? ENOENT : EIO) &&
+        !install_settings_ready && settings_fixture_refusal == AETHER_SETTINGS_FIXTURE;
+    install_settings_ready = 0;
+    if (!refused)
+        return 203;
+    return 200 + AETHER_SETTINGS_FIXTURE;
+}
+#endif
 
 #ifndef AETHER_ROOT_GUID
 static int install_retire(aether_zpl_view **view, int error,
