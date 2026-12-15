@@ -48,6 +48,20 @@ def encode(plan):
     return b'AEBT0001' + bytes([1] * 4 + [0] * 4) + name.encode('ascii').ljust(64, b'\0')
 
 
+def hostname(record):
+    """Accept only the complete wire encoding of a supported selection."""
+    name = record[16:].rstrip(b'\0')
+    try:
+        plan = capabilities()['defaults']
+        plan['hostname'] = name.decode('ascii')
+        expected = encode(plan)
+    except ValueError:
+        raise ValueError('Invalid first-boot settings') from None
+    if record != expected:
+        raise ValueError('Invalid first-boot settings')
+    return name
+
+
 def _unique(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):

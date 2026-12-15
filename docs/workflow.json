@@ -595,7 +595,7 @@
       "budget_seconds": 120,
       "command": "PYTHONPATH=tests python3 -B -m unittest -v test_installed_boot test_native_partition test_installed_engine && zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
       "invariants": "One paired session, one exclusive generation-bound transfer and relative partition I/O only.",
-      "oracle": "Deny changed selection, stale callers, mixed profiles, out-of-range access, reuse after retirement and unconfirmed reboot handoffs.",
+      "oracle": "Reject missing, changed or malformed build settings before disk access. Deny changed selection, stale callers, mixed profiles, out-of-range access, reuse after retirement and unconfirmed reboot handoffs.",
       "gaps": "Host checks cover descriptor custody and simulated device access. An actual disk boot requires separate approval."
     },
     {
@@ -625,7 +625,7 @@
       "budget_seconds": 120,
       "command": "PYTHONPATH=tests python3 -B -m unittest -v test_first_boot test_root_install test_storage_install",
       "invariants": "Only a complete offline selection can be staged. The cold supervisor prepares shell arguments only from verified private target bytes.",
-      "oracle": "Reject credentials, unsupported choices, partial publication, missing settings, corrupt bytes, mixed profiles and interrupted completion.",
+      "oracle": "Reject credentials, unsupported choices, partial publication, missing settings, corrupt bytes, mixed profiles and interrupted completion. Withhold previously verified settings after a failed check.",
       "gaps": "See the reference for Rust and packer checks. Guest verification requires separately reviewed media. Disk boot and recovery remain separate."
     },
     {

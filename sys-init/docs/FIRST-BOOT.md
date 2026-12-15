@@ -103,6 +103,11 @@ development profile and does not supply a bootable image. Running the pair
 requires the [installed kernel profile](../../docs/NATIVE-INSTALLED-ENGINE.md#installed-partition-profile)
 and a trusted launcher that holds the selected backing exclusively.
 
+Before starting QEMU the [installed launcher](../../docs/NATIVE-INSTALLED-ENGINE.md#boot-the-staged-disk-once)
+checks the local settings digest and re-encodes the hostname with this
+profile. All 80 bytes must match, including padding. The guest independently
+checks the private file on the installed root.
+
 1. Sys-init starts the engine and requests a transfer of the 520,192 sectors
    relative to that partition with read, write and flush rights. The engine
    verifies the pool, bootfs, all six files and the private home layout.
@@ -118,10 +123,14 @@ and a trusted launcher that holds the selected backing exclusively.
    pass that vector to the native Zsh launch operation. No hostname default,
    new channel, public settings path or optional service is available.
 
-Failed delegation, incomplete frames, a different valid hostname, malformed
+A missing or changed settings file blocks root verification. The engine
+withholds settings even if an earlier verification succeeded. Failed
+delegation, incomplete frames, a different valid hostname, malformed
 settings or a failed greeting stop startup. A readiness signal alone never
 authorizes shell launch. Follow the existing failed-session cleanup and
-reconcile uncertain media before further use.
+reconcile uncertain media before further use. For independent local access,
+keep the disk detached and use the [offline live shell](../../docs/NATIVE-UEFI-BUNDLE.md#get-an-independent-live-shell).
+It has its own fixture and cannot repair the installed root.
 
 ## Focused checks
 
@@ -131,7 +140,7 @@ directory for the Rust test binary.
 ```sh
 python3 -B tests/test_first_boot.py
 python3 -B pkg-mgr/tests/base_install_test.py
-PYTHONPATH=tests python3 -B -m unittest -v test_root_install test_storage_install
+PYTHONPATH=tests python3 -B -m unittest -v test_root_install test_storage_install test_installed_boot
 rustc +1.98.0 --edition=2024 --test sys-init/prototypes/native-filesystem-session/first_boot.rs -o "$tmp/first-boot"
 "$tmp/first-boot"
 ```
