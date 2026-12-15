@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Focused tests of the offline ESP adapter and native sector comparison."""
+import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
@@ -43,6 +45,64 @@ class UefiBundle(unittest.TestCase):
                                       'd' * 64, original[:-1])):
             with self.assertRaises(ValueError):
                 esp.authorize(changed, pin, INSTALL['record_sha256'])
+
+    def test_installed_pair_and_target_are_indivisible(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            args = SimpleNamespace(installed_build=root, installed_backing=77,
+                                   gpt_guids=GUIDS, pool_guid=21, leaf_guid=22)
+            engine, supervisor = b'installed engine', b'installed owner'
+            shell, data, settings = b'shell', b'AEDEV001' + bytes(184), bytes(80)
+            items = [b'live engine', b'live owner', shell, data, settings, b'record']
+            identity = dict(INSTALL, first_boot_sha256=esp.digest(settings))
+            members = {'filesystem.elf': engine, 'owner.bin': supervisor, 'zsh.elf': shell,
+                       'helper.elf': shell, 'boot-data.bin': data}
+            native = esp.installed_session.envelope(members)
+            pins = esp.installed_partition.selection(77, bytes.fromhex(GUIDS), 21, 22, native)
+            kernel = b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\x00' + pins
+            target = dict(backing=77, gpt=GUIDS, envelope_sha256=esp.digest(native),
+                          target_sha256=pins[32:].hex(), kernel_sha256=esp.digest(kernel))
+            session = dict(profile='installed', kernel=target, owner_bytes=len(supervisor),
+                           members={k: esp.digest(v) for k, v in members.items()})
+            report = dict(role='installed', bytes=len(engine), engine_sha256=esp.digest(engine),
+                          installed=dict(identity, pool_guid=21, leaf_guid=22, dataset='rpool/ROOT/home'),
+                          session=session)
+            fit = dict(role='installed', owner_sha256=esp.digest(supervisor),
+                       first_boot_sha256=esp.digest(settings), reference_sha256=esp.digest(data))
+            sources = {'bin/aether': kernel, 'filesystem.elf': engine, 'owner/owner.bin': supervisor,
+                       'owner/first-boot.bin': settings, 'owner/owner.json': json.dumps(fit).encode(),
+                       'engine.json': json.dumps(report).encode(), 'envelope.bin': native}
+            for name, content in sources.items():
+                (root / name).parent.mkdir(exist_ok=True)
+                (root / name).write_bytes(content)
+            args.installed_receipt_sha256 = esp.digest(sources['engine.json'])
+            result = esp.installed_payload(args, identity, items, b'live')
+            self.assertEqual(result[:2], (kernel, native))
+            original = preview()
+            payload = original[:-1]
+            payload[2], payload[7] = kernel, native
+            selected = esp.selection(GUIDS, 21, 22, identity, 'd' * 64, payload, installed=result[2])
+            self.assertEqual(json.loads(selected[-1])['runtime'], 'installed')
+            self.assertLessEqual(len(selected[-1]), 4096)
+            with self.assertRaises(esp.PreviewError):
+                esp.authorize(original, esp.digest(selected[-1]), INSTALL['record_sha256'])
+            with self.assertRaises(ValueError):
+                esp.installed_payload(args, identity, items, kernel)
+            for change in (dict(installed_backing=78), dict(pool_guid=23), dict(leaf_guid=24),
+                           dict(gpt_guids=GUIDS[32:] + GUIDS[:32]), dict(installed_receipt_sha256='f' * 64)):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    esp.installed_payload(SimpleNamespace(**{**vars(args), **change}), identity, items, b'live')
+            for key in ('record_sha256', 'first_boot_sha256', 'manifest_sha256'):
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    esp.installed_payload(args, {**identity, key: 'f' * 64}, items, b'live')
+            for name, content in sources.items():
+                (root / name).write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+                with self.subTest(member=name), self.assertRaises(ValueError):
+                    esp.installed_payload(args, identity, items, b'live')
+                (root / name).write_bytes(content)
+            (root / 'bin/aether').unlink()
+            with self.assertRaises(FileNotFoundError):
+                esp.installed_payload(args, identity, items, b'live')
 
     def test_full_readback_and_refusals(self):
         files = preview()

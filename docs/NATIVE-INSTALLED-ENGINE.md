@@ -3,8 +3,8 @@
 The opt-in `installed` role builds an early x86_64 filesystem service for
 [#238](https://github.com/gonz0w/Aether/issues/238). It also builds the matching
 sys-init supervisor. This command never opens the target, publishes an
-EFI bundle or starts a guest. The [EFI preview](NATIVE-UEFI-BUNDLE.md) still
-contains the live development engine.
+EFI bundle or starts a guest. The separate [EFI preview](NATIVE-UEFI-BUNDLE.md)
+can consume the installed kernel and matching session.
 
 ## Inputs and build
 
@@ -61,8 +61,9 @@ identities are suitable for a build check only. Neither option opens media.
 The builder selects the existing interactive geometry and invokes
 `zig build installed-kernel` with `-Dnative-installed` and two SHA-256
 pins. Check `session.kernel` in `engine.json` against the reviewed selection,
-`bin/aether` and `envelope.bin`. These two files still need integration into
-the EFI bundle. The live profile cannot admit the installed envelope.
+`bin/aether` and `envelope.bin`. Use the same directory and reviewed receipt
+for the [installed preview](NATIVE-UEFI-BUNDLE.md#inspect-prepare-and-verify).
+The live profile cannot admit the installed envelope.
 
 The first pin covers the exact `AENFS015` envelope including the selected
 engine and supervisor. The kernel verifies it before launching sys-init.

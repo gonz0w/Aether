@@ -10,7 +10,7 @@
     },
     "docs/NATIVE-UEFI-BUNDLE.md": {
       "status": "experimental-reference",
-      "validation": "Check the native FAT32 generator, compare the complete preview and inspect its files independently.",
+      "validation": "Check the installed receipt, boot members and target, compare the full FAT32 preview and inspect its files independently.",
       "gap": "Host preview only. No partition writes, firmware launch or installed-root runtime."
     },
     "docs/NATIVE-ROOT-POOL.md": {
@@ -308,7 +308,7 @@
     "scripts/uefi_bundle.py": {
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",
       "manual": "excluded-internal",
-      "reason": "Inspect a development build and prepare or verify a private EFI preview."
+      "reason": "Prepare or verify a private EFI preview for the development or installed profile."
     },
     "scripts/native_installer.py": {
       "reference": "docs/NATIVE-INSTALLER.md",
@@ -606,7 +606,7 @@
       "command": "python3 -B tests/test_uefi_bundle.py and the Rust host and bare-target commands in the reference.",
       "invariants": "Bind the selected target and installation to the reviewed payload. Compare every sector. Preserve existing previews.",
       "oracle": "Match the independent directory and FAT walk. Reject changes to files, target, metadata, padding or length.",
-      "gaps": "Development build preview. No disk grant, UEFI execution or persistence claim."
+      "gaps": "Development and installed previews only. No disk grant, UEFI execution or persistence claim."
     },
     {
       "id": "AT-FIRST-BOOT",
