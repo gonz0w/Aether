@@ -34,13 +34,15 @@ typedef CC_SHA256_CTX SHA2_CTX;
                 digest = ','.join(map(str, hashlib.sha256(bytes([65 + i]) * size).digest()))
                 rows.append(f'{{{size},0,{{{digest}}}}}')
             (work / 'base-index.inc').write_text('static const struct base_file base_files[] = {' + ','.join(rows) + '};\n')
-            for settings, installed in ((False, False), (True, False), (True, True)):
-                with self.subTest(settings=settings, installed=installed):
+            for settings, installed, fault in ((False, False, 0), (True, False, 0),
+                                               (True, True, 0), (True, True, 1), (True, True, 2)):
+                with self.subTest(settings=settings, installed=installed, fault=fault):
                     subprocess.run([clang, '-isysroot', sdk, '-std=gnu11', '-O2', '-Wall',
                                     '-Wextra', '-Werror', '-I', str(work), '-I', str(VOLUME),
                                     *(['-DAETHER_ROOT_SETTINGS=1'] if settings else []),
                                     *(['-DAETHER_INSTALLED_SERVICE=1', '-DAETHER_ROOT_GUID=1',
                                        '-Wno-deprecated-declarations', '-Wno-unused-function'] if installed else []),
+                                    *(['-DAETHER_SETTINGS_FIXTURE=' + str(fault)] if fault else []),
                                     str(ROOT / 'tests/fixtures/root_install.c'), '-o', str(binary)],
                                    check=True, timeout=30)
                     subprocess.run([str(binary)], check=True, timeout=5)

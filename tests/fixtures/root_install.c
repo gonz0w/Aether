@@ -30,6 +30,7 @@ static unsigned present[AETHER_INSTALL_FILES], directory_present, views, count, 
 static unsigned creates, writes, retirements, receipt_created, readonly;
 static unsigned corrupt, bad_uid, bad_parent, bad_links, alias, small, chunk_bad;
 static unsigned home_present, home_bad, short_read;
+static unsigned hidden, fixture_bad_write;
 #define B_FALSE 0
 static unsigned read_flushes, write_flushes;
 static void arc_flush(spa_t *spa, int retry) {
@@ -52,7 +53,7 @@ static int base_chunk(unsigned index, size_t offset, const unsigned char **bytes
     return 0;
 }
 #endif
-static unsigned files(void) { unsigned n = 0; for (unsigned i = 0; i < AETHER_INSTALL_FILES; ++i) n += present[i]; return n; }
+static unsigned files(void) { unsigned n = hidden; for (unsigned i = 0; i < AETHER_INSTALL_FILES; ++i) n += present[i]; return n; }
 static aether_zpl_node root(unsigned dataset) {
     return (aether_zpl_node){1, 11, 2 + (dataset == 1 ? directory_present : dataset == 2 ? home_present : 0), S_IFDIR | 0755};
 }
@@ -108,6 +109,7 @@ int aether_zpl_lookup(aether_zpl_view *view, uint64_t object, uint64_t generatio
     }
     if (object == 1) {assert(length == 11 && !memcmp(name, "aether-base", 11)); if (!directory_present) return ENOENT; *out = child(); return 0;}
     assert(object == 2);
+    if (hidden && length == 17 && !memcmp(name, "first-boot.hidden", 17)) { *out = file(4); return 0; }
     for (unsigned i = 0; i < AETHER_INSTALL_FILES; ++i) if (length == strlen(names[i]) && !memcmp(name, names[i], length)) {
         if (!present[i]) return ENOENT;
         *out = file(alias && i == 1 ? 0 : i); return 0;
@@ -125,10 +127,23 @@ int aether_zpl_install_create(aether_zpl_view *view, uint64_t object, uint64_t g
 }
 int aether_zpl_write(aether_zpl_view *view, uint64_t object, uint64_t generation, uint64_t offset, const void *bytes, size_t length, uint64_t seconds, uint64_t nanos, aether_zpl_write_result *result) {
     unsigned i = (unsigned)object - 3;
+#ifdef AETHER_SETTINGS_FIXTURE
+    assert(view && i == 4 && generation == object + 10 && offset == 16 && length == 1 && seconds == 200 && !nanos);
+    assert(*(const unsigned char *)bytes == (stored[4][16] ^ 1));
+    int e = event(); if (!e) { if (!fixture_bad_write) stored[4][16] ^= 1; ++effects; ++writes; *result = (aether_zpl_write_result){effects,1,2}; } return e;
+#else
     assert(view && i < AETHER_INSTALL_FILES && !readonly && generation == object + 10 && offset == staged[i] && length && length <= CHUNK && offset + length <= lengths[i] && seconds == 200 && !nanos);
     assert(!memcmp(bytes, payload[i] + offset, length));
     int e = event(); if (!e) {memcpy(stored[i] + offset, bytes, length); staged[i] += length; ++effects; ++writes; *result = (aether_zpl_write_result){effects,length,2};} return e;
+#endif
 }
+#ifdef AETHER_SETTINGS_FIXTURE
+int aether_zpl_rename(aether_zpl_view *view, uint64_t directory, uint64_t dg, const unsigned char *from, size_t fl, const unsigned char *to, size_t tl, uint64_t object, uint64_t generation, uint64_t seconds, uint64_t nanos, aether_zpl_write_result *result) {
+    assert(view && directory == 2 && dg == 12 && object == 7 && generation == 17 && seconds == 200 && !nanos);
+    assert(fl == 14 && !memcmp(from,"first-boot.bin",14) && tl == 17 && !memcmp(to,"first-boot.hidden",17));
+    int e = event(); if (!e) { if (!fixture_bad_write) { hidden = 1; present[4] = 0; } ++effects; *result = (aether_zpl_write_result){effects,0,2}; } return e;
+}
+#endif
 int aether_zpl_read(aether_zpl_view *view, uint64_t object, uint64_t generation, uint64_t offset, void *bytes, size_t length, size_t *read) {
     unsigned i = (unsigned)object - 3;
     assert(view && i < AETHER_INSTALL_FILES && generation == object + 10 && length && length <= 4096 && offset + length <= staged[i]);
@@ -140,6 +155,12 @@ int aether_pool_namespace0_retire(int error, uint64_t txg, uint64_t staged_bytes
 int aether_pool_service_bytes_retire(int error, uint64_t txg, uint64_t staged_bytes, uint64_t state, uint64_t expected) {
     assert(!error && !views && txg == effects && expected && expected <= CHUNK && staged_bytes == expected && state == 2); int e = event(); if (!e) ++retirements; return e;
 }
+#ifdef AETHER_SETTINGS_FIXTURE
+static int fixture_time(clockid_t clock, struct timespec *out) {
+    assert(clock == CLOCK_REALTIME); *out = (struct timespec){200,0}; return 0;
+}
+#define clock_gettime fixture_time
+#endif
 #include "root-install.inc"
 static void reset(void) {
     memset(stored,0,sizeof(stored)); memset(staged,0,sizeof(staged)); memset(present,0,sizeof(present));
@@ -150,6 +171,10 @@ static void reset(void) {
 #endif
     corrupt = bad_uid = bad_parent = bad_links = alias = small = chunk_bad = 0;
     home_present = home_bad = short_read = 0;
+    hidden = fixture_bad_write = 0;
+#ifdef AETHER_SETTINGS_FIXTURE
+    settings_fixture_consumed = 0;
+#endif
 }
 #ifdef AETHER_INSTALLED_SERVICE
 static void installed(void) {
@@ -160,6 +185,25 @@ static void installed(void) {
 }
 int main(void) {
     for(unsigned i=0;i<AETHER_INSTALL_FILES;++i)memset(payload[i],'A'+i,sizeof(payload[i]));
+#ifdef AETHER_SETTINGS_FIXTURE
+    installed(); assert(!verify_install(&pool)); count = 0;
+    assert(settings_fixture(&pool) == 200 + AETHER_SETTINGS_FIXTURE);
+    assert(effects == 1 && retirements == 1 && !views && !install_settings_ready);
+    unsigned completed = count;
+    assert(settings_fixture(&pool) == 203 && count == completed);
+    for (unsigned at = 1; at <= completed; ++at) {
+        installed(); assert(!verify_install(&pool)); count = 0; fail_at = at;
+        assert(settings_fixture(&pool) == 203 && !views && effects <= 1);
+    }
+    installed(); assert(!verify_install(&pool)); fixture_bad_write = 1;
+    assert(settings_fixture(&pool) == 203 && !views);
+    installed(); assert(settings_fixture(&pool) == 203 && !effects && !views);
+    installed(); assert(!verify_install(&pool)); readonly = 1;
+    assert(settings_fixture(&pool) == 203 && !effects && !views);
+    installed(); assert(!verify_install(&pool)); short_read = 1;
+    assert(settings_fixture(&pool) == 203 && !views && !install_settings_ready);
+    return 0;
+#else
     installed();assert(!verify_install(&pool)&&!views&&!effects);
     unsigned total=count;
     unsigned char actual[AETHER_INSTALL_SETTINGS_BYTES];
@@ -208,6 +252,7 @@ int main(void) {
     installed();present[AETHER_INSTALL_RECORD]=0;assert(verify_install(&pool)&&!views);
     installed();readonly=1;assert(verify_install(&pool)==EROFS&&!views&&!effects);
     return 0;
+#endif
 }
 #else
 int main(void) {

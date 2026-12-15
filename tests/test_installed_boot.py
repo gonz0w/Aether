@@ -207,6 +207,42 @@ with open(sys.argv[1], 'r+b') as stream:
         self.assertFalse((out / 'failure.json').exists())
         self.assertFalse((out / 'result.json').exists())
 
+    def test_sealed_fixture_never_sends_input_or_publishes_export(self):
+        transport = stopped_failure()
+        del transport['error']
+        transport.update(status='complete', terminal='startup-failure')
+        root = self.media
+        cases = [('missing', 201, True, True), ('corrupt', 202, True, True),
+                 ('missing', 202, True, False), ('corrupt', 203, True, False),
+                 ('missing', 201, False, False)]
+        for index, (mode, code, changed, expected) in enumerate(cases):
+            self.media = root / str(index)
+            self.media.mkdir()
+            self.disk = self.media / 'blank.raw'
+            self.disk.write_bytes(b'original')
+            with self.disk.open('rb') as disk:
+                self.before = boot.inventory.observe([disk])[0]
+
+            def capture(argv, *, inputs, failure, pass_fds, file_limit):
+                self.assertTrue(failure)
+                self.assertEqual(inputs, ())
+                if changed:
+                    os.pwrite(pass_fds[0], b'x', 0)
+                return REFUSAL.replace(b'detail=5', f'detail={code}'.encode()), transport
+
+            with self.subTest(mode=mode, code=code, changed=changed), patch.object(boot.shutil, 'copyfile'), \
+                    patch.object(boot.roots, 'digest', return_value=self.pin), \
+                    patch.object(boot.serial, 'capture', side_effect=capture) as start:
+                with self.assertRaises(boot.StartupFailure):
+                    self.run_locked(mode=mode)
+                start.assert_called_once()
+                out = self.media / 'installed-run'
+                report = boot.roots.checked_json(out / 'failure.json')
+                self.assertEqual(report['settings_fixture'], mode)
+                self.assertIs(report['expected_refusal'], expected)
+                self.assertEqual(report['export'], 'unknown')
+                self.assertFalse((out / 'result.json').exists())
+
     def test_changed_protected_bytes_withhold_success_and_prevent_replay(self):
         launched = False
 
@@ -286,7 +322,7 @@ class InstalledBoot(unittest.TestCase):
 
     SETTINGS = b'AEBT0001' + bytes([1] * 4 + [0] * 4) + b'lab-7'.ljust(64, b'\0')
 
-    def staged(self, settings):
+    def staged(self, settings, fixture=None):
         from test_storage_partition import sample_inputs
         records, guids = sample_inputs()
         checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -304,6 +340,8 @@ class InstalledBoot(unittest.TestCase):
                         members={'BOOT/NATIVE.BIN': dict(bytes=len(envelope), sha256=pins[:32].hex())},
                         installed=dict(target_sha256=pins[32:].hex()),
                         installation=dict(first_boot_sha256=hashlib.sha256(settings).hexdigest()))
+        if fixture is not None:
+            selected['installed']['settings_fixture'] = fixture
         inspection = root / 'inspection.json'
         inspection.write_text(json.dumps(dict(selection=selected)))
         canonical = (json.dumps(selected, sort_keys=True, separators=(',', ':')) + '\n').encode()
@@ -312,6 +350,19 @@ class InstalledBoot(unittest.TestCase):
                             first_lba=2048, bytes=256 << 20, preview_sha256='b' * 64,
                             selection_sha256=hashlib.sha256(canonical).hexdigest(), cold_receipt_sha256='c' * 64))
         return root, boot.roots.digest(receipt), selected, cold, before, pins
+
+    def test_fixture_must_match_reviewed_selection_before_launch(self):
+        for sealed in (None, 'missing', 'corrupt', 'unknown'):
+            root, pin, _, cold, _, _ = self.staged(self.SETTINGS, sealed)
+            with patch.object(boot.stage, 'admission', return_value=(cold, b'')):
+                for requested in (None, 'missing', 'corrupt'):
+                    args = (root, pin, root / 'inspection.json', root)
+                    with self.subTest(sealed=sealed, requested=requested):
+                        if requested == sealed:
+                            boot.admit(*args, fixture=requested)
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'fixture'):
+                                boot.admit(*args, fixture=requested)
 
     def test_matching_digest_cannot_admit_malformed_build_settings(self):
         malformed = b'AEBT0001' + bytes(8) + b'never-echo'.ljust(64, b'\0')

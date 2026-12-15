@@ -16,6 +16,9 @@
 #include "zpl-mutate.h"
 #include "pool-bulk-lifetime.h"
 #include "pool-flow-witness.h"
+#if defined(AETHER_SETTINGS_FIXTURE) && !defined(AETHER_INSTALLED_SERVICE)
+#error "Settings fixture is restricted to the sealed installed test engine"
+#endif
 #ifdef AETHER_INSTALLED_SERVICE
 #include "home-native.h"
 #if !defined(AETHER_ROOT_POOL) || !defined(AETHER_ROOT_GUID) || \
@@ -301,17 +304,31 @@ int aether_fs_home_engine_import(struct aether_fs_home_launch_state *out)
     if (!error)
         error = import_pool();
     if (error)
+#ifdef AETHER_SETTINGS_FIXTURE
+        return 203;
+#else
         return error;
+#endif
     spa_t *spa = NULL;
     error = spa_open("rpool", &spa, FTAG);
     if (error)
+#ifdef AETHER_SETTINGS_FIXTURE
+        return 203;
+#else
         return error;
+#endif
     out->phases |= AETHER_FS_IMPORT;
     error = pool_valid(spa, 1, AETHER_ROOT_GUID, AETHER_ROOT_LEAF);
     if (!error)
         error = properties(spa, 0);
     if (!error)
         error = verify_files(spa);
+#ifdef AETHER_SETTINGS_FIXTURE
+    if (!error)
+        error = settings_fixture(spa);
+    else
+        error = 203;
+#endif
     int service_error = 0, protocol = 0, ordered_required = 0;
     if (!error) {
         out->phases |= AETHER_FS_SERVICE;

@@ -36,6 +36,7 @@ COMMANDS = {
                  b'pkg verify; print "VERIFY $?"\r',
                  b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r', INPUTS[1]),
 }
+FIXTURE_EXITS = {'missing': 201, 'corrupt': 202}
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 
@@ -48,7 +49,7 @@ class StartupFailure(RuntimeError):
     """The engine exited before shell admission and the stopped disk was checked."""
 
 
-def admit(media, stage_pin, inspection, build, save_pin=None):
+def admit(media, stage_pin, inspection, build, save_pin=None, *, fixture=None):
     """The reviewed stage receipt binds both the cold export and the installed selection."""
     if not re.fullmatch('[0-9a-f]{64}', stage_pin):
         raise ValueError('Missing stage pin')
@@ -59,6 +60,10 @@ def admit(media, stage_pin, inspection, build, save_pin=None):
             or receipt['first_lba'] * 512 != stage.START or receipt['bytes'] != stage.SIZE
             or hashlib.sha256(raw).hexdigest() != receipt['selection_sha256']):
         raise ValueError('Wrong stage or selection')
+    binding = selected['installed']
+    if (binding.get('settings_fixture') != fixture
+            or 'settings_fixture' in binding and (fixture not in FIXTURE_EXITS or save_pin is not None)):
+        raise ValueError('Wrong settings fixture')
     try:
         settings = claim.read_fixed(build / 'owner/first-boot.bin', 80)
         if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
@@ -154,11 +159,16 @@ def check(raw, transport, hostname, mode='check'):
             raise ValueError('Missing worker reclamation')
 
 
-def startup_exit(raw, transport):
+def startup_exit(raw, transport, *, fixture=False):
     """Recognize a failed ordinary capture, never a successful boot or a specific disk fault."""
-    if (transport.get('status') != 'failed' or transport.get('terminal') is not None
-            or transport.get('error') != 'unexpected guest panic'
-            or 'stop_error' in transport or 'terminal_error' in transport
+    if fixture:
+        if (transport.get('status') != 'complete' or transport.get('terminal') != 'startup-failure'
+                or 'error' in transport):
+            return None
+    elif (transport.get('status') != 'failed' or transport.get('terminal') is not None
+          or transport.get('error') != 'unexpected guest panic'):
+        return None
+    if ('stop_error' in transport or 'terminal_error' in transport
             or transport.get('returncode') not in (0, -15)
             or not all(transport.get(key) is True for key in (
                 'host_stop_confirmed', 'group_absent', 'capture_complete', 'stop_signal_sent',
@@ -186,12 +196,16 @@ def session(out, qemu, fds, hostname, mode):
         shutil.copyfile(DEPS / 'firmware/vars.fd', variables)
         argv = command(out, qemu, variables, fds)
         roots.save_json(out / 'qemu.json', dict(argv=argv, qemu_sha256=roots.digest(qemu)))
-        raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, inputs=COMMANDS[mode], pass_fds=fds)
+        fixture = mode in FIXTURE_EXITS
+        raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, failure=fixture,
+                                        inputs=() if fixture else COMMANDS[mode], pass_fds=fds)
         roots.save_json(out / 'transport.json', transport)
         claim.write_new(out / 'uart.bin', raw)
-        engine_exit = startup_exit(raw, transport)
+        engine_exit = startup_exit(raw, transport, fixture=fixture)
         if engine_exit is not None:
             return engine_exit
+        if fixture:
+            raise ValueError('Missing settings fixture refusal')
         check(raw, transport, hostname, mode)
 
 
@@ -235,6 +249,10 @@ def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin, *,
             failure = dict(schema='aether-installed-startup-failure-v1', plan_sha256=result['plan_sha256'],
                            engine_exit=engine_exit, export='unknown', after=after,
                            protected_after_sha256=protected_after)
+            if mode in FIXTURE_EXITS:
+                failure['settings_fixture'] = mode
+                failure['expected_refusal'] = (engine_exit == FIXTURE_EXITS[mode]
+                                               and after[4] != before[4] and protected_after == protected)
             stage.save(out / 'failure.json', failure)
             change = ' The protected bytes changed.' if protected_after != protected else ''
             raise StartupFailure(f'Installed filesystem startup failed (engine exit {engine_exit}).'
@@ -256,9 +274,10 @@ def launch(args):
             or any(c in str(media) for c in ',\r\n')):
         raise ValueError('Expected a private direct media directory')
     save_pin = args.reboot_from_sha256
-    mode = 'readback' if save_pin is not None else 'save' if args.save else 'check'
+    fixture = getattr(args, 'settings_fixture', None)
+    mode = 'readback' if save_pin is not None else 'save' if args.save else fixture or 'check'
     before, plan, hostname, esp_pin, prior_protected = admit(
-        media, args.stage_receipt_sha256, args.selection, args.installed_build, save_pin)
+        media, args.stage_receipt_sha256, args.selection, args.installed_build, save_pin, fixture=fixture)
     verify()
     qemu = shutil.which('qemu-system-x86_64')
     if not qemu or subprocess.check_output([qemu, '--version'], text=True, timeout=5).splitlines()[0] != (
@@ -287,6 +306,8 @@ def main(argv):
     parser.add_argument('--selection', type=Path, required=True, help='saved installed inspection JSON')
     parser.add_argument('--installed-build', type=Path, required=True, help='matching installed build directory')
     action = parser.add_mutually_exclusive_group()
+    action.add_argument('--settings-fixture', choices=FIXTURE_EXITS,
+                        help='TEST ONLY: run the matching destructive settings case on a disposable disk')
     action.add_argument('--save', action='store_true', help='write a home file and install bytecount')
     action.add_argument('--reboot-from-sha256', help='verify persistence using the reviewed save result digest')
     try:

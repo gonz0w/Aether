@@ -100,6 +100,10 @@ def installed_payload(args, identity, items, live_kernel):
     if digest(raw) != args.installed_receipt_sha256:
         raise PreviewError('Installed build receipt changed. Check the reviewed digest.')
     report = json.loads(raw, object_pairs_hook=offline_base.unique)
+    fixture = getattr(args, 'settings_fixture', None)
+    if report.get('settings_fixture') != fixture or ('settings_fixture' in report and
+                                                     fixture not in ('missing', 'corrupt')):
+        raise ValueError('Wrong installed settings fixture')
     session = report['session']
     expected = dict(identity, pool_guid=args.pool_guid, leaf_guid=args.leaf_guid, dataset='rpool/ROOT/home')
     if report['installed'] != expected or session['profile'] != 'installed':
@@ -131,6 +135,8 @@ def installed_payload(args, identity, items, live_kernel):
         raise ValueError('Wrong installed kernel or target')
     binding = dict(backing=args.installed_backing, receipt_sha256=digest(raw),
                    target_sha256=target['target_sha256'])
+    if fixture:
+        binding['settings_fixture'] = fixture
     return kernel, native, binding
 
 
@@ -232,6 +238,8 @@ def main():
     parser.add_argument('--pool-guid', type=int, required=True)
     parser.add_argument('--leaf-guid', type=int, required=True)
     parser.add_argument('--installed-build', type=Path, help='matched installed kernel and session build')
+    parser.add_argument('--settings-fixture', choices=('missing', 'corrupt'),
+                        help='TEST ONLY: match a sealed settings writer for a disposable target')
     parser.add_argument('--installed-receipt-sha256', help='reviewed engine.json SHA-256')
     parser.add_argument('--installed-backing', type=int, help='selected direct backing identity')
     parser.add_argument('--install-record-sha256')
@@ -248,6 +256,8 @@ def main():
     elif any(value is not None for value in staging):
         parser.error('Only stage accepts media, cold receipt and preview pins')
     installed = (args.installed_build, args.installed_receipt_sha256, args.installed_backing)
+    if args.settings_fixture and not all(installed):
+        parser.error('A settings fixture requires the bound installed build')
     if any(value is not None for value in installed) and not all(installed):
         parser.error('Use --installed-build, --installed-receipt-sha256 and --installed-backing together')
     pins = (args.install_record_sha256, args.selection_sha256, args.work)

@@ -30,7 +30,8 @@ class InstalledEngine(unittest.TestCase):
         for change in (dict(install_base=None), dict(install_lock_sha256=None),
                        dict(first_boot_settings=None), dict(install_record_sha256=None),
                        dict(install_record_sha256='!'), dict(pool_guid=0), dict(leaf_guid=42),
-                       dict(leaf_guid=1 << 64), dict(role='root-read'), dict(role='development')):
+                       dict(leaf_guid=1 << 64), dict(role='root-read'), dict(role='development'),
+                       dict(settings_fixture='missing'), dict(settings_fixture='corrupt', role='root-create')):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 engine.build(SimpleNamespace(**{**args, **change}))
         self.assertFalse(args['work'].exists())
