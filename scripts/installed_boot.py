@@ -36,7 +36,7 @@ COMMANDS = {
                  b'pkg verify; print "VERIFY $?"\r',
                  b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r', INPUTS[1]),
 }
-FIXTURE_EXITS = {'missing': 201, 'corrupt': 202}
+FIXTURE_EXITS = {'missing': 201, 'corrupt': 202, 'unavailable': 204}
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 
@@ -60,10 +60,9 @@ def admit(media, stage_pin, inspection, build, save_pin=None, *, fixture=None):
             or receipt['first_lba'] * 512 != stage.START or receipt['bytes'] != stage.SIZE
             or hashlib.sha256(raw).hexdigest() != receipt['selection_sha256']):
         raise ValueError('Wrong stage or selection')
-    binding = selected['installed']
-    if (binding.get('settings_fixture') != fixture
-            or 'settings_fixture' in binding and (fixture not in FIXTURE_EXITS or save_pin is not None)):
-        raise ValueError('Wrong settings fixture')
+    installed.fixture_binding(fixture, selected['installed'])
+    if fixture and save_pin is not None:
+        raise ValueError('Cannot reboot an installed fixture')
     try:
         settings = claim.read_fixed(build / 'owner/first-boot.bin', 80)
         if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
@@ -205,7 +204,7 @@ def session(out, qemu, fds, hostname, mode):
         if engine_exit is not None:
             return engine_exit
         if fixture:
-            raise ValueError('Missing settings fixture refusal')
+            raise ValueError('Missing installed fixture refusal')
         check(raw, transport, hostname, mode)
 
 
@@ -250,12 +249,18 @@ def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin, *,
                            engine_exit=engine_exit, export='unknown', after=after,
                            protected_after_sha256=protected_after)
             if mode in FIXTURE_EXITS:
-                failure['settings_fixture'] = mode
+                failure.update(installed.fixture_binding(mode))
+                disk_ok = after == before if mode == 'unavailable' else after[4] != before[4]
                 failure['expected_refusal'] = (engine_exit == FIXTURE_EXITS[mode]
-                                               and after[4] != before[4] and protected_after == protected)
+                                               and disk_ok and protected_after == protected)
             stage.save(out / 'failure.json', failure)
             change = ' The protected bytes changed.' if protected_after != protected else ''
-            raise StartupFailure(f'Installed filesystem startup failed (engine exit {engine_exit}).'
+            reason = 'Installed filesystem startup failed'
+            if mode == 'unavailable' and engine_exit == FIXTURE_EXITS[mode]:
+                reason = 'Root pool import failed because the root device was unavailable'
+                if after != before:
+                    change += ' The disk changed unexpectedly.'
+            raise StartupFailure(f'{reason} (engine exit {engine_exit}).'
                                  f'\n        QEMU stopped. Pool export is unknown.{change}')
         if protected_after != protected:
             raise ValueError('Protected bytes changed')
@@ -274,7 +279,7 @@ def launch(args):
             or any(c in str(media) for c in ',\r\n')):
         raise ValueError('Expected a private direct media directory')
     save_pin = args.reboot_from_sha256
-    fixture = getattr(args, 'settings_fixture', None)
+    fixture = getattr(args, 'fixture', None)
     mode = 'readback' if save_pin is not None else 'save' if args.save else fixture or 'check'
     before, plan, hostname, esp_pin, prior_protected = admit(
         media, args.stage_receipt_sha256, args.selection, args.installed_build, save_pin, fixture=fixture)
@@ -306,8 +311,7 @@ def main(argv):
     parser.add_argument('--selection', type=Path, required=True, help='saved installed inspection JSON')
     parser.add_argument('--installed-build', type=Path, required=True, help='matching installed build directory')
     action = parser.add_mutually_exclusive_group()
-    action.add_argument('--settings-fixture', choices=FIXTURE_EXITS,
-                        help='TEST ONLY: run the matching destructive settings case on a disposable disk')
+    installed.fixture_options(action)
     action.add_argument('--save', action='store_true', help='write a home file and install bytecount')
     action.add_argument('--reboot-from-sha256', help='verify persistence using the reviewed save result digest')
     try:

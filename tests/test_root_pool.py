@@ -18,10 +18,12 @@ class RootPool(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='aether-root-pool-') as temp:
             work = Path(temp)
             (work / 'root-pool.inc').write_text(source)
-            for role in ('create', 'cold', 'installed'):
+            for role in ('create', 'cold', 'installed', 'unavailable'):
                 with self.subTest(role=role):
                     args = ['-DAETHER_ROOT_GUID=42ULL', '-DAETHER_ROOT_LEAF=43ULL'] if role != 'create' else []
-                    if role == 'installed':
+                    if role == 'unavailable':
+                        args.append('-DAETHER_ROOT_IMPORT_FIXTURE=1')
+                    if role in ('installed', 'unavailable'):
                         args += ['-DAETHER_INSTALLED_SERVICE=1', '-DAETHER_ROOT_POOL=1',
                                  '-DAETHER_ROOT_INSTALL=1', '-DAETHER_ROOT_SETTINGS=1',
                                  '-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1',
