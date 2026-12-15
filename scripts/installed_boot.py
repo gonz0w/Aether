@@ -44,6 +44,10 @@ class InvalidSettings(ValueError):
     """The local build failed preflight before this launcher started QEMU."""
 
 
+class StartupFailure(RuntimeError):
+    """The engine exited before shell admission and the stopped disk was checked."""
+
+
 def admit(media, stage_pin, inspection, build, save_pin=None):
     """The reviewed stage receipt binds both the cold export and the installed selection."""
     if not re.fullmatch('[0-9a-f]{64}', stage_pin):
@@ -150,6 +154,32 @@ def check(raw, transport, hostname, mode='check'):
             raise ValueError('Missing worker reclamation')
 
 
+def startup_exit(raw, transport):
+    """Recognize a failed ordinary capture, never a successful boot or a specific disk fault."""
+    if (transport.get('status') != 'failed' or transport.get('terminal') is not None
+            or transport.get('error') != 'unexpected guest panic'
+            or 'stop_error' in transport or 'terminal_error' in transport
+            or transport.get('returncode') not in (0, -15)
+            or not all(transport.get(key) is True for key in (
+                'host_stop_confirmed', 'group_absent', 'capture_complete', 'stop_signal_sent',
+                'stdout_eof', 'stderr_eof'))
+            or transport.get('input_bytes') != 0 or transport.get('input_stages') != []
+            or 'first_prompt_offset' in transport):
+        return None
+    if (not raw.endswith(b'\n' + serial.STARTUP_FAILURE + b'\n')
+            or any(marker in raw for marker in (serial.PROMPT, b'AETHER NATIVE BLOCK PASS',
+                                                b'NATIVE init halted', b'AETHER DEVELOPMENT OWNER'))
+            or raw.count(b'AETHER PANIC:') != 1 or raw.count(b'NATIVE MEMORY admitted') != 1
+            or raw.count(b'NATIVE terminal') != 1):
+        return None
+    admitted = re.search(rb'^NATIVE MEMORY admitted slot=0 generation=1 used=\d+ remaining=\d+\n', raw, re.M)
+    exited = re.search(rb'^NATIVE terminal slot=0 generation=1 kind=1 detail=([1-9]\d{0,2})\n', raw, re.M)
+    if not admitted or not exited or admitted.end() > exited.start():
+        return None
+    status = int(exited[1])
+    return status if status <= 255 else None
+
+
 def session(out, qemu, fds, hostname, mode):
     with tempfile.TemporaryDirectory(dir=out) as temp:
         variables = Path(temp) / 'vars.fd'
@@ -159,6 +189,9 @@ def session(out, qemu, fds, hostname, mode):
         raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, inputs=COMMANDS[mode], pass_fds=fds)
         roots.save_json(out / 'transport.json', transport)
         claim.write_new(out / 'uart.bin', raw)
+        engine_exit = startup_exit(raw, transport)
+        if engine_exit is not None:
+            return engine_exit
         check(raw, transport, hostname, mode)
 
 
@@ -192,11 +225,22 @@ def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin, *,
         if mode == 'readback':
             result['save_receipt_sha256'] = save_pin
         stage.save(out / 'attempt.json', result)
-        session(out, qemu, (disk.fileno(), probe.fileno()), hostname, mode)
+        engine_exit = session(out, qemu, (disk.fileno(), probe.fileno()), hostname, mode)
         os.fsync(disk.fileno())
         after = inventory.observe([disk])[0]
-        if after[:2] != before[:2] or partition.protected_digest(disk) != protected:
-            raise ValueError('Protected bytes or disk identity changed')
+        if after[:2] != before[:2]:
+            raise ValueError('Disk identity changed')
+        protected_after = partition.protected_digest(disk)
+        if engine_exit is not None:
+            failure = dict(schema='aether-installed-startup-failure-v1', plan_sha256=result['plan_sha256'],
+                           engine_exit=engine_exit, export='unknown', after=after,
+                           protected_after_sha256=protected_after)
+            stage.save(out / 'failure.json', failure)
+            change = ' The protected bytes changed.' if protected_after != protected else ''
+            raise StartupFailure(f'Installed filesystem startup failed (engine exit {engine_exit}).'
+                                 f'\n        QEMU stopped. Pool export is unknown.{change}')
+        if protected_after != protected:
+            raise ValueError('Protected bytes changed')
         if mode == 'save' and after[4] == before[4]:
             raise ValueError('Save left the disk unchanged')
         result.update(after=after, state='exported and stopped')
@@ -250,6 +294,11 @@ def main(argv):
     except InvalidSettings as error:
         print('[ERROR]', error, 'QEMU did not start. Check owner/first-boot.bin against the reviewed installation.',
               file=sys.stderr)
+        return 1
+    except StartupFailure as error:
+        print('[ERROR]', error, file=sys.stderr)
+        print('        Keep the disk detached. Do not retry. Review failure.json.\n'
+              '        For local access, use the separate live ISO.', file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, subprocess.SubprocessError):
         print('[ERROR] Installed boot incomplete. Confirm QEMU stopped and reconcile the disk before reuse.',
