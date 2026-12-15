@@ -133,7 +133,7 @@ def view(root, *, cold=False):
         return records
 
 
-def plan(args):
+def plan(args, *, expected_records=None):
     root = args.media.resolve()
     cold = args.role == 'cold'
     directory = root / ('cold-image' if cold else 'image')
@@ -152,6 +152,8 @@ def plan(args):
         record = checked_json(directory / 'root.json')
     installed = installation(record, args.install_record_sha256)
     records = view(root, cold=cold)
+    if expected_records is not None and records != expected_records:
+        raise ValueError('Root media differ from the verified GPT handoff')
     partition.validate_records(records, record['iso_sha256'])
     guids = claim.read_fixed(root / 'guids.bin', 48)
     raw = partition.make_plan(records, secrets.randbelow(2**64 - 1) + 1, guids, readonly=cold)

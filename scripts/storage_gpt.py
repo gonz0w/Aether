@@ -84,10 +84,14 @@ def verify_plan(plan, records, expected):
 def prepare():
     inventory.prepare(OUT, DISK_BYTES)
     records = json.loads((OUT / 'bindings.json').read_text())
+    prepare_plan(OUT, records)
+
+
+def prepare_plan(directory, records):
     guids = b''.join(uuid.uuid4().bytes_le for _ in range(3))
     plan = make_plan(records, secrets.randbelow(2**64 - 1) + 1, guids)
     for name, data in (('snapshot.bin', plan[8:120]), ('guids.bin', guids), ('plan.bin', plan)):
-        claim.write_new(OUT / name, data)
+        claim.write_new(directory / name, data)
     print('GPT plan', json.dumps({
         'iso_sha256': records[0][-1], 'target_id': f'{records[2][0]:016x}',
         'generation': f'{int.from_bytes(plan[16:24], "little"):016x}',
@@ -212,17 +216,21 @@ def reconcile(files, before, out, plan, boot_ok):
         claim.write_new(out / 'reconcile.json', (json.dumps(result) + '\n').encode())
 
 
-def launch(boot, expected_iso_sha, expected_plan_sha, *, preview=False):
-    out = OUT / 'run'
+def launch(boot, expected_iso_sha, expected_plan_sha, *, preview=False, directory=OUT,
+           media=None, reviewed=None):
+    out = directory / 'run'
     out.mkdir(mode=0o700)
-    plan = claim.read_fixed(OUT / 'plan.bin', PLAN_BYTES)
-    pinned = json.loads((OUT / 'bindings.json').read_text())
+    iso = directory / 'image/aether.iso'
+    plan = claim.read_fixed(directory / 'plan.bin', PLAN_BYTES)
+    pinned = json.loads((directory / 'bindings.json').read_text())
+    if reviewed is not None and pinned != reviewed:
+        raise ValueError('GPT bindings differ from the confirmed inventory')
     verify_plan(plan, pinned, expected_plan_sha)
-    if (claim.read_fixed(OUT / 'snapshot.bin', 112) != plan[8:120]
-            or claim.read_fixed(OUT / 'guids.bin', 48) != plan[120:168]):
+    if (claim.read_fixed(directory / 'snapshot.bin', 112) != plan[8:120]
+            or claim.read_fixed(directory / 'guids.bin', 48) != plan[120:168]):
         raise ValueError('GPT inspection inputs differ from the reviewed plan')
     with ExitStack() as stack:
-        files = inventory.open_media(stack, OUT)
+        files = inventory.open_media(stack, media or directory, iso=iso)
         claim.lock_target(files[2])
         before = inventory.observe(files)
         inventory.validate(before, expected_iso_sha, DISK_BYTES)
@@ -238,7 +246,7 @@ def launch(boot, expected_iso_sha, expected_plan_sha, *, preview=False):
         boot_ok = False
         try:
             options = {'gpt_preview': True} if preview else {}
-            boot(expected_iso_sha, False, out=out, iso=ISO, media=args, fds=fds, gpt=plan, **options)
+            boot(expected_iso_sha, False, out=out, iso=iso, media=args, fds=fds, gpt=plan, **options)
             boot_ok = True
         finally:
             if preview:
