@@ -196,6 +196,31 @@ from failed installation or settings verification. Writable import may
 already have changed the pool. Even with matching digests, `export`
 remains `unknown`. The report cannot authorize a reboot.
 
+### Test an unavailable root device during import
+
+Use a fresh disposable QEMU disk. Create and cold-check the installation
+normally. Append `--root-import-fixture` to the bound installed engine
+build, the installed EFI inspect, prepare, verify and stage commands, and
+the [single boot command](#boot-the-staged-disk-once). Check that
+`root_import_fixture` is `unavailable` in both the pinned engine receipt
+and the selection's `installed` object. Do not combine this case with a
+settings fixture, save or reboot.
+
+The test engine reads the real exported labels and builds the normal
+pool configuration. Only the OpenZFS file vdev gets a replacement open
+function. It returns `ENODEV` for the selected root device. Exit 204
+requires both the observed denial and a failed `spa_import`. A failure
+before the open, an unexpected successful import or a generic panic
+cannot qualify. This tests device loss during import on an intact disk.
+
+Require launcher exit 1, an unavailable root device diagnostic, zero
+input, no shell, confirmed stop and no success record. Follow the
+[failed startup procedure](#if-the-installed-filesystem-fails-to-start).
+Require `expected_refusal` true, `engine_exit` 204 and an unchanged
+whole disk observation, including the protected digest. Keep the target
+detached and check the separate live shell on its own fresh fixture.
+Never retry the failed boot or assume that the pool was exported.
+
 ### Test missing and corrupt settings on disposable disks
 
 These two destructive test builds are for isolated QEMU qualification.

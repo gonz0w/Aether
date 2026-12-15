@@ -78,16 +78,17 @@ class UefiBundle(unittest.TestCase):
             args.installed_receipt_sha256 = esp.digest(sources['engine.json'])
             result = esp.installed_payload(args, identity, items, b'live')
             self.assertEqual(result[:2], (kernel, native))
-            for case in ('missing', 'corrupt'):
-                raw = json.dumps(dict(report, settings_fixture=case)).encode()
+            for case in ('missing', 'corrupt', 'unavailable'):
+                key = 'root_import_fixture' if case == 'unavailable' else 'settings_fixture'
+                raw = json.dumps({**report, key: case}).encode()
                 (root / 'engine.json').write_bytes(raw)
                 test = SimpleNamespace(**vars(args))
                 test.installed_receipt_sha256 = esp.digest(raw)
                 with self.assertRaisesRegex(ValueError, 'fixture'):
                     esp.installed_payload(test, identity, items, b'live')
-                test.settings_fixture = case
+                test.fixture = case
                 bound = esp.installed_payload(test, identity, items, b'live')[2]
-                self.assertEqual(bound['settings_fixture'], case)
+                self.assertEqual(bound[key], case)
             (root / 'engine.json').write_bytes(sources['engine.json'])
             original = preview()
             payload = original[:-1]

@@ -7,6 +7,30 @@ import struct
 import storage_gpt as gpt
 
 
+def fixture_options(group):
+    group.add_argument('--settings-fixture', dest='fixture', choices=('missing', 'corrupt'),
+                       help='TEST ONLY: destructive settings case on a disposable disk')
+    group.add_argument('--root-import-fixture', dest='fixture', action='store_const', const='unavailable',
+                       help='TEST ONLY: make the root device unavailable during installed import')
+
+
+def fixture_binding(fixture, record=None):
+    """Match both the type and value, including absence on ordinary builds."""
+    if fixture is None:
+        expected = {}
+    elif fixture == 'unavailable':
+        expected = {'root_import_fixture': fixture}
+    elif fixture in ('missing', 'corrupt'):
+        expected = {'settings_fixture': fixture}
+    else:
+        raise ValueError('Unknown installed fixture')
+    if record is not None:
+        sealed = {k: record[k] for k in ('settings_fixture', 'root_import_fixture') if k in record}
+        if sealed != expected:
+            raise ValueError('Wrong installed fixture')
+    return expected
+
+
 def identity(value):
     if type(value) is not int or not 0 < value < 2**64:
         raise ValueError('Expected a nonzero unsigned 64-bit identity')

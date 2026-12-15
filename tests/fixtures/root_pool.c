@@ -85,12 +85,26 @@ static int nvlist_lookup_uint64(nvlist_t*n,const char*k,uint64_t*out) {
 static int spa_create(const char*n,nvlist_t*r,nvlist_t*p,void*a,void*b) {
     assert(!strcmp(n,"rpool")&&r&&p&&!a&&!b&&!present);create_at=calls+1;int e=event();
     if(!e)present=1;return e;}
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+typedef void cred_t;
+typedef void zfs_file_t;
+int aether_root_unavailable(const char *, int, int, cred_t *, zfs_file_t **);
+static int skip_open, wrong_path, accept_import;
+#endif
 static int spa_import(const char*n,nvlist_t*c,nvlist_t*p,int flags) {
     assert(!strcmp(n,"rpool")&&c&&p&&!flags&&!present);
 #ifndef AETHER_INSTALLED_SERVICE
     assert(readonly);
 #else
     assert(!readonly&&!readonly_properties);
+#endif
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+    if (skip_open) return EIO;
+    zfs_file_t *fp = c;
+    int denied = aether_root_unavailable(wrong_path ? "/other" : AETHER_VOLUME_PATH,
+                                         0, 0, NULL, &fp);
+    assert(denied && !fp);
+    return accept_import ? 0 : EIO;
 #endif
     int e=event();
     if(!e)present=1;return e;}
@@ -253,6 +267,22 @@ static struct aether_fs_home_launch_state state(void) {
 }
 int main(void) {
     reset();struct aether_fs_home_launch_state out=state();
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+    for (int i = 0; i < 6; ++i) {
+        reset();
+        out = state();
+        skip_open = i == 1;
+        wrong_path = i == 2;
+        accept_import = i == 3;
+        failure = i == 4 ? 1 : 0;
+        namespace_busy = i == 5;
+        assert(aether_fs_home_engine_import(&out) == (i == 0 ? 204 : 203));
+        assert(!out.phases && !verified && !served && !borrows && !exports && !writes);
+        int stopped = calls;
+        assert(aether_fs_home_engine_import(&out) == EALREADY && calls == stopped);
+    }
+    return 0;
+#endif
     assert(!aether_fs_home_engine_import(&out));
     assert(verified&&served==1&&exports==1&&!evictions&&!writes&&!present&&!borrows);
     assert(out.phases==(AETHER_FS_IMPORT|AETHER_FS_SERVICE|AETHER_FS_SPA_CLOSED|AETHER_FS_EXPORTED));

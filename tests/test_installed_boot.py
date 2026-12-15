@@ -214,7 +214,8 @@ with open(sys.argv[1], 'r+b') as stream:
         root = self.media
         cases = [('missing', 201, True, True), ('corrupt', 202, True, True),
                  ('missing', 202, True, False), ('corrupt', 203, True, False),
-                 ('missing', 201, False, False)]
+                 ('missing', 201, False, False), ('unavailable', 204, False, True),
+                 ('unavailable', 204, True, False), ('unavailable', 203, False, False)]
         for index, (mode, code, changed, expected) in enumerate(cases):
             self.media = root / str(index)
             self.media.mkdir()
@@ -233,12 +234,18 @@ with open(sys.argv[1], 'r+b') as stream:
             with self.subTest(mode=mode, code=code, changed=changed), patch.object(boot.shutil, 'copyfile'), \
                     patch.object(boot.roots, 'digest', return_value=self.pin), \
                     patch.object(boot.serial, 'capture', side_effect=capture) as start:
-                with self.assertRaises(boot.StartupFailure):
+                with self.assertRaises(boot.StartupFailure) as failure:
                     self.run_locked(mode=mode)
+                if mode == 'unavailable':
+                    self.assertEqual('Root pool import failed' in str(failure.exception), code == 204)
+                    self.assertEqual('disk changed unexpectedly' in str(failure.exception), changed and code == 204)
+                    with self.assertRaises((FileExistsError, ValueError)):
+                        self.run_locked(mode=mode)
                 start.assert_called_once()
                 out = self.media / 'installed-run'
                 report = boot.roots.checked_json(out / 'failure.json')
-                self.assertEqual(report['settings_fixture'], mode)
+                key = 'root_import_fixture' if mode == 'unavailable' else 'settings_fixture'
+                self.assertEqual(report[key], mode)
                 self.assertIs(report['expected_refusal'], expected)
                 self.assertEqual(report['export'], 'unknown')
                 self.assertFalse((out / 'result.json').exists())
@@ -340,7 +347,9 @@ class InstalledBoot(unittest.TestCase):
                         members={'BOOT/NATIVE.BIN': dict(bytes=len(envelope), sha256=pins[:32].hex())},
                         installed=dict(target_sha256=pins[32:].hex()),
                         installation=dict(first_boot_sha256=hashlib.sha256(settings).hexdigest()))
-        if fixture is not None:
+        if fixture == 'unavailable':
+            selected['installed']['root_import_fixture'] = fixture
+        elif fixture is not None:
             selected['installed']['settings_fixture'] = fixture
         inspection = root / 'inspection.json'
         inspection.write_text(json.dumps(dict(selection=selected)))
@@ -352,10 +361,10 @@ class InstalledBoot(unittest.TestCase):
         return root, boot.roots.digest(receipt), selected, cold, before, pins
 
     def test_fixture_must_match_reviewed_selection_before_launch(self):
-        for sealed in (None, 'missing', 'corrupt', 'unknown'):
+        for sealed in (None, 'missing', 'corrupt', 'unavailable', 'unknown'):
             root, pin, _, cold, _, _ = self.staged(self.SETTINGS, sealed)
             with patch.object(boot.stage, 'admission', return_value=(cold, b'')):
-                for requested in (None, 'missing', 'corrupt'):
+                for requested in (None, 'missing', 'corrupt', 'unavailable'):
                     args = (root, pin, root / 'inspection.json', root)
                     with self.subTest(sealed=sealed, requested=requested):
                         if requested == sealed:
@@ -363,6 +372,20 @@ class InstalledBoot(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, 'fixture'):
                                 boot.admit(*args, fixture=requested)
+
+    def test_import_fixture_cannot_mix_profiles_or_reboot(self):
+        root, pin, _, _, _, _ = self.staged(self.SETTINGS, 'unavailable')
+        with self.assertRaisesRegex(ValueError, 'reboot'):
+            boot.admit(root, pin, root / 'inspection.json', root, 'a' * 64, fixture='unavailable')
+        for record in (dict(root_import_fixture='missing'), dict(settings_fixture='unavailable'),
+                       dict(settings_fixture='missing', root_import_fixture='unavailable')):
+            with self.assertRaisesRegex(ValueError, 'fixture'):
+                boot.installed.fixture_binding('unavailable', record)
+        for extra in (['--save'], ['--reboot-from-sha256', pin], ['--settings-fixture', 'corrupt']):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                boot.main(['--media', str(root), '--stage-receipt-sha256', pin, '--selection', 'unused',
+                           '--installed-build', 'unused', '--root-import-fixture', *extra])
+            self.assertEqual(error.exception.code, 64)
 
     def test_matching_digest_cannot_admit_malformed_build_settings(self):
         malformed = b'AEBT0001' + bytes(8) + b'never-echo'.ljust(64, b'\0')

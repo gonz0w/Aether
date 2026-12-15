@@ -13,6 +13,7 @@ import time
 import types
 
 from fs_home_launch import check_frames
+import installed_partition
 from r1_openzfs_overlays import render
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,10 +61,11 @@ def build(args):
     installed = args.role == 'installed'
     backing = getattr(args, 'installed_backing', None)
     gpt_ids = getattr(args, 'installed_gpt', None)
-    fixture = getattr(args, 'settings_fixture', None)
+    fixture = getattr(args, 'fixture', None)
+    binding = installed_partition.fixture_binding(fixture)
     if fixture is not None:
-        need(installed and fixture in ('missing', 'corrupt') and backing is not None and gpt_ids is not None,
-             'settings fixture requires a bound installed test kernel')
+        need(installed and backing is not None and gpt_ids is not None,
+             'fixture requires a bound installed test kernel')
     if backing is not None or gpt_ids is not None:
         need(installed and backing is not None and 0 < backing < 2**64
              and re.fullmatch('[0-9a-f]{96}', gpt_ids or ''),
@@ -234,7 +236,13 @@ def build(args):
             package_flags = []
             if fixture and index == 1:
                 need(source == '@root/user/storage/openzfs-volume/root-pool.c', 'wrong fixture source')
-                package_flags.append('-DAETHER_SETTINGS_FIXTURE=' + ('1' if fixture == 'missing' else '2'))
+                if fixture == 'unavailable':
+                    package_flags.append('-DAETHER_ROOT_IMPORT_FIXTURE=1')
+                else:
+                    package_flags.append('-DAETHER_SETTINGS_FIXTURE=' + ('1' if fixture == 'missing' else '2'))
+            if fixture == 'unavailable' and index == 105:
+                need(source == '@work/base/port/vdev_file.c', 'wrong root file vdev source')
+                package_flags.append('-Dzfs_file_open=aether_root_unavailable')
             if package_role is not None and index in (0, 1):
                 package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT=1')
                 if package_role == 'cold':
@@ -287,8 +295,7 @@ def build(args):
         result['development'] = frontend_record['home_engine_rust']['development']
     if installed:
         result['installed'] = dict(installation, pool_guid=pool, leaf_guid=leaf, dataset='rpool/ROOT/home')
-        if fixture:
-            result['settings_fixture'] = fixture
+        result.update(binding)
         import installed_session
         try:
             result['session'] = installed_session.build(
@@ -305,8 +312,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
-    parser.add_argument('--settings-fixture', choices=('missing', 'corrupt'),
-                        help='TEST ONLY: seal one destructive settings case into a bound installed kernel')
+    installed_partition.fixture_options(parser.add_mutually_exclusive_group())
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')
     parser.add_argument('--install-record-sha256', help='reviewed installed.json v2 digest')
     parser.add_argument('--install-lock-sha256', help='independently reviewed development artifact lock')

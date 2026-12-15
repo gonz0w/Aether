@@ -16,6 +16,29 @@
 #include "zpl-mutate.h"
 #include "pool-bulk-lifetime.h"
 #include "pool-flow-witness.h"
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+#if !defined(AETHER_INSTALLED_SERVICE) || defined(AETHER_SETTINGS_FIXTURE)
+#error "Root import fixture requires a separate installed test engine"
+#endif
+#include <sys/zfs_file.h>
+
+/* Only the file vdev in this test image uses this open. Label intake still
+ * uses the real provider. OpenZFS may dispatch the vdev open to a worker. */
+static int root_open_denied;
+int aether_root_unavailable(const char *path, int flags, int mode, cred_t *cr,
+                            zfs_file_t **file)
+{
+    (void)flags;
+    (void)cr;
+    if (!file)
+        return EINVAL;
+    *file = NULL;
+    if (!path || strcmp(path, AETHER_VOLUME_PATH) || mode)
+        return EINVAL;
+    __atomic_store_n(&root_open_denied, 1, __ATOMIC_RELEASE);
+    return ENODEV;
+}
+#endif
 #if defined(AETHER_SETTINGS_FIXTURE) && !defined(AETHER_INSTALLED_SERVICE)
 #error "Settings fixture is restricted to the sealed installed test engine"
 #endif
@@ -279,8 +302,15 @@ static int import_pool(void)
     if (!error)
         error = nvlist_add_uint64(props, "readonly", 1);
 #endif
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+    __atomic_store_n(&root_open_denied, 0, __ATOMIC_RELEASE);
+#endif
     if (!error)
         error = spa_import("rpool", config, props, 0);
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+    /* Never reach service startup, including on unexpected import success. */
+    error = error && __atomic_load_n(&root_open_denied, __ATOMIC_ACQUIRE) ? 204 : 203;
+#endif
     nvlist_free(props);
     nvlist_free(config);
     nvlist_free(label);
@@ -301,6 +331,10 @@ int aether_fs_home_engine_import(struct aether_fs_home_launch_state *out)
         return EALREADY;
     root_consumed = 1;
     int error = pool_empty();
+#ifdef AETHER_ROOT_IMPORT_FIXTURE
+    if (error)
+        return 203;
+#endif
     if (!error)
         error = import_pool();
     if (error)
