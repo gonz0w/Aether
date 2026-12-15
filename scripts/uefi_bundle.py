@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Prepare or check a private FAT32 boot preview. Never open a target disk."""
+"""Inspect, prepare or verify a FAT32 preview, or stage it on a stopped disposable disk."""
 import argparse
 import hashlib
 import json
@@ -224,7 +224,7 @@ def prepare(tool, files, path):
 def main():
     parser = image.Usage(description=__doc__, epilog='See docs/NATIVE-UEFI-BUNDLE.md for the review procedure.')
     parser.add_argument('--version', action='version', version=SCHEMA)
-    parser.add_argument('action', choices=('inspect', 'prepare', 'verify'))
+    parser.add_argument('action', choices=('inspect', 'prepare', 'verify', 'stage'))
     parser.add_argument('--build', type=Path, required=True)
     parser.add_argument('--settings', type=Path, required=True)
     parser.add_argument('--install-lock-sha256', required=True)
@@ -237,14 +237,23 @@ def main():
     parser.add_argument('--install-record-sha256')
     parser.add_argument('--selection-sha256')
     parser.add_argument('--work', type=Path, help='private preview directory under userland/build')
+    parser.add_argument('--media', type=Path, help='stopped QEMU media directory for stage only')
+    parser.add_argument('--cold-receipt-sha256', help='reviewed cold-run/result.json SHA-256')
+    parser.add_argument('--preview-sha256', help='reviewed installed esp.fat SHA-256')
     args = parser.parse_args()
+    staging = (args.media, args.cold_receipt_sha256, args.preview_sha256)
+    if args.action == 'stage':
+        if not all(staging) or args.installed_build is None:
+            parser.error('Stage requires installed inputs, --media, --cold-receipt-sha256 and --preview-sha256')
+    elif any(value is not None for value in staging):
+        parser.error('Only stage accepts media, cold receipt and preview pins')
     installed = (args.installed_build, args.installed_receipt_sha256, args.installed_backing)
     if any(value is not None for value in installed) and not all(installed):
         parser.error('Use --installed-build, --installed-receipt-sha256 and --installed-backing together')
     pins = (args.install_record_sha256, args.selection_sha256, args.work)
     if (args.action == 'inspect' and any(pin is not None for pin in pins)
             or args.action != 'inspect' and not all(pins)):
-        parser.error('Only prepare and verify require --install-record-sha256, --selection-sha256 and --work')
+        parser.error('Prepare, verify and stage require --install-record-sha256, --selection-sha256 and --work')
     files = inputs(args)
     result = dict(selection_sha256=digest(files[-1]))
     if args.action == 'inspect':
@@ -263,6 +272,16 @@ def main():
             tool = compile_tool(Path(tmp))
             operation = prepare if args.action == 'prepare' else verify
             result['preview_sha256'] = operation(tool, files, work / 'esp.fat')
+        if args.action == 'stage':
+            import uefi_stage
+            if result['preview_sha256'] != args.preview_sha256:
+                raise PreviewError('Preview differs from the reviewed SHA-256.')
+            try:
+                result['stage_receipt_sha256'] = uefi_stage.stage(
+                    args.media, args.cold_receipt_sha256, json.loads(files[-1]),
+                    args.selection_sha256, work / 'esp.fat', args.preview_sha256)
+            except (OSError, ValueError, KeyError, TypeError, RecursionError, RuntimeError):
+                raise PreviewError('Staging stopped. Reconcile the disk and receipts before further use.') from None
     print(json.dumps(result, indent=2))
 
 
