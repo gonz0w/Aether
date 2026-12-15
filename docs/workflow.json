@@ -308,7 +308,7 @@
     "scripts/installed_boot.py": {
       "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
       "manual": "excluded-internal",
-      "reason": "Drive one reviewed disk-only session with a pinned EFI stage receipt and a fresh launch generation."
+      "reason": "Drive a disk-only check, save or readback with a pinned EFI stage, a fresh generation and a pinned save result for readback."
     },
     "scripts/uefi_bundle.py": {
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",
@@ -590,7 +590,7 @@
       "budget_seconds": 120,
       "command": "PYTHONPATH=tests python3 -B -m unittest -v test_installed_boot test_native_partition test_installed_engine && zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
       "invariants": "One paired session, one exclusive generation-bound transfer and relative partition I/O only.",
-      "oracle": "Deny changed selection, stale callers, mixed profiles, out-of-range access and reuse after retirement.",
+      "oracle": "Deny changed selection, stale callers, mixed profiles, out-of-range access, reuse after retirement and unconfirmed reboot handoffs.",
       "gaps": "Host checks cover descriptor custody and simulated device access. An actual disk boot requires separate approval."
     },
     {

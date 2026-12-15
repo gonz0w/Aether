@@ -28,9 +28,9 @@ class InstalledHandoff(unittest.TestCase):
             boot.partition, 'protected_digest', return_value=self.pin))
         self.esp = self.enterContext(patch.object(boot, 'verify_esp'))
 
-    def run_locked(self):
+    def run_locked(self, **kwargs):
         return boot.run_locked(self.media, self.before, self.plan, b'aether-test',
-                               'b' * 64, '/unused/qemu', 'c' * 64)
+                               'b' * 64, '/unused/qemu', 'c' * 64, **kwargs)
 
     def lock_status(self):
         command = """
@@ -47,7 +47,7 @@ with open(sys.argv[1], 'r+b') as stream:
     def test_success_holds_one_backing_and_closes_both_descriptors(self):
         held = []
 
-        def session(out, qemu, fds, hostname):
+        def session(out, qemu, fds, hostname, mode):
             self.assertEqual(out, self.media / 'installed-run')
             self.assertEqual(qemu, '/unused/qemu')
             self.assertEqual(hostname, b'aether-test')
@@ -100,7 +100,7 @@ with open(sys.argv[1], 'r+b') as stream:
     def test_failed_session_consumes_attempt_and_closes_descriptors(self):
         held = []
 
-        def fail(out, qemu, fds, hostname):
+        def fail(out, qemu, fds, hostname, mode):
             held.extend(fds)
             raise RuntimeError('Unconfirmed guest completion')
 
@@ -119,7 +119,7 @@ with open(sys.argv[1], 'r+b') as stream:
     def test_changed_protected_bytes_withhold_success_and_prevent_replay(self):
         launched = False
 
-        def session(out, qemu, fds, hostname):
+        def session(out, qemu, fds, hostname, mode):
             nonlocal launched
             launched = True
 
@@ -131,6 +131,20 @@ with open(sys.argv[1], 'r+b') as stream:
             with self.assertRaises((OSError, ValueError, RuntimeError)):
                 self.run_locked()
         launch.assert_called_once()
+
+    def test_reboot_checks_protected_bytes_and_consumes_its_own_attempt(self):
+        with patch.object(boot, 'session', side_effect=RuntimeError('lost stop')) as start:
+            with self.assertRaises(ValueError):
+                self.run_locked(mode='readback', save_pin='d' * 64, prior_protected='e' * 64)
+            start.assert_not_called()
+            with self.assertRaises(RuntimeError):
+                self.run_locked(mode='readback', save_pin='d' * 64, prior_protected=self.pin)
+            with self.assertRaises(FileExistsError):
+                self.run_locked(mode='readback', save_pin='d' * 64, prior_protected=self.pin)
+            start.assert_called_once()
+        out = self.media / 'installed-reboot'
+        self.assertFalse((out / 'result.json').exists())
+        self.assertEqual(boot.roots.checked_json(out / 'attempt.json')['save_receipt_sha256'], 'd' * 64)
 
 
 class InstalledBoot(unittest.TestCase):
@@ -144,11 +158,11 @@ class InstalledBoot(unittest.TestCase):
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         args = SimpleNamespace(media=root / 'userland/build/media', stage_receipt_sha256='c' * 64,
-                               selection=None, installed_build=None)
+                               selection=None, installed_build=None, save=False, reboot_from_sha256=None)
         args.media.mkdir(mode=0o700, parents=True)
         self.enterContext(patch.object(boot, 'ROOT', root))
         self.enterContext(patch.object(boot, 'verify'))
-        self.enterContext(patch.object(boot, 'admit', return_value=([42], b'', b'lab', 'pin')))
+        self.enterContext(patch.object(boot, 'admit', return_value=([42], b'', b'lab', 'pin', None)))
         self.enterContext(patch.object(boot.shutil, 'which', return_value='/unused/qemu'))
         self.enterContext(patch.object(boot.subprocess, 'check_output', side_effect=version))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
@@ -191,12 +205,36 @@ class InstalledBoot(unittest.TestCase):
         pin = boot.roots.digest(receipt)
         with patch.object(boot.stage, 'admission', return_value=(cold, b'')) as prior:
             with patch.object(boot.secrets, 'randbelow', return_value=22):
-                observed, plan, host, esp = boot.admit(root, pin, inspection, root)
+                observed, plan, host, esp, protected = boot.admit(root, pin, inspection, root)
             prior.assert_called_once_with(root, 'c' * 64, selected)
             self.assertEqual((observed, host, esp), (before, b'lab-7', 'b' * 64))
             self.assertEqual(plan, boot.installed.launch_plan(before, 23, guids, 41, 42, envelope, pins))
             with self.assertRaises(ValueError):
                 boot.admit(root, 'f' * 64, inspection, root)
+            self.assertIsNone(protected)
+            run = root / 'installed-run'
+            run.mkdir()
+            after = [*before[:2], 100, 101, 'f' * 64]
+            saved = dict(state='exported and stopped', mode='save', stage_receipt_sha256=pin,
+                         before=before, after=after, generation=23, plan_sha256=hashlib.sha256(plan).hexdigest(),
+                         protected_sha256='d' * 64)
+            result = run / 'result.json'
+            result.write_text(json.dumps(saved))
+            save_pin = boot.roots.digest(result)
+            with patch.object(boot.secrets, 'randbelow', return_value=23):
+                reboot = boot.admit(root, pin, inspection, root, save_pin)
+            self.assertEqual(reboot, (after, boot.installed.launch_plan(after, 24, guids, 41, 42,
+                                                                       envelope, pins), host, esp, 'd' * 64))
+            with patch.object(boot.secrets, 'randbelow', return_value=22), self.assertRaises(ValueError):
+                boot.admit(root, pin, inspection, root, save_pin)
+            with self.assertRaises(ValueError):
+                boot.admit(root, pin, inspection, root, '0' * 64)
+            for key, value in [('state', 'uncertain'), ('mode', 'check'), ('before', after),
+                               ('generation', 0), ('stage_receipt_sha256', 'b' * 64), ('after', before),
+                               ('after', [99, *after[1:]]), ('plan_sha256', 'a' * 64)]:
+                result.write_text(json.dumps({**saved, key: value}))
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    boot.admit(root, pin, inspection, root, boot.roots.digest(result))
             for path in (root / 'envelope.bin', root / 'owner/first-boot.bin', inspection):
                 original = path.read_bytes()
                 path.write_bytes(json.dumps(dict(selection={**selected, 'pool_guid': 43})).encode()
@@ -230,6 +268,35 @@ class InstalledBoot(unittest.TestCase):
                 boot.check(raw.replace(wrong, b'changed'), transport, b'lab-7')
         with self.assertRaises(ValueError):
             boot.check(raw, dict(transport, host_stop_confirmed=False), b'lab-7')
+
+    def test_save_and_readback_require_their_own_prompt_results(self):
+        child = (b'6\nNATIVE terminal slot=2 generation=1 kind=1 detail=0\n'
+                 b'NATIVE CLEANUP v=1 slot=2 generation=1 phase=7 reclaimed=1\nRUN 0')
+        for mode, outputs in [('save', [b'WRITE 0', b'installed bytecount 0.1\nIMPORT 0']),
+                              ('readback', [b'abcdef SAVED 0', b'verified bytecount 0.1\nVERIFY 0', child])]:
+            count = int(mode == 'readback')
+            commands = boot.COMMANDS[mode]
+            self.assertTrue(all(len(c) <= 71 and c.endswith(b'\r') for c in commands))
+            self.assertEqual(b'pkg import' in b''.join(commands), not count)
+            transport = dict(status='complete', terminal='halt', host_stop_confirmed=True, group_absent=True,
+                             capture_complete=True, returncode=0,
+                             input_stages=[dict(accepted_bytes=len(c)) for c in commands])
+            raw = b''.join(boot.serial.PROMPT + b'echo\r\n' + line + b'\r\n'
+                           for line in [b'INSTALLED lab-7 vt100 C UTC0 /home', *outputs, b'exit 0'])
+            for slot in (b'1', b'0'):
+                raw += b'NATIVE terminal slot=' + slot + b' generation=1 kind=1 detail=0\n'
+                raw += b'NATIVE CLEANUP v=1 slot=' + slot + b' generation=1 phase=7 reclaimed=1\n'
+            raw += (f'AETHER DEVELOPMENT OWNER v=1 requests=23 descendants={count} root_status=0 '
+                    f'pipe_cleanup=0 mode_cleanup=0\nNATIVE init halted ticks=389 idle=4 reclaimed={count+2}\n'
+                    'AETHER NATIVE BLOCK PASS\n').encode()
+            boot.check(raw, transport, b'lab-7', mode)
+            for bad in [*outputs, b'descendants=', b'lab-7', b'phase=7', b'BLOCK PASS']:
+                with self.subTest(mode=mode, bad=bad), self.assertRaises(ValueError):
+                    boot.check(raw.replace(bad, b'bad'), transport, b'lab-7', mode)
+            if count:
+                for bad in (b'abcdef', b'6\n', b'RUN 0', b'slot=2', b'verified bytecount'):
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        boot.check(raw.replace(bad, b'bad'), transport, b'lab-7', mode)
 
 
 if __name__ == '__main__':

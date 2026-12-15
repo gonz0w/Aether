@@ -27,11 +27,19 @@ import persistent_zsh_serial as serial
 
 INPUTS = (b'print -r -- "INSTALLED $AETHER_HOSTNAME $TERM $LC_ALL $TZ $HOME"\r',
           b'exit 0\r')
-OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=0 '
+COMMANDS = {
+    'check': INPUTS,
+    'save': (INPUTS[0], b'print -rn -- abcdef > saved; print "WRITE $?"\r',
+             b'pkg import; print "IMPORT $?"\r', INPUTS[1]),
+    'readback': (INPUTS[0], b'cat saved; print " SAVED $?"\r',
+                 b'pkg verify; print "VERIFY $?"\r',
+                 b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r', INPUTS[1]),
+}
+OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 
 
-def admit(media, stage_pin, inspection, build):
+def admit(media, stage_pin, inspection, build, save_pin=None):
     """The reviewed stage receipt binds both the cold export and the installed selection."""
     if not re.fullmatch('[0-9a-f]{64}', stage_pin):
         raise ValueError('Missing stage pin')
@@ -53,10 +61,24 @@ def admit(media, stage_pin, inspection, build):
     if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
         raise ValueError('Wrong installed settings')
     pins = bytes.fromhex(member['sha256'] + selected['installed']['target_sha256'])
-    plan = installed.launch_plan(before, secrets.randbelow(2**64 - 1) + 1,
-                                 bytes.fromhex(selected['gpt_guids']), selected['pool_guid'],
-                                 selected['leaf_guid'], envelope, pins)
-    return before, plan, settings[16:].rstrip(b'\0'), receipt['preview_sha256']
+    target = (bytes.fromhex(selected['gpt_guids']), selected['pool_guid'], selected['leaf_guid'],
+              envelope, pins)
+    generation = secrets.randbelow(2**64 - 1) + 1
+    protected = None
+    if save_pin is not None:
+        # Reconstruct the first plan from the original staged observation.
+        saved = roots.checked_json(media / 'installed-run/result.json', save_pin)
+        original = installed.launch_plan(before, saved['generation'], *target)
+        protected = saved['protected_sha256']
+        if (saved.get('mode') != 'save' or saved['state'] != 'exported and stopped'
+                or saved['stage_receipt_sha256'] != stage_pin or saved['before'] != before
+                or saved['after'][:2] != before[:2] or saved['after'][4] == before[4]
+                or saved['plan_sha256'] != hashlib.sha256(original).hexdigest()
+                or not re.fullmatch('[0-9a-f]{64}', protected) or saved['generation'] == generation):
+            raise ValueError('Invalid installed export or reused generation')
+        before = saved['after']
+    plan = installed.launch_plan(before, generation, *target)
+    return before, plan, settings[16:].rstrip(b'\0'), receipt['preview_sha256'], protected
 
 
 def verify_esp(disk, digest):
@@ -86,42 +108,57 @@ def command(out, qemu, variables, fds):
             '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-no-shutdown']
 
 
-def check(raw, transport, hostname):
+def check(raw, transport, hostname, mode='check'):
     if (transport['status'] != 'complete' or transport['terminal'] != 'halt'
             or not all(transport[k] is True for k in ('host_stop_confirmed', 'group_absent', 'capture_complete'))
             or transport['returncode'] not in (0, -15)
-            or [s['accepted_bytes'] for s in transport['input_stages']] != list(map(len, INPUTS))):
+            or [s['accepted_bytes'] for s in transport['input_stages']] != list(map(len, COMMANDS[mode]))):
         raise ValueError('Incomplete session or uncertain shutdown')
     text = raw.replace(b'\r', b'')
     expected = b'\nINSTALLED ' + hostname + b' vt100 C UTC0 /home\n'
     prompts = text.split(serial.PROMPT)
-    if (len(prompts) != 3 or prompts[1].count(expected) != 1
-            or len(OWNER.findall(prompts[2])) != 1 or not serial.HALT.search(prompts[2])
+    descendants = int(mode == 'readback')
+    if (len(prompts) != len(COMMANDS[mode]) + 1 or prompts[1].count(expected) != 1
+            or OWNER.findall(prompts[-1]) != [str(descendants).encode()]
+            or not serial.HALT.search(prompts[-1])
             or text.count(b'AETHER NATIVE BLOCK PASS') != 1 or b'AETHER PANIC:' in text):
         raise ValueError('Missing settings, Owner cleanup or halt')
-    for slot in (b'0', b'1'):
-        if (text.count(b'NATIVE terminal slot=' + slot + b' generation=1 kind=1 detail=0\n') != 1
-                or text.count(b'NATIVE CLEANUP v=1 slot=' + slot + b' generation=1 phase=7 ') != 1):
-            raise ValueError('Missing engine or shell reclamation')
+    if mode == 'save':
+        if (prompts[2].count(b'\nWRITE 0\n') != 1
+                or prompts[3].count(b'\ninstalled bytecount 0.1\nIMPORT 0\n') != 1):
+            raise ValueError('Missing home write or package import')
+    if mode == 'readback':
+        if (prompts[2].count(b'\nabcdef SAVED 0\n') != 1
+                or prompts[3].count(b'\nverified bytecount 0.1\nVERIFY 0\n') != 1
+                or b'\ninstalled ' in text
+                or len(re.findall(rb'\n6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', prompts[4])) != 1):
+            raise ValueError('Missing saved file, package verification or execution')
+    for index in range(2 + descendants):
+        slot = str(index).encode()
+        section = prompts[4] if index == 2 else prompts[-1]
+        if (section.count(b'NATIVE terminal slot=' + slot + b' generation=1 kind=1 detail=0\n') != 1
+                or section.count(b'NATIVE CLEANUP v=1 slot=' + slot + b' generation=1 phase=7 ') != 1):
+            raise ValueError('Missing worker reclamation')
 
 
-def session(out, qemu, fds, hostname):
+def session(out, qemu, fds, hostname, mode):
     with tempfile.TemporaryDirectory(dir=out) as temp:
         variables = Path(temp) / 'vars.fd'
         shutil.copyfile(DEPS / 'firmware/vars.fd', variables)
         argv = command(out, qemu, variables, fds)
         roots.save_json(out / 'qemu.json', dict(argv=argv, qemu_sha256=roots.digest(qemu)))
-        raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, inputs=INPUTS, pass_fds=fds)
+        raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, inputs=COMMANDS[mode], pass_fds=fds)
         roots.save_json(out / 'transport.json', transport)
         claim.write_new(out / 'uart.bin', raw)
-        check(raw, transport, hostname)
+        check(raw, transport, hostname, mode)
 
 
-def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin):
+def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin, *,
+               mode='check', save_pin=None, prior_protected=None):
     path = media / 'blank.raw'
     if inventory.identity(path.lstat()) != before[:4]:
         raise ValueError('Target identity changed')
-    out = media / 'installed-run'
+    out = media / ('installed-reboot' if mode == 'readback' else 'installed-run')
     # A close of ANY descriptor on this inode releases this process's record
     # lock. Keep both handles open until the guest is reaped and reconciled.
     with open(path, 'r+b', buffering=0, opener=inventory.open_direct) as disk, \
@@ -133,18 +170,26 @@ def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin):
         partition.verify_metadata(disk, plan)
         verify_esp(disk, esp_pin)
         protected = partition.protected_digest(disk)
+        if mode == 'readback' and (protected != prior_protected or not save_pin):
+            raise ValueError('Protected bytes differ from prior export')
         out.mkdir(mode=0o700)
         claim.write_new(out / 'plan.bin', plan)
         claim.write_new(out / 'snapshot.bin', plan[8:120])
         result = dict(stage_receipt_sha256=stage_pin, before=before, protected_sha256=protected,
                       plan_sha256=hashlib.sha256(plan).hexdigest(),
                       generation=int.from_bytes(plan[16:24], 'little'))
+        if mode != 'check':
+            result['mode'] = mode
+        if mode == 'readback':
+            result['save_receipt_sha256'] = save_pin
         stage.save(out / 'attempt.json', result)
-        session(out, qemu, (disk.fileno(), probe.fileno()), hostname)
+        session(out, qemu, (disk.fileno(), probe.fileno()), hostname, mode)
         os.fsync(disk.fileno())
         after = inventory.observe([disk])[0]
         if after[:2] != before[:2] or partition.protected_digest(disk) != protected:
             raise ValueError('Protected bytes or disk identity changed')
+        if mode == 'save' and after[4] == before[4]:
+            raise ValueError('Save left the disk unchanged')
         result.update(after=after, state='exported and stopped')
     stage.save(out / 'result.tmp', result)
     os.rename(out / 'result.tmp', out / 'result.json')
@@ -157,17 +202,21 @@ def launch(args):
             or not media.is_dir() or media.stat().st_mode & 0o077 or media.stat().st_uid != os.getuid()
             or any(c in str(media) for c in ',\r\n')):
         raise ValueError('Expected a private direct media directory')
-    before, plan, hostname, esp_pin = admit(media, args.stage_receipt_sha256,
-                                            args.selection, args.installed_build)
+    save_pin = args.reboot_from_sha256
+    mode = 'readback' if save_pin is not None else 'save' if args.save else 'check'
+    before, plan, hostname, esp_pin, prior_protected = admit(
+        media, args.stage_receipt_sha256, args.selection, args.installed_build, save_pin)
     verify()
     qemu = shutil.which('qemu-system-x86_64')
     if not qemu or subprocess.check_output([qemu, '--version'], text=True, timeout=5).splitlines()[0] != (
             'QEMU emulator version ' + LOCK['qemu']):
         raise ValueError('Unexpected QEMU version')
     print(f'[INFO] Booting disposable disk {before[0]} with writable OpenZFS.', file=sys.stderr)
-    run_locked(media, before, plan, hostname, args.stage_receipt_sha256, qemu, esp_pin)
+    run_locked(media, before, plan, hostname, args.stage_receipt_sha256, qemu, esp_pin,
+               mode=mode, save_pin=save_pin, prior_protected=prior_protected)
+    directory = 'installed-reboot' if mode == 'readback' else 'installed-run'
     print(json.dumps(dict(schema='aether-installed-boot-v1',
-                          result_sha256=roots.digest(media / 'installed-run/result.json'))))
+                          result_sha256=roots.digest(media / directory / 'result.json'))))
 
 
 class Usage(argparse.ArgumentParser):
@@ -184,6 +233,9 @@ if __name__ == '__main__':
     parser.add_argument('--stage-receipt-sha256', required=True, help='reviewed esp-stage/result.json digest')
     parser.add_argument('--selection', type=Path, required=True, help='saved installed inspection JSON')
     parser.add_argument('--installed-build', type=Path, required=True, help='matching installed build directory')
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument('--save', action='store_true', help='write a home file and install bytecount')
+    action.add_argument('--reboot-from-sha256', help='verify persistence using the reviewed save result digest')
     try:
         launch(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, subprocess.SubprocessError):
