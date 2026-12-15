@@ -168,6 +168,34 @@ to retry. For local access, use a
 [separate live shell](NATIVE-UEFI-BUNDLE.md#get-an-independent-live-shell)
 with the installed disk detached.
 
+### If the installed filesystem fails to start
+
+The launcher reports the engine exit code on stderr when it observes a
+single engine start, a nonzero exit and the supervisor panic before any
+shell admission or input. It requires a complete capture and confirmed
+QEMU stop before it checks the locked disk again. The command exits 1
+with no success JSON. This applies to all three boot commands.
+
+1. Keep the disk detached. Preserve the attempt directory, `installed-run`
+   for the first boot or `installed-reboot` for readback. Never clear it
+   to retry. For local access, start a separately reviewed
+   [live shell](NATIVE-UEFI-BUNDLE.md#get-an-independent-live-shell)
+   with its own fixture. It cannot repair the installed disk.
+2. Review `transport.json` and `uart.bin`. If the stop or capture is
+   uncertain, the launcher skips the post-failure disk check. Confirm
+   shutdown before any media inspection. A generic incomplete boot or a
+   missing report leaves the cause unresolved.
+3. Check `failure.json` (schema `aether-installed-startup-failure-v1`)
+   against `attempt.json`. Require the same `plan_sha256`. Compare the
+   stopped disk observation `after` with `before` and
+   `protected_after_sha256` with `protected_sha256`. A protected digest
+   mismatch means bytes outside OpenZFS changed. Stop and investigate.
+
+The numeric `engine_exit` alone cannot distinguish a root import error
+from failed installation or settings verification. Writable import may
+already have changed the pool. Even with matching digests, `export`
+remains `unknown`. The report cannot authorize a reboot.
+
 ## Verify persistence on a second boot
 
 For a separately approved pair, use a freshly staged disk. Skip the single

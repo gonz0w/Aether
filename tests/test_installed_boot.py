@@ -18,6 +18,19 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import installed_boot as boot
 
 
+ADMIT = b'NATIVE MEMORY admitted slot=0 generation=1 used=1341 remaining=6851\n'
+EXIT = b'NATIVE terminal slot=0 generation=1 kind=1 detail=5\n'
+PANIC = b'AETHER PANIC: native supervisor terminated\n'
+REFUSAL = ADMIT + EXIT + b'NATIVE PANIC pc=123\n' + PANIC
+
+
+def stopped_failure():
+    return dict(status='failed', terminal=None, error='unexpected guest panic',
+                input_bytes=0, input_stages=[], host_stop_confirmed=True, group_absent=True,
+                stdout_eof=True, stderr_eof=True, capture_complete=True, stop_signal_sent=True,
+                returncode=-15)
+
+
 class InstalledHandoff(unittest.TestCase):
     def setUp(self):
         self.media = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -120,6 +133,80 @@ with open(sys.argv[1], 'r+b') as stream:
             with self.assertRaises(OSError):
                 os.fstat(fd)
 
+    def test_startup_failure_records_stopped_disk_without_export_or_retry(self):
+        # Exercise the real capture, signal and reap path with a short-lived stand-in.
+        program = 'import os, time; os.write(1, ' + repr(REFUSAL) + '); time.sleep(5)'
+        args = [sys.executable, '-B', '-c', program]
+        with patch.object(boot, 'command', return_value=args) as command, \
+                patch.object(boot.shutil, 'copyfile'), patch.object(boot.roots, 'digest', return_value=self.pin):
+            with self.assertRaisesRegex(RuntimeError, 'filesystem'):
+                self.run_locked()
+            with self.assertRaises(FileExistsError):
+                self.run_locked()
+        command.assert_called_once()
+        out = self.media / 'installed-run'
+        failure = boot.roots.checked_json(out / 'failure.json')
+        self.assertEqual(failure['schema'], 'aether-installed-startup-failure-v1')
+        self.assertEqual(failure['plan_sha256'], hashlib.sha256(self.plan).hexdigest())
+        self.assertEqual(failure['engine_exit'], 5)
+        self.assertEqual(failure['after'], self.before)
+        self.assertEqual(failure['protected_after_sha256'], self.pin)
+        self.assertEqual(failure['export'], 'unknown')
+        self.assertEqual((out / 'uart.bin').read_bytes(), REFUSAL)
+        self.assertTrue(boot.roots.checked_json(out / 'transport.json')['group_absent'])
+        self.assertFalse((out / 'result.json').exists())
+
+    def test_startup_failure_cli_checks_protected_ranges_in_every_mode(self):
+        root = self.media
+        for mode, flags in [('check', []), ('save', ['--save']), ('readback', ['--reboot-from-sha256', self.pin])]:
+            with self.subTest(mode=mode), contextlib.ExitStack() as stack:
+                self.media = root / 'userland/build' / mode
+                self.media.mkdir(parents=True, mode=0o700)
+                self.disk = self.media / 'blank.raw'
+                self.disk.write_bytes(b'private backing')
+                with self.disk.open('rb') as disk:
+                    before = boot.inventory.observe([disk])[0]
+                stack.enter_context(patch.object(boot, 'ROOT', root))
+                stack.enter_context(patch.object(boot, 'admit', return_value=(
+                    before, self.plan, b'lab', self.pin, self.pin)))
+                stack.enter_context(patch.object(boot, 'verify'))
+                stack.enter_context(patch.object(boot.shutil, 'which', return_value=sys.executable))
+                stack.enter_context(patch.object(boot.shutil, 'copyfile'))
+                stack.enter_context(patch.object(boot.subprocess, 'check_output',
+                                                 return_value='QEMU emulator version ' + boot.LOCK['qemu']))
+                capture = stack.enter_context(patch.object(boot.serial, 'capture', return_value=(
+                    b'never-echo\n' + REFUSAL, stopped_failure())))
+                expected = 'f' * 64 if mode == 'save' else self.pin
+                self.protected.side_effect = [self.pin, expected]
+                output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+                errors = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+                self.assertEqual(boot.main(['--media', str(self.media), '--stage-receipt-sha256', self.pin,
+                                           '--selection', 'ignored', '--installed-build', 'ignored', *flags]), 1)
+                capture.assert_called_once()
+                self.assertEqual(output.getvalue(), '')
+                self.assertIn('filesystem', errors.getvalue())
+                self.assertIn('detached', errors.getvalue())
+                self.assertNotIn('never-echo', errors.getvalue())
+                self.assertEqual('protected bytes changed' in errors.getvalue(), mode == 'save')
+                out = self.media / ('installed-reboot' if mode == 'readback' else 'installed-run')
+                failure = boot.roots.checked_json(out / 'failure.json')
+                self.assertEqual(failure['protected_after_sha256'], expected)
+                self.assertFalse((out / 'result.json').exists())
+
+    def test_uncertain_stop_prevents_post_failure_inspection(self):
+        lost = dict(stopped_failure(), group_absent=False, host_stop_confirmed=False)
+        with patch.object(boot.shutil, 'copyfile'), patch.object(boot.roots, 'digest', return_value=self.pin), \
+                patch.object(boot.serial, 'capture', return_value=(REFUSAL, lost)), \
+                patch.object(boot.inventory, 'observe', wraps=boot.inventory.observe) as observe:
+            with self.assertRaises(ValueError):
+                self.run_locked()
+            observe.assert_called_once()
+            self.protected.assert_called_once()
+        out = self.media / 'installed-run'
+        self.assertTrue((out / 'attempt.json').exists())
+        self.assertFalse((out / 'failure.json').exists())
+        self.assertFalse((out / 'result.json').exists())
+
     def test_changed_protected_bytes_withhold_success_and_prevent_replay(self):
         launched = False
 
@@ -152,6 +239,25 @@ with open(sys.argv[1], 'r+b') as stream:
 
 
 class InstalledBoot(unittest.TestCase):
+    def test_only_unambiguous_engine_exit_before_shell_is_diagnosed(self):
+        stopped = stopped_failure()
+        self.assertEqual(boot.startup_exit(REFUSAL, stopped), 5)
+        self.assertEqual(boot.startup_exit(ADMIT + EXIT.replace(b'=5', b'=2') + PANIC, stopped), 2)
+        for change in (dict(error='timeout'), dict(stop_error='timeout'), dict(input_bytes=1),
+                       dict(input_stages=[{}]), dict(returncode=-9), dict(capture_complete=False),
+                       dict(host_stop_confirmed=False), dict(group_absent=False), dict(terminal='halt'),
+                       dict(stderr_eof=False), dict(stop_signal_sent=False), dict(first_prompt_offset=4)):
+            with self.subTest(change=change):
+                self.assertIsNone(boot.startup_exit(REFUSAL, dict(stopped, **change)))
+        for raw in (PANIC, EXIT + ADMIT + PANIC, ADMIT + PANIC, ADMIT + EXIT, REFUSAL[:-1],
+                    ADMIT + REFUSAL, ADMIT.replace(b'slot=0', b'slot=1') + REFUSAL,
+                    EXIT + REFUSAL, REFUSAL + PANIC, REFUSAL + boot.serial.PROMPT,
+                    b'AETHER NATIVE BLOCK PASS\n' + REFUSAL, b'NATIVE init halted ticks=3\n' + REFUSAL,
+                    REFUSAL.replace(b'kind=1', b'kind=2'), REFUSAL.replace(b'generation=1', b'generation=2'),
+                    REFUSAL.replace(b'detail=5', b'detail=0'), REFUSAL.replace(b'detail=5', b'detail=256')):
+            with self.subTest(raw=raw):
+                self.assertIsNone(boot.startup_exit(raw, stopped))
+
     def test_only_matching_qemu_version_reaches_locked_handoff(self):
         from types import SimpleNamespace
 
