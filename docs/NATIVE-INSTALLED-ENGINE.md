@@ -134,6 +134,16 @@ python3 -B scripts/installed_boot.py --media "$media" \
   --installed-build "$installed"
 ```
 
+Before opening the disk, the launcher checks the installed build's
+`owner/first-boot.bin` against the selected installation digest and
+[sys-init's exact 80-byte encoding](../sys-init/docs/FIRST-BOOT.md#staging-and-readback).
+This applies to the single boot and both persistence commands. If stderr
+reports a first-boot settings error and says QEMU did not start, this
+invocation exited 1 with no JSON output or new attempt. Keep the disk
+detached. Check the original build and selection against the reviewed
+installation. Never supply defaults, replace a digest or clear an earlier
+attempt. A local build check cannot establish the state of the disk.
+
 The host checks the selection and receipt chain, hashes the locked disk,
 checks both GPTs and the full EFI partition and supplies the bound records
 above. QEMU inherits read-only probe and writable descriptors for the same

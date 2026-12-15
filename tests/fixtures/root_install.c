@@ -167,6 +167,22 @@ int main(void) {
     assert(!memcmp(actual,stored[4],sizeof(actual)));
     assert(aether_install_settings_read(actual,sizeof(actual)-1)==EINVAL);
     assert(aether_install_settings_read(NULL,sizeof(actual))==EINVAL);
+    /* No stale publication when a later verification loses the settings
+     * file or encounters a damaged byte, even after a successful read. */
+    for (unsigned missing = 0; missing <= 1; ++missing) {
+        installed();
+        assert(!verify_install(&pool));
+        assert(!aether_install_settings_read(actual, sizeof(actual)));
+        if (missing)
+            present[4] = 0;
+        else
+            stored[4][16] ^= 1;
+        assert(verify_install(&pool) == EIO && !views && !effects);
+        memset(actual, 0x55, sizeof(actual));
+        assert(aether_install_settings_read(actual, sizeof(actual)) == EIO);
+        for (unsigned i = 0; i < sizeof(actual); ++i)
+            assert(actual[i] == 0x55);
+    }
     installed();home_present=2;assert(!verify_install(&pool)&&!views&&!effects);
     unsigned populated=count;
     for (unsigned filled = 0; filled <= 1; ++filled) {

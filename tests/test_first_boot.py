@@ -18,10 +18,24 @@ class FirstBoot(unittest.TestCase):
         self.assertEqual(plan['system']['startup']['console'], 'serial')
         for name in ('a', '9', 'a-b', 'a' * 63):
             plan['hostname'] = name
+            self.assertEqual(first_boot.hostname(first_boot.encode(plan)), name.encode())
             self.assertEqual(first_boot.encode(plan),
                              b'AEBT0001' + bytes([1] * 4 + [0] * 4) +
                              name.encode().ljust(64, b'\0'))
         self.assertEqual(first_boot.capabilities()['defaults']['hostname'], 'aether')
+
+    def test_wire_requires_canonical_profile_hostname_and_padding(self):
+        raw = first_boot.encode(first_boot.capabilities()['defaults'])
+        for index in range(16):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                first_boot.hostname(raw[:index] + bytes([raw[index] ^ 1]) + raw[index + 1:])
+        for field in (b'', b'never-echo\xff', b'bad\0padding', b'bad-', b'A', b'x' * 64):
+            with self.subTest(field=field), self.assertRaises(ValueError) as error:
+                first_boot.hostname(raw[:16] + field.ljust(64, b'\0'))
+            self.assertNotIn('never-echo', str(error.exception))
+        for data in (raw[:-1], raw + b'\0'):
+            with self.assertRaises(ValueError):
+                first_boot.hostname(data)
 
     def test_exact_set_and_no_secrets_in_errors(self):
         for name in (None, 1, '', '-a', 'a-', 'a' * 64, 'A', 'é', 'a.b', 'a\n', 'x\0', '$(x)'):

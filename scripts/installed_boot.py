@@ -23,6 +23,7 @@ import storage_roots as roots
 import uefi_stage as stage
 
 sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
+import first_boot
 import persistent_zsh_serial as serial
 
 INPUTS = (b'print -r -- "INSTALLED $AETHER_HOSTNAME $TERM $LC_ALL $TZ $HOME"\r',
@@ -39,6 +40,10 @@ OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=(\d+
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 
 
+class InvalidSettings(ValueError):
+    """The local build failed preflight before this launcher started QEMU."""
+
+
 def admit(media, stage_pin, inspection, build, save_pin=None):
     """The reviewed stage receipt binds both the cold export and the installed selection."""
     if not re.fullmatch('[0-9a-f]{64}', stage_pin):
@@ -50,6 +55,13 @@ def admit(media, stage_pin, inspection, build, save_pin=None):
             or receipt['first_lba'] * 512 != stage.START or receipt['bytes'] != stage.SIZE
             or hashlib.sha256(raw).hexdigest() != receipt['selection_sha256']):
         raise ValueError('Wrong stage or selection')
+    try:
+        settings = claim.read_fixed(build / 'owner/first-boot.bin', 80)
+        if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
+            raise ValueError
+        hostname = first_boot.hostname(settings)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise InvalidSettings('Missing, invalid or mismatched first-boot settings.') from None
     cold, _ = stage.admission(media, receipt['cold_receipt_sha256'], selected)
     before = receipt['after']
     if receipt['before'] != cold or before[:2] != cold[:2]:
@@ -57,9 +69,6 @@ def admit(media, stage_pin, inspection, build, save_pin=None):
 
     member = selected['members']['BOOT/NATIVE.BIN']
     envelope = claim.read_fixed(build / 'envelope.bin', member['bytes'])
-    settings = claim.read_fixed(build / 'owner/first-boot.bin', 80)
-    if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
-        raise ValueError('Wrong installed settings')
     pins = bytes.fromhex(member['sha256'] + selected['installed']['target_sha256'])
     target = (bytes.fromhex(selected['gpt_guids']), selected['pool_guid'], selected['leaf_guid'],
               envelope, pins)
@@ -78,7 +87,7 @@ def admit(media, stage_pin, inspection, build, save_pin=None):
             raise ValueError('Invalid installed export or reused generation')
         before = saved['after']
     plan = installed.launch_plan(before, generation, *target)
-    return before, plan, settings[16:].rstrip(b'\0'), receipt['preview_sha256'], protected
+    return before, plan, hostname, receipt['preview_sha256'], protected
 
 
 def verify_esp(disk, digest):
@@ -225,7 +234,7 @@ class Usage(argparse.ArgumentParser):
         self.exit(64, '[ERROR] Check the required launch arguments.\n')
 
 
-if __name__ == '__main__':
+def main(argv):
     parser = Usage(description=__doc__, allow_abbrev=False,
                    epilog='Single use. See docs/NATIVE-INSTALLED-ENGINE.md for preparation and recovery.')
     parser.add_argument('--version', action='version', version='aether-installed-boot-v1')
@@ -237,8 +246,17 @@ if __name__ == '__main__':
     action.add_argument('--save', action='store_true', help='write a home file and install bytecount')
     action.add_argument('--reboot-from-sha256', help='verify persistence using the reviewed save result digest')
     try:
-        launch(parser.parse_args())
+        launch(parser.parse_args(argv))
+    except InvalidSettings as error:
+        print('[ERROR]', error, 'QEMU did not start. Check owner/first-boot.bin against the reviewed installation.',
+              file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, subprocess.SubprocessError):
         print('[ERROR] Installed boot incomplete. Confirm QEMU stopped and reconcile the disk before reuse.',
               file=sys.stderr)
-        sys.exit(1)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

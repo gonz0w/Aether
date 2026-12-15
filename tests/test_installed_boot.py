@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Locked installed-disk handoff over small disposable host files."""
+import contextlib
 import fcntl
+import hashlib
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -149,8 +153,6 @@ with open(sys.argv[1], 'r+b') as stream:
 
 class InstalledBoot(unittest.TestCase):
     def test_only_matching_qemu_version_reaches_locked_handoff(self):
-        import contextlib
-        import io
         from types import SimpleNamespace
 
         def version(argv, *, timeout, text=False):
@@ -176,15 +178,16 @@ class InstalledBoot(unittest.TestCase):
             boot.launch(args)
         boundary.assert_called_once()
 
-    def test_launch_admission_binds_the_reviewed_export_and_session(self):
-        import hashlib
-        import json
+    SETTINGS = b'AEBT0001' + bytes([1] * 4 + [0] * 4) + b'lab-7'.ljust(64, b'\0')
+
+    def staged(self, settings):
         from test_storage_partition import sample_inputs
         records, guids = sample_inputs()
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        checkout = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        root = checkout / 'userland/build/media'
+        root.mkdir(mode=0o700, parents=True)
         (root / 'esp-stage').mkdir()
         (root / 'owner').mkdir()
-        settings = b'AEBT0001' + bytes([1] * 4 + [0] * 4) + b'lab-7'.ljust(64, b'\0')
         (root / 'owner/first-boot.bin').write_bytes(settings)
         envelope = b'AENFS015early'
         (root / 'envelope.bin').write_bytes(envelope)
@@ -202,7 +205,56 @@ class InstalledBoot(unittest.TestCase):
         boot.roots.save_json(receipt, dict(before=cold, after=before, state='staged and verified',
                             first_lba=2048, bytes=256 << 20, preview_sha256='b' * 64,
                             selection_sha256=hashlib.sha256(canonical).hexdigest(), cold_receipt_sha256='c' * 64))
-        pin = boot.roots.digest(receipt)
+        return root, boot.roots.digest(receipt), selected, cold, before, pins
+
+    def test_matching_digest_cannot_admit_malformed_build_settings(self):
+        malformed = b'AEBT0001' + bytes(8) + b'never-echo'.ljust(64, b'\0')
+        root, pin, _, cold, _, _ = self.staged(malformed)
+        with patch.object(boot.stage, 'admission', return_value=(cold, b'')):
+            with self.assertRaisesRegex(boot.InvalidSettings, 'settings'):
+                boot.admit(root, pin, root / 'inspection.json', root)
+
+    def test_settings_refusal_is_before_qemu_and_does_not_echo_input(self):
+        root, pin, _, _, _, _ = self.staged(self.SETTINGS)
+        settings = root / 'owner/first-boot.bin'
+        settings.unlink()
+        self.enterContext(patch.object(boot, 'ROOT', root.parents[2]))
+        verify = self.enterContext(patch.object(boot, 'verify'))
+        version = self.enterContext(patch.object(boot.subprocess, 'check_output'))
+        start = self.enterContext(patch.object(boot, 'run_locked'))
+        args = ['--media', str(root), '--stage-receipt-sha256', pin, '--installed-build', str(root),
+                '--selection', str(root / 'inspection.json')]
+        replacement = self.SETTINGS[:16] + b'never-echo'.ljust(64, b'\0')
+        for data in (None, self.SETTINGS[:-1], self.SETTINGS + b'\0', replacement, 'symlink'):
+            if data == 'symlink':
+                original = root / 'never-echo'
+                original.write_bytes(self.SETTINGS)
+                settings.unlink()
+                settings.symlink_to(original)
+            elif data is not None:
+                settings.write_bytes(data)
+            for flags in ([], ['--save'], ['--reboot-from-sha256', 'd' * 64]):
+                output, errors = io.StringIO(), io.StringIO()
+                with self.subTest(data=data, flags=flags), contextlib.redirect_stdout(output), \
+                        contextlib.redirect_stderr(errors):
+                    self.assertEqual(boot.main(args + flags), 1)
+                    self.assertEqual(output.getvalue(), '')
+                    message = errors.getvalue()
+                    self.assertIn('first-boot settings', message)
+                    self.assertIn('QEMU did not start', message)
+                    self.assertNotIn('never-echo', message)
+                    self.assertNotIn(str(root), message)
+        verify.assert_not_called()
+        version.assert_not_called()
+        start.assert_not_called()
+        self.assertFalse((root / 'installed-run').exists())
+        self.assertFalse((root / 'installed-reboot').exists())
+
+    def test_launch_admission_binds_the_reviewed_export_and_session(self):
+        root, pin, selected, cold, before, pins = self.staged(self.SETTINGS)
+        inspection = root / 'inspection.json'
+        envelope = (root / 'envelope.bin').read_bytes()
+        guids = bytes.fromhex(selected['gpt_guids'])
         with patch.object(boot.stage, 'admission', return_value=(cold, b'')) as prior:
             with patch.object(boot.secrets, 'randbelow', return_value=22):
                 observed, plan, host, esp, protected = boot.admit(root, pin, inspection, root)
