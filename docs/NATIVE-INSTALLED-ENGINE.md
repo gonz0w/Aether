@@ -111,11 +111,11 @@ This internal check drives the interactive shell over serial. It writes
 to the OpenZFS partition during normal import, provisioning and export.
 Use the same trusted private workspace as for
 [EFI staging](NATIVE-UEFI-BUNDLE.md#stage-once-on-a-stopped-disposable-disk).
-Save the output of the installed inspection before preparing the preview.
-
-```sh
-python3 -B scripts/uefi_bundle.py inspect "${inputs[@]}" > "$media/inspection.json"
-```
+Keep the original `$media/inspection.json` from
+[preview inspection](NATIVE-UEFI-BUNDLE.md#inspect-prepare-and-verify).
+If staging stopped before publishing the result, follow the
+[read-only inspection procedure](NATIVE-UEFI-BUNDLE.md#inspect-interrupted-staging)
+and leave the target detached.
 
 Finish staging, confirm the independent readback and review the inputs.
 Set `stage_pin` to the independently approved SHA-256 of
@@ -154,7 +154,9 @@ Keep the receipts private. Invalid usage exits 64. On failure or interruption
 inspect the attempt, serial capture and transport record if available.
 Confirm the emulator has stopped before inspecting media. Treat a missing
 or uncertain export as a recovery case. Never remove the attempt directory
-to retry. Live recovery requires a separate check.
+to retry. For local access, use a
+[separate live shell](NATIVE-UEFI-BUNDLE.md#get-an-independent-live-shell)
+with the installed disk detached.
 
 ## Verify persistence on a second boot
 
@@ -245,5 +247,6 @@ These checks use synthetic inputs and host substitutes. They cover selection,
 admission, short reads, changed bytes, private directory reopening, service
 failure and export. The native build checks image fit and individual C frames.
 See the [sys-init checks](../sys-init/docs/FIRST-BOOT.md#focused-checks)
-for the launch record. Actual memory use, startup on a target disk, persistence
-after reboot and recovery still require separate integration and guest evidence.
+for the launch record. Startup, persistence and independent live access
+require separate guest evidence. None of these checks establishes recovery
+of data after a failed installation.

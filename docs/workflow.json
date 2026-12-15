@@ -315,6 +315,11 @@
       "manual": "excluded-internal",
       "reason": "Prepare or verify EFI previews and stage an installed preview on a stopped disposable disk."
     },
+    "scripts/uefi_reconcile.py": {
+      "reference": "docs/NATIVE-UEFI-BUNDLE.md",
+      "manual": "excluded-internal",
+      "reason": "Inspect an interrupted EFI stage on a stopped disposable disk without writing or granting a retry."
+    },
     "scripts/native_installer.py": {
       "reference": "docs/NATIVE-INSTALLER.md",
       "manual": "excluded-internal",
@@ -610,7 +615,7 @@
       "budget_seconds": 180,
       "command": "PYTHONPATH=tests python3 -B -m unittest test_uefi_stage test_uefi_bundle and the Rust host and bare-target commands in the reference.",
       "invariants": "Bind the selected target and installation to the reviewed payload. Compare every sector. Preserve existing previews and all non-EFI bytes.",
-      "oracle": "Match the independent directory and FAT walk. Reject changed inputs, uncertain completion and repeated staging.",
+      "oracle": "Match the independent directory and FAT walk. Reject changed inputs and repeated staging. Classify blank, partial and matching EFI partitions after interruption without allowing a boot or retry.",
       "gaps": "Host fixtures only. Real staging requires separate review. No UEFI execution or persistence claim."
     },
     {
