@@ -1,5 +1,9 @@
 # Native serial installer client
 
+For a complete disposable QEMU installation, use the
+[staged offline procedure](NATIVE-OFFLINE-INSTALL.md). This page describes
+the standalone menu and its read-only checkpoint.
+
 The [#231](https://github.com/gonz0w/Aether/issues/231) live image boots
 directly into a native Rust menu. Press **1** to check disk inventory or
 **2** to cancel and halt. Ctrl-C also cancels at the prompt. Inventory requires

@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-OFFLINE-INSTALL.md": {
+      "status": "experimental-reference",
+      "validation": "Pair inventory with a confirmed GPT claim on the same target. Require verified root creation, cold read, EFI stage, installed save and disk-only readback.",
+      "gap": "Staged development images on fixed QEMU media. Fault injection uses host controls."
+    },
     "docs/NATIVE-INSTALLED-ENGINE.md": {
       "status": "experimental-reference",
       "validation": "Verify service selection and lifecycle, then build the matched -Dnative-installed kernel and check its exclusive partition transfer.",
@@ -305,6 +310,11 @@
     }
   },
   "tools": {
+    "scripts/offline_install.py": {
+      "reference": "docs/NATIVE-OFFLINE-INSTALL.md",
+      "manual": "excluded-internal",
+      "reason": "Bind the read-only inventory and explicit GPT confirmation to a private disposable disk and produce its root creation plan."
+    },
     "scripts/installed_boot.py": {
       "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
       "manual": "excluded-internal",
@@ -677,6 +687,16 @@
       "invariants": "Fixed dataset names on one approved pool. Require callback success and provider verification before advancing.",
       "oracle": "Verify the three root directories and cleanup. Reject wrong pool, existing dataset, ENOSPC, incomplete initialization and corrupt readback. Link the target provider objects.",
       "gaps": "Host API doubles and relocatable link only. No disk effects or guest."
+    },
+    {
+      "id": "AT-OFFLINE-INSTALL",
+      "reference": "docs/NATIVE-OFFLINE-INSTALL.md",
+      "owner": "integration, sys-init, userland and pkg-mgr",
+      "budget_seconds": 300,
+      "command": "PYTHONPATH=tests python3 -B -m unittest test_offline_install test_storage_partition test_storage_install test_root_install test_uefi_stage test_installed_boot",
+      "invariants": "One blank target, separate authorization, verified handoffs and no automatic replay.",
+      "oracle": "Deny skipped inspection, stale or protected backing, missing confirmation and lost completion. Reject replacement before root creation.",
+      "gaps": "Host controls only. The separately reviewed QEMU sequence requires fresh prepared inputs."
     },
     {
       "id": "AT-STORAGE-GPT",
