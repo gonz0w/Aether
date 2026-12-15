@@ -2732,6 +2732,36 @@
       "gaps": "Host checks cannot establish native authority, device interoperability or throughput."
     },
     {
+      "id": "AT-DEVELOPMENT-CAPACITY",
+      "reference": "pkg-mgr/docs/DEVELOPMENT-CAPACITY.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 120,
+      "command": "python3 -B pkg-mgr/tests/development_capacity_test.py",
+      "invariants": "Size a closed selection without changing the current image, installer or grants.",
+      "oracle": "Reject ambiguous identities, over-limit frames, overlapping mappings and infeasible imports. Charge aliases separately only in logical payloads.",
+      "gaps": "Host arithmetic only. No guest parsing, resource change, native authority or persistence."
+    },
+    {
+      "id": "AT-DEVELOPMENT-DISK",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1440,
+      "command": "Run the read-only Make disk host controls and fit checks. After explicit guest approval use --with-package-disk and first, install, make-install with --package-disk, then make-cold without it. Stop on failure. Each guest has 360 seconds including cleanup.",
+      "invariants": "One AENFS016 ISO without Make payload, fixed device roles, four secondary kernel pages, existing pool and process limits, one pinned read-only row for import only.",
+      "oracle": "Deny changed media and duplicate publication. Verify the installed object and version on cold reopen without source media. Require saved home, previous packages, clean export and unchanged package disk.",
+      "gaps": "Host and linked checks cannot establish DMA timing, native persistence, distribution trust or general build support."
+    },
+    {
+      "id": "AT-DEVELOPMENT-MAKE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1440,
+      "command": "Follow the opt-in offline Make procedure, including both profile checks. Use --with-make and --check first, install, make-install and make-cold in order after review. Each guest has 360 seconds including cleanup.",
+      "invariants": "Separate AENFS017 selection, sealed fourth record, one verified staging window, conservative budget preflight and clean same-disk reopen.",
+      "oracle": "Reject profile mismatch, invalid frames, replacement and extra arguments. Require all four verified records and the exact GNU Make version and exit on the stopped disk after reopen.",
+      "gaps": "Version only. No general build, installer, distribution or release proof."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

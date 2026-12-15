@@ -24,9 +24,26 @@ const TOOLS_LIST: u8 = 16;
 const TOOLS_VERIFY: u8 = 17;
 const GREP_COMMAND: u8 = 18;
 const CUT_COMMAND: u8 = 19;
-const BASE: u8 = 20;
+#[cfg(fs_development_make)]
+pub(super) const MAKE_IMPORT: u8 = 20;
+#[cfg(fs_development_make)]
+const MAKE_LIST: u8 = 21;
+#[cfg(fs_development_make)]
+const MAKE_VERIFY: u8 = 22;
+#[cfg(fs_development_make)]
+const MAKE_COMMAND: u8 = 23;
+const BASE: u8 = if cfg!(fs_development_make) { 24 } else { 20 };
+const LISTING_BYTES: usize = if cfg!(fs_development_make) { 128 } else { 46 };
 pub(super) fn import_node(node: u8) -> bool {
-    matches!(node, WC_IMPORT | TOOLS_IMPORT)
+    matches!(node, WC_IMPORT | TOOLS_IMPORT) || cfg!(fs_development_make) && node == 20
+}
+fn import_package(node: u8) -> Package {
+    match node {
+        WC_IMPORT => Package::Wc,
+        #[cfg(fs_development_make)]
+        MAKE_IMPORT => Package::Make,
+        _ => Package::ToyboxDev,
+    }
 }
 const LIMIT: usize = 4096;
 #[derive(Clone, Copy)]
@@ -66,7 +83,7 @@ pub struct Source<T: Channel> {
     image: &'static mut [u8],
     workspace: [u8; 4096],
     leaves: [Leaf; 16],
-    listing: [u8; 46],
+    listing: [u8; LISTING_BYTES],
     listing_len: usize,
     install_next: Option<(Package, usize)>,
     install_published: bool,
@@ -92,7 +109,10 @@ fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
 fn contents(node: u8) -> &'static [u8] {
     match node {
         TERM => include_bytes!(env!("AETHER_ZSH_TERMINFO")),
+        #[cfg(not(fs_development_make))]
         RC => include_bytes!("development.zshrc"),
+        #[cfg(fs_development_make)]
+        RC => include_bytes!("development-make.zshrc"),
         IMPORT => b"installed bytecount 0.1\n",
         LIST => b"bytecount 0.1\n",
         VERIFY => b"verified bytecount 0.1\n",
@@ -102,6 +122,12 @@ fn contents(node: u8) -> &'static [u8] {
         TOOLS_IMPORT => b"installed toybox-dev 0.8.14\n",
         TOOLS_LIST => b"toybox-dev 0.8.14\n",
         TOOLS_VERIFY => b"verified toybox-dev 0.8.14\n",
+        #[cfg(fs_development_make)]
+        MAKE_IMPORT => b"installed make 4.4.1\n",
+        #[cfg(fs_development_make)]
+        MAKE_LIST => b"make 4.4.1\n",
+        #[cfg(fs_development_make)]
+        MAKE_VERIFY => b"verified make 4.4.1\n",
         _ => b"",
     }
 }
@@ -114,7 +140,7 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).image).write(&mut []);
             core::ptr::addr_of_mut!((*p).workspace).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*p).leaves).write([Leaf::EMPTY; 16]);
-            core::ptr::addr_of_mut!((*p).listing).write([0; 46]);
+            core::ptr::addr_of_mut!((*p).listing).write([0; LISTING_BYTES]);
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
             core::ptr::addr_of_mut!((*p).install_next).write(None);
             core::ptr::addr_of_mut!((*p).install_published).write(false);
@@ -125,6 +151,7 @@ impl<T: Channel> Source<T> {
             return Err(Error::Invalid);
         }
         self.image = c.0;
+        self.image.fill(0);
         self.ready = true;
         Ok(())
     }
@@ -174,6 +201,24 @@ impl<T: Channel> Source<T> {
             b"/dev/pkg/toybox-dev/import" => Ok(TOOLS_IMPORT),
             b"/dev/pkg/toybox-dev/list" => Ok(TOOLS_LIST),
             b"/dev/pkg/toybox-dev/verify" => Ok(TOOLS_VERIFY),
+            #[cfg(fs_development_make)]
+            b"/dev/pkg/make/import" => Ok(MAKE_IMPORT),
+            #[cfg(fs_development_make)]
+            b"/dev/pkg/make/list" => Ok(MAKE_LIST),
+            #[cfg(fs_development_make)]
+            b"/dev/pkg/make/verify" => Ok(MAKE_VERIFY),
+            #[cfg(fs_development_make)]
+            b"/pkg/make" => {
+                let root = self.client.root().map_err(error)?;
+                let e = self.client.lookup(root, b"make", 18).map_err(error)?;
+                self.client.close(e.handle).map_err(error)?;
+                if e.kind != Kind::File
+                    || e.size != self.payload.installed_len(Package::Make) as u64
+                {
+                    return Err(-8);
+                }
+                Ok(MAKE_COMMAND)
+            }
             b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut" => {
                 let (package, node, name): (_, _, &[u8]) = match path {
                     b"/pkg/bytecount" => (Package::Bytecount, COMMAND, b"bytecount"),
@@ -214,6 +259,8 @@ impl<T: Channel> Source<T> {
             COMMAND => (0o100500, self.payload.image.len() as u64),
             WC_COMMAND => (0o100500, self.payload.wc_image.len() as u64),
             GREP_COMMAND | CUT_COMMAND => (0o100500, self.payload.tools_image.len() as u64),
+            #[cfg(fs_development_make)]
+            MAKE_COMMAND => (0o100500, self.payload.image_len(Package::Make) as u64),
             ALL_LIST => (0o100400, self.listing_len as u64),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
             _ => (0o100400, contents(node).len() as u64),
@@ -282,19 +329,17 @@ impl<T: Channel> Source<T> {
         } else {
             match node {
                 IMPORT => self.install_bytecount().map_err(error)?,
-                WC_IMPORT | TOOLS_IMPORT => {
+                node if import_node(node) => {
                     if self.install_next.is_some() {
                         return Err(-16);
                     }
-                    let package = if node == WC_IMPORT {
-                        Package::Wc
-                    } else {
-                        Package::ToyboxDev
-                    };
+                    let package = import_package(node);
                     self.begin_install(package).map_err(error)?;
                     self.install_next = Some((package, 0));
                     self.install_published = false;
                 }
+                #[cfg(fs_development_make)]
+                MAKE_VERIFY | MAKE_LIST => self.verify(Package::Make).map_err(error)?,
                 VERIFY | LIST | WC_VERIFY | WC_LIST | TOOLS_VERIFY | TOOLS_LIST => {
                     let package = match node {
                         WC_VERIFY | WC_LIST => Package::Wc,
@@ -305,11 +350,20 @@ impl<T: Channel> Source<T> {
                 }
                 ALL_LIST => {
                     self.listing_len = 0;
-                    for (package, entry) in [
+                    let entries = [
                         (Package::Bytecount, contents(LIST)),
                         (Package::Wc, contents(WC_LIST)),
                         (Package::ToyboxDev, contents(TOOLS_LIST)),
-                    ] {
+                        #[cfg(fs_development_make)]
+                        (Package::Make, contents(MAKE_LIST)),
+                    ];
+                    // Fund the entire selected listing before producing any line.
+                    if entries.iter().map(|(_, entry)| entry.len()).sum::<usize>()
+                        > self.listing.len()
+                    {
+                        return Err(-28);
+                    }
+                    for (package, entry) in entries {
                         match self.verify(package) {
                             Ok(()) => {
                                 let start = self.listing_len;
@@ -321,6 +375,8 @@ impl<T: Channel> Source<T> {
                         }
                     }
                 }
+                #[cfg(fs_development_make)]
+                MAKE_COMMAND => return Err(-13),
                 COMMAND | WC_COMMAND | GREP_COMMAND | CUT_COMMAND => return Err(-13),
                 _ => (),
             }
@@ -392,11 +448,15 @@ impl<T: Channel> Source<T> {
         self.info(node).set(dest);
         Ok(())
     }
+    #[cfg(fs_development_make)]
+    pub fn clear_image(&mut self) {
+        self.image.fill(0);
+    }
     pub fn release(&mut self) -> Result<(), Error> {
+        self.image.fill(0);
         if self.leaves.iter().any(|l| l.opens != 0) {
             return Err(Error::Protocol);
         }
-        self.image.fill(0);
         self.ready = false;
         Ok(())
     }
@@ -421,11 +481,7 @@ impl<T: Channel> Store for Source<T> {
         // Never return the success line until the whole staged package was
         // verified, renamed without replacement, and reread from disk.
         if import_node(h.node) && n > 0 && !self.install_published {
-            let package = if h.node == WC_IMPORT {
-                Package::Wc
-            } else {
-                Package::ToyboxDev
-            };
+            let package = import_package(h.node);
             self.install_published = self.install_progress(package, off)?;
             if !self.install_published {
                 out[0] = contents(h.node)[off as usize];
@@ -460,6 +516,7 @@ impl<T: Channel> Store for Source<T> {
         self.client.cleanup().is_some()
     }
     fn retire(&mut self) {
+        self.image.fill(0);
         self.ready = false;
         self.client.abort();
     }

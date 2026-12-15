@@ -24,7 +24,13 @@ pub extern "C" fn owner_main(
                 abi, factory, block, image, channels, cleanup, base, bytes,
             ])?;
             let n = number(env!("AETHER_QUERY_REFERENCE_BYTES"));
-            let maximum = if cfg!(native_development) { 344 * 1024 } else { 72 * 4096 };
+            let maximum = if cfg!(fs_development_make) {
+                768 * 1024
+            } else if cfg!(native_development) {
+                344 * 1024
+            } else {
+                72 * 4096
+            };
             if !(1024..=maximum).contains(&n) {
                 return Err(owner_region::Error::Bytes);
             }

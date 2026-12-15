@@ -127,6 +127,7 @@ pub fn main()void{launchCase();execCase();copyCase();std.debug.print("APPLICATIO
 
 BINDING_SCAFFOLD = r'''
 const std=@import("std");const memory=@import("memory");const Page=memory.Page;const FsRoles=@import("roles");
+const make_development=false;
 const service_memory=true;const service_workers=false;const external_backing=true;const combined_profile=true;const combined_application_profile=true;
 const Reset=struct{value:usize=9,fn reset(s:*@This())void{s.value=0;}};
 const State=struct{
@@ -176,6 +177,14 @@ pub fn main()void{
 '''
 
 
+def offline_options(native, *names):
+    """Use production defaults for selectors outside this host profile."""
+    declarations = [next(line for line in native.splitlines()
+                         if line.startswith('const ' + name + ' = ')) for name in names]
+    return '\n'.join(declarations + [block(native, 'fn importEnabled('),
+                                     block(native, 'fn queryEnabled(')]) + '\n'
+
+
 class ApplicationProfile(unittest.TestCase):
     def exercise(self, mode, omission=None, rollback=False):
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
@@ -188,6 +197,7 @@ class ApplicationProfile(unittest.TestCase):
         bodies = '\n'.join(block(native, 'fn ' + name + '(')
                            for name in ('imagePreflight', 'copyPreflight')
                            if 'fn ' + name + '(' in native)
+        bodies += '\n' + block(native, 'fn hashLastSlot(')
         for name in ('launchOperation', 'execOperation', 'copyOperation'):
             body = block(native, 'fn ' + name + '(')
             if omission == name:
@@ -203,7 +213,13 @@ class ApplicationProfile(unittest.TestCase):
             aliases = aliases.replace('fn aliases(owner: *State, writable: bool)', 'fn aliases(owner: *State, _: bool)')
         with tempfile.TemporaryDirectory(prefix='aether-application-host-') as folder:
             out = Path(folder)
-            (out / 'main.zig').write_text(SCAFFOLD + af09_prelude(native) + '\nfn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n' + api + bodies + aliases)
+            # Keep the shared scaffold unchanged for external/file-exec harnesses.
+            scaffold = SCAFFOLD.replace('const State=struct{',
+                                        'const State=struct{import_find:bool=false,import_callback:bool=false,')
+            disabled = offline_options(native, 'firewall', 'firewall_restart')
+            disabled += 'const appBindingValid=@compileError("OFFLINE_EXTERNAL_BINDING");\n'
+            disabled += 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n'
+            (out / 'main.zig').write_text(scaffold + af09_prelude(native) + disabled + api + bodies + aliases)
             values = dict(native_process_exec=True,native_exec_copy=False,native_signal_actions=False,
                           native_copy_signals=False,native_copy_lose_anonymous=False,native_copy_share=False,
                           native_copy_fail_stage=rollback,native_copy_skip_zero=mode == 'skip-zero',
@@ -276,6 +292,15 @@ class ApplicationProfile(unittest.TestCase):
             for application in (False,True):
                 log=run([*command,*selected,'-Dnative-fs-application-profile='+str(application).lower()],out)
                 self.assertIn('native-fs-application-profile',log)
+            installed = '-Dnative-installed=' + 'ab' * 64
+            for extra, refusal in (
+                (['-Dnative-development-make=true'], 'Make development requires the explicit native-development profile'),
+                (['-Dnative-development-disk=true'], 'disk profile requires Make development capacity'),
+                (['-Dnative-development=true'], 'excludes live development'),
+            ):
+                log = run([*command, installed, *extra], out, 1)
+                self.assertIn(refusal, log)
+                self.assertNotRegex(log, r':\d+:\d+: error:')
             no_exec=[flag for flag in selected if flag!='-Dnative-process-exec=true']
             log=run([*command,*no_exec,'-Dnative-fs-application-profile=true'],out,1)
             self.assertIn('SESSION lifecycle requires capacity, copy, exec',log)
@@ -302,6 +327,7 @@ const service_memory=true;const external_backing=true;const pipeline_capacity=tr
 const mktemp_reader=false;
 const loopback=false;const virtio_net=false;const socket_link=false;const firewall=false;const firewall_restart=false;
 const installed_profile=false;const partition_profile=false;const development=false;
+const disk_development=false;const make_development=false;
 const Partition=@compileError("UNEXPECTED_PARTITION");const partition_owner=@compileError("UNEXPECTED_PARTITION");
 const FsRoles=@compileError("UNEXPECTED_PARTITION");const supervisorSlot=@compileError("UNEXPECTED_PARTITION");
 fn importEnabled()bool{return false;}fn queryEnabled()bool{return false;}
@@ -314,6 +340,7 @@ fn rejected()noreturn{check(effects==0 and physical==0 and virtual==0,"START_REJ
 fn storageMagic()[]const u8{return "AENSUP01";}
 fn prepareBacking(_:u64,_:*const Map)void{effects+=1;}
 const Entropy=struct{fn initialize(_:u64,_:u64)void{effects+=1;}};
+const DiskDevice=struct{};
 const Block=struct{fn initialize(_:u64,_:u64)void{effects+=1;}fn sectorCount()u64{return 2097160;}};
 const Clock=struct{fn initialize(_:u64,_:u64,_:u64,_:*const Map)!void{effects+=1;}};
 pub fn main()void{start(0x100000,0xffffffff80000000,@embedFile("envelope.bin"),0,&.{});check(@import("build_options").valid and effects==5,"START_PREFLIGHT_REQUIRED");std.debug.print("START VALID SETUP PASS\n",.{});}

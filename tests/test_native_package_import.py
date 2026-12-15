@@ -132,7 +132,7 @@ pub fn main() void {
                              0o700 if i in (0, 4) else 0o600, length, 0)
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         bootstrap = next(line for line in native.splitlines() if line.startswith('var bootstrap:'))
-        program = ('const FsRoles=@import("roles");const pipeline_capacity=true;\n'
+        program = ('const FsRoles=@import("roles");const pipeline_capacity=true;const firewall=false;const firewall_restart=false;\n'
                    + file_exec.block(native, 'fn importEnabled(') + '\n' + bootstrap + '\n'
                    + r'''const std=@import("std");const Fs=@import("session");
 fn check(ok:bool,comptime label:[]const u8)void{if(!ok){std.debug.print("{s}\n",.{label});std.process.exit(91);}}

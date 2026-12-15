@@ -95,7 +95,8 @@ def build(args):
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
     else:
         need(pool == leaf == 0, 'only root import accepts GUIDs')
-    development = args.role == 'development' or installed
+    development_make = args.role in ('development-make', 'development-disk')
+    development = args.role == 'development' or development_make or installed
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
     query_role = {'query-seed-first': 'seed1', 'query-seed-second': 'seed2',
@@ -222,7 +223,7 @@ def build(args):
                  query_role=query_role, query_inputs=query_files,
                  import_role=import_role, import_inputs=import_files,
                  import_pins=import_pins if import_role is not None else None,
-                 development=development, installed=installed)
+                 development=development, development_make=development_make, installed=installed)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -248,7 +249,9 @@ def build(args):
                 if package_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
             if development:
-                package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=80'))
+                package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(96 if development_make else 80)))
+            if development_make:
+                package_flags.append('-DAETHER_FS_DEVELOPMENT_MAKE=1')
             if hash_role is not None or query_role is not None or import_role is not None:
                 hash_record = frontend_record['home_engine_rust']['package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash']
                 package_flags.extend(('-DAETHER_FS_PACKAGE_HASH=1',
@@ -310,7 +313,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
     installed_partition.fixture_options(parser.add_mutually_exclusive_group())
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')

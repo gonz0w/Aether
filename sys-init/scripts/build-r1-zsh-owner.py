@@ -28,7 +28,8 @@ CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'packag
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
 CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
-CODE_LIMITS['development'] = package_import.OWNER_CODE_CAP
+DEVELOPMENT = ('development', 'development-make', 'development-disk')
+CODE_LIMITS.update(dict.fromkeys(DEVELOPMENT, package_import.OWNER_CODE_CAP))
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
@@ -49,7 +50,7 @@ def digest(data):
 
 def load_inputs(args):
     result = {}
-    if args.role == 'development':
+    if args.role in DEVELOPMENT:
         term = args.terminfo.resolve(strict=True)
         if (term.stat().st_size, digest(term.read_bytes())) != INPUTS['terminfo']:
             raise ValueError('unexpected development terminal database')
@@ -107,8 +108,8 @@ def owner_rows(role, *, installed=False):
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
     mawk_leaf = role.startswith('mawk-')
-    development = role == 'development'
-    if installed and not development:
+    development = role in DEVELOPMENT
+    if installed and role != 'development':
         raise ValueError('Installed Owner requires the interactive development service')
     import_role = development or role in (*package_import.ROLES, IMPORT_HOST_ROLE)
     query_role = role in query.ROLES or import_role
@@ -157,6 +158,11 @@ def owner_rows(role, *, installed=False):
             cfg.append('native_development')
             if installed and name == 'native_app_runtime':
                 cfg.append('native_installed')
+            if role in ('development-make', 'development-disk') and name in (
+                    'filesystem_readonly', 'native_app_runtime', 'owner_control', None):
+                cfg.append('fs_development_make')
+                if role == 'development-disk':
+                    cfg.append('fs_development_disk')
             if name in ('filesystem_readonly', 'filesystem_client'):
                 cfg.extend(('fs_development', 'fs_package_import_write'))
             if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
@@ -165,6 +171,8 @@ def owner_rows(role, *, installed=False):
 
 
 def build(args, *, installed=None):
+    if installed is not None and args.role != 'development':
+        raise ValueError('installed build requires the original three-row service')
     inputs = load_inputs(args)
     rustc, linker = (tool.resolve(strict=True) for tool in (args.rustc, args.linker))
     work = args.work.resolve()
@@ -180,8 +188,8 @@ def build(args, *, installed=None):
         'AETHER_ZSH_FILE_EXEC_ELF': str(work / 'probe'),
     }
     libraries = {}
-    hash_leaf = args.role == 'development' or args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
-    if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
+    hash_leaf = args.role in DEVELOPMENT or args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
+    if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
         if installed is not None:
             # Trusted caller supplies the same verified bundle and settings
             # used to build the engine. No separate package selection here.
@@ -189,7 +197,7 @@ def build(args, *, installed=None):
             config = work / 'first-boot.bin'
             config.write_bytes(settings)
             environment['AETHER_FIRST_BOOT_FILE'] = str(config)
-        elif args.role == 'development':
+        elif args.role in DEVELOPMENT:
             binary = args.probe.read_bytes()
             if not binary.startswith(b'\x7fELF') or len(binary) > 49152:
                 raise ValueError('invalid bytecount application')
@@ -209,7 +217,12 @@ def build(args, *, installed=None):
             reference = development_bundle.pack_development(
                 binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
                 pair.read_bytes(), pair_fit)
-        if args.role == 'development':
+            if args.role == 'development-make':
+                make = args.make_fit
+                reference = development_bundle.pack_make(
+                    reference, (make / 'make.stripped.elf').read_bytes(), (make / 'COPYING').read_bytes(),
+                    digest(args.tools_lock.read_bytes()), json.loads((make / 'receipt.json').read_bytes()), fit)
+        if args.role in DEVELOPMENT:
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
             pin.write_bytes(hashlib.sha256(reference).digest())
@@ -259,7 +272,7 @@ def build(args, *, installed=None):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
-            if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
+            if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
                 argv.append('-Clink-arg=' + str(digest_object))
         argv.extend((str(ROOT / source), '-o', str(output)))
         run_tool(argv, environment, work / f'{name or "owner"}.log', timeout=30, cwd=work)
@@ -268,7 +281,7 @@ def build(args, *, installed=None):
     disassembly = run_tool([str(args.objdump.resolve(strict=True)), '-d', '--no-show-raw-insn',
                             '--x86-asm-syntax=intel', str(elf)], environment,
                            work / 'stack.log', timeout=30, cwd=work)
-    stack_bytes = package_import.OWNER_STACK_BYTES if args.role in (*package_import.ROLES, 'development') else 12288
+    stack_bytes = package_import.OWNER_STACK_BYTES if args.role in (*package_import.ROLES, *DEVELOPMENT) else 12288
     stack = inspect(disassembly.decode('ascii'), elf=elf, stack_bytes=stack_bytes)
     layout = work / 'runtime-layout.rs'
     layout.write_text('''#![no_std]
@@ -301,13 +314,16 @@ pub static LAYOUT: [u64; 2] =
                                         sha256=digest(path.read_bytes())) for name, path in inputs.items()},
                       owner_abi=32, runtime_region_bytes=32768, workspace_address=0x909000,
                       snapshot_address=0x910000, snapshot_bytes=mawk.TOOL_BYTES_MAX if args.role.startswith('mawk-') else 98304)
-    if args.role in (*query.ROLES, *package_import.ROLES, 'development'):
+    if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
         result.pop('snapshot_bytes')
         result.pop('snapshot_address')
         result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
-                      cache_addresses=([0x9c0000] if args.role in ('import-run', 'development') else
+                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk') else
+                                       [0x9c0000] if args.role in ('import-run', *DEVELOPMENT) else
                                        [0x910000, 0x954000, 0x9a0000]
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
+    if args.role == 'development-disk':
+        result.update(package_disk_address=0xa58000, package_disk_pages=82, package_disk_bytes=333312)
     if args.role in package_import.ROLES:
         result['package_import'] = package_import.describe(reference)
         result['owner_stack_mapping_bytes'] = stack_bytes
@@ -383,7 +399,7 @@ def check_hash_runtime(args):
         if remaining <= 0:
             raise ValueError('hash host check aggregate deadline')
         return run_tool(argv, environment, work / (label + '.log'), timeout=min(180, remaining), cwd=work)
-    if args.role == 'development':
+    if args.role in DEVELOPMENT:
         environment.update(AETHER_ZSH_TERMINFO=str(args.terminfo.resolve(strict=True)),
                            AETHER_DEVELOPMENT_PIN=str(args.probe.resolve(strict=True)))
     if args.installed_settings:
@@ -407,8 +423,9 @@ def check_hash_runtime(args):
     selections = ('native_app_runtime', 'owner_control')
     if args.role not in (*query.ROLES, IMPORT_HOST_ROLE):
         selections += ('owner_region',)
-    if args.role == 'development':
-        selections = ('native_app_runtime',)
+    if args.role in DEVELOPMENT:
+        selections = ('native_app_runtime',) if args.installed_settings else (
+            'native_app_runtime', 'filesystem_readonly', 'owner_control')
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -428,15 +445,22 @@ def check_hash_runtime(args):
         if name == 'native_app_runtime':
             options = ['query_tests::' if args.role in (*query.ROLES, IMPORT_HOST_ROLE) else
                        'mawk_' if args.role.startswith('mawk-') else 'hash_']
-        if args.role == 'development':
-            options = ['installed', 'first_boot::'] if args.installed_settings else ['development']
+        if args.role in DEVELOPMENT:
+            options = {'native_app_runtime': ['development'],
+                       'filesystem_readonly': [],
+                       'owner_control': ['installed_cache_is_import_only_and_bounded']}[name]
+        if args.installed_settings:
+            options = ['installed', 'first_boot::']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
         required = (b'installed_' if args.installed_settings else
                     b'mode_grant_is_attached_only_to_original_shell_identity ... ok')
-        if args.role == 'development' and (required not in result or b'0 failed' not in result):
+        if args.role in DEVELOPMENT and name == 'native_app_runtime' and (required not in result or b'0 failed' not in result):
             raise ValueError('development Runtime controls missing')
         if args.installed_settings and (work / 'launch.bin').stat().st_size != 1200:
             raise ValueError('Missing installed Zsh launch record')
+        if args.role in DEVELOPMENT and (b'0 failed' not in result
+                                         or b'running 0 tests' in result):
+            raise ValueError('missing development controls for ' + name)
         if args.role in query.ROLES and name == 'native_app_runtime':
             required = b'query_namespace_directory_request_has_exact_transfer_and_one_request_credit ... ok'
             if required not in result or b'0 failed' not in result:
@@ -520,17 +544,20 @@ def main():
                         help='80-byte expected input for installed Runtime host controls only')
     parser.add_argument('--wc-fit', type=Path)
     parser.add_argument('--pair-fit', type=Path)
+    parser.add_argument('--make-fit', type=Path)
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if not args.runtime_host_tests and (args.role == 'development-make') != bool(args.make_fit):
+            parser.error('--make-fit is exclusive to the development-make role and required there')
         if args.role == IMPORT_HOST_ROLE and not (args.runtime_host_tests or args.host_tests):
             parser.error('import-fit selects only Runtime or filesystem host controls')
         if args.installed_settings and (args.role != 'development' or not args.runtime_host_tests):
             parser.error('--installed-settings is only for development --runtime-host-tests')
         if args.runtime_host_tests:
-            if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE, 'development') or args.role.startswith(('hash-', 'mawk-'))):
+            if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE, *DEVELOPMENT) or args.role.startswith(('hash-', 'mawk-'))):
                 parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')
             check_hash_runtime(args)
         elif args.host_tests:
@@ -544,7 +571,7 @@ def main():
                 check_package_files(args)
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
-            if args.role == 'development':
+            if args.role in DEVELOPMENT:
                 required = (*required, 'zig', 'tools_lock', 'wc_fit', 'pair_fit')
             elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')

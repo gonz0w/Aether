@@ -20,12 +20,36 @@
       "gap": "Read-only development build inspection. No release authentication, free-space measurement, native publication or recovery."
     },
     {
+      "id": "development-disk",
+      "sources": ["development_disk.py", "development.rs", "tests/development-disk.rs", "tests/origins_make_test.py"],
+      "references": ["docs/BINARY-PACKAGE.md", "docs/DEVELOPMENT-CAPACITY.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/origins_make_test.py", "tests/development-disk.rs"],
+      "oracle": "Require exact independent selection, private fresh disk, no absent-media import and complete installed-object verification.",
+      "gap": "Synthetic storage and real pinned media. Native reopen belongs to AT-DEVELOPMENT-DISK."
+    },
+    {
+      "id": "origins-make",
+      "sources": ["origins_make.py", "development_bundle.py", "tests/origins_make_test.py"],
+      "references": ["docs/BINARY-PACKAGE.md", "docs/PACKAGE-STATE.md"],
+      "tests": ["tests/origins_make_test.py"],
+      "oracle": "Match the selected archive, native directory members and registered v2 stage. Refuse changes and ownership collisions.",
+      "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
+    },
+    {
       "id": "development-image",
       "sources": ["development_bundle.py", "development.rs", "recipes/wc/LICENSE", "recipes/toybox-dev/gpl-2.0.txt", "tests/development_bundle_test.py"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
       "tests": ["tests/development_bundle_test.py"],
       "oracle": "Check bytecount/wc prefix, corrected Toybox shared ELF, two fixed command bindings, notices, v2 records and exact size/drift refusals",
       "gap": "Host packing alone cannot verify installed bytes, runtime behavior or persistence"
+    },
+    {
+      "id": "development-capacity",
+      "sources": ["development_capacity.py", "tests/development_capacity_test.py"],
+      "references": ["docs/DEVELOPMENT-CAPACITY.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/development_capacity_test.py"],
+      "oracle": "Bound selection, framing, pages, shared commands and serialized writes against explicit budgets.",
+      "gap": "Planning model only. No guest, actual ELF fit, installation or resource authorization."
     },
     {
       "id": "cli",
@@ -261,6 +285,64 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-MAKE",
+      "surface": "origins-make",
+      "owner": "pkg-mgr maintainer",
+      "family": "development packages",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_make_test.py",
+      "anchor": "def test_register_reopen_and_drift(",
+      "clauses": ["#272 offline package intake"],
+      "oracle": "Reopen the exact native record. Detect content and mode changes.",
+      "forbidden": "Overwriting another package, changing world, accepting drift or confusing host staging with guest installation.",
+      "limits": "Private roots and synthetic bytes. No OS image or upstream code."
+    },
+    {
+      "id": "DEV-DISK",
+      "surface": "development-disk",
+      "owner": "pkg-mgr maintainer",
+      "family": "development packages",
+      "stage": "opt-in",
+      "layer": "host",
+      "test": "tests/development-disk.rs",
+      "anchor": "fn development_disk_cold_verify_and_execute_without_source_media(",
+      "clauses": ["#274 external Make row"],
+      "oracle": "Verify the entire installed object before copying the selected executable without external media.",
+      "forbidden": "Creation without source bytes, replacement, changed notice or ELF, stale staging on failure.",
+      "limits": "Bounded storage double with the linked Owner prefix, pinned medium and actual SHA-256 implementation."
+    },
+    {
+      "id": "DEV-MAKE",
+      "surface": "development-image",
+      "owner": "pkg-mgr maintainer",
+      "family": "development packages",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/development_bundle_test.py",
+      "anchor": "def test_make_is_opt_in_and_binds_fit(",
+      "clauses": [
+        "#265 development-make"
+      ],
+      "oracle": "Reject Make fit, profile, tool, source, SDK, notice and truncated row mismatches.",
+      "forbidden": "Default image accepting Make or publication of an unbound fourth row.",
+      "limits": "Synthetic framing only. Actual linked and cold tests belong to AT-DEVELOPMENT-MAKE."
+    },
+    {
+      "id": "DEV-CAPACITY",
+      "surface": "development-capacity",
+      "owner": "pkg-mgr maintainer",
+      "family": "development packages",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/development_capacity_test.py",
+      "anchor": "def test_fail_closed_accounting(",
+      "clauses": ["#263 capacity proposal"],
+      "oracle": "Reject an overlapping cache, a short copy buffer, backing exhaustion, short listing and inadequate mutation or pool allowance.",
+      "forbidden": "Silent limit increase, shared executable charged once per command in memory, or installation authority from sizing.",
+      "limits": "Decoded sizes and synthetic selections only."
+    },
     {
       "id": "SRC-CANONICAL",
       "surface": "trust",

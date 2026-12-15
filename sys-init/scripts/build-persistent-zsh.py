@@ -42,6 +42,9 @@ PROFILES = {
         'owner_limit': 90112,
     },
 }
+DEVELOPMENT = ('development', 'development-make', 'development-disk')
+PROFILES['development-disk'] = dict(magic=b'AENFS016', owner_limit=package_import_payload.OWNER_CODE_CAP)
+PROFILES['development-make'] = dict(magic=b'AENFS017', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development'] = dict(magic=b'AENFS014', owner_limit=package_import_payload.OWNER_CODE_CAP)
 for package_role in ("package-seed", "package-cold"):
     PROFILES[package_role] = dict(magic=b"AENFS008", owner_limit=124 * 1024)
@@ -164,7 +167,7 @@ def envelope(role, app_root, engine_root):
 
 def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
     imports = role in package_import_payload.ROLES
-    local_lock = role == 'development' or imports or role.startswith('query-')
+    local_lock = role in DEVELOPMENT or imports or role.startswith('query-')
     lock_path = inputs / 'artifacts.json' if local_lock else SOURCE_ARTIFACT_LOCK
     lock_bytes = read_member(lock_path.parent, lock_path.name, 65536)
     if local_lock and (not re.fullmatch('[0-9a-f]{64}', lock_sha256 or '') or digest(lock_bytes) != lock_sha256):
@@ -174,7 +177,7 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
         raise ValueError('invalid R1 source artifact lock')
     role_lock = lock['roles'][role]
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
-    if role == 'development':
+    if role in DEVELOPMENT:
         names.add('boot-data.bin')
     if role.startswith('hash-'):
         names.update(('verify-metadata.sh', 'dirname.elf', 'sha256sum.elf'))
@@ -232,7 +235,7 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
 
 def pack_envelope(role, engine, app, expected):
     profile = PROFILES[role]
-    imports = role == 'development' or role in package_import_payload.ROLES
+    imports = role in DEVELOPMENT or role in package_import_payload.ROLES
     has_reference = imports or role.startswith(('hash-', 'mawk-', 'query-'))
     shell, helper, owner = (app[name] for name in ('zsh.elf', 'helper.elf', 'owner.bin'))
     if (not 0 < len(engine) <= 8388608 or not 0 < len(shell) <= 1572864
@@ -250,11 +253,14 @@ def pack_envelope(role, engine, app, expected):
             header, maximum = package_query_payload.HEADER, 72 * 4096
         if imports:
             header, maximum = package_import_payload.HEADER, 72 * 4096
-        if role == 'development':
-            header, maximum = 192, 344 * 1024
+        if role in DEVELOPMENT:
+            sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+            from development_bundle import development_rows
+            development_rows(data, role == 'development-make')
+            header, maximum = 192, (768 if role == 'development-make' else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
-                or role == 'development' and data[:8] != b'AEDEV001'
+                or role in DEVELOPMENT and data[:8] != b'AEDEV001'
                 or role in package_import_payload.ROLES and (data[:8] != b'AEPQ0002'
                     or struct.unpack_from('<I', data, 12)[0] != package_import_payload.ROLES.index(role) + 1)
                 or role.startswith('query-') and (data[:8] != b'AEPQ0001'
@@ -266,7 +272,7 @@ def pack_envelope(role, engine, app, expected):
     else:
         raw = struct.pack('<8sII', profile['magic'], len(engine), len(nested)) + bytes(range(32))
         raw += engine + nested
-    if not (role == 'development' and expected is None) and digest(raw) != expected:
+    if not (role in DEVELOPMENT and expected is None) and digest(raw) != expected:
         raise ValueError(f'composed envelope does not match the accepted {role} bytes')
     return raw
 
@@ -303,7 +309,9 @@ def tool_pins(args):
 
 
 def check_source_geometry(role, work, zig, environment, *, installed=False):
-    imports = role == 'development' or role in package_import_payload.ROLES
+    if installed and role != 'development':
+        raise ValueError('installed geometry requires the original three-row service')
+    imports = role in DEVELOPMENT or role in package_import_payload.ROLES
     view = work / 'kernel-view'
     view.mkdir()
     for name in ('native_fs_session.zig', 'native_fs_package_hash.zig', 'native_fs_package_awk.zig', 'native_fs_package_query.zig',
@@ -319,7 +327,9 @@ def check_source_geometry(role, work, zig, environment, *, installed=False):
         + ('pub const package=@import("native_fs_package_import.zig");\n'
            'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
     parser = ('parseInstalledApplication' if installed else
-              'parseDevelopmentApplication' if role == 'development' else 'parseImportApplication' if imports else
+              'parseDiskApplication' if role == 'development-disk' else
+              'parseMakeApplication' if role == 'development-make' else
+              'parseDevelopmentApplication' if role in DEVELOPMENT else 'parseImportApplication' if imports else
               'parseQueryApplication' if role.startswith('query-') else
               'parseMawkApplication' if role.startswith('mawk-') else
               'parseHashApplication' if role.startswith('hash-') else
@@ -404,8 +414,18 @@ pub fn main() !void {
         return error.HashOwnerBacking;
     std.debug.print(''' if role.startswith('hash-') else '    std.debug.print('))
     if imports:
-        code = check.read_text().replace('DEVELOPMENT', str(role == 'development').lower())
-        if role == 'development':
+        code = check.read_text().replace('DEVELOPMENT', str(role in DEVELOPMENT).lower())
+        if role == 'development-make':
+            code = (code.replace('kernel.package.parse(', 'kernel.package.parseMakeDevelopment(')
+                    .replace('reference.members, 0..', 'reference.development_members, 16..')
+                    .replace('index == 18', 'index == 18 or index == 19')
+                    .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
+        elif role == 'development-disk':
+            code = (code.replace('kernel.package.parse(', 'kernel.package.parseDiskDevelopment(')
+                    .replace('var cached_pages: usize = 0;', 'var cached_pages: usize = 80;')
+                    .replace('reference.pages() + cached_pages', 'reference.pages() + 82 + cached_pages')
+                    .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
+        elif role == 'development':
             code = code.replace('kernel.package.parse(', 'kernel.package.parseDevelopment(')
         check.write_text(code)
     output = run_tool(
@@ -516,10 +536,14 @@ def build(args, work, report):
         command.append('-Dnative-package-mawk=true')
     if imports or args.role.startswith('query-'):
         command.append('-Dnative-package-query=true')
-    if imports or args.role == 'development':
+    if imports or args.role in DEVELOPMENT:
         command.append('-Dnative-package-import=true')
-    if args.role == 'development':
+    if args.role in DEVELOPMENT:
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
+    if args.role in ('development-make', 'development-disk'):
+        command.append('-Dnative-development-make=true')
+    if args.role == 'development-disk':
+        command.append('-Dnative-development-disk=true')
     report['command'] = command
     run_tool(command, environment, work / 'build.log', timeout=180, cwd=ROOT)
     report['build_child_reaped'] = True
@@ -528,7 +552,7 @@ def build(args, work, report):
             or tool_pins(args) != tools or identity(packed) != report['envelope_sha256']):
         raise ValueError('kernel sources or build inputs changed during image preparation')
     artifact_lock = (args.source_inputs.resolve(strict=True) / 'artifacts.json'
-                     if args.role == 'development' or imports or args.role.startswith('query-') else SOURCE_ARTIFACT_LOCK)
+                     if args.role in DEVELOPMENT or imports or args.role.startswith('query-') else SOURCE_ARTIFACT_LOCK)
     if args.source_inputs is not None and identity(artifact_lock) != report['source_artifact_lock_sha256']:
         raise ValueError('source artifact lock changed during image preparation')
     iso, kernel = work / 'image/aether.iso', work / 'image/bin/aether'
@@ -554,14 +578,14 @@ def main():
     parser.add_argument('--import-target-sha256')
     args = parser.parse_args()
     imports = args.role in package_import_payload.ROLES
-    if (args.role == 'development' or imports or args.role.startswith('query-')) and not re.fullmatch('[0-9a-f]{64}', args.source_artifact_lock_sha256 or ''):
+    if (args.role in DEVELOPMENT or imports or args.role.startswith('query-')) and not re.fullmatch('[0-9a-f]{64}', args.source_artifact_lock_sha256 or ''):
         parser.error('query and import roles require the reviewed --source-artifact-lock-sha256')
     pins = (args.import_descriptor_sha256, args.import_target_sha256)
     if imports and not all(re.fullmatch('[0-9a-f]{64}', pin or '') for pin in pins):
         parser.error('import roles require independent descriptor and target SHA-256 pins')
     if not imports and any(pin is not None for pin in pins):
         parser.error('bundle pins are only accepted for import roles')
-    if (args.role == 'development' or imports or args.role.startswith(('package-', 'hash-', 'mawk-', 'query-'))) and args.source_inputs is None:
+    if (args.role in DEVELOPMENT or imports or args.role.startswith(('package-', 'hash-', 'mawk-', 'query-'))) and args.source_inputs is None:
         parser.error('the selected role requires --source-inputs')
     if args.source_inputs is None:
         if args.app_seal is None or args.engine_seal is None:

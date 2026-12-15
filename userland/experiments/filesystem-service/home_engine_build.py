@@ -52,9 +52,9 @@ def drain_selection(drain_case):
     return 0 if drain_case == 'none' else DRAIN_CASES.index(drain_case) + 1
 
 
-def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False):
+def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False):
     if development:
-        return (*HASH_SEED_PROFILE, 'fs_package_query', 'fs_package_import', 'fs_package_import_later', 'fs_development')
+        return (*HASH_SEED_PROFILE, 'fs_package_query', 'fs_package_import', 'fs_package_import_later', 'fs_development') + (('fs_development_make',) if development_make else ())
     if import_role is not None:
         phase = IMPORT_ROLES.index(import_role) + 1
         return (HASH_COLD_PROFILE if phase in (5, 6, 7) else HASH_SEED_PROFILE) + ('fs_package_query', 'fs_package_import') + (('fs_package_import_later',) if phase != 1 else ())
@@ -69,8 +69,10 @@ def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, termin
             else TERMINFO_PROFILE if terminfo_six else DRAIN_PROFILE if case_id else PROFILE)
 
 
-def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False):
+def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False):
     case_id = drain_selection(drain_case)
+    if type(development_make) is not bool or development_make and not development:
+        raise ValueError('development-make requires its explicit development profile')
     if type(development) is not bool or development and (import_role or query_role or hash_leaf or package or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
         raise ValueError('development requires its dedicated profile')
     if type(terminfo_six) is not bool or terminfo_six and case_id:
@@ -97,7 +99,7 @@ def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo
         raise ValueError('queries require one dedicated role')
     if import_role is not None and (import_role not in IMPORT_ROLES or query_role is not None or hash_leaf is not None or package is not None or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
         raise ValueError('native import requires one dedicated role')
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make)
     if tuple(profile) != selected:
         raise ValueError('AF09 profile must match every explicit selected flag')
     return selected
@@ -172,7 +174,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, development=False, installed=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, development=False, development_make=False, installed=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -182,12 +184,14 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     """
     case_id = drain_selection(drain_case)
     mawk = mawk_inputs is not None
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make)
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
-                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development)
+                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development, development_make=development_make)
     if type(installed) is not bool or (installed and not development):
         raise ValueError('installed root requires the development service')
+    if installed and development_make:
+        raise ValueError('installed root excludes development-make')
     if installed:
         profile = (*profile, 'fs_installed_root')
     if (package is None) != (package_elf is None):
@@ -332,8 +336,12 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             role=package, bytes=package_bytes, sha256=inputs[str(package_elf)])
 
     if development:
-        env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS='80')
-        record['home_engine_rust']['development'] = dict(package_file_bytes={"bytecount": 49152, "wc": 102400, "toybox-dev": 200704}, mutation_limit=80, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=4096, observed_objects=20)
+        mutations = 96 if development_make else 80
+        package_file_bytes = dict(bytecount=49152, wc=102400, **{'toybox-dev': 200704})
+        if development_make:
+            package_file_bytes['make'] = 360448
+        env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations))
+        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=4096, observed_objects=20)
     if hash_payload is not None:
         if import_role is not None:
             names = payload['NAMES']

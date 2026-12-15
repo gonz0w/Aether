@@ -39,6 +39,12 @@ pub const Partition = struct {
         if (owners != roles.domain_count) return error.Invalid;
         return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.mawkApplicationPages(owner) catch return error.Invalid };
     }
+    pub fn filesystemDevelopmentMake(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_import_roles.zig");
+        if (owners != roles.domain_count) return error.Invalid;
+        const selected = try filesystemPackageImport(owner, owners);
+        return .{ .first = selected.first, .count = if (owner == roles.owner_slot) roles.make_owner_pages else selected.count };
+    }
     pub fn frame(p: Partition, plan: geometry.Plan, index: usize) geometry.Error!u64 {
         if (index >= p.count) return error.Invalid;
         return plan.frame(p.first + index);
@@ -202,4 +208,17 @@ test "import Owner backing ends at 208 pages inside the existing pool" {
     try std.testing.expectError(error.Invalid, Partition.filesystemPackageImport(11, 11));
     try std.testing.expectError(error.Invalid, Partition.filesystemPackageImport(0, 7));
     try std.testing.expectError(error.Invalid, Partition.filesystemPackageMawk(0, 11));
+}
+
+test "Make development partition is distinct from the old import Owner" {
+    var stop: usize = 0;
+    for (0..11) |owner| {
+        const selected = try Partition.filesystemDevelopmentMake(owner, 11);
+        try std.testing.expectEqual(stop, selected.first);
+        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 10) 320 else 640), selected.count);
+        stop += selected.count;
+    }
+    try std.testing.expectEqual(@as(usize, 14272), stop);
+    try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentMake(11, 11));
+    try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentMake(0, 7));
 }

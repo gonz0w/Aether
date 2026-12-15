@@ -15,6 +15,34 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_installed_root_excludes_make_before_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = mock.Mock()
+            with self.assertRaisesRegex(ValueError, 'installed root excludes development-make'):
+                builder['build'](Path(directory), process, {}, 0, {}, development=True,
+                                 development_make=True, installed=True)
+            process.assert_not_called()
+            self.assertFalse(list(Path(directory).iterdir()))
+
+    def test_make_profile_is_explicit_and_rejects_mixed_or_missing_selection(self):
+        original = builder['select_profile'](False, False, False, False, False, 0, development=True)
+        selected = builder['select_profile'](False, False, False, False, False, 0,
+                                             development=True, development_make=True)
+        self.assertEqual(selected, (*original, 'fs_development_make'))
+        self.assertEqual(builder['validate_profile'](selected, development=True, development_make=True), selected)
+        for profile, options in [(selected, dict(development=True)),
+                                 (original, dict(development=True, development_make=True)),
+                                 (selected, dict(development_make=True))]:
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](profile, **options)
+        for invalid in (1, None, 'make'):
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](selected, development=True, development_make=invalid)
+        for extra in (dict(import_role='import'), dict(query_role='cold'), dict(hash_leaf='seed'),
+                      dict(package='seed'), dict(cold_note=True), dict(drain_case='stream')):
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](selected, development=True, development_make=True, **extra)
+
     def test_import_request_limits_are_exact_and_keep_seed_and_run_unchanged(self):
         self.assertEqual(builder['IMPORT_REQUEST_LIMITS'], (256, 256, 256, 8192, 512, 512, 2048, 256))
         root = Path(__file__).resolve().parents[3]

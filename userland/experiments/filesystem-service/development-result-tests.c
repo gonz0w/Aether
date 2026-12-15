@@ -16,12 +16,16 @@ int main(void)
     assert(aether_fs_home_order_required(&value, &zero) && zero);
     value.service.reader_close = 0;
     value.flags |= AETHER_FS_HOME_ORDER_REQUIRED;
-    unsigned counts[] = {1, 2, 17, 80};
+    unsigned counts[] = {1, 2, 17, AETHER_PACKAGE_HASH_SEED_MUTATIONS};
     for (unsigned i = 0; i < sizeof counts / sizeof counts[0]; ++i) {
         value.mutation_attempts = counts[i];
         int protocol = 0;
         assert(aether_fs_home_order_required(&value, &protocol) && !protocol);
     }
+    value.mutation_attempts = AETHER_PACKAGE_HASH_SEED_MUTATIONS + 1;
+    int invalid_protocol = 0;
+    assert(aether_fs_home_order_required(&value, &invalid_protocol) && invalid_protocol);
+    value.mutation_attempts = AETHER_PACKAGE_HASH_SEED_MUTATIONS;
     value.flags &= ~AETHER_FS_HOME_ORDER_REQUIRED;
     int protocol = 0;
     assert(aether_fs_home_order_required(&value, &protocol) && protocol);

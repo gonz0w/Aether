@@ -15,6 +15,22 @@ int main(void)
         aefd_hash_arguments(output, "/pkg/bytecount", arguments, environment));
     assert(aefd_query_arguments_valid(output));
     assert(output[0] == 2 && output[2] == 6);
+    char *make[] = {"/pkg/make", "--version", NULL, NULL};
+#ifdef AEFD_DEVELOPMENT_MAKE
+    assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
+    assert(output[0] == 2 && output[2] == 6);
+    make[2] = "target";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[2] = NULL;
+    make[1] = "-f";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[1] = "--version";
+    environment[6] = "MAKEFLAGS=-f/tmp/untrusted";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    environment[6] = "TERM=vt100";
+#else
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+#endif
     char *wc[] = {"wc", "-l", NULL, NULL};
     assert(aefd_hash_arguments(output, "/pkg/wc", wc, environment));
     wc[0] = "/pkg/wc";

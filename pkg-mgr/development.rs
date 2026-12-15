@@ -1,6 +1,25 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! The immutable Owner pins the entire local distribution including the notice.
 use super::*;
+#[cfg(all(fs_development_disk, not(fs_development_make)))]
+compile_error!("development disk requires the closed Make profile");
+
+#[cfg(fs_development_disk)]
+pub const MAKE_IMAGE_BYTES: usize = 296016;
+#[cfg(fs_development_disk)]
+pub const MAKE_INSTALLED_BYTES: usize = 333141;
+#[cfg(fs_development_disk)]
+pub const MAKE_DISK_BYTES: usize = 333312;
+#[cfg(fs_development_disk)]
+const MAKE_DISK_DIGEST: [u8; 32] = [
+    0x58, 0x66, 0xd4, 0x5b, 0x24, 0xed, 0x2f, 0x49, 0xf2, 0x5a, 0x19, 0x91, 0xeb, 0x0b, 0xfc, 0xb3,
+    0x26, 0x79, 0xee, 0x6a, 0xcf, 0x5c, 0xd9, 0x5a, 0x23, 0xed, 0xdd, 0xf7, 0x16, 0x58, 0x5e, 0xd5,
+];
+#[cfg(fs_development_disk)]
+const MAKE_INSTALLED_DIGEST: [u8; 32] = [
+    0x36, 0x2e, 0xbe, 0xa6, 0x74, 0x93, 0x09, 0xd0, 0x2b, 0xbb, 0x6f, 0x9a, 0x5e, 0x4d, 0xf9, 0x67,
+    0xbb, 0x2a, 0x0c, 0x14, 0x11, 0xcf, 0xbd, 0xf2, 0xf7, 0x75, 0x4e, 0x16, 0x86, 0x70, 0xa4, 0x5e,
+];
 #[derive(Clone, Copy)]
 pub struct Payload<'a> {
     pub image: &'a [u8],
@@ -8,6 +27,10 @@ pub struct Payload<'a> {
     pub wc_image: &'a [u8],
     pub tools_image: &'a [u8],
     pub tools_installed: &'a [u8],
+    #[cfg(fs_development_make)]
+    pub make_image: &'a [u8],
+    #[cfg(fs_development_make)]
+    pub make_installed: &'a [u8],
     pub wc_installed: &'a [u8],
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -15,6 +38,8 @@ pub enum Package {
     Bytecount,
     Wc,
     ToyboxDev,
+    #[cfg(fs_development_make)]
+    Make,
 }
 impl Package {
     fn names(self) -> (&'static [u8], &'static [u8]) {
@@ -22,6 +47,8 @@ impl Package {
             Self::Bytecount => (b"bytecount", b"candidate"),
             Self::Wc => (b"wc", b"wc-candidate"),
             Self::ToyboxDev => (b"toybox-dev", b"toybox-dev-candidate"),
+            #[cfg(fs_development_make)]
+            Self::Make => (b"make", b"make-candidate"),
         }
     }
 }
@@ -32,16 +59,67 @@ unsafe extern "C" {
     fn aether_query_sha256_update(state: *mut DigestState, input: *const u8, n: usize);
     fn aether_query_sha256_final(state: *mut DigestState, out: *mut [u8; 32]);
 }
+#[cfg(fs_development_disk)]
+struct Sha256(DigestState);
+#[cfg(fs_development_disk)]
+impl Sha256 {
+    fn new() -> Self {
+        let mut state = DigestState([0; 16]);
+        // SAFETY: unique aligned opaque state with the ABI's 128-byte capacity.
+        unsafe { aether_query_sha256_init(&mut state) };
+        Self(state)
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        // SAFETY: initialized state and immutable, disjoint readable bytes.
+        unsafe { aether_query_sha256_update(&mut self.0, bytes.as_ptr(), bytes.len()) };
+    }
+    fn finish(mut self) -> [u8; 32] {
+        let mut digest = [0; 32];
+        // SAFETY: initialized exclusive state, consumed into disjoint output.
+        unsafe { aether_query_sha256_final(&mut self.0, &mut digest) };
+        digest
+    }
+}
 impl<'a> Payload<'a> {
     pub fn parse(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
-        if phase != 8 || raw.len() > 344 * 1024 {
+        #[cfg(fs_development_disk)]
+        {
+            // SAFETY: this closed profile supplies 82 immutable NX pages at this
+            // fixed address, zero-filled when the optional media is absent.
+            let disk =
+                unsafe { core::slice::from_raw_parts(0xa58000 as *const u8, MAKE_DISK_BYTES) };
+            Self::parse_with_disk(raw, phase, disk)
+        }
+        #[cfg(not(fs_development_disk))]
+        Self::parse_reference(raw, phase)
+    }
+    fn parse_reference(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
+        if phase != 8
+            || raw.len()
+                > if cfg!(all(fs_development_make, not(fs_development_disk))) {
+                    768 * 1024
+                } else {
+                    344 * 1024
+                }
+        {
             return Err(Error::Invalid);
         }
         let (first, n) = envelope(raw, b"AEDEV001", 48 * 1024, 1286)?;
         let (second, wc_n) = envelope(&raw[first..], b"AEDEVWC1", 100 * 1024, 666)?;
         let at = first + second;
         let (third, tools_n) = envelope(&raw[at..], b"AEDEVGC1", 196 * 1024, 18652)?;
-        if tools_n > 176 * 1024 || at + third != raw.len() {
+        if tools_n > 176 * 1024 {
+            return Err(Error::Invalid);
+        }
+        let tools_end = at + third;
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        let (fourth, make_n) = make_envelope(&raw[tools_end..])?;
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        if tools_end + fourth != raw.len() {
+            return Err(Error::Invalid);
+        }
+        #[cfg(any(not(fs_development_make), fs_development_disk))]
+        if tools_end != raw.len() {
             return Err(Error::Invalid);
         }
         let mut state = DigestState([0; 16]);
@@ -62,20 +140,70 @@ impl<'a> Payload<'a> {
             wc_image: &raw[first + 64..first + 64 + wc_n],
             wc_installed: &raw[first + 64..at],
             tools_image: &raw[at + 64..at + 64 + tools_n],
-            tools_installed: &raw[at + 64..],
+            tools_installed: &raw[at + 64..tools_end],
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            make_image: &raw[tools_end + 64..tools_end + 64 + make_n],
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            make_installed: &raw[tools_end + 64..],
+            #[cfg(fs_development_disk)]
+            make_image: &[],
+            #[cfg(fs_development_disk)]
+            make_installed: &[],
         })
     }
+    #[cfg(fs_development_disk)]
+    pub fn parse_with_disk(raw: &'a [u8], phase: u8, disk: &'a [u8]) -> Result<Self, Error> {
+        let mut payload = Self::parse_reference(raw, phase)?;
+        if disk.len() != MAKE_DISK_BYTES {
+            return Err(Error::Invalid);
+        }
+        if disk.iter().all(|&v| v == 0) {
+            return Ok(payload);
+        }
+        let (end, n) = make_envelope(disk)?;
+        if end != 64 + MAKE_INSTALLED_BYTES || n != MAKE_IMAGE_BYTES {
+            return Err(Error::Invalid);
+        }
+        let mut hash = Sha256::new();
+        hash.update(disk);
+        if hash.finish() != MAKE_DISK_DIGEST {
+            return Err(Error::Invalid);
+        }
+        payload.make_image = &disk[64..64 + n];
+        payload.make_installed = &disk[64..end];
+        Ok(payload)
+    }
+    pub fn image_len(self, package: Package) -> usize {
+        #[cfg(fs_development_disk)]
+        if package == Package::Make {
+            return MAKE_IMAGE_BYTES;
+        }
+        self.selected(package).0.len()
+    }
+    pub fn installed_len(self, package: Package) -> usize {
+        #[cfg(fs_development_disk)]
+        if package == Package::Make {
+            return MAKE_INSTALLED_BYTES;
+        }
+        self.selected(package).1.len()
+    }
     pub fn cache_len(self) -> usize {
-        self.image
+        let size = self
+            .image
             .len()
             .max(self.wc_image.len())
-            .max(self.tools_image.len())
+            .max(self.tools_image.len());
+        #[cfg(fs_development_make)]
+        let size = size.max(self.image_len(Package::Make));
+        size
     }
     pub fn selected(self, package: Package) -> (&'a [u8], &'a [u8]) {
         match package {
             Package::Bytecount => (self.image, self.installed),
             Package::Wc => (self.wc_image, self.wc_installed),
             Package::ToyboxDev => (self.tools_image, self.tools_installed),
+            #[cfg(fs_development_make)]
+            Package::Make => (self.make_image, self.make_installed),
         }
     }
     pub fn phase(self) -> u8 {
@@ -89,9 +217,24 @@ impl Caches<'static> {
     pub unsafe fn claim(payload: Payload<'_>) -> Result<Self, Error> {
         // SAFETY: the kernel sized this grant from the same checked descriptor.
         Ok(Self(unsafe {
-            core::slice::from_raw_parts_mut(0x9c0000 as *mut u8, payload.cache_len())
+            core::slice::from_raw_parts_mut(
+                if cfg!(fs_development_make) {
+                    0xb00000
+                } else {
+                    0x9c0000
+                } as *mut u8,
+                payload.cache_len(),
+            )
         }))
     }
+}
+#[cfg(fs_development_make)]
+fn make_envelope(raw: &[u8]) -> Result<(usize, usize), Error> {
+    let result = envelope(raw, b"AEDEVMA1", 352 * 1024, 35151)?;
+    if !(64..=320 * 1024).contains(&result.1) {
+        return Err(Error::Invalid);
+    }
+    Ok(result)
 }
 fn envelope(
     raw: &[u8],
@@ -124,31 +267,45 @@ impl<T: Channel> Source<T> {
         package: Package,
         copy_image: bool,
     ) -> Result<(), Error> {
-        let (image, installed) = self.payload.selected(package);
+        let (_, installed) = self.payload.selected(package);
+        let image_len = self.payload.image_len(package);
+        let installed_len = self.payload.installed_len(package);
+        #[cfg(fs_development_disk)]
+        let mut hash = Sha256::new();
         let root = self.client.root()?;
         let entry = self.client.lookup(root, name, 18)?;
         let result = (|| {
-            if entry.kind != Kind::File || entry.size != installed.len() as u64 {
+            if entry.kind != Kind::File || entry.size != installed_len as u64 {
                 return Err(Error::Remote(-8));
             }
-            for (i, chunk) in installed.chunks(4096).enumerate() {
-                let count = self.client.read(
-                    entry.handle,
-                    (i * 4096) as u64,
-                    chunk.len(),
-                    &mut self.workspace,
-                )?;
-                if count != chunk.len() {
+            let mut start = 0;
+            while start < installed_len {
+                let wanted = (installed_len - start).min(self.workspace.len());
+                let count =
+                    self.client
+                        .read(entry.handle, start as u64, wanted, &mut self.workspace)?;
+                if count != wanted {
                     return Err(Error::Remote(-5));
                 }
-                if chunk != &self.workspace[..count] {
+                #[cfg(fs_development_disk)]
+                if package == Package::Make {
+                    hash.update(&self.workspace[..count]);
+                } else if installed[start..start + count] != self.workspace[..count] {
                     return Err(Error::Remote(-8));
                 }
-                let start = i * 4096;
-                let n = image.len().saturating_sub(start).min(count);
+                #[cfg(not(fs_development_disk))]
+                if installed[start..start + count] != self.workspace[..count] {
+                    return Err(Error::Remote(-8));
+                }
+                let n = image_len.saturating_sub(start).min(count);
                 if copy_image && n > 0 {
                     self.image[start..start + n].copy_from_slice(&self.workspace[..n]);
                 }
+                start += count;
+            }
+            #[cfg(fs_development_disk)]
+            if package == Package::Make && hash.finish() != MAKE_INSTALLED_DIGEST {
+                return Err(Error::Remote(-8));
             }
             Ok(())
         })();
@@ -161,12 +318,16 @@ impl<T: Channel> Source<T> {
     pub fn executable_for(&mut self, package: Package) -> Result<&[u8], Error> {
         self.image.fill(0);
         self.load_package(package.names().0, package, true)?;
-        Ok(&self.image[..self.payload.selected(package).0.len()])
+        Ok(&self.image[..self.payload.image_len(package)])
     }
     pub(super) fn verify(&mut self, package: Package) -> Result<(), Error> {
         self.load_package(package.names().0, package, false)
     }
     pub(super) fn begin_install(&mut self, package: Package) -> Result<(), Error> {
+        #[cfg(fs_development_disk)]
+        if package == Package::Make && self.payload.make_installed.is_empty() {
+            return Err(Error::Remote(-2));
+        }
         if self.install_next.is_some() {
             return Err(Error::Remote(-16));
         }
@@ -252,6 +413,9 @@ impl<T: Channel> Source<T> {
     }
 }
 
+#[cfg(fs_development_make)]
+const _: () = assert!((352usize * 1024).div_ceil(WC_BATCH) < b"installed make 4.4.1\n".len());
+
 const WC_BATCH: usize = 5 * 4096;
 const _: () = assert!((100usize * 1024).div_ceil(WC_BATCH) < b"installed wc 0.8.14\n".len());
 const _: () =
@@ -269,8 +433,15 @@ mod tests {
             wc_installed: &[3, 4, 5],
             tools_image: &[6, 7, 8],
             tools_installed: &[6, 7, 8, 9],
+            #[cfg(fs_development_make)]
+            make_image: &[10, 11, 12],
+            #[cfg(fs_development_make)]
+            make_installed: &[10, 11, 12, 13],
         };
-        assert_eq!(payload.cache_len(), 3);
+        assert_eq!(
+            payload.cache_len(),
+            if cfg!(fs_development_disk) { 296016 } else { 3 }
+        );
         assert_eq!(
             payload.selected(Package::ToyboxDev),
             (&[6, 7, 8][..], &[6, 7, 8, 9][..])
@@ -283,6 +454,36 @@ mod tests {
         assert_eq!(
             Package::ToyboxDev.names(),
             (&b"toybox-dev"[..], &b"toybox-dev-candidate"[..])
+        );
+    }
+    #[cfg(fs_development_make)]
+    #[test]
+    fn development_make_frame_bounds_and_identity() {
+        let mut raw = [0u8; 352 * 1024 + 1];
+        raw[..8].copy_from_slice(b"AEDEVMA1");
+        let lengths = [352 * 1024 - 64 - 35151 - 4, 35151, 1, 1, 1, 1];
+        for (i, length) in lengths.into_iter().enumerate() {
+            raw[8 + i * 4..12 + i * 4].copy_from_slice(&(length as u32).to_le_bytes());
+        }
+        assert_eq!(make_envelope(&raw).unwrap(), (352 * 1024, lengths[0]));
+        assert!(make_envelope(&raw[..352 * 1024 - 1]).is_err());
+        raw[8..12].copy_from_slice(&((lengths[0] + 1) as u32).to_le_bytes());
+        assert!(make_envelope(&raw).is_err());
+        raw[8..12].copy_from_slice(&63u32.to_le_bytes());
+        assert!(make_envelope(&raw).is_err());
+        raw[8..12].copy_from_slice(&64u32.to_le_bytes());
+        assert!(make_envelope(&raw).is_ok());
+        raw[12..16].copy_from_slice(&35150u32.to_le_bytes());
+        assert!(make_envelope(&raw).is_err());
+        raw[12..16].copy_from_slice(&35151u32.to_le_bytes());
+        raw[32] = 1;
+        assert!(make_envelope(&raw).is_err());
+        raw[32] = 0;
+        raw[..8].copy_from_slice(b"AEDEVGC1");
+        assert!(make_envelope(&raw).is_err());
+        assert_eq!(
+            Package::Make.names(),
+            (&b"make"[..], &b"make-candidate"[..])
         );
     }
     #[test]

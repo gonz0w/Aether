@@ -27,6 +27,11 @@
 #if defined(AETHER_FS_PACKAGE_QUERY_SECOND) && !defined(AETHER_FS_PACKAGE_QUERY)
 #error "The second package writer requires the query selection"
 #endif
+#ifdef AETHER_FS_DEVELOPMENT_MAKE
+#if !defined(AETHER_FS_DEVELOPMENT) || !defined(AETHER_FS_PACKAGE_HASH) || !defined(AETHER_FS_PACKAGE_QUERY) || !defined(AETHER_FS_PACKAGE_IMPORT) || AETHER_PACKAGE_IMPORT_PHASE != 4 || defined(AETHER_FS_PACKAGE_HASH_COLD)
+#error "Development Make requires its complete closed development selection"
+#endif
+#endif
 #ifdef AETHER_FS_PACKAGE_IMPORT
 #if !defined(AETHER_PACKAGE_IMPORT_PHASE) || AETHER_PACKAGE_IMPORT_PHASE < 1 || AETHER_PACKAGE_IMPORT_PHASE > 8 || !defined(AETHER_FS_PACKAGE_QUERY)
 #error "Native import requires one explicit matched phase"
@@ -49,8 +54,14 @@
 #error "Hash leaf requires its frozen exact seed mutation count"
 #endif
 #if defined(AETHER_FS_PACKAGE_IMPORT)
+#ifdef AETHER_FS_DEVELOPMENT_MAKE
+#if AETHER_PACKAGE_HASH_SEED_MUTATIONS != 96
+#error "Development Make requires its exact mutation bound"
+#endif
+#else
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 0 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80
 #error "Native import exceeds the unchanged mutation bound"
+#endif
 #endif
 #elif defined(AETHER_FS_PACKAGE_MAWK) || defined(AETHER_FS_PACKAGE_QUERY)
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS < 13 || AETHER_PACKAGE_HASH_SEED_MUTATIONS > 80

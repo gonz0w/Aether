@@ -59,6 +59,12 @@ pub fn build(b: *std.Build) void {
     options.addOption([64]u8, "native_installed_pins", pins);
     const development = live or installed != null;
     options.addOption(bool, "native_development", development);
+    const development_make = b.option(bool, "native-development-make", "Separate AENFS017 four-package development capacity profile") orelse false;
+    if (development_make and !live) @panic("Make development requires the explicit native-development profile");
+    options.addOption(bool, "native_development_make", development_make);
+    const development_disk = b.option(bool, "native-development-disk", "Separate AENFS016 read-only Make medium") orelse false;
+    if (development_disk and !development_make) @panic("disk profile requires Make development capacity");
+    options.addOption(bool, "native_development_disk", development_disk);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;

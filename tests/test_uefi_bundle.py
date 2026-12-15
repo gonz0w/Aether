@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Focused tests of the offline ESP adapter and native sector comparison."""
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 import sys
@@ -52,12 +53,20 @@ class UefiBundle(unittest.TestCase):
             args = SimpleNamespace(installed_build=root, installed_backing=77,
                                    gpt_guids=GUIDS, pool_guid=21, leaf_guid=22)
             engine, supervisor = b'installed engine', b'installed owner'
-            shell, data, settings = b'shell', b'AEDEV001' + bytes(184), bytes(80)
+            shell, settings = b'shell', bytes(80)
+            # Installed sessions carry only the three original package rows.
+            def row(tag, notice):
+                return struct.pack('<8s6I32x', tag, 64, notice, 1, 1, 1, 1) + bytes(64 + notice + 4)
+            data = row(b'AEDEV001', 1286) + row(b'AEDEVWC1', 666) + row(b'AEDEVGC1', 18652)
             items = [b'live engine', b'live owner', shell, data, settings, b'record']
             identity = dict(INSTALL, first_boot_sha256=esp.digest(settings))
             members = {'filesystem.elf': engine, 'owner.bin': supervisor, 'zsh.elf': shell,
                        'helper.elf': shell, 'boot-data.bin': data}
             native = esp.installed_session.envelope(members)
+            self.assertEqual(native[:8], b'AENFS015')
+            for invalid in (b'AEDEV001' + bytes(184), data + row(b'AEDEVMA1', 35151)):
+                with self.assertRaises(ValueError):
+                    esp.installed_session.envelope({**members, 'boot-data.bin': invalid})
             pins = esp.installed_partition.selection(77, bytes.fromhex(GUIDS), 21, 22, native)
             kernel = b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\x00' + pins
             target = dict(backing=77, gpt=GUIDS, envelope_sha256=esp.digest(native),

@@ -283,6 +283,39 @@ class DevelopmentBundleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bundle.pack(executable() + bytes(46000), 'a' * 64)
 
+    def test_make_is_opt_in_and_binds_fit(self):
+        first = executable()
+        wc, pair, make = first + b'wc', first + b'pair', first + b'make'
+        tools = 'a' * 64
+        prefix = bundle.pack_development(first, wc, tools, self.wc_fit(wc, tools),
+                                         pair, self.pair_fit(pair, tools))
+        sdk = dict(sdk_receipt_sha256='b' * 64, sdk_stage_sha256='c' * 64)
+        recipe = ROOT.parent / 'sys-init/scripts/build-development-make.py'
+        notice = bytes(35151)
+        fit = dict(sdk, profile='development-make', version='4.4.1', source_sha256=bundle.MAKE_SOURCE,
+                   license_sha256=bundle._digest(notice), tools_sha256=tools, patches=[],
+                   recipe_sha256=bundle._digest(recipe.read_bytes()), elf_sha256=bundle._digest(make),
+                   elf_bytes=len(make))
+        with patch.object(bundle, 'MAKE_LICENSE', fit['license_sha256']):
+            raw = bundle.pack_make(prefix, make, notice, tools, fit, sdk)
+            self.assertTrue(raw.startswith(prefix + b'AEDEVMA1'))
+            self.assertIn(b'package\tmake\t4.4.1\n', raw)
+            self.assertIn(b'0644\tusr/local/share/licenses/make/LICENSE\n', raw)
+            self.assertEqual(len(bundle.development_rows(raw, True)), 4)
+            self.assertEqual(len(bundle.development_rows(prefix, False)), 3)
+            for delta in (dict(patches=['x']), dict(source_sha256=''), dict(elf_bytes=0),
+                          dict(recipe_sha256=''), dict(sdk_stage_sha256='d' * 64)):
+                with self.assertRaises(ValueError):
+                    bundle.pack_make(prefix, make, notice, tools, dict(fit, **delta), sdk)
+            for elf, data in ((make + b'X', notice), (make, notice[:-1]), (make, b'x' + notice[1:])):
+                with self.assertRaises(ValueError):
+                    bundle.pack_make(prefix, elf, data, tools, fit, sdk)
+            for candidate, enabled in [(prefix, True), (raw, False), (raw[:-1], True),
+                                       (raw + b'x', True), (raw[:32] + b'!' + raw[33:], True),
+                                       (raw.replace(b'AEDEVMA1', b'AEDEVGC1'), True)]:
+                with self.assertRaises(ValueError):
+                    bundle.development_rows(candidate, enabled)
+
 
 if __name__ == '__main__':
     unittest.main()

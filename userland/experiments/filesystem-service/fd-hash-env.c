@@ -44,6 +44,11 @@ static int query_path(const char *path, char *const argv[])
 {
 #ifdef AEFD_DEVELOPMENT
     if (!argv[1] || argv[2]) return 0;
+#ifdef AEFD_DEVELOPMENT_MAKE
+    if (!strcmp(path, "/pkg/make"))
+        return (!strcmp(argv[0], path) || !strcmp(argv[0], "make")) &&
+               !strcmp(argv[1], "--version");
+#endif
     return (!strcmp(path, "/pkg/bytecount") &&
             (!strcmp(argv[0], path) || !strcmp(argv[0], "bytecount")) &&
             !strcmp(argv[1], "--decimal")) ||
@@ -127,6 +132,12 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
     unsigned count = 0;
     for (unsigned i = 0; envp[i]; ++i) {
         if (i == 64) return 0;
+#ifdef AEFD_DEVELOPMENT_MAKE
+        if (!strcmp(path, "/pkg/make") &&
+            (!strncmp(envp[i], "MAKEFLAGS=", 10) ||
+             !strncmp(envp[i], "MAKEFILES=", 10) ||
+             !strncmp(envp[i], "GNUMAKEFLAGS=", 13))) return 0;
+#endif
         for (unsigned kind = 0; kind < 6; ++kind)
             if (!strncmp(envp[i], names[kind], strlen(names[kind]))) {
                 if (count == 6) return 0;

@@ -301,16 +301,47 @@ mod host_trap {
         let mut native = Native;
         let args = [0; FILE_ARGUMENT_BYTES];
         for (address, length, valid_span) in [
-            (0x9c0000, 27_728, true),
-            (0x9c0000, 1, true),
-            (0x9c0000, 48 * 1024, true),
+            (0x9c0000, 27_728, !cfg!(fs_development_make)),
+            (0x9c0000, 1, !cfg!(fs_development_make)),
+            (0x9c0000, 48 * 1024, !cfg!(fs_development_make)),
             (0x9c0000, 0, false),
-            (0x9c0000, 48 * 1024 + 1, cfg!(native_development)),
-            (0x9c0000, 100 * 1024, cfg!(native_development)),
-            (0x9c0000, 100 * 1024 + 1, cfg!(native_development)),
-            (0x9c0000, 176 * 1024, cfg!(native_development)),
+            (
+                0x9c0000,
+                48 * 1024 + 1,
+                cfg!(native_development) && !cfg!(fs_development_make),
+            ),
+            (
+                0x9c0000,
+                100 * 1024,
+                cfg!(native_development) && !cfg!(fs_development_make),
+            ),
+            (
+                0x9c0000,
+                100 * 1024 + 1,
+                cfg!(native_development) && !cfg!(fs_development_make),
+            ),
+            (
+                0x9c0000,
+                176 * 1024,
+                cfg!(native_development) && !cfg!(fs_development_make),
+            ),
             (0x9c0000, 176 * 1024 + 1, false),
             (0x9c0001, 27_728, false),
+            (
+                0xb00000,
+                1,
+                cfg!(all(native_development, fs_development_make)),
+            ),
+            (
+                0xb00000,
+                320 * 1024,
+                cfg!(all(native_development, fs_development_make)),
+            ),
+            (0xb00000, 0, false),
+            (0xb00000, 320 * 1024 + 1, false),
+            (0xb00001, 4096, false),
+            (0xaff000, 4096, false),
+            (0xb50000, 4096, false),
         ] {
             LAST.with(|last| *last.borrow_mut() = None);
             let status = native.exec_cached(0xb0000106, 15, &args, address, length);
@@ -340,25 +371,28 @@ mod host_trap {
         let mut native = Native;
         let args = [0; FILE_ARGUMENT_BYTES];
         for address in [0x910000, 0x954000] {
-            assert_eq!(
-                native.exec_cached(0xb0000106, 15, &args, address, 208088),
-                0
-            );
+            LAST.with(|last| *last.borrow_mut() = None);
+            let status = native.exec_cached(0xb0000106, 15, &args, address, 208088);
+            assert_eq!(status, if cfg!(fs_development_make) { -22 } else { 0 });
             LAST.with(|last| {
                 assert_eq!(
                     *last.borrow(),
-                    Some((
-                        0x2300b,
-                        [
-                            0xa001,
-                            0xb0000106,
-                            address as u64,
-                            15,
-                            args.as_ptr() as u64,
-                            208088
-                        ]
-                    ))
-                )
+                    if cfg!(fs_development_make) {
+                        None
+                    } else {
+                        Some((
+                            0x2300b,
+                            [
+                                0xa001,
+                                0xb0000106,
+                                address as u64,
+                                15,
+                                args.as_ptr() as u64,
+                                208088,
+                            ],
+                        ))
+                    }
+                );
             });
         }
         for (address, length) in [

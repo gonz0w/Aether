@@ -2,6 +2,19 @@
 //! Private userland filesystem policy, derived from the pinned readonly owner.
 //! No native bridge or client wire is selected by this module.
 #![no_std]
+#[cfg(all(
+    fs_development_make,
+    not(all(
+        fs_development,
+        fs_package_hash,
+        fs_package_query,
+        fs_package_import,
+        fs_package_import_later
+    ))
+))]
+compile_error!("development-make requires its complete closed development selection");
+#[cfg(all(fs_development_make, fs_package_hash_cold))]
+compile_error!("development-make cannot select the cold hash engine");
 #[cfg(all(fs_namespace, fs_lifetimes, not(fs_mixed)))]
 compile_error!("namespace and lifetime profiles are exclusive");
 #[cfg(all(fs_mixed, not(all(fs_namespace, fs_lifetimes))))]
