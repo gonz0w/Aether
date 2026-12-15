@@ -10,8 +10,8 @@ installer project. Do not attach the preview as a boot disk.
 Choose the **installed** preview for a system built for one selected disk.
 It carries the matching kernel, OpenZFS engine, sys-init supervisor, Zsh
 and offline package bundle. The default **development** preview still
-expects the live fixture and cannot be staged. Disk-only startup, shell
-persistence and recovery from the live ISO remain in #238.
+expects the live fixture and cannot be staged. For disk-only startup and
+reboot checks see the [installed engine](NATIVE-INSTALLED-ENGINE.md#boot-the-staged-disk-once).
 
 ## Prepare the inputs
 
@@ -58,10 +58,13 @@ inputs+=(--installed-build "$installed" --installed-receipt-sha256 "$receipt"
          --installed-backing "$backing")
 ```
 
-Inspect the selected inputs.
+Inspect the selected inputs. For a stopped installation, set `media` to
+its private directory and save the output once as shown below. For a
+standalone preview run the inspection without redirecting its output.
+Keep the original selection if the file already exists.
 
 ```sh
-python3 -B scripts/uefi_bundle.py inspect "${inputs[@]}"
+(set -C && python3 -B scripts/uefi_bundle.py inspect "${inputs[@]}" > "${media:?}/inspection.json")
 ```
 
 Review every path, length and digest, both installation pins, the settings
@@ -106,7 +109,7 @@ only after verifying the installed build receipt, reconstructing the
 `AENFS015` envelope from the early binaries and original base, and
 recomputing both pins for that envelope and target. The trusted build
 receipt binds the kernel hash to those pins. Inspect, prepare and verify
-leave the backing unopened. The future launcher must provide fresh observations
+leave the backing unopened. The installed launcher provides fresh observations
 under the [launch contract](NATIVE-INSTALLED-ENGINE.md#required-launch-contract).
 
 | Path | Contents |
@@ -159,6 +162,69 @@ and the three reviewed pins. It grants no boot authority. On interruption,
 a missing receipt or a mismatch, isolate the disk. Preserve the attempt and
 reconcile the stopped backing against the approved inputs read-only. Never
 clear the marker, replay a write or boot an uncertain image.
+
+## Inspect interrupted staging
+
+Keep the target detached. Confirm the staging process, QEMU and every
+other writer have stopped. Preserve the private media directory, including
+the original `inspection.json`, cold plan, receipts and `esp-stage/attempt.json`.
+Use this check only if there is no published `esp-stage/result.json` and
+no installed launch attempt. Keep any `result.tmp` as evidence. Never
+rename it into place.
+
+From the repository root, use the three digests reviewed **before** staging.
+Do not take them from the interrupted disk or its attempt. The original
+build and preview files can be absent.
+
+```sh
+python3 -B scripts/uefi_reconcile.py --media "$media" \
+  --cold-receipt-sha256 "$cold" --selection-sha256 "$selection" \
+  --preview-sha256 "$preview"
+```
+
+The inspector checks both stops and the pinned installation, selection,
+attempt, backing identity, size and GPT. Under a shared advisory lock it
+hashes the whole disk twice in one pass. For the cold comparison it
+substitutes zeros for the previously empty EFI partition. Any difference
+outside that partition blocks classification.
+
+Exit 0 means the inspection completed. Read `efi` in the JSON on stdout.
+
+| Value | Observation |
+| --- | --- |
+| `blank` | Every EFI byte is zero. The attempt is still spent. |
+| `partial or different` | Nonzero EFI bytes differ from the reviewed preview. The point of interruption is unknown. |
+| `matches preview` | The full partition matches. Successful completion was never confirmed. |
+
+Every report sets `boot_allowed` and `retry_allowed` to false. The command
+prints a blocked diagnostic on stderr. Exit 2 means the evidence or disk
+could not be verified. Exit 64 means invalid arguments. Keep the target
+and evidence isolated for review in all cases. This command cannot
+publish a receipt, mount the root, repair data or authorize a new attempt.
+
+## Get an independent live shell
+
+Leave the suspect disk detached, even if the EFI bytes matched. For local
+access use a [fresh development ISO](../sys-init/docs/DEVELOPMENT-IMAGE.md#build)
+and a new private session under `userland/build`. Review the ISO, pinned
+fixture and command separately and obtain approval for one offline boot.
+Use the build guide's `image`, `session` and `sources` paths. In a foreground
+terminal run the following once.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$(command -v qemu-system-x86_64)" --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+At `AETHER-ZSH> ` enter `print -r -- "$HOME"`, check for `/home` and use
+`exit 0` for clean shutdown. For a scripted check, append `--check first`
+to the same command in place of the interactive session. It checks file
+operations, package import, verification and execution on a fresh 1 GiB fixture.
+Use one CPU, 256 MiB, no network and the existing 60-second prompt,
+330-second session and 360-second total limits. Confirm clean export and
+host stop. On failure preserve the session and stop without retry.
+The shell uses its own disposable disk and defaults. It cannot access
+or recover files from the detached installation.
 
 ## Focused checks
 

@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Bounded EFI writes and failure handling over tiny disposable host files."""
+"""Bounded EFI writes and failure handling over disposable host files."""
+import contextlib
+import fcntl
 import hashlib
+import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -10,6 +14,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import uefi_reconcile as recovery
 import uefi_stage as stage
 
 START = 1024
@@ -152,9 +157,7 @@ class UefiStage(unittest.TestCase):
 
 
 class StoppedMedia(unittest.TestCase):
-    def test_exact_receipt_chain_and_denials(self):
-        from test_storage_partition import sample_inputs
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+    def chain(self, root, records, guids):
         for folder in ('run', 'cold-run'):
             (root / folder).mkdir()
             stage.save(root / folder / 'stop.json', dict(stopped=True, qemu_exit=0))
@@ -164,7 +167,6 @@ class StoppedMedia(unittest.TestCase):
             stage.save(path, data)
             return stage.roots.digest(path)
 
-        records, guids = sample_inputs()
         plan = stage.partition.make_plan(records, 71, guids, readonly=True)
         (root / 'cold-plan.bin').write_bytes(plan)
         plan_pin = hashlib.sha256(plan).hexdigest()
@@ -188,6 +190,14 @@ class StoppedMedia(unittest.TestCase):
                     installation_state='verified', first_boot_state='prepared', plan_sha256=plan_pin,
                     iso_sha256=records[0][4], review_sha256=save('cold-review.json', review))
         pin = save('cold-run/result.json', cold)
+        return pin, selected, plan
+
+    def test_exact_receipt_chain_and_denials(self):
+        from test_storage_partition import sample_inputs
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        records, guids = sample_inputs()
+        pin, selected, plan = self.chain(root, records, guids)
+        installation = selected['installation']
         self.assertEqual(stage.admission(root, pin, selected), (records[2], plan))
         for change in (dict(runtime='development'), dict(installed=dict(backing=34)),
                        dict(pool_guid=99), dict(leaf_guid=99), dict(esp_first_lba=2047),
@@ -199,6 +209,165 @@ class StoppedMedia(unittest.TestCase):
         (root / 'cold-run/stop.json').write_text(json.dumps(dict(stopped=False, qemu_exit=0)))
         with self.assertRaises(ValueError):
             stage.admission(root, pin, selected)
+
+    def interrupted(self, fault):
+        from test_storage_partition import sample_inputs
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(stage, 'ROOT', root))
+        media = root / 'userland/build/media'
+        media.mkdir(mode=0o700, parents=True)
+        records, guids = sample_inputs()
+        path = media / 'blank.raw'
+        with path.open('x+b') as disk:
+            disk.truncate(stage.DISK_BYTES)
+            metadata = stage.gpt.metadata(guids)
+            for i, lba in enumerate(stage.gpt.WRITE_LBAS):
+                disk.seek(lba * 512)
+                disk.write(metadata[i * 512:i * 512 + 512])
+            disk.seek(stage.START + stage.SIZE)
+            disk.write(b'protected root bytes')
+            disk.flush()
+            records[2] = stage.inventory.observe([disk])[0]
+        pin, selected, _ = self.chain(media, records, guids)
+        raw = (json.dumps(selected, sort_keys=True, separators=(',', ':')) + '\n').encode()
+        selection = hashlib.sha256(raw).hexdigest()
+        stage.save(media / 'inspection.json', dict(selection=selected, selection_sha256=selection))
+        preview = root / 'preview'
+        with preview.open('xb') as stream:
+            stream.truncate(stage.SIZE)
+            stream.write(b'primary')
+            stream.seek(512)
+            stream.write(b'body')
+        digest = stage.roots.digest(preview)
+        args = (media, pin, selected, selection, preview, digest)
+        write = stage.write_at
+
+        def interrupt(stream, offset, data):
+            if fault == 'blank' or offset == 0:
+                raise InterruptedError('Interrupted stage')
+            write(stream, offset, data)
+
+        failure = (patch.object(stage.os, 'rename', side_effect=InterruptedError('Lost publication'))
+                   if fault == 'complete' else patch.object(stage, 'write_at', side_effect=interrupt))
+        with failure, self.assertRaises(InterruptedError):
+            stage.stage(*args)
+        return args
+
+    def test_interrupted_before_first_write(self):
+        self.check_interruption('blank', 'blank')
+
+    def test_interrupted_before_primary_sector(self):
+        self.check_interruption('body', 'partial or different')
+
+    def test_interrupted_before_publication(self):
+        self.check_interruption('complete', 'matches preview')
+
+    def check_interruption(self, fault, state):
+        args = self.interrupted(fault)
+        media, cold, _, selection, preview, digest = args
+        disk = media / 'blank.raw'
+        before = stage.roots.digest(disk)
+        attempt = media / 'esp-stage/attempt.json'
+        original = attempt.read_bytes()
+        with disk.open('rb') as stream:
+            stream.seek(stage.START)
+            self.assertEqual(stream.read(7), b'primary' if fault == 'complete' else bytes(7))
+            stream.seek(stage.START + 512)
+            self.assertEqual(stream.read(4), bytes(4) if fault == 'blank' else b'body')
+        with self.assertRaises((FileExistsError, ValueError)):
+            stage.stage(*args)
+        preview.unlink()
+        output, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            status = recovery.main(['--media', str(media), '--cold-receipt-sha256', cold,
+                                    '--selection-sha256', selection, '--preview-sha256', digest])
+        self.assertEqual(status, 0, errors.getvalue())
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['efi'], state)
+        self.assertEqual(report['disk_sha256'], before)
+        self.assertFalse(report['boot_allowed'])
+        self.assertFalse(report['retry_allowed'])
+        self.assertIn('detached', errors.getvalue())
+        self.assertEqual(attempt.read_bytes(), original)
+        self.assertFalse((media / 'esp-stage/result.json').exists())
+        self.assertEqual(stage.roots.digest(disk), before)
+
+    def test_reconcile_requires_exact_evidence_and_unchanged_protected_bytes(self):
+        media, cold, _, selection, _, digest = self.interrupted('blank')
+        for pins in [('0' * 64, selection, digest), (cold, '0' * 64, digest), (cold, selection, '0' * 64)]:
+            with self.subTest(pins=pins), self.assertRaises(ValueError):
+                recovery.inspect(media, *pins)
+        disk = media / 'blank.raw'
+
+        def inspect():
+            return recovery.inspect(media, cold, selection, digest)
+
+        with disk.open('r+b') as stream:
+            stream.seek(stage.START + stage.SIZE)
+            stream.write(b'X')
+            stream.flush()
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                inspect()
+            stream.seek(stage.START + stage.SIZE)
+            stream.write(b'p')
+            stream.seek(0)
+            stream.write(b'X')
+            stream.flush()
+            with self.assertRaisesRegex(ValueError, 'GPT'):
+                inspect()
+            stream.seek(0)
+            stream.write(bytes(1))
+        disk.rename(media / 'retired')
+        with disk.open('xb') as replacement:
+            replacement.truncate(stage.DISK_BYTES)
+        with self.assertRaisesRegex(recovery.Blocked, 'backing'):
+            inspect()
+        disk.unlink()
+        (media / 'retired').rename(disk)
+        result = media / 'esp-stage/result.json'
+        result.touch()
+        with self.assertRaisesRegex(recovery.Blocked, 'published result'):
+            inspect()
+        result.unlink()
+        (media / 'installed-run').mkdir()
+        with self.assertRaisesRegex(recovery.Blocked, 'installed boot'):
+            inspect()
+        (media / 'installed-run').rmdir()
+        attempt = media / 'esp-stage/attempt.json'
+        attempt.unlink()
+        with self.assertRaises(FileNotFoundError):
+            inspect()
+        attempt.write_text('{}')
+        with self.assertRaisesRegex(recovery.Blocked, 'attempt differs'):
+            inspect()
+
+    def test_reconcile_refuses_change_during_scan(self):
+        media, cold, _, selection, _, digest = self.interrupted('blank')
+        scan = recovery.scan
+
+        def replace_after_scan(*args):
+            report = scan(*args)
+            (media / 'blank.raw').rename(media / 'retired')
+            (media / 'blank.raw').touch()
+            return report
+
+        with patch.object(recovery, 'scan', replace_after_scan):
+            with self.assertRaisesRegex(recovery.Blocked, 'changed during'):
+                recovery.inspect(media, cold, selection, digest)
+
+    def test_reconcile_refuses_a_live_writer(self):
+        media, cold, _, selection, _, digest = self.interrupted('blank')
+        with (media / 'blank.raw').open('r+b') as disk:
+            fcntl.lockf(disk, fcntl.LOCK_EX | fcntl.LOCK_NB, 1)
+            result = subprocess.run([sys.executable, '-B', '-c',
+                'import sys; from pathlib import Path; import uefi_stage, uefi_reconcile; '
+                'uefi_stage.ROOT = Path(sys.argv[1]); raise SystemExit(uefi_reconcile.main(sys.argv[2:]))',
+                str(stage.ROOT), '--media', str(media), '--cold-receipt-sha256', cold,
+                '--selection-sha256', selection, '--preview-sha256', digest],
+                cwd=ROOT / 'scripts', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b'busy', result.stderr)
+        self.assertEqual(result.stdout, b'')
 
     def test_failed_attempt_consumes_grant_even_if_disk_is_unchanged(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
