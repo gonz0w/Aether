@@ -154,7 +154,48 @@ Keep the receipts private. Invalid usage exits 64. On failure or interruption
 inspect the attempt, serial capture and transport record if available.
 Confirm the emulator has stopped before inspecting media. Treat a missing
 or uncertain export as a recovery case. Never remove the attempt directory
-to retry. Reboot persistence and live recovery are separate checks.
+to retry. Live recovery requires a separate check.
+
+## Verify persistence on a second boot
+
+For a separately approved pair, use a freshly staged disk. Skip the single
+boot above. Keep the same stage pin, inspection and installed build for
+both launches. Each invocation starts one VM and has the same resource,
+shutdown and recovery requirements as the single boot.
+
+```sh
+python3 -B scripts/installed_boot.py --media "$media" \
+  --stage-receipt-sha256 "$stage_pin" --selection "$media/inspection.json" \
+  --installed-build "$installed" --save
+```
+
+After the settings query, Zsh writes the six bytes `abcdef` to
+`/home/saved` and runs `pkg import` for bytecount. Require `WRITE 0`,
+`installed bytecount 0.1` and `IMPORT 0` at the corresponding prompts.
+Check the clean export, changed disk digest and unchanged protected
+ranges. Review `installed-run/result.json` with mode `save` and state
+`exported and stopped` against the plan, serial capture, transport and
+stopped disk. Set `save_pin` to its independently verified SHA-256.
+Only after the second launch review, run the following command.
+
+```sh
+python3 -B scripts/installed_boot.py --media "$media" \
+  --stage-receipt-sha256 "$stage_pin" --selection "$media/inspection.json" \
+  --installed-build "$installed" --reboot-from-sha256 "$save_pin"
+```
+
+The launcher reconstructs the original plan and checks the saved export
+against the locked backing and protected ranges. It uses a distinct
+generation, the post-export disk digest and fresh firmware variables.
+Zsh reads the file, verifies bytecount and executes `/pkg/bytecount --decimal`
+with the file as input. Expect `abcdef SAVED 0`, `verified bytecount 0.1`,
+`VERIFY 0`, a count of `6` and `RUN 0`. The second boot never installs a
+package. Require one collected child, both original workers reclaimed,
+clean export and confirmed stop. Check the returned digest against
+`installed-reboot/result.json` with mode `readback` and the original
+save receipt digest. Keep both attempt directories intact. An interrupted
+or failed operation stops the sequence. Neither result permits a third
+boot or establishes recovery after power loss.
 
 ## Service boundary
 
