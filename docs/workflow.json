@@ -10,8 +10,8 @@
     },
     "docs/NATIVE-UEFI-BUNDLE.md": {
       "status": "experimental-reference",
-      "validation": "Check the installed receipt, boot members and target, compare the full FAT32 preview and inspect its files independently.",
-      "gap": "Host preview only. No partition writes, firmware launch or installed-root runtime."
+      "validation": "Verify the installed selection and FAT32 preview. Check stopped media, single-use staging, full readback and protected ranges.",
+      "gap": "Host staging on one disposable layout only. No firmware launch or installed-root runtime."
     },
     "docs/NATIVE-ROOT-POOL.md": {
       "status": "experimental-reference",
@@ -308,7 +308,7 @@
     "scripts/uefi_bundle.py": {
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",
       "manual": "excluded-internal",
-      "reason": "Prepare or verify a private EFI preview for the development or installed profile."
+      "reason": "Prepare or verify EFI previews and stage an installed preview on a stopped disposable disk."
     },
     "scripts/native_installer.py": {
       "reference": "docs/NATIVE-INSTALLER.md",
@@ -603,10 +603,10 @@
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",
       "owner": "userland and image assembly",
       "budget_seconds": 180,
-      "command": "python3 -B tests/test_uefi_bundle.py and the Rust host and bare-target commands in the reference.",
-      "invariants": "Bind the selected target and installation to the reviewed payload. Compare every sector. Preserve existing previews.",
-      "oracle": "Match the independent directory and FAT walk. Reject changes to files, target, metadata, padding or length.",
-      "gaps": "Development and installed previews only. No disk grant, UEFI execution or persistence claim."
+      "command": "PYTHONPATH=tests python3 -B -m unittest test_uefi_stage test_uefi_bundle and the Rust host and bare-target commands in the reference.",
+      "invariants": "Bind the selected target and installation to the reviewed payload. Compare every sector. Preserve existing previews and all non-EFI bytes.",
+      "oracle": "Match the independent directory and FAT walk. Reject changed inputs, uncertain completion and repeated staging.",
+      "gaps": "Host fixtures only. Real staging requires separate review. No UEFI execution or persistence claim."
     },
     {
       "id": "AT-FIRST-BOOT",

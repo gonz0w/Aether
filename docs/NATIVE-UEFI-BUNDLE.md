@@ -2,16 +2,16 @@
 
 This [#238](https://github.com/gonz0w/Aether/issues/238) tool builds a
 256 MiB FAT32 **preview file** for the [fixed EFI partition](NATIVE-STORAGE-GPT.md).
-It never mounts a filesystem, opens a target disk, starts QEMU or installs
+Only the explicit `stage` action can write the EFI partition on a stopped,
+disposable QEMU disk. No action mounts a filesystem, starts QEMU or installs
 a boot entry. Keep the installer’s selection and confirmation in the
 installer project. Do not attach the preview as a boot disk.
 
 Choose the **installed** preview for a system built for one selected disk.
 It carries the matching kernel, OpenZFS engine, sys-init supervisor, Zsh
 and offline package bundle. The default **development** preview still
-expects the live fixture. Both produce local files only. Writing the
-EFI partition, reading it back on the virtual disk, starting the installed
-shell, checking persistence and recovering from the live ISO remain in #238.
+expects the live fixture and cannot be staged. Disk-only startup, shell
+persistence and recovery from the live ISO remain in #238.
 
 ## Prepare the inputs
 
@@ -105,8 +105,8 @@ retains the four shared modules. It replaces the kernel and fifth module
 only after verifying the installed build receipt, reconstructing the
 `AENFS015` envelope from the early binaries and original base, and
 recomputing both pins for that envelope and target. The trusted build
-receipt binds the kernel hash to those pins. The tool does not open or
-lock the backing. The future launcher must provide fresh observations
+receipt binds the kernel hash to those pins. Inspect, prepare and verify
+leave the backing unopened. The future launcher must provide fresh observations
 under the [launch contract](NATIVE-INSTALLED-ENGINE.md#required-launch-contract).
 
 | Path | Contents |
@@ -126,6 +126,40 @@ selection digest bytes provide a stable volume serial. The target record
 contains hashes for the other ten files. It grants no access and cannot
 approve itself.
 
+## Stage once on a stopped disposable disk
+
+Use only the 512 MiB raw disk from the [root creation and read-only cold
+verification](NATIVE-ROOT-POOL.md) with the same installed base and settings.
+Require successful export, both confirmed stops and unchanged cold media.
+Keep the private media directory intact. Stop all other users of the backing.
+The lock is advisory and requires cooperating users on a trusted host.
+
+Review the installed selection against the cold result, including the
+backing, GPT, pool, leaf and installation. Set `media` to that private
+directory directly under `userland/build`, `cold` to the reviewed SHA-256
+of its `cold-run/result.json` and `preview` to the approved digest of
+`esp.fat`. With separate write approval, use the installed array above once.
+
+```sh
+python3 -B scripts/uefi_bundle.py stage "${approved[@]}" --media "$media" \
+  --cold-receipt-sha256 "$cold" --preview-sha256 "$preview"
+```
+
+Stage verifies the complete preview again, checks the receipt chain and
+takes an exclusive lock on the same direct file through readback. It
+rechecks the backing and both GPTs, records the attempt in `esp-stage/`
+and requires an all-zero EFI partition. Only LBAs 2048–526335 may change.
+It flushes the partition body before writing and flushing the primary boot
+sector. This ordering cannot make a partial write safe to boot.
+
+Require exit 0, a matching `stage_receipt_sha256` for `esp-stage/result.json`
+and independent verification of the FAT tree and all bytes outside the
+partition. The receipt binds both disk observations, the protected digest
+and the three reviewed pins. It grants no boot authority. On interruption,
+a missing receipt or a mismatch, isolate the disk. Preserve the attempt and
+reconcile the stopped backing against the approved inputs read-only. Never
+clear the marker, replay a write or boot an uncertain image.
+
 ## Focused checks
 
 Use a new temporary output directory for the two Rust commands and remove
@@ -139,5 +173,5 @@ rustc +1.98.0 --edition=2024 --test userland/experiments/uefi-bundle.rs -o "$tmp
 "$tmp/esp-tests"
 rustc +1.98.0 --edition=2024 --target=x86_64-unknown-none --crate-type=rlib \
   --crate-name=uefi_bundle -C panic=abort -O userland/experiments/uefi-bundle.rs -o "$tmp/libuefi_bundle.rlib"
-python3 -B tests/test_uefi_bundle.py -v
+PYTHONPATH=tests python3 -B -m unittest -v test_uefi_stage test_uefi_bundle
 ```
