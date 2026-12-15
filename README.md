@@ -91,8 +91,10 @@ their limits.
 A separate [serial installer image](docs/NATIVE-INSTALLER.md) boots into
 a native numbered menu. Its optional [read-only storage profile](docs/NATIVE-STORAGE-INVENTORY.md)
 shows the live ISO, a seeded OpenZFS disk and a blank disk in QEMU.
-You can inspect those facts and cancel to a clean halt. The separate
-installer project owns disk selection and installation.
+You can inspect those facts and cancel to a clean halt. The
+[staged offline installer](docs/NATIVE-OFFLINE-INSTALL.md) connects this
+inventory to native GPT, OpenZFS installation and two disk-only boots on
+one disposable QEMU target. The separate installer project owns the UI.
 
 ## One repository, four components
 

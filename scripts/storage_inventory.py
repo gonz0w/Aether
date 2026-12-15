@@ -49,10 +49,10 @@ def open_direct(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
 
 
-def open_media(stack, out=OUT):
+def open_media(stack, out=OUT, *, iso=None):
     files = []
     blank = out / 'blank.raw'
-    for path in (out / 'image/aether.iso', out / 'namespace-pool.img', blank):
+    for path in (iso or out / 'image/aether.iso', out / 'namespace-pool.img', blank):
         identity(path.lstat())
         files.append(stack.enter_context(open(path, 'r+b' if path == blank else 'rb', opener=open_direct)))
     return files
@@ -131,18 +131,19 @@ def media_args(stack, files, manifest, order):
     return args, fds
 
 
-def launch(boot, expected, direction):
+def launch(boot, expected, direction, *, directory=OUT, media=None, blank_bytes=BLANK_BYTES):
     reverse = direction == 'reverse'
-    if reverse and not (OUT / 'forward/passed').is_file():
+    if reverse and not (directory / 'forward/passed').is_file():
         raise ValueError('Forward observation has not passed')
-    out = OUT / direction
+    out = directory / direction
     out.mkdir()
-    pinned = json.loads((OUT / 'bindings.json').read_text())
+    pinned = json.loads((directory / 'bindings.json').read_text())
+    iso = directory / 'image/aether.iso'
     order = (2, 1) if reverse else (1, 2)
     with ExitStack() as stack:
-        files = open_media(stack)
+        files = open_media(stack, media or directory, iso=iso)
         before = observe(files)
-        validate(before, expected)
+        validate(before, expected, blank_bytes)
         if before != pinned:
             raise ValueError('Prepared media replaced')
         wire, reply = describe(before, order, secrets.randbelow(2**64 - 1) + 1)
@@ -150,7 +151,7 @@ def launch(boot, expected, direction):
         manifest.write_bytes(wire)
         args, fds = media_args(stack, files, manifest, order)
         try:
-            boot(expected, False, out=out, iso=ISO, media=args, fds=fds, reply=reply)
+            boot(expected, False, out=out, iso=iso, media=args, fds=fds, reply=reply)
         finally:
             after = observe(files)
             (out / 'after.json').write_text(json.dumps(after) + '\n')

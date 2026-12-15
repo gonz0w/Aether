@@ -420,6 +420,23 @@ impl<B: Backend, C: Clock> Owner<B, C> {
 #[cfg(test)]
 mod development_tests {
     use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    #[derive(Clone, Copy, Default)]
+    struct Publication {
+        calls: usize,
+        applied: usize,
+        candidate: bool,
+        published: bool,
+        drops: usize,
+    }
+    #[derive(Clone, Copy)]
+    enum PublicationFault {
+        None,
+        BeforeEffect,
+        LostAfterEffect,
+        WrongCompletion(Completion),
+    }
     struct Storage {
         effects: usize,
         fail: bool,
@@ -431,6 +448,19 @@ mod development_tests {
         make_occupied: bool,
         renamed: bool,
         size: u64,
+        publication: Option<Rc<Cell<Publication>>>,
+        publication_fault: PublicationFault,
+    }
+    impl Drop for Storage {
+        fn drop(&mut self) {
+            if let Some(record) = self.publication.clone() {
+                let mut observed = record.get();
+                observed.candidate = self.lookup(node(2, 2), b"candidate").is_ok();
+                observed.published = self.lookup(node(2, 2), b"bytecount").is_ok();
+                observed.drops += 1;
+                record.set(observed);
+            }
+        }
     }
     struct Time;
     impl Clock for Time {
@@ -531,6 +561,17 @@ mod development_tests {
             _: Utc,
         ) -> Result<Completion, Lost> {
             self.effects += 1;
+            if let Some(record) = &self.publication {
+                assert!(matches!(operation, ImportMutation::Rename {
+                    source, destination, child, from: b"candidate", to: b"bytecount"
+                } if source.object == 2 && destination.object == 2 && child.object == 4));
+                let mut observed = record.get();
+                observed.calls += 1;
+                record.set(observed);
+            }
+            if matches!(self.publication_fault, PublicationFault::BeforeEffect) {
+                return Err(Lost);
+            }
             if self.fail {
                 return Err(Lost);
             }
@@ -549,6 +590,17 @@ mod development_tests {
                     }
                 }
                 _ => unreachable!(),
+            }
+            if let Some(record) = &self.publication {
+                let mut observed = record.get();
+                observed.applied += 1;
+                observed.published = self.published;
+                record.set(observed);
+            }
+            match self.publication_fault {
+                PublicationFault::LostAfterEffect => return Err(Lost),
+                PublicationFault::WrongCompletion(completion) => return Ok(completion),
+                _ => (),
             }
             Ok(Completion {
                 error: 0,
@@ -571,6 +623,8 @@ mod development_tests {
                 make_occupied: false,
                 renamed: false,
                 size: 0,
+                publication: None,
+                publication_fault: PublicationFault::None,
             },
             Time,
             1,
@@ -1196,6 +1250,68 @@ mod development_tests {
         assert_eq!(owner.mutation_attempts(), 1);
         assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
     }
+    fn interrupted_publication(fault: PublicationFault, expected: Error, applied: bool) {
+        let (mut owner, admin, pkg, _home) = setup();
+        let file = owner
+            .lookup(1, admin.session, pkg.handle, b"candidate", Rights::new(22).unwrap())
+            .unwrap();
+        let observed = Rc::new(Cell::new(Publication::default()));
+        let storage = owner.backend.as_mut().unwrap();
+        storage.publication = Some(observed.clone());
+        storage.publication_fault = fault;
+        assert_eq!(
+            owner.import_rename(1, admin.session, (pkg.handle, pkg.handle),
+                                file.handle, b"candidate", b"bytecount"),
+            Err(expected)
+        );
+        assert!(owner.poisoned && owner.backend.is_none());
+        assert!(owner.handles.iter().all(Option::is_none));
+        assert!(owner.connections.iter().all(Option::is_none));
+        assert_eq!(owner.mutation_attempts(), 1);
+        assert_eq!(owner.import_guard.lease(node(4, 0)).unwrap().name(), b"candidate");
+        let record = observed.get();
+        assert_eq!((record.calls, record.applied, record.drops), (1, usize::from(applied), 1));
+        assert_eq!((record.candidate, record.published), (!applied, applied));
+        for _ in 0..2 {
+            assert_eq!(
+                owner.import_rename(1, admin.session, (pkg.handle, pkg.handle),
+                                    file.handle, b"candidate", b"bytecount"),
+                Err(Error::Poisoned)
+            );
+            assert_eq!(
+                owner.lookup(1, admin.session, pkg.handle, b"bytecount", Rights::READ),
+                Err(Error::Poisoned)
+            );
+        }
+        owner.shutdown();
+        assert_eq!(owner.mutation_attempts(), 1);
+        assert_eq!((observed.get().calls, observed.get().drops), (1, 1));
+    }
+
+    #[test]
+    fn development_package_publication_interruption_retires_without_replay() {
+        interrupted_publication(PublicationFault::BeforeEffect, Error::Uncertain, false);
+        interrupted_publication(PublicationFault::LostAfterEffect, Error::Uncertain, true);
+    }
+
+    #[test]
+    fn development_package_publication_wrong_completion_never_accepts() {
+        for completion in [
+            Completion { error: 0, txg: 0, bytes_staged: 0, state: 2 },
+            Completion { error: 0, txg: 1, bytes_staged: 1, state: 2 },
+            Completion { error: 0, txg: 1, bytes_staged: 0, state: 0 },
+            Completion { error: 5, txg: 1, bytes_staged: 0, state: 2 },
+            Completion { error: 28, txg: 0, bytes_staged: 0, state: 0 },
+        ] {
+            let expected = if completion.error == 28 {
+                Error::Backend(28)
+            } else {
+                Error::WriteFailed(completion)
+            };
+            interrupted_publication(PublicationFault::WrongCompletion(completion), expected, true);
+        }
+    }
+
     #[test]
     fn development_rename_updates_held_provenance_and_uncertain_effect_retires() {
         let (mut owner, admin, _pkg, home) = setup();
