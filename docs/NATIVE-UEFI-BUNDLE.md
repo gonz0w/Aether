@@ -6,13 +6,12 @@ It never mounts a filesystem, opens a target disk, starts QEMU or installs
 a boot entry. Keep the installer’s selection and confirmation in the
 installer project. Do not attach the preview as a boot disk.
 
-The preview uses real x86_64 development binaries. Its filesystem engine
-expects the development pool. The [installed OpenZFS service](NATIVE-INSTALLED-ENGINE.md)
-builds separately and has yet to be included in the bundle. The installed
-runtime must consume the verified settings and open the intended pool before
-starting Zsh. Partition write authority, readback on the virtual disk,
-disk-only boots, persistent package and file checks and recovery from an
-independent live ISO remain in #238.
+Choose the **installed** preview for a system built for one selected disk.
+It carries the matching kernel, OpenZFS engine, sys-init supervisor, Zsh
+and offline package bundle. The default **development** preview still
+expects the live fixture. Both produce local files only. Writing the
+EFI partition, reading it back on the virtual disk, starting the installed
+shell, checking persistence and recovering from the live ISO remain in #238.
 
 ## Prepare the inputs
 
@@ -43,11 +42,35 @@ The following commands use a Bash or Zsh array to keep one input set.
 ```sh
 inputs=(--build "$image" --settings "$settings" --install-lock-sha256 "$pin"
         --gpt-guids "$gpt_guids" --pool-guid "$pool_guid" --leaf-guid "$leaf_guid")
+```
+
+For the installed preview, build the
+[installed partition profile](NATIVE-INSTALLED-ENGINE.md#installed-partition-profile)
+from the same base, settings, pool, leaf and GPT identities. Use the
+same decimal backing identity. Set `installed` to its output directory.
+Check `engine.json` against the build record, its `session.kernel`
+hashes and the selected target. Set `receipt` to the independently
+reviewed SHA-256 of that file. Append these options as a group before
+inspection. For a development preview omit all three.
+
+```sh
+inputs+=(--installed-build "$installed" --installed-receipt-sha256 "$receipt"
+         --installed-backing "$backing")
+```
+
+Inspect the selected inputs.
+
+```sh
 python3 -B scripts/uefi_bundle.py inspect "${inputs[@]}"
 ```
 
 Review every path, length and digest, both installation pins, the settings
 digest, build report and device identities against independent inputs.
+For an installed preview require `runtime` equal to `installed`, schema
+`aether-esp-installed-v1` and the expected backing, target and receipt
+digests under `installed`. A development preview keeps the original
+`aether-esp-preview-v1` schema and `development` runtime. Keep the same
+inputs for all three actions. A partial installed selection is an error.
 Only after review set `selection` to the approved `selection_sha256`.
 Choose a fresh directory directly under `userland/build`.
 
@@ -77,7 +100,14 @@ handle. Its caller owns input validation and the complete ordered pass.
 This is a fixed-layout producer, with no support for general FAT editing.
 The [host tool](../scripts/uefi_bundle.py) reuses pkg-mgr preflight and
 sys-init's envelope builder, checks the Limine pins and compares the kernel
-and all five modules to the selected optical build.
+and all five modules to the selected optical build. The installed path
+retains the four shared modules. It replaces the kernel and fifth module
+only after verifying the installed build receipt, reconstructing the
+`AENFS015` envelope from the early binaries and original base, and
+recomputing both pins for that envelope and target. The trusted build
+receipt binds the kernel hash to those pins. The tool does not open or
+lock the backing. The future launcher must provide fresh observations
+under the [launch contract](NATIVE-INSTALLED-ENGINE.md#required-launch-contract).
 
 | Path | Contents |
 | --- | --- |

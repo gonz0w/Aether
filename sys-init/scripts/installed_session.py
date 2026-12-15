@@ -21,6 +21,11 @@ def checked_members(engine, supervisor, files, settings, result, fit):
     return {**files, 'filesystem.elf': engine, 'owner.bin': supervisor}
 
 
+def envelope(members):
+    """Keep installed boot and preview reconstruction on the same wire format."""
+    return b'AENFS015' + image.pack_envelope('development', members['filesystem.elf'], members, None)[8:]
+
+
 def build(work, source, settings, result, tools, backing, guids):
     files = offline_base.inputs(source, result['installed']['manifest_sha256'])
     paths = {name: Path(tools[name]['path']) for name in ('zig', 'rustc', 'objdump', 'objcopy')}
@@ -32,7 +37,7 @@ def build(work, source, settings, result, tools, backing, guids):
 
     # Only the installed parser admits this envelope. A build without a
     # target selection checks the same geometry and discards the envelope.
-    packed = b'AENFS015' + image.pack_envelope('development', members['filesystem.elf'], members, None)[8:]
+    packed = envelope(members)
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         scratch = Path(tmp)
         (scratch / 'envelope.bin').write_bytes(packed)

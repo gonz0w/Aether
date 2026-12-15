@@ -22,6 +22,8 @@ import base_install
 import offline_base
 from offline_base import image
 import first_boot
+import installed_partition
+import installed_session
 
 SIZE = 256 * 1024 * 1024
 SCHEMA = 'aether-esp-preview-v1'
@@ -41,7 +43,7 @@ def inventory(payload):
             for name, data in zip(NAMES[:-1], payload, strict=True)}
 
 
-def selection(guids, pool, leaf, installation, report_pin, payload):
+def selection(guids, pool, leaf, installation, report_pin, payload, *, installed=None):
     if not re.fullmatch('[0-9a-f]{96}', guids):
         raise ValueError('Invalid GPT identity')
     validate_guids(bytes.fromhex(guids))
@@ -52,6 +54,8 @@ def selection(guids, pool, leaf, installation, report_pin, payload):
                   root='rpool/ROOT/default', installation=installation,
                   esp_first_lba=2048, esp_bytes=SIZE,
                   image_report_sha256=report_pin, members=inventory(payload))
+    if installed is not None:
+        record.update(schema='aether-esp-installed-v1', runtime='installed', installed=installed)
     raw = (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
     return [*payload, raw]
 
@@ -89,6 +93,47 @@ def modules(iso, report, kernel, native):
     return result
 
 
+def installed_payload(args, identity, items, live_kernel):
+    """Reconstruct #275 from the reviewed receipt and the original offline base."""
+    root = args.installed_build.absolute()
+    raw = image.read_member(root, 'engine.json', 1 << 20)
+    if digest(raw) != args.installed_receipt_sha256:
+        raise PreviewError('Installed build receipt changed. Check the reviewed digest.')
+    report = json.loads(raw, object_pairs_hook=offline_base.unique)
+    session = report['session']
+    expected = dict(identity, pool_guid=args.pool_guid, leaf_guid=args.leaf_guid, dataset='rpool/ROOT/home')
+    if report['installed'] != expected or session['profile'] != 'installed':
+        raise ValueError('Wrong installed root or base')
+
+    original, owner, shell, data, settings, _ = items
+    files = {'filesystem.elf': original, 'owner.bin': owner, 'zsh.elf': shell,
+             'helper.elf': shell, 'boot-data.bin': data}
+    engine = image.read_member(root, 'filesystem.elf', offline_base.LIMITS['filesystem.elf'])
+    supervisor = image.read_member(root, 'owner/owner.bin', offline_base.LIMITS['owner.bin'])
+    fit = json.loads(image.read_member(root, 'owner/owner.json', 1 << 20),
+                     object_pairs_hook=offline_base.unique)
+    members = installed_session.checked_members(engine, supervisor, files, settings, report, fit)
+    if (session['members'] != {k: digest(v) for k, v in members.items()}
+            or report['bytes'] != len(engine) or session['owner_bytes'] != len(supervisor)
+            or image.read_member(root, 'owner/first-boot.bin', 80) != settings):
+        raise ValueError('Wrong early service or settings')
+
+    native = installed_session.envelope(members)
+    if image.read_member(root, 'envelope.bin') != native:
+        raise ValueError('Installed envelope differs from the selected members')
+    kernel = image.read_member(root, 'bin/aether')
+    pins = installed_partition.selection(args.installed_backing, bytes.fromhex(args.gpt_guids),
+                                         args.pool_guid, args.leaf_guid, native)
+    target = dict(backing=args.installed_backing, gpt=args.gpt_guids, envelope_sha256=pins[:32].hex(),
+                  target_sha256=pins[32:].hex(), kernel_sha256=digest(kernel))
+    if (session['kernel'] != target or kernel == live_kernel
+            or kernel[:7] != b'\x7fELF\x02\x01\x01' or kernel[18:20] != b'\x3e\x00'):
+        raise ValueError('Wrong installed kernel or target')
+    binding = dict(backing=args.installed_backing, receipt_sha256=digest(raw),
+                   target_sha256=target['target_sha256'])
+    return kernel, native, binding
+
+
 def inputs(args):
     build = args.build.absolute()
     iso = build / 'iso'
@@ -116,9 +161,13 @@ def inputs(args):
                       for name in ('limine/BOOTX64.EFI', 'limine/LICENSE'))
     if digest(loader) != image.BOOT_PINS['limine/BOOTX64.EFI'] or digest(notice) != image.BOOT_PINS['limine/LICENSE']:
         raise ValueError('Boot dependency changed')
-    payload = [loader, config, kernel, *modules(iso, report, kernel, native), native,
-               image.read_member(ROOT, 'LICENSE', 16384), notice]
-    return selection(args.gpt_guids, args.pool_guid, args.leaf_guid, identity, digest(raw), payload)
+    shared = modules(iso, report, kernel, native)
+    binding = None
+    if args.installed_build is not None:
+        kernel, native, binding = installed_payload(args, identity, items, kernel)
+    payload = [loader, config, kernel, *shared, native, image.read_member(ROOT, 'LICENSE', 16384), notice]
+    return selection(args.gpt_guids, args.pool_guid, args.leaf_guid, identity, digest(raw), payload,
+                     installed=binding)
 
 
 def compile_tool(tmp):
@@ -182,10 +231,16 @@ def main():
     parser.add_argument('--gpt-guids', required=True, help='disk, EFI and ZFS GUIDs in GPT byte order, as hex')
     parser.add_argument('--pool-guid', type=int, required=True)
     parser.add_argument('--leaf-guid', type=int, required=True)
+    parser.add_argument('--installed-build', type=Path, help='matched installed kernel and session build')
+    parser.add_argument('--installed-receipt-sha256', help='reviewed engine.json SHA-256')
+    parser.add_argument('--installed-backing', type=int, help='selected direct backing identity')
     parser.add_argument('--install-record-sha256')
     parser.add_argument('--selection-sha256')
     parser.add_argument('--work', type=Path, help='private preview directory under userland/build')
     args = parser.parse_args()
+    installed = (args.installed_build, args.installed_receipt_sha256, args.installed_backing)
+    if any(value is not None for value in installed) and not all(installed):
+        parser.error('Use --installed-build, --installed-receipt-sha256 and --installed-backing together')
     pins = (args.install_record_sha256, args.selection_sha256, args.work)
     if (args.action == 'inspect' and any(pin is not None for pin in pins)
             or args.action != 'inspect' and not all(pins)):
