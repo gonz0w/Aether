@@ -6,7 +6,7 @@
     "docs/NATIVE-INSTALLED-ENGINE.md": {
       "status": "experimental-reference",
       "validation": "Verify service selection and lifecycle, then build the matched -Dnative-installed kernel and check its exclusive partition transfer.",
-      "gap": "Host checks and native compilation only. The trusted launcher, ESP staging and disk-only guest execution remain separate."
+      "gap": "The single-use disk-only check requires a separately reviewed disposable disk. Reboot persistence and recovery remain separate."
     },
     "docs/NATIVE-UEFI-BUNDLE.md": {
       "status": "experimental-reference",
@@ -305,6 +305,11 @@
     }
   },
   "tools": {
+    "scripts/installed_boot.py": {
+      "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
+      "manual": "excluded-internal",
+      "reason": "Drive one reviewed disk-only session with a pinned EFI stage receipt and a fresh launch generation."
+    },
     "scripts/uefi_bundle.py": {
       "reference": "docs/NATIVE-UEFI-BUNDLE.md",
       "manual": "excluded-internal",
@@ -583,10 +588,10 @@
       "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
       "owner": "kernel and sys-init",
       "budget_seconds": 120,
-      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_native_partition test_installed_engine && zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
+      "command": "PYTHONPATH=tests python3 -B -m unittest -v test_installed_boot test_native_partition test_installed_engine && zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
       "invariants": "One paired session, one exclusive generation-bound transfer and relative partition I/O only.",
       "oracle": "Deny changed selection, stale callers, mixed profiles, out-of-range access and reuse after retirement.",
-      "gaps": "Simulated device. Actual stopped backing custody, disk boot and recovery remain open."
+      "gaps": "Host checks cover descriptor custody and simulated device access. An actual disk boot requires separate approval."
     },
     {
       "id": "AT-INSTALLED-ENGINE",

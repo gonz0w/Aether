@@ -273,7 +273,7 @@ def stop(child, transfer, record, owned, deadline):
 
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
-            stdout_limit=LIMITS['stdout'], import_timing=False):
+            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=()):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
         raise ValueError('invalid serial stdout limit')
@@ -302,7 +302,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
             try:
                 child = subprocess.Popen(argv, stdin=subprocess.PIPE if manual or inputs else subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                         start_new_session=True, close_fds=True, preexec_fn=lambda: set_child_limits(file_limit),
+                                         start_new_session=True, close_fds=True, pass_fds=pass_fds,
+                                         preexec_fn=lambda: set_child_limits(file_limit),
                                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
                 record['pid'] = child.pid
                 transfer = Transfer(child, record, manual, stdout_limit,

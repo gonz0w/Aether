@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Boot one reviewed, stopped Aether disk in offline QEMU and check serial Zsh."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from deps import DEPS, LOCK, ROOT, verify
+import installed_partition as installed
+import storage_claim as claim
+import storage_gpt as gpt
+import storage_inventory as inventory
+import storage_partition as partition
+import storage_roots as roots
+import uefi_stage as stage
+
+sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
+import persistent_zsh_serial as serial
+
+INPUTS = (b'print -r -- "INSTALLED $AETHER_HOSTNAME $TERM $LC_ALL $TZ $HOME"\r',
+          b'exit 0\r')
+OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=\d+ descendants=0 '
+                   rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
+
+
+def admit(media, stage_pin, inspection, build):
+    """The reviewed stage receipt binds both the cold export and the installed selection."""
+    if not re.fullmatch('[0-9a-f]{64}', stage_pin):
+        raise ValueError('Missing stage pin')
+    receipt = roots.checked_json(media / 'esp-stage/result.json', stage_pin)
+    selected = roots.checked_json(inspection)['selection']
+    raw = (json.dumps(selected, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii')
+    if (receipt['state'] != 'staged and verified'
+            or receipt['first_lba'] * 512 != stage.START or receipt['bytes'] != stage.SIZE
+            or hashlib.sha256(raw).hexdigest() != receipt['selection_sha256']):
+        raise ValueError('Wrong stage or selection')
+    cold, _ = stage.admission(media, receipt['cold_receipt_sha256'], selected)
+    before = receipt['after']
+    if receipt['before'] != cold or before[:2] != cold[:2]:
+        raise ValueError('Staged disk differs from the exported backing')
+
+    member = selected['members']['BOOT/NATIVE.BIN']
+    envelope = claim.read_fixed(build / 'envelope.bin', member['bytes'])
+    settings = claim.read_fixed(build / 'owner/first-boot.bin', 80)
+    if hashlib.sha256(settings).hexdigest() != selected['installation']['first_boot_sha256']:
+        raise ValueError('Wrong installed settings')
+    pins = bytes.fromhex(member['sha256'] + selected['installed']['target_sha256'])
+    plan = installed.launch_plan(before, secrets.randbelow(2**64 - 1) + 1,
+                                 bytes.fromhex(selected['gpt_guids']), selected['pool_guid'],
+                                 selected['leaf_guid'], envelope, pins)
+    return before, plan, settings[16:].rstrip(b'\0'), receipt['preview_sha256']
+
+
+def verify_esp(disk, digest):
+    actual = hashlib.sha256()
+    for offset in range(stage.START, stage.START + stage.SIZE, stage.CHUNK):
+        actual.update(stage.read_at(disk, offset, stage.CHUNK))
+    if actual.hexdigest() != digest:
+        raise ValueError('EFI bundle changed')
+
+
+def command(out, qemu, variables, fds):
+    # Both fdset entries refer to one disk. QEMU probes read-only before opening writable.
+    return [qemu, '-no-user-config', '-nodefaults', '-machine', 'pc-q35-11.1',
+            '-accel', 'tcg', '-cpu', 'qemu64', '-smp', '1', '-m', '256M',
+            '-drive', f'if=pflash,format=raw,readonly=on,file={DEPS / "firmware/code.fd"}',
+            '-drive', f'if=pflash,format=raw,file={variables}',
+            '-add-fd', f'fd={fds[0]},set=3', '-add-fd', f'fd={fds[1]},set=3',
+            '-drive', 'if=none,id=root,format=raw,cache=writeback,file=/dev/fdset/3',
+            '-device', 'virtio-blk-pci,drive=root,addr=0x6,disable-modern=on,'
+                       'logical_block_size=512,physical_block_size=512,bootindex=1',
+            '-fw_cfg', f'name=opt/org.aether/installed-plan,file={out / "plan.bin"}',
+            '-fw_cfg', f'name=opt/org.aether/installed-snapshot,file={out / "snapshot.bin"}',
+            '-object', 'rng-random,id=random,filename=/dev/urandom',
+            '-device', 'virtio-rng-pci,rng=random,addr=0x4,disable-modern=on,max-bytes=1048576,period=1000',
+            '-rtc', 'base=2026-12-13T12:00:00,clock=vm', '-boot', 'strict=on',
+            '-nic', 'none', '-device', 'VGA,addr=0x1', '-display', 'none',
+            '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-no-shutdown']
+
+
+def check(raw, transport, hostname):
+    if (transport['status'] != 'complete' or transport['terminal'] != 'halt'
+            or not all(transport[k] is True for k in ('host_stop_confirmed', 'group_absent', 'capture_complete'))
+            or transport['returncode'] not in (0, -15)
+            or [s['accepted_bytes'] for s in transport['input_stages']] != list(map(len, INPUTS))):
+        raise ValueError('Incomplete session or uncertain shutdown')
+    text = raw.replace(b'\r', b'')
+    expected = b'\nINSTALLED ' + hostname + b' vt100 C UTC0 /home\n'
+    prompts = text.split(serial.PROMPT)
+    if (len(prompts) != 3 or prompts[1].count(expected) != 1
+            or len(OWNER.findall(prompts[2])) != 1 or not serial.HALT.search(prompts[2])
+            or text.count(b'AETHER NATIVE BLOCK PASS') != 1 or b'AETHER PANIC:' in text):
+        raise ValueError('Missing settings, Owner cleanup or halt')
+    for slot in (b'0', b'1'):
+        if (text.count(b'NATIVE terminal slot=' + slot + b' generation=1 kind=1 detail=0\n') != 1
+                or text.count(b'NATIVE CLEANUP v=1 slot=' + slot + b' generation=1 phase=7 ') != 1):
+            raise ValueError('Missing engine or shell reclamation')
+
+
+def session(out, qemu, fds, hostname):
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        variables = Path(temp) / 'vars.fd'
+        shutil.copyfile(DEPS / 'firmware/vars.fd', variables)
+        argv = command(out, qemu, variables, fds)
+        roots.save_json(out / 'qemu.json', dict(argv=argv, qemu_sha256=roots.digest(qemu)))
+        raw, transport = serial.capture(argv, file_limit=gpt.DISK_BYTES, inputs=INPUTS, pass_fds=fds)
+        roots.save_json(out / 'transport.json', transport)
+        claim.write_new(out / 'uart.bin', raw)
+        check(raw, transport, hostname)
+
+
+def run_locked(media, before, plan, hostname, stage_pin, qemu, esp_pin):
+    path = media / 'blank.raw'
+    if inventory.identity(path.lstat()) != before[:4]:
+        raise ValueError('Target identity changed')
+    out = media / 'installed-run'
+    # A close of ANY descriptor on this inode releases this process's record
+    # lock. Keep both handles open until the guest is reaped and reconciled.
+    with open(path, 'r+b', buffering=0, opener=inventory.open_direct) as disk, \
+            open(path, 'rb', buffering=0, opener=inventory.open_direct) as probe:
+        claim.lock_target(disk)
+        if (inventory.identity(os.fstat(probe.fileno())) != before[:4]
+                or inventory.observe([disk])[0] != before):
+            raise ValueError('Stopped backing differs from staging')
+        partition.verify_metadata(disk, plan)
+        verify_esp(disk, esp_pin)
+        protected = partition.protected_digest(disk)
+        out.mkdir(mode=0o700)
+        claim.write_new(out / 'plan.bin', plan)
+        claim.write_new(out / 'snapshot.bin', plan[8:120])
+        result = dict(stage_receipt_sha256=stage_pin, before=before, protected_sha256=protected,
+                      plan_sha256=hashlib.sha256(plan).hexdigest(),
+                      generation=int.from_bytes(plan[16:24], 'little'))
+        stage.save(out / 'attempt.json', result)
+        session(out, qemu, (disk.fileno(), probe.fileno()), hostname)
+        os.fsync(disk.fileno())
+        after = inventory.observe([disk])[0]
+        if after[:2] != before[:2] or partition.protected_digest(disk) != protected:
+            raise ValueError('Protected bytes or disk identity changed')
+        result.update(after=after, state='exported and stopped')
+    stage.save(out / 'result.tmp', result)
+    os.rename(out / 'result.tmp', out / 'result.json')
+    return result
+
+
+def launch(args):
+    media = args.media.absolute()
+    if (media.parent != ROOT / 'userland/build' or media.resolve(strict=True) != media
+            or not media.is_dir() or media.stat().st_mode & 0o077 or media.stat().st_uid != os.getuid()
+            or any(c in str(media) for c in ',\r\n')):
+        raise ValueError('Expected a private direct media directory')
+    before, plan, hostname, esp_pin = admit(media, args.stage_receipt_sha256,
+                                            args.selection, args.installed_build)
+    verify()
+    qemu = shutil.which('qemu-system-x86_64')
+    if not qemu or subprocess.check_output([qemu, '--version'], text=True, timeout=5).splitlines()[0] != (
+            'QEMU emulator version ' + LOCK['qemu']):
+        raise ValueError('Unexpected QEMU version')
+    print(f'[INFO] Booting disposable disk {before[0]} with writable OpenZFS.', file=sys.stderr)
+    run_locked(media, before, plan, hostname, args.stage_receipt_sha256, qemu, esp_pin)
+    print(json.dumps(dict(schema='aether-installed-boot-v1',
+                          result_sha256=roots.digest(media / 'installed-run/result.json'))))
+
+
+class Usage(argparse.ArgumentParser):
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(64, '[ERROR] Check the required launch arguments.\n')
+
+
+if __name__ == '__main__':
+    parser = Usage(description=__doc__, allow_abbrev=False,
+                   epilog='Single use. See docs/NATIVE-INSTALLED-ENGINE.md for preparation and recovery.')
+    parser.add_argument('--version', action='version', version='aether-installed-boot-v1')
+    parser.add_argument('--media', type=Path, required=True, help='private staged QEMU media directory')
+    parser.add_argument('--stage-receipt-sha256', required=True, help='reviewed esp-stage/result.json digest')
+    parser.add_argument('--selection', type=Path, required=True, help='saved installed inspection JSON')
+    parser.add_argument('--installed-build', type=Path, required=True, help='matching installed build directory')
+    try:
+        launch(parser.parse_args())
+    except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, subprocess.SubprocessError):
+        print('[ERROR] Installed boot incomplete. Confirm QEMU stopped and reconcile the disk before reuse.',
+              file=sys.stderr)
+        sys.exit(1)
