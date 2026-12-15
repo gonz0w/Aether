@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Locked installed-disk handoff over small disposable host files."""
+import fcntl
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+import installed_boot as boot
+
+
+class InstalledHandoff(unittest.TestCase):
+    def setUp(self):
+        self.media = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.disk = self.media / 'blank.raw'
+        self.disk.write_bytes(b'private disposable backing')
+        with self.disk.open('rb') as stream:
+            self.before = boot.inventory.observe([stream])[0]
+        self.plan = b'P' * 2728
+        self.pin = 'a' * 64
+        self.enterContext(patch.object(boot.partition, 'verify_metadata'))
+        self.protected = self.enterContext(patch.object(
+            boot.partition, 'protected_digest', return_value=self.pin))
+        self.esp = self.enterContext(patch.object(boot, 'verify_esp'))
+
+    def run_locked(self):
+        return boot.run_locked(self.media, self.before, self.plan, b'aether-test',
+                               'b' * 64, '/unused/qemu', 'c' * 64)
+
+    def lock_status(self):
+        command = """
+import fcntl, os, sys
+with open(sys.argv[1], 'r+b') as stream:
+    try:
+        fcntl.lockf(stream, fcntl.LOCK_EX | fcntl.LOCK_NB, 1, 0, os.SEEK_SET)
+    except BlockingIOError:
+        raise SystemExit(23)
+"""
+        return subprocess.run([sys.executable, '-B', '-c', command, str(self.disk)],
+                              capture_output=True, timeout=5)
+
+    def test_success_holds_one_backing_and_closes_both_descriptors(self):
+        held = []
+
+        def session(out, qemu, fds, hostname):
+            self.assertEqual(out, self.media / 'installed-run')
+            self.assertEqual(qemu, '/unused/qemu')
+            self.assertEqual(hostname, b'aether-test')
+            self.assertEqual(len(fds), 2)
+            self.assertEqual(len(set(fds)), 2)
+            expected = self.disk.stat()
+            for fd in fds:
+                actual = os.fstat(fd)
+                self.assertEqual((actual.st_dev, actual.st_ino, actual.st_size),
+                                 (expected.st_dev, expected.st_ino, expected.st_size))
+            access = {fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE for fd in fds}
+            self.assertEqual(access, {os.O_RDONLY, os.O_RDWR})
+            contention = self.lock_status()
+            self.assertEqual(contention.returncode, 23, contention.stderr.decode())
+            held.extend(fds)
+
+        with patch.object(boot, 'session', side_effect=session) as launch:
+            result = self.run_locked()
+        launch.assert_called_once()
+        self.assertEqual(result['after'], self.before)
+        self.assertEqual(result['protected_sha256'], self.pin)
+        self.esp.assert_called_once()
+        for fd in held:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+        unlocked = self.lock_status()
+        self.assertEqual(unlocked.returncode, 0, unlocked.stderr.decode())
+
+    def test_changed_content_or_replaced_backing_never_starts_session(self):
+        root = self.media
+        for replacement in (False, True):
+            with self.subTest(replacement=replacement):
+                self.media = root / ('replaced' if replacement else 'changed')
+                self.media.mkdir()
+                self.disk = self.media / 'blank.raw'
+                self.disk.write_bytes(b'private disposable backing')
+                with self.disk.open('rb') as stream:
+                    self.before = boot.inventory.observe([stream])[0]
+                if replacement:
+                    self.disk.rename(self.media / 'retired')
+                    self.disk.write_bytes(b'private disposable backing')
+                else:
+                    self.disk.write_bytes(b'changed disposable backing')
+                with patch.object(boot, 'session') as launch:
+                    with self.assertRaises((OSError, ValueError, RuntimeError)):
+                        self.run_locked()
+                launch.assert_not_called()
+                self.assertFalse((self.media / 'installed-run/result.json').exists())
+
+    def test_failed_session_consumes_attempt_and_closes_descriptors(self):
+        held = []
+
+        def fail(out, qemu, fds, hostname):
+            held.extend(fds)
+            raise RuntimeError('Unconfirmed guest completion')
+
+        with patch.object(boot, 'session', side_effect=fail) as launch:
+            with self.assertRaises(RuntimeError):
+                self.run_locked()
+            self.assertTrue((self.media / 'installed-run').is_dir())
+            self.assertFalse((self.media / 'installed-run/result.json').exists())
+            with self.assertRaises((OSError, ValueError, RuntimeError)):
+                self.run_locked()
+        launch.assert_called_once()
+        for fd in held:
+            with self.assertRaises(OSError):
+                os.fstat(fd)
+
+    def test_changed_protected_bytes_withhold_success_and_prevent_replay(self):
+        launched = False
+
+        def session(out, qemu, fds, hostname):
+            nonlocal launched
+            launched = True
+
+        self.protected.side_effect = lambda disk: ('d' * 64 if launched else self.pin)
+        with patch.object(boot, 'session', side_effect=session) as launch:
+            with self.assertRaises((OSError, ValueError, RuntimeError)):
+                self.run_locked()
+            self.assertFalse((self.media / 'installed-run/result.json').exists())
+            with self.assertRaises((OSError, ValueError, RuntimeError)):
+                self.run_locked()
+        launch.assert_called_once()
+
+
+class InstalledBoot(unittest.TestCase):
+    def test_only_matching_qemu_version_reaches_locked_handoff(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+
+        def version(argv, *, timeout, text=False):
+            return line.decode() if text else line
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        args = SimpleNamespace(media=root / 'userland/build/media', stage_receipt_sha256='c' * 64,
+                               selection=None, installed_build=None)
+        args.media.mkdir(mode=0o700, parents=True)
+        self.enterContext(patch.object(boot, 'ROOT', root))
+        self.enterContext(patch.object(boot, 'verify'))
+        self.enterContext(patch.object(boot, 'admit', return_value=([42], b'', b'lab', 'pin')))
+        self.enterContext(patch.object(boot.shutil, 'which', return_value='/unused/qemu'))
+        self.enterContext(patch.object(boot.subprocess, 'check_output', side_effect=version))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        boundary = self.enterContext(patch.object(boot, 'run_locked', side_effect=RuntimeError('at lock')))
+        line = b'QEMU emulator version other\n'
+        with self.assertRaises(ValueError):
+            boot.launch(args)
+        boundary.assert_not_called()
+        line = ('QEMU emulator version ' + boot.LOCK['qemu'] + '\n').encode()
+        with self.assertRaisesRegex(RuntimeError, 'at lock'):
+            boot.launch(args)
+        boundary.assert_called_once()
+
+    def test_launch_admission_binds_the_reviewed_export_and_session(self):
+        import hashlib
+        import json
+        from test_storage_partition import sample_inputs
+        records, guids = sample_inputs()
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / 'esp-stage').mkdir()
+        (root / 'owner').mkdir()
+        settings = b'AEBT0001' + bytes([1] * 4 + [0] * 4) + b'lab-7'.ljust(64, b'\0')
+        (root / 'owner/first-boot.bin').write_bytes(settings)
+        envelope = b'AENFS015early'
+        (root / 'envelope.bin').write_bytes(envelope)
+        cold = records[2]
+        before = [*cold[:4], 'a' * 64]
+        pins = boot.installed.selection(before[0], guids, 41, 42, envelope)
+        selected = dict(pool_guid=41, leaf_guid=42, gpt_guids=guids.hex(),
+                        members={'BOOT/NATIVE.BIN': dict(bytes=len(envelope), sha256=pins[:32].hex())},
+                        installed=dict(target_sha256=pins[32:].hex()),
+                        installation=dict(first_boot_sha256=hashlib.sha256(settings).hexdigest()))
+        inspection = root / 'inspection.json'
+        inspection.write_text(json.dumps(dict(selection=selected)))
+        canonical = (json.dumps(selected, sort_keys=True, separators=(',', ':')) + '\n').encode()
+        receipt = root / 'esp-stage/result.json'
+        boot.roots.save_json(receipt, dict(before=cold, after=before, state='staged and verified',
+                            first_lba=2048, bytes=256 << 20, preview_sha256='b' * 64,
+                            selection_sha256=hashlib.sha256(canonical).hexdigest(), cold_receipt_sha256='c' * 64))
+        pin = boot.roots.digest(receipt)
+        with patch.object(boot.stage, 'admission', return_value=(cold, b'')) as prior:
+            with patch.object(boot.secrets, 'randbelow', return_value=22):
+                observed, plan, host, esp = boot.admit(root, pin, inspection, root)
+            prior.assert_called_once_with(root, 'c' * 64, selected)
+            self.assertEqual((observed, host, esp), (before, b'lab-7', 'b' * 64))
+            self.assertEqual(plan, boot.installed.launch_plan(before, 23, guids, 41, 42, envelope, pins))
+            with self.assertRaises(ValueError):
+                boot.admit(root, 'f' * 64, inspection, root)
+            for path in (root / 'envelope.bin', root / 'owner/first-boot.bin', inspection):
+                original = path.read_bytes()
+                path.write_bytes(json.dumps(dict(selection={**selected, 'pool_guid': 43})).encode()
+                                 if path == inspection else bytes(len(original)))
+                with self.subTest(path=path.name), self.assertRaises(ValueError):
+                    boot.admit(root, pin, inspection, root)
+                path.write_bytes(original)
+
+    def test_offline_one_disk_only_and_settings_before_clean_halt(self):
+        out = Path('work')
+        argv = boot.command(out, 'qemu', out / 'vars.fd', (5, 6))
+        self.assertEqual(argv[argv.index('-nic') + 1], 'none')
+        self.assertNotIn('-cdrom', argv)
+        self.assertEqual(argv.count('-drive'), 3)
+        self.assertEqual(sum('/dev/fdset/3' in s for s in argv), 1)
+        self.assertIn('name=opt/org.aether/installed-snapshot,file=work/snapshot.bin', argv)
+        self.assertIn('name=opt/org.aether/installed-plan,file=work/plan.bin', argv)
+        self.assertTrue(any('virtio-blk-pci,drive=root,addr=0x6,' in s for s in argv))
+        transport = dict(status='complete', terminal='halt', host_stop_confirmed=True, group_absent=True,
+                         capture_complete=True, returncode=0,
+                         input_stages=[dict(accepted_bytes=len(command)) for command in boot.INPUTS])
+        raw = b'AETHER-ZSH> print ...\r\nINSTALLED lab-7 vt100 C UTC0 /home\r\nAETHER-ZSH> exit 0\r\n'
+        for slot in (b'1', b'0'):
+            raw += b'NATIVE terminal slot=' + slot + b' generation=1 kind=1 detail=0\n'
+            raw += b'NATIVE CLEANUP v=1 slot=' + slot + b' generation=1 phase=7 reclaimed=1\n'
+        raw += (b'AETHER DEVELOPMENT OWNER v=1 requests=23 descendants=0 root_status=0 pipe_cleanup=0 mode_cleanup=0\n'
+                b'NATIVE init halted ticks=389 idle=4 reclaimed=2\nAETHER NATIVE BLOCK PASS\n')
+        boot.check(raw, transport, b'lab-7')
+        for wrong in (b'lab-7', b'UTC0', b'phase=7', b'root_status=0', b'BLOCK PASS'):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                boot.check(raw.replace(wrong, b'changed'), transport, b'lab-7')
+        with self.assertRaises(ValueError):
+            boot.check(raw, dict(transport, host_stop_confirmed=False), b'lab-7')
+
+
+if __name__ == '__main__':
+    unittest.main()

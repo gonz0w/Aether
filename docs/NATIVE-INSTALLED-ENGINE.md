@@ -75,7 +75,7 @@ new selection.
 
 ### Required launch contract
 
-The trusted QEMU launcher remains work for #238. It must verify the last
+The [trusted QEMU launcher](../scripts/installed_boot.py) must verify the last
 successful export and the staged payload, lock and reobserve the stopped
 direct file, and hold the verified descriptor until confirmed shutdown.
 Exclude hotplug, alternate disks and outside writers. Supply one legacy
@@ -104,6 +104,57 @@ retire access. Clean halt requires confirmed close, normal engine exit
 with zero status, reclamation and the existing console and channel cleanup.
 Uncertain binding, I/O or shutdown requires a stop and reconciliation.
 Never reuse the queue or automatically retry the import.
+
+## Boot the staged disk once
+
+This internal check drives the interactive shell over serial. It writes
+to the OpenZFS partition during normal import, provisioning and export.
+Use the same trusted private workspace as for
+[EFI staging](NATIVE-UEFI-BUNDLE.md#stage-once-on-a-stopped-disposable-disk).
+Save the output of the installed inspection before preparing the preview.
+
+```sh
+python3 -B scripts/uefi_bundle.py inspect "${inputs[@]}" > "$media/inspection.json"
+```
+
+Finish staging, confirm the independent readback and review the inputs.
+Set `stage_pin` to the independently approved SHA-256 of
+`esp-stage/result.json`. Keep the creation, cold and staging records, the
+installed build and the original stopped disk. The launcher needs no ISO,
+seed, preview file or mounted filesystem. Exclude other users of the backing.
+The byte-zero lock coordinates cooperating launchers while leaving QEMU's
+own file locks available. Do not rename or replace files during the run.
+
+After separate review and authorization for one installed boot, run from
+the repository root with the pinned QEMU on PATH.
+
+```sh
+python3 -B scripts/installed_boot.py --media "$media" \
+  --stage-receipt-sha256 "$stage_pin" --selection "$media/inspection.json" \
+  --installed-build "$installed"
+```
+
+The host checks the selection and receipt chain, hashes the locked disk,
+checks both GPTs and the full EFI partition and supplies the bound records
+above. QEMU inherits read-only probe and writable descriptors for the same
+file. It uses one CPU, 256 MiB of RAM, fresh temporary firmware variables,
+no network and no optical drive. No serial input is accepted from the host
+operator. The check waits up to 60 seconds for the first prompt, prints
+the hostname, terminal, locale, timezone and home directory, then sends
+`exit 0` at the next prompt. The serial runner keeps its 64 KiB UART,
+330-second session and 360-second total limits.
+
+Require exit 0 and JSON schema `aether-installed-boot-v1` with
+`result_sha256` matching `installed-run/result.json`. Success requires
+the selected settings, both normal exits and reclaims, the sys-init cleanup
+and kernel halt records, confirmed emulator shutdown and unchanged bytes
+outside the OpenZFS partition. The result records the generation, plan
+digest and before and after disk observations. It grants no further launch.
+Keep the receipts private. Invalid usage exits 64. On failure or interruption
+inspect the attempt, serial capture and transport record if available.
+Confirm the emulator has stopped before inspecting media. Treat a missing
+or uncertain export as a recovery case. Never remove the attempt directory
+to retry. Reboot persistence and live recovery are separate checks.
 
 ## Service boundary
 
@@ -138,7 +189,7 @@ For the partition and its shared shutdown path, use the pinned Zig and
 Python from the repository root.
 
 ```sh
-PYTHONPATH=tests python3 -B -m unittest -v test_native_partition test_installed_engine
+PYTHONPATH=tests python3 -B -m unittest -v test_installed_boot test_native_partition test_installed_engine
 zig test kernel/arch/x86_64/storage_inventory.zig --cache-dir .zig-cache --global-cache-dir .zig-cache/global
 PYTHONPATH=tests python3 -B -m unittest -v test_storage_lifetime.StorageLifetime.test_actual_kernel_bodies_and_compiling_failure_controls test_native_af09_drain.NativeAf09Drain.test_pending_counter_arrival_orders
 ```
