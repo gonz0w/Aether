@@ -2779,7 +2779,17 @@
       "command": "Follow the opt-in offline Make procedure, including both profile checks. Use --with-make and --check first, install, make-install and make-cold in order after review. Each guest has 360 seconds including cleanup.",
       "invariants": "Separate AENFS017 selection, sealed fourth record, one verified staging window, conservative budget preflight and clean same-disk reopen.",
       "oracle": "Reject profile mismatch, invalid frames, replacement and extra arguments. Require all four verified records and the exact GNU Make version and exit on the stopped disk after reopen.",
-      "gaps": "Version only. No general build, installer, distribution or release proof."
+      "gaps": "Version and installation coverage. Recipe execution is checked separately."
+    },
+    {
+      "id": "AT-DEVELOPMENT-MAKE-RECIPES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1080,
+      "command": "Use the embedded --with-make image and one fresh guarded fixture. After separate review, run --check recipe-seed, recipe-build and recipe-rebuild in order. Stop on failure. Each guest has 360 seconds including cleanup.",
+      "invariants": "One verified Make parent, one foreground recipe command at a time, inherited I/O, fixed read-only Makefile and unchanged process and storage budgets.",
+      "oracle": "Verify installed wc and Make, version, exact source count, cold readback, changed count after editing sources, rejected command returning Make status 2, clean child reaping and halt.",
+      "gaps": "No arbitrary shell, recursive Make, compiler, incremental timestamp or installed-system qualification."
     },
     {
       "id": "AT-DEVELOPMENT-IMAGE",

@@ -24,6 +24,16 @@ int main(void)
     make[2] = NULL;
     make[1] = "-f";
     assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[1] = "-f/home/Makefile";
+    assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[2] = "count-files";
+    assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
+    assert(output[0] == 3);
+    make[2] = "X=changed";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[2] = "-j8";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[2] = NULL;
     make[1] = "--version";
     environment[6] = "MAKEFLAGS=-f/tmp/untrusted";
     assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));

@@ -4,6 +4,7 @@
 import argparse
 import importlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -43,7 +44,7 @@ def main():
     parser.add_argument('--sources', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument('--with-make', action='store_true', help='opt in to the four-package version probe')
+    selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
     selection.add_argument('--with-package-disk', action='store_true', help='prepare the image without the external Make payload')
     args = parser.parse_args()
     role = 'development-disk' if args.with_package_disk else 'development-make' if args.with_make else 'development'
@@ -60,7 +61,11 @@ def main():
     work.mkdir(mode=0o700)
 
     def run(script, *argv):
-        subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, check=True)
+        env = dict(os.environ)
+        env.pop('AETHER_MAKE_RECIPES', None)
+        if args.with_make and script == HERE / 'build-development-make.py':
+            env['AETHER_MAKE_RECIPES'] = '1'
+        subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, env=env, check=True)
 
     sdk = base / 'sdk'
     engine, shell, assets, owner = (work / name for name in ('engine', 'shell', 'assets', 'owner'))
@@ -81,6 +86,10 @@ def main():
     if args.with_make:
         run(HERE / 'build-development-make.py', '--work', work / 'make-fit',
             '--tools-lock', lock, '--sdk', sdk, '--archive', sources / 'make-4.4.1.tar.gz')
+        config = (work / 'make-fit/unpacked/make-4.4.1/src/config.h').read_text().splitlines()
+        if ('#define vfork fork' not in config or '#define HAVE_WORKING_FORK 1' not in config
+                or '#define USE_POSIX_SPAWN 1' in config):
+            raise ValueError('GNU Make must use the staged fork provider')
         make_args = ('--make-fit', work / 'make-fit')
     run(ROOT / 'scripts/r1_openzfs_engine.py', role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',

@@ -43,12 +43,20 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
 static int query_path(const char *path, char *const argv[])
 {
 #ifdef AEFD_DEVELOPMENT
-    if (!argv[1] || argv[2]) return 0;
+    if (!argv[1]) return 0;
 #ifdef AEFD_DEVELOPMENT_MAKE
-    if (!strcmp(path, "/pkg/make"))
-        return (!strcmp(argv[0], path) || !strcmp(argv[0], "make")) &&
-               !strcmp(argv[1], "--version");
+    if (!strcmp(path, "/pkg/make")) {
+        if (strcmp(argv[0], path) && strcmp(argv[0], "make")) return 0;
+        if (!strcmp(argv[1], "--version")) return !argv[2];
+        if (strcmp(argv[1], "-f/home/Makefile")) return 0;
+        if (!argv[2]) return 1;
+        if (argv[3] || !*argv[2] || argv[2][0] == '-') return 0;
+        size_t n = strnlen(argv[2], 65);
+        return n <= 64 && strspn(argv[2], "abcdefghijklmnopqrstuvwxyz"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == n;
+    }
 #endif
+    if (argv[2]) return 0;
     return (!strcmp(path, "/pkg/bytecount") &&
             (!strcmp(argv[0], path) || !strcmp(argv[0], "bytecount")) &&
             !strcmp(argv[1], "--decimal")) ||

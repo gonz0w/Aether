@@ -264,13 +264,88 @@ The Make checks exercise `pkg import make`, `pkg list`, `pkg verify make`,
 duplicate refusal and `/pkg/make --version`. Cold reopen requires the
 same exported disk identity and hash, the saved home file, all four
 verified packages, bytecount and the same Make output without a new import.
-For manual use select `--with-make` and omit `--check`. Only the version
-invocation with the six fixed development environment entries is admitted.
-The Make entry forwards the original CRT environment to its three-argument
-main. Expect upstream TMPDIR and getcwd diagnostics on this restricted
-profile. They grant no access to temporary files or working directories.
-No build recipes, general process launch, directory grants or installer
-support follow from this probe.
+For manual use select `--with-make` and omit `--check`. The version
+invocation retains its original restrictions and can report upstream
+TMPDIR and getcwd diagnostics.
+
+## Native Make recipes
+
+Build a fresh embedded image with `--with-make` as above. In Zsh, run
+`pkg import wc` and save these inputs on the first boot. The recipe uses
+a tab before each command. `printf` supplies it through `\t`.
+
+```sh
+print "int z;" > z.c
+print "int a;" > a.c
+print -rl -- *.c > sources
+printf '.PHONY: count bad\ncount:\n\t@/pkg/wc -l\n' > Makefile
+printf 'bad:\n\t@/pkg/wc -c\n' >> Makefile
+exit 0
+```
+
+After clean export and restart, install Make first to leave enough
+mutation attempts. Use the same ISO and session without the fixture.
+
+```sh
+pkg import make
+pkg verify make
+pkg verify wc
+/pkg/make -f/home/Makefile < sources > count
+cat count
+```
+
+Expect `2`. After another clean restart, check `cat count` before
+changing the inputs. Select a target explicitly on the next invocation.
+
+```sh
+print "int b;" > b.c
+print -rl -- *.c > sources
+/pkg/make -f/home/Makefile count < sources > count
+cat count
+/pkg/make -f/home/Makefile bad < sources
+print $?
+```
+
+Expect `3` for the new count. The deliberately unsupported `wc -c`
+command reports `Permission denied` and makes GNU Make return `2`.
+Redirections belong to Zsh. Opening
+an existing output with `>` can truncate it even if the recipe fails.
+
+The embedded build selects the staged fork provider. The linker excludes
+unsupported spawn and vfork calls during GNU configure and final link.
+The image builder checks the generated fork selection. The separately
+pinned read-only disk retains its version-only binary.
+
+This profile has no realtime clock. Its checked `time()` wrapper returns
+an error if the clock read fails. GNU Make can then print
+`Current time: Timestamp out of range` and substitute its own upper
+bound in 2514. This is not the file date. Use phony targets and check
+the exit status and output instead of relying on modification times.
+
+The FILE owner allows the recipe invocation to read `/home/Makefile`,
+observe cwd and check metadata for home and that file. Only an optional
+single target of 1–64 ASCII letters, digits, underscores or hyphens is
+accepted. It cannot start with a hyphen. The kernel checks Make against
+the fourth immutable package member before granting the existing one-level
+process role. Its copied child can execute a verified ordinary tool with
+the existing exact arguments and inherited descriptors. Only one command
+can run at a time. The child cannot start a shell, fork or invoke Make.
+Use direct commands and phony targets. General shell syntax, timestamp
+rebuilds, recursive Make, arbitrary flags and a compiler are outside this
+profile.
+
+For the scripted check, use a new private session. Review the inputs and
+stopped export before each step. Stop if any step fails.
+
+```sh
+session="$PWD/userland/build/recipe-session"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check recipe-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check recipe-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check recipe-rebuild
+```
 
 ## Read-only Make disk
 

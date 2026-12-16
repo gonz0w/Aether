@@ -115,6 +115,61 @@ MAKE_COLD = (
     *MAKE_CHECK,
 )
 
+RECIPE_VERIFY = (
+    b'pkg verify make; print "MV $?"\r',
+    b'pkg verify wc; print "WV $?"\r',
+)
+RECIPE_INPUTS = {
+    'recipe-seed': (
+        b'pkg import wc; print "WCADD $?"\r',
+        b'print "int z;" > z.c; print "int a;" > a.c\r',
+        b'print -rl -- *.c > sources; cat sources; print "FILES $?"\r',
+        b"printf '.PHONY: count bad\\ncount:\\n\\t@/pkg/wc -l\\n' > Makefile\r",
+        b"printf 'bad:\\n\\t@/pkg/wc -c\\n' >> Makefile\r",
+        b'cat Makefile; print "RULES $?"\r',
+        b'exit 0\r',
+    ),
+    'recipe-build': (
+        b'pkg import make; print "MADD $?"\r',
+        *RECIPE_VERIFY,
+        b'/pkg/make --version; print "MVERSION $?"\r',
+        b'/pkg/make -f/home/Makefile < sources > count; print "BUILD $?"\r',
+        b'cat count; print "RESULT $?"\r',
+        b'exit 0\r',
+    ),
+    'recipe-rebuild': (
+        *RECIPE_VERIFY,
+        b'cat count; print "SAVED $?"\r',
+        b'print "int b;" > b.c; print -rl -- *.c > sources\r',
+        b'/pkg/make -f/home/Makefile count < sources > count; print "BUILD $?"\r',
+        b'cat count; print "RESULT $?"\r',
+        b'/pkg/make -f/home/Makefile bad < sources; print "BAD $?"\r',
+        b'cat count; print "AFTER $?"\r',
+        b'exit 0\r',
+    ),
+}
+
+
+def check_recipe(text, mode, descendants):
+    expected = [b'verified make 4.4.1\nMV 0', b'verified wc 0.8.14\nWV 0', b'BUILD 0']
+    if mode == 'recipe-seed':
+        require(descendants == 0, 'unexpected external command during recipe setup')
+        expected = [b'installed wc 0.8.14\nWCADD 0', b'a.c\nz.c\nFILES 0',
+                    b'.PHONY: count bad\ncount:\n\t@/pkg/wc -l\nbad:\n\t@/pkg/wc -c\nRULES 0']
+    elif mode == 'recipe-build':
+        expected.extend([b'installed make 4.4.1\nMADD 0', b'2\nRESULT 0'])
+        require(text.count(MAKE_VERSION) == 1 and b'\nMVERSION 0\n' in text,
+                'missing Make version or exit')
+        require(descendants == 3, 'expected version, Make and one recipe child')
+    else:
+        expected.extend([b'2\nSAVED 0', b'3\nRESULT 0', b'make: /pkg/wc: Permission denied',
+                         b'BAD 2', b'3\nAFTER 0'])
+        require(descendants == 4, 'expected two Make and two recipe children')
+    require(text.count(b'\ninstalled ') == (0 if mode == 'recipe-rebuild' else 1),
+            'wrong number of package installations')
+    for line in expected:
+        require(text.count(b'\n' + line + b'\n') == 1, f'missing or duplicate recipe result {line!r}')
+
 
 def check_make(text, mode):
     expected = [b'bytecount 0.1\nwc 0.8.14\ntoybox-dev 0.8.14\nmake 4.4.1\nLIST 0',
@@ -150,6 +205,9 @@ def check(raw, mode, transport):
     if mode == 'manual':
         return
     text = raw.replace(b'\r', b'')
+    if mode in RECIPE_INPUTS:
+        check_recipe(text, mode, int(receipt[0][1]))
+        return
     if mode in ('make-install', 'make-cold'):
         require(int(receipt[0][1]) >= 1, 'missing Make collection')
         check_make(text, mode)
@@ -203,6 +261,7 @@ def selection(args, mode):
     disk_profile = getattr(args, 'with_package_disk', False)
     package = getattr(args, 'package_disk', None)
     require(not (disk_profile and args.with_make), 'choose one development profile')
+    require(mode not in RECIPE_INPUTS or args.with_make, 'recipe checks require --with-make')
     require(disk_profile or package is None, '--package-disk requires --with-package-disk')
     if disk_profile:
         require(mode != 'make-install' or package is not None, 'Make import requires its read-only disk')
@@ -308,6 +367,8 @@ def run(args):
                     and (mode != 'install' or previous['mode'] == 'first')
                     and (mode != 'make-install' or previous['mode'] == 'install')
                     and (mode != 'make-cold' or previous['mode'] == 'make-install')
+                    and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
+                    and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
             before = boot.written_native_media_snapshot(disk, previous['after'])
         identity = boot.identity(disk)
@@ -326,7 +387,7 @@ def run(args):
             state.rename(stage / 'prior.json')
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
-                                 inputs={'first': FIRST, 'install': INSTALL, 'cold': COLD,
+                                 inputs={**RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
                                          'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ()))
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
@@ -355,12 +416,13 @@ if __name__ == '__main__':
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install', 'make-cold'))
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install',
+                                            'make-cold', *RECIPE_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
         parser.error('Make checks require --with-make or --with-package-disk')
-    if options.check and (options.check == 'first') != bool(options.fixture):
-        parser.error('only first boot requires --fixture')
+    if options.check and (options.check in ('first', 'recipe-seed')) != bool(options.fixture):
+        parser.error('only first and recipe-seed require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

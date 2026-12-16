@@ -348,6 +348,67 @@ mod tests {
         }
     }
 
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    #[test]
+    fn development_make_and_recipe_inherit_streams_without_a_pipe_factory() {
+        let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
+        let make = Identity::admitted(2, 1, 0xb0000103).unwrap();
+        let recipe = Identity::admitted(3, 1, 0xb0000104).unwrap();
+        let mut streams =
+            State::new([None; 3], core::array::from_fn(|_| SessionPipe::new())).unwrap();
+        let mut plan = Plan {
+            identity: root,
+            shell: 1,
+            parent: fd_startup::SUPERVISOR_PID,
+            generation: 1,
+            bindings: [Binding::default(); 16],
+            sources: [Source::default(); SOURCE_COUNT],
+            history: [0; PIPE_COUNT],
+        };
+        // FILE ownership is checked separately. Preserve the actual redirected
+        // selectors as Make passes its inherited stdin/stdout to the command.
+        plan.bindings[0] = Binding {
+            kind: 3,
+            selector: 4,
+            cloexec: 0,
+        };
+        plan.bindings[1] = Binding {
+            kind: 3,
+            selector: 6,
+            cloexec: 0,
+        };
+        streams.stage_from(Caller::Parent, make.pid, &plan).unwrap();
+        streams.child_ready(make.pid).unwrap();
+        plan.identity = make;
+        plan.parent = root.pid;
+        streams.commit_exec(caller(make), &mut plan).unwrap();
+        streams.retire_factory(caller(make)).unwrap();
+        let mut create = [0; 32];
+        create[..4].copy_from_slice(&82u32.to_le_bytes());
+        assert!(matches!(
+            streams.request(caller(make), &create, |_, _| panic!("serial")),
+            Outcome::Reply(raw) if word(&raw, 0) as i32 == -13
+        ));
+        streams.stage_from(caller(make), recipe.pid, &plan).unwrap();
+        streams.child_ready(recipe.pid).unwrap();
+        plan.identity = recipe;
+        plan.parent = make.pid;
+        let inherited = plan.bindings;
+        streams.commit_exec(caller(recipe), &mut plan).unwrap();
+        assert_eq!(plan.bindings, inherited);
+        assert_eq!(streams.retire_factory(caller(recipe)), Err(-13));
+        assert!(matches!(
+            streams.request(caller(recipe), &create, |_, _| panic!("serial")),
+            Outcome::Reply(raw) if word(&raw, 0) as i32 == -13
+        ));
+        streams.confirmed_terminal(caller(recipe)).unwrap();
+        streams.release_reclaimed(recipe.pid).unwrap();
+        assert_eq!(streams.validate_context(caller(recipe), &plan), Err(-13));
+        plan.identity = make;
+        plan.parent = root.pid;
+        assert_eq!(streams.validate_context(caller(make), &plan), Ok(()));
+    }
+
     #[test]
     fn interactive_launch_retains_rc_loading_and_has_canonical_bounded_arguments() {
         let mut raw = [0xff; owner_control::FILE_ARGUMENT_BYTES];

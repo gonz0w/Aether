@@ -195,8 +195,7 @@ impl<'a> Arguments<'a> {
 }
 #[cfg(fs_development)]
 fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package, Error> {
-    if a.argc != 2
-        || a.envc != 6
+    if a.envc != 6
         || ![
             b"PATH=/pkg".as_slice(),
             b"LC_ALL=C",
@@ -208,6 +207,17 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
         .iter()
         .all(|v| a.env[..a.envc].contains(v))
     {
+        return Err(Error::Remote(-13));
+    }
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    if path == b"/pkg/make"
+        && matches!(a.args[0], b"make" | b"/pkg/make")
+        && a.args[1] == b"-f/home/Makefile"
+        && (a.argc == 2 || a.argc == 3 && make_target(a.args[2]))
+    {
+        return Ok(source::Package::Make);
+    }
+    if a.argc != 2 {
         return Err(Error::Remote(-13));
     }
     let (name, argument, package): (&[u8], &[u8], _) = match path {
@@ -232,6 +242,26 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
 fn development_requires_stdin(path: &[u8]) -> bool {
     path != b"/pkg/bytecount" && !(cfg!(fs_development_make) && path == b"/pkg/make")
 }
+
+#[cfg(all(fs_development_make, not(fs_development_disk)))]
+fn make_target(name: &[u8]) -> bool {
+    (1..=64).contains(&name.len())
+        && name[0] != b'-'
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+#[cfg(all(fs_development_make, not(fs_development_disk)))]
+fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
+    match op {
+        9 => true, // getcwd
+        1 => path == b"/home/Makefile",
+        16 => path == b"/home/Makefile" && flags & !64 == 1,
+        8 | 10 | 21 | 22 => matches!(path, b"/home" | b"/home/Makefile"),
+        _ => false,
+    }
+}
 pub struct Files<T: Channel> {
     descriptions: Descriptions<Source<T>, VIEWS>,
     views: [Option<Binding>; VIEWS],
@@ -240,6 +270,12 @@ pub struct Files<T: Channel> {
     sequence: [u64; VIEWS],
     pending: [bool; VIEWS],
     ticket: Option<(Binding, Exec)>,
+    // At most one foreground Make and one uncommitted copy. Bind both
+    // to complete process and map generations, never a reusable slot.
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    maker: Option<Binding>,
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    recipe_copy: Option<Binding>,
     #[cfg(all(fs_package_import, not(fs_development)))]
     scopes: [Scope; VIEWS],
     #[cfg(all(fs_package_import, not(fs_development)))]
@@ -267,6 +303,11 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            {
+                core::ptr::addr_of_mut!((*pointer).maker).write(None);
+                core::ptr::addr_of_mut!((*pointer).recipe_copy).write(None);
+            }
             #[cfg(all(fs_package_import, not(fs_development)))]
             {
                 core::ptr::addr_of_mut!((*pointer).scopes).write([Scope::Full; VIEWS]);
@@ -343,6 +384,11 @@ impl<T: Channel> Files<T> {
         self.views[c] = Some(child);
         self.cwd[c] = self.cwd[p];
         self.shell[c] = true;
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        if self.maker == Some(parent) {
+            self.shell[c] = false;
+            self.recipe_copy = Some(child);
+        }
         #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.scopes[c] = match self.scopes[p] {
@@ -374,6 +420,16 @@ impl<T: Channel> Files<T> {
         self.pending[i] = false;
         self.views[i] = None;
         self.shell[i] = false;
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        {
+            if self.maker == Some(b) {
+                self.maker = None;
+                self.recipe_copy = None;
+            }
+            if self.recipe_copy == Some(b) {
+                self.recipe_copy = None;
+            }
+        }
         self.cwd[i] = source::PM;
         #[cfg(all(fs_package_import, not(fs_development)))]
         {
@@ -931,14 +987,16 @@ impl<T: Channel> Files<T> {
     #[cfg(fs_development)]
     pub fn fork_allowed(&mut self, b: Binding) -> Result<(), Error> {
         let i = self.view(b)?;
-        if i == 0
-            && self.shell[i]
+        let allowed = i == 0 && self.shell[i];
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        let allowed = allowed || self.maker == Some(b);
+        if allowed
             && !self.pending[i]
             && self.ticket.is_none()
             && !self.open_node(source::WC_IMPORT)
             && !self.open_node(source::TOOLS_IMPORT)
             && !(cfg!(fs_development_make) && self.open_node(20))
-            && self.views[1..].iter().all(Option::is_none)
+            && self.views[1..].iter().flatten().all(|v| *v == b)
         {
             Ok(())
         } else {
@@ -959,7 +1017,10 @@ impl<T: Channel> Files<T> {
         {
             let i = self.view(b)?;
             let a = Arguments::parse(raw)?;
-            if i == 0 || !self.shell[i] || self.pending[i] || self.ticket.is_some() {
+            let allowed = self.shell[i];
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            let allowed = allowed || self.recipe_copy == Some(b) && path != b"/pkg/make";
+            if i == 0 || !allowed || self.pending[i] || self.ticket.is_some() {
                 return Err(Error::Remote(-13));
             }
             let package = development_command(path, &a)?;
@@ -976,9 +1037,15 @@ impl<T: Channel> Files<T> {
                 }
             }
             let image = self.descriptions.source.executable_for(package)?;
-            let exec = Exec::Tool {
-                address: image.as_ptr() as usize,
-                length: image.len(),
+            let address = image.as_ptr() as usize;
+            let length = image.len();
+            let exec = Exec::Tool { address, length };
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            let exec = if package == source::Package::Make && a.args[1] == b"-f/home/Makefile" {
+                // Role 3 is the existing one-level fork-capable tool role.
+                Exec::Find { address, length }
+            } else {
+                exec
             };
             self.ticket = Some((b, exec));
             Ok(exec)
@@ -1137,6 +1204,15 @@ impl<T: Channel> Files<T> {
         };
         self.views[i] = Some(next);
         self.shell[i] = exec == Exec::Shell;
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        {
+            if matches!(exec, Exec::Find { .. }) {
+                self.maker = Some(next);
+            }
+            if self.recipe_copy == Some(b) {
+                self.recipe_copy = None;
+            }
+        }
         #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.scopes[i] = scope;
@@ -1227,7 +1303,12 @@ impl<T: Channel> Files<T> {
             // Installed programs receive inherited descriptors only. The
             // interactive root alone may ask the package manager to install.
             #[cfg(fs_development)]
-            if (!self.shell[i] && !matches!(op, 2..=7 | 14 | 17 | 24))
+            let allowed = self.shell[i] || matches!(op, 2..=7 | 14 | 17 | 24);
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            let allowed = allowed
+                || self.maker == Some(binding) && make_observation(op, c, &workspace[..b as usize]);
+            #[cfg(fs_development)]
+            if !allowed
                 || (i != 0
                     && matches!(op, 1 | 16)
                     && workspace[..b as usize].starts_with(b"/dev/pkg/"))
@@ -1661,6 +1742,56 @@ mod development_command_tests {
         a.env[6] = b"MAKEFLAGS=";
         a.envc = 7;
         assert!(development_command(b"/pkg/make", &a).is_err());
+    }
+    #[test]
+    fn only_embedded_make_accepts_the_fixed_recipe_path() {
+        let mut a = arguments();
+        let enabled = cfg!(all(fs_development_make, not(fs_development_disk)));
+        a.args[1] = b"-f/home/Makefile";
+        assert_eq!(development_command(b"/pkg/make", &a).is_ok(), enabled);
+        a.argc = 3;
+        a.args[2] = b"count-files";
+        assert_eq!(development_command(b"/pkg/make", &a).is_ok(), enabled);
+        for target in [
+            b"".as_slice(),
+            b"-j8",
+            b"X=1",
+            b"../other",
+            b"two words",
+            &[b'a'; 65],
+        ] {
+            a.args[2] = target;
+            assert!(development_command(b"/pkg/make", &a).is_err());
+        }
+        a.argc = 2;
+        a.args[1] = b"-f/home/other";
+        assert!(development_command(b"/pkg/make", &a).is_err());
+    }
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    #[test]
+    fn make_may_only_open_the_makefile_for_reading() {
+        assert!(make_observation(9, 0, b""));
+        assert!(make_observation(21, 0, b"/home"));
+        assert!(make_observation(10, 0, b"/home/Makefile"));
+        for flags in 0..256 {
+            assert_eq!(
+                make_observation(16, flags, b"/home/Makefile"),
+                matches!(flags, 1 | 65)
+            );
+        }
+        for path in [
+            b"/pkg/wc".as_slice(),
+            b"/dev/pkg/import",
+            b"/home/other",
+            b"/home/../Makefile",
+        ] {
+            for op in [1, 8, 10, 16, 21, 22] {
+                assert!(!make_observation(op, 1, path));
+            }
+        }
+        for op in [13, 18, 19, 20, 23, 25, 26] {
+            assert!(!make_observation(op, 0, b"/home/Makefile"));
+        }
     }
     #[test]
     fn existing_commands_keep_their_arguments_and_input_rules() {

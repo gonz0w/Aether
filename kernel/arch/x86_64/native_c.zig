@@ -3802,7 +3802,8 @@ fn execOperation(f: *const Frame) *const Frame {
         }
         return select();
     }
-    if ((queryEnabled() and (f.rdx != 0xc001 or !hashProcessValid(slot, true) or (importEnabled() and s.import_find))) or
+    if ((queryEnabled() and (f.rdx != 0xc001 or !hashProcessValid(slot, true) or (importEnabled() and
+        (s.import_find or (make_development and !disk_development and s.import_callback))))) or
         (f.rdx != 0xc001 and f.rdx != 0xc002 and f.rdx != 0xc003))
     {
         result(caller, -13);
@@ -3969,7 +3970,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -14);
         return select();
     }
-    if (importEnabled() and (s.import_find or s.import_callback)) {
+    if (importEnabled() and (s.import_find or (s.import_callback and !(make_development and !disk_development)))) {
         result(caller, -13);
         return select();
     }
@@ -3993,7 +3994,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     };
     defer @memset(std.mem.asBytes(&args), 0);
     if (comptime importEnabled()) {
-        if (args.role == 3 and f.rdx != FsQuery.cache_bases[1]) {
+        if (args.role == 3 and !(make_development and !disk_development) and f.rdx != FsQuery.cache_bases[1]) {
             result(caller, -13);
             return select();
         }
@@ -4008,7 +4009,11 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         // the Owner. Derive this pointer after backing-view rebinding; it spans
         // contiguous pages inside the checked Owner partition, not boot memory.
         const pinned: [*]const u8 = @ptrCast(&caller.backing[make_reference_first]);
-        if (!(if (disk_development) FsQuery.matchesDiskExecutable else FsQuery.matchesMakeExecutable)(pinned[0..make_reference_length], bytes)) {
+        const matched = if (disk_development)
+            args.role == 0 and FsQuery.matchesDiskExecutable(pinned[0..make_reference_length], bytes)
+        else
+            FsQuery.matchesMakeRole(pinned[0..make_reference_length], bytes, args.role, s.import_callback);
+        if (!matched) {
             result(caller, -13);
             return select();
         }

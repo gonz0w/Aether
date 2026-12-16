@@ -141,6 +141,18 @@ pub fn matchesMakeExecutable(reference: []const u8, bytes: []const u8) bool {
     return false;
 }
 
+// The one-level process role belongs only to Make. Its copied recipe process
+// can replace itself with an ordinary tool, never with Make or another role.
+pub fn matchesMakeRole(reference: []const u8, bytes: []const u8, role: u16, callback: bool) bool {
+    const selected = parseMakeDevelopment(reference) catch return false;
+    if (role != 0 and role != 3 or callback and role != 0) return false;
+    for (selected.development_members, 0..) |member, index| {
+        if ((role == 3 and index != 3) or (callback and index == 3)) continue;
+        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length])) return true;
+    }
+    return false;
+}
+
 pub fn parse(raw: []const u8) Error!Payload {
     if (raw.len < descriptor_bytes or raw.len > maximum_bytes or
         !std.mem.eql(u8, raw[0..8], magic) or
@@ -263,10 +275,22 @@ test "Make development frames preserve old limits and reject mixed or malformed 
     for (0..3) |i| try std.testing.expectEqual(payload.members[16 + i], payload.development_members[i]);
     const executable = raw[offsets[3] + 64 ..][0 .. 300 * 1024];
     try std.testing.expect(matchesMakeExecutable(raw[0..end], executable));
+    try std.testing.expect(matchesMakeRole(raw[0..end], executable, 0, false));
+    try std.testing.expect(matchesMakeRole(raw[0..end], executable, 3, false));
+    try std.testing.expect(!matchesMakeRole(raw[0..end], executable, 0, true));
+    try std.testing.expect(!matchesMakeRole(raw[0..end], executable, 3, true));
+    try std.testing.expect(!matchesMakeRole(raw[0..end], executable, 1, false));
+    for (payload.development_members[0..3]) |member| {
+        const tool = raw[member.offset..][0..member.length];
+        try std.testing.expect(matchesMakeRole(raw[0..end], tool, 0, false));
+        try std.testing.expect(matchesMakeRole(raw[0..end], tool, 0, true));
+        try std.testing.expect(!matchesMakeRole(raw[0..end], tool, 3, false));
+    }
     const copy = try allocator.dupe(u8, executable);
     defer allocator.free(copy);
     copy[copy.len - 1] ^= 1;
     try std.testing.expect(!matchesMakeExecutable(raw[0..end], copy));
+    try std.testing.expect(!matchesMakeRole(raw[0..end], copy, 3, false));
     try std.testing.expect(!matchesMakeExecutable(raw[0..end], executable[0 .. executable.len - 1]));
     _ = try parseDevelopment(raw[0..offsets[3]]);
     try std.testing.expectError(error.InvalidPayload, parseDevelopment(raw[0..end]));

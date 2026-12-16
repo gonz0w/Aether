@@ -4,6 +4,7 @@ import importlib
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +20,31 @@ def frame(tag, size):
 
 
 class DevelopmentMake(unittest.TestCase):
+    def test_recipe_checks_require_embedded_make_and_observe_real_results(self):
+        seed = (b'\ninstalled wc 0.8.14\nWCADD 0\na.c\nz.c\nFILES 0\n'
+                b'.PHONY: count bad\ncount:\n\t@/pkg/wc -l\nbad:\n\t@/pkg/wc -c\nRULES 0\n')
+        verify = b'\nverified make 4.4.1\nMV 0\nverified wc 0.8.14\nWV 0\n'
+        build = (verify + b'installed make 4.4.1\nMADD 0\n' + runner.MAKE_VERSION
+                 + b'MVERSION 0\nBUILD 0\n2\nRESULT 0\n')
+        cold = (verify + b'2\nSAVED 0\nBUILD 0\n3\nRESULT 0\n'
+                b'make: /pkg/wc: Permission denied\nBAD 2\n3\nAFTER 0\n')
+        for mode, text, children in [('recipe-seed', seed, 0), ('recipe-build', build, 3),
+                                     ('recipe-rebuild', cold, 4)]:
+            args = SimpleNamespace(with_make=False, with_package_disk=True)
+            with self.assertRaisesRegex(ValueError, 'require --with-make'):
+                runner.selection(args, mode)
+            self.assertTrue(all(len(c) <= 71 and c.endswith(b'\r') for c in runner.RECIPE_INPUTS[mode]))
+            runner.check_recipe(text, mode, children)
+            with self.assertRaises(ValueError):
+                runner.check_recipe(text + b'installed other\n', mode, children)
+            with self.assertRaises(ValueError):
+                runner.check_recipe(text, mode, children + 1)
+        for bad in [cold.replace(b'BAD 2', b'BAD 0'), cold.replace(b'3\nRESULT', b'2\nRESULT'),
+                    cold.replace(b'Permission denied', b'Argument list too long'),
+                    cold.replace(b'SAVED 0', b'SAVED 1'), cold + b'BUILD 0\n']:
+            with self.assertRaises(ValueError):
+                runner.check_recipe(bad, 'recipe-rebuild', 4)
+
     def test_explicit_envelope(self):
         three = frame(b'AEDEV001', 1286) + frame(b'AEDEVWC1', 666) + frame(b'AEDEVGC1', 18652)
         four = three + frame(b'AEDEVMA1', 35151)

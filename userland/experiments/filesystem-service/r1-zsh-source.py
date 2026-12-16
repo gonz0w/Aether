@@ -7,6 +7,7 @@ already-built current native-C SDK.
 """
 import hashlib
 import json
+import os
 import re
 import argparse
 from pathlib import Path
@@ -416,6 +417,9 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     if mawk:
         base.append("-ffile-prefix-map=" + str(SDK) + "=/sdk/aether")
     common = provider_flags(base, profile, helper=tool)
+    recipes = make_entry and os.environ.get("AETHER_MAKE_RECIPES") == "1"
+    if recipes:
+        common.append("-DAEFD_MAKE_RECIPES")
     objects = []
     names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
     if tool:
@@ -452,6 +456,17 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
                      [*internal, "-I" + str(musl / "src/internal"), "-DREBIND_LIBC_REPAIR"])
     objects.extend((rebind, compile_staged_fork(musl, provider, internal)))
     wraps = ["--wrap=" + name for name in ("main", "_exit", "_Exit", "getuid", "geteuid", "getgid", "getegid", "access", "getcwd", "chdir")]
+    if recipes:
+        # Neither entry has an Aether implementation. Keep musl's stubs out
+        # of configure probes and fail the final link if either is required.
+        wraps.extend(("--wrap=posix_spawn", "--wrap=vfork"))
+        # Make falls back to time() after a failed realtime read. The SDK's
+        # upstream fallback ignores that failure and reads unwritten storage.
+        # Use only the checked libc wrappers, without establishing a clock.
+        clock = provider / "checked-time.o"
+        compile_provider("checked-time", F.parent / "native-utc/wrappers.c", clock,
+                         [*base, "-D_POSIX_C_SOURCE=200809L"])
+        objects.append(clock)
     return dict(directory=directory, objects=objects, wraps=wraps, flags=common)
 
 
