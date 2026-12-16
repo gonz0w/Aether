@@ -208,10 +208,22 @@ RECASE = {
 }
 
 
+FREQ = {
+    'Makefile': 'c70a5a93ce5b963bf536e0c864dc69ce687107baebf2090b84ddcc0a84c71263',
+    'freq.c': '03ba84a9a22dd506364bc25741b3020df18475171603cb8a807e7f7a51508910',
+    'words.h': '8df33164a33f7f15f786e76a255eac332e17318ef5b8a1ba600c2c9a398871e5',
+    'words.c': '551f65707bd773a8162c3987c51a1dca2397b5e3b9098b91c7d6157e46189a03',
+}
+
+
 def example_inputs(mode):
-    if mode in ('library-first', 'library-last'):
-        return package_inputs(slice(1144) if mode == 'library-first' else slice(1144, None))
-    if mode == 'library-source':
+    if mode in ('library-first', 'library-last', 'local-first', 'local-last'):
+        return package_inputs(slice(1144) if mode.endswith('-first') else slice(1144, None))
+    if mode in ('local-source', 'local-words'):
+        example, pins = 'freq', FREQ
+        names = ('Makefile', 'freq.c', 'words.h') if mode == 'local-source' else ('words.c',)
+        parts = ((name, slice(None)) for name in names)
+    elif mode == 'library-source':
         example, pins = 'recase', RECASE
         parts = ((name, slice(None)) for name in pins)
     else:
@@ -228,8 +240,58 @@ def example_inputs(mode):
 
 LIBRARY_STAGES = ('library-seed', 'library-source', 'library-first', 'library-last',
                   'library-build', 'library-rebuild')
-CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed')
+LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'local-last',
+                'local-build', 'local-install', 'local-cold')
+CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed')
 CC_INPUTS = {
+    'local-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
+    'local-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
+    'local-words': (READ_CLOCK, b'exit 0\r'),
+    'local-first': (
+        READ_CLOCK,
+        b'print -rn -- "$src" > bytecount.c; print "FIRST $? ${#src}"\r',
+        b'exit 0\r',
+    ),
+    'local-last': (
+        READ_CLOCK,
+        b'print -rn -- "$src" >> bytecount.c; print "LAST $? ${#src}"\r',
+        b'print "Red blue RED green Red blue" > input\r',
+        b'exit 0\r',
+    ),
+    'local-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile all; print "BUILD $?"\r',
+        b'/bin/run bc --decimal < freq > size; print "MEASURE $?"\r',
+        b'cat size; print "BYTES $?"\r',
+        b'/bin/run freq < input > result; print "FREQ $?"\r',
+        b'cat result; print "WORDS $?"\r',
+        b'exit 0\r',
+    ),
+    'local-install': (
+        READ_CLOCK,
+        b'pkg install freq; print "ADD $?"\r',
+        b'pkg install bc; print "SECOND $?"\r',
+        b'pkg install freq; print "DUP $?"\r',
+        b'pkg install input; print "BAD $?"\r',
+        b'pkg install make; print "BUILTIN $?"\r',
+        b'pkg verify freq; print "CHECK $?"\r',
+        b'rm freq bc; print "REMOVE $?"\r',
+        b'[[ ! -e freq && ! -e bc ]]; print "GONE $?"\r',
+        b'exit 0\r',
+    ),
+    'local-cold': (
+        READ_CLOCK,
+        b'[[ ! -e freq && ! -e bc ]]; print "GONE $?"\r',
+        b'pkg list; print "LIST $?"\r',
+        b'pkg verify freq; print "FV $?"\r',
+        b'pkg verify bc; print "BV $?"\r',
+        b'pkg run freq 2 < input > result; print "RUN $?"\r',
+        b'cat result; print "FILTER $?"\r',
+        b'pkg run bc --decimal < result > size; print "BC $?"\r',
+        b'cat size; print "COUNT $?"\r',
+        b'pkg run freq 0 < input; print "USAGE $?"\r',
+        b'exit 0\r',
+    ),
     'library-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
     'library-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
     'library-first': (
@@ -392,13 +454,43 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'library-source':
+    if mode == 'local-source':
+        children = 0
+        markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 261', b'FILE freq.c 0 698',
+                   b'FILE words.h 0 108')
+    elif mode == 'local-words':
+        children = 0
+        markers = (b'FILE words.c 0 965',)
+    elif mode == 'local-build':
+        children = 8
+        recipes = [b'/bin/cc -c freq.c words.h -o freq.o', b'/bin/cc -c words.c words.h -o words.o',
+                   b'/bin/cc -ar words.o -o libwords.a', b'/bin/cc freq.o libwords.a -o freq',
+                   b'/bin/cc bytecount.c -o bc']
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == recipes, 'unexpected Make recipe order')
+        sizes = re.findall(rb'(?m)^(\d+)\nBYTES 0$', text)
+        require(len(sizes) == 1 and 16384 < int(sizes[0]) <= 32768, 'expected a larger program')
+        markers = (b'BUILD 0', b'MEASURE 0', b'FREQ 0', b'  3 red\n  2 blue\n  1 green\nWORDS 0')
+    elif mode == 'local-install':
+        children = 0
+        markers = (b'installed freq local\nADD 0', b'installed bc local\nSECOND 0',
+                   b'verified freq local\nCHECK 0', b'REMOVE 0', b'GONE 0')
+        for label in (b'DUP', b'BAD', b'BUILTIN'):
+            require(len(re.findall(rb'(?m)^' + label + rb' [1-9]\d*$', text)) == 1,
+                    'missing installation refusal ' + str(label))
+    elif mode == 'local-cold':
+        children = 3
+        listings = re.findall(rb'(?m)^make 4\.4\.1\n((?:[a-z]+ local\n){2})LIST 0$', text)
+        require(len(listings) == 1 and sorted(listings[0].splitlines()) == [b'bc local', b'freq local'],
+                'unexpected installed packages')
+        markers = (b'GONE 0', b'verified freq local\nFV 0', b'verified bc local\nBV 0',
+                   b'RUN 0', b'  3 red\n  2 blue\nFILTER 0', b'BC 0', b'17\nCOUNT 0', b'USAGE 64')
+    elif mode == 'library-source':
         children = 0
         markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 248', b'FILE main.c 0 403',
                    b'FILE map.c 0 210', b'FILE mode.h 0 64')
-    elif mode in ('library-first', 'library-last'):
+    elif mode in ('library-first', 'library-last', 'local-first', 'local-last'):
         children = 0
-        markers = (b'FIRST 0 1144' if mode == 'library-first' else b'LAST 0 1144',)
+        markers = (b'FIRST 0 1144' if mode.endswith('-first') else b'LAST 0 1144',)
     elif mode in ('library-build', 'library-rebuild'):
         children = 8
         recipes = [b'/bin/cc -c map.c mode.h -o map.o', b'/bin/cc -ar map.o -o libcase.a',
@@ -411,7 +503,7 @@ def check_cc(text, mode, descendants):
             markers = (b"make: 'recase' is up to date.", b'SKIP 0', b'STALE 0', b'REBUILD 0',
                        b'PROTECT 2', b'INVALID 2', b'RUN 0', b'aether 42\nLOWER 0')
         require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == recipes, 'unexpected Make recipe order')
-    elif mode in ('object-seed', 'library-seed'):
+    elif mode in ('object-seed', 'library-seed', 'local-seed'):
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0',)
     elif mode == 'object-prepare':
@@ -465,7 +557,8 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    require(text.count(b'\ninstalled ') == int(mode in CC_SEEDS), 'unexpected install count')
+    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS)
+    require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
     for marker in markers:
@@ -674,7 +767,7 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
-    if mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4]:
+    if mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]:
         inputs = inputs[:1] + example_inputs(mode) + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
@@ -727,6 +820,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in LOCAL_STAGES[1:]
+                         or previous['mode'] == LOCAL_STAGES[LOCAL_STAGES.index(mode) - 1])
                     and (mode not in LIBRARY_STAGES[1:]
                          or previous['mode'] == LIBRARY_STAGES[LIBRARY_STAGES.index(mode) - 1])
                     and (mode != 'object-prepare' or previous['mode'] == 'object-seed')

@@ -16,7 +16,20 @@ const TOYBOX_INSTALL_MUTATIONS: usize = 2 + (TOYBOX_BYTES - 64).div_ceil(4096);
 #[cfg(fs_development_make)]
 const MAKE_BYTES: usize = 352 * 1024;
 const LEASES: usize = 20;
-const HOME_BYTES: usize = if cfg!(fs_development_cc) { 16384 } else { 4096 };
+const HOME_BYTES: usize = if cfg!(fs_development_cc) { 32768 } else { 4096 };
+#[cfg(fs_development_cc)]
+#[path = "../../../pkg-mgr/development_name.rs"]
+mod local;
+
+fn local_record(name: &[u8], prefix: &[u8]) -> bool {
+    #[cfg(fs_development_cc)]
+    return name.strip_prefix(prefix).is_some_and(local::local_name);
+    #[cfg(not(fs_development_cc))]
+    {
+        let _ = (name, prefix);
+        false
+    }
+}
 fn candidate_limit(name: &[u8]) -> Option<usize> {
     match name {
         b"candidate" => Some(BYTECOUNT_BYTES),
@@ -24,6 +37,8 @@ fn candidate_limit(name: &[u8]) -> Option<usize> {
         b"toybox-dev-candidate" => Some(TOYBOX_BYTES),
         #[cfg(fs_development_make)]
         b"make-candidate" => Some(MAKE_BYTES),
+        #[cfg(fs_development_cc)]
+        _ if local_record(name, b"stage-") => Some(64 + HOME_BYTES),
         _ => None,
     }
 }
@@ -72,7 +87,8 @@ impl Guard {
                 || Self::same(self.package, parent)
                     && (candidate_limit(name).is_some()
                         || matches!(name, b"bytecount" | b"wc" | b"toybox-dev")
-                        || cfg!(fs_development_make) && name == b"make")
+                        || cfg!(fs_development_make) && name == b"make"
+                        || local_record(name, b"local-"))
                 || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
     }
     fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
@@ -224,10 +240,11 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         if Guard::same(self.import_guard.package, parent) {
             if let Mutation::Create(name) = operation {
                 let required = if cfg!(fs_development_make) {
-                    // The engine has no decoded payload length: prepay the
-                    // selected ceiling minus the 64-byte unstored frame header.
-                    // Include create and publish, against the live shared ledger.
-                    2 + (candidate_limit(name).ok_or(Error::Denied)? - 64).div_ceil(4096)
+                    // Local records persist their header. Bundled packages
+                    // omit theirs. Include create and publish in both cases.
+                    let cap = candidate_limit(name).ok_or(Error::Denied)?;
+                    let stored = if local_record(name, b"stage-") { cap } else { cap - 64 };
+                    2 + stored.div_ceil(4096)
                 } else if *name == b"toybox-dev-candidate" {
                     TOYBOX_INSTALL_MUTATIONS
                 } else {
@@ -353,7 +370,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 (b"candidate", b"bytecount")
                     | (b"wc-candidate", b"wc")
                     | (b"toybox-dev-candidate", b"toybox-dev")
-            ) || cfg!(fs_development_make) && from == b"make-candidate" && to == b"make");
+            ) || cfg!(fs_development_make) && from == b"make-candidate" && to == b"make"
+                || local_record(from, b"stage-") && to.strip_prefix(b"local-") == Some(&from[6..]));
         if !valid_name(from)
             || !valid_name(to)
             || from == to
@@ -897,7 +915,7 @@ mod development_tests {
         );
         assert_eq!(
             HOME_BYTES,
-            if cfg!(fs_development_cc) { 16384 } else { 4096 }
+            if cfg!(fs_development_cc) { 32768 } else { 4096 }
         );
         owner.writes = MUTATION_LIMIT;
         assert_eq!(
@@ -908,17 +926,37 @@ mod development_tests {
     }
     #[cfg(fs_development_cc)]
     #[test]
-    fn development_compiler_home_accepts_four_chunks_and_refuses_a_fifth() {
+    fn development_compiler_home_accepts_eight_chunks_and_refuses_a_ninth() {
         let (mut owner, admin, _pkg, home) = setup();
         let file = owner.lookup(1, admin.session, home.handle, b"note",
             Rights::new(22).unwrap()).unwrap();
-        for chunk in 0..4 {
+        for chunk in 0..8 {
             assert_eq!(owner.write(1, admin.session, file.handle,
                 chunk * 4096, &[1; 4096]).unwrap().bytes, 4096);
         }
-        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 16384);
-        assert_eq!(owner.write(1, admin.session, file.handle, 16384, &[1]), Err(Error::Denied));
-        assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 32768);
+        assert_eq!(owner.write(1, admin.session, file.handle, 32768, &[1]), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 8);
+    }
+    #[test]
+    fn development_local_package_uses_only_its_own_stage() {
+        let (mut owner, admin, pkg, _) = setup();
+        let parent = owner.handles[owner.open(1, admin.session, pkg.handle).unwrap()].unwrap().node;
+        for name in [b"stage-".as_slice(), b"stage-../a", b"stage-make", b"stage-aa.b",
+                     b"stage-wc", b"stage-Upper", b"stage-012", b"stage-abcdefghijklmnopqrstuvwxy"] {
+            assert_eq!(candidate_limit(name), None);
+        }
+        let stage = b"stage-freq";
+        assert_eq!(owner.hash_lookup(parent, b"local-freq").is_ok(), cfg!(fs_development_cc));
+        assert_eq!(candidate_limit(stage), cfg!(fs_development_cc).then_some(32832));
+        assert_eq!(candidate_limit(b"local-freq"), None);
+        assert_eq!(owner.hash_namespace(parent, &Mutation::Create(b"local-freq")), Err(Error::Denied));
+        if cfg!(fs_development_cc) {
+            owner.writes = MUTATION_LIMIT - 10;
+            assert_eq!(owner.hash_namespace(parent, &Mutation::Create(stage)), Err(Error::WriteLimit));
+            owner.writes -= 1;
+            assert_eq!(owner.hash_namespace(parent, &Mutation::Create(stage)), Ok(()));
+        }
     }
     #[test]
     fn development_package_publication_is_confined_and_installed_write_denied() {

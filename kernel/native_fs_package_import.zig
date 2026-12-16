@@ -24,6 +24,7 @@ pub const Payload = struct {
     development_members: [4]Member = std.mem.zeroes([4]Member),
     runner: Member = std.mem.zeroes(Member),
     runner_slot: usize = 0,
+    runner_data_delta: usize = 0,
     pub fn pages(self: Payload) usize {
         return (self.raw.len + 4095) / 4096;
     }
@@ -101,8 +102,8 @@ pub fn matchesDiskExecutable(reference: []const u8, bytes: []const u8) bool {
 
 // Separate AENFS017 selection. The old three rows keep their exact ceilings.
 pub const make_development_maximum_bytes = 768 * 1024;
-pub const cc_development_maximum_bytes = 832 * 1024;
-pub const cc_slot_bytes = 16384;
+pub const cc_development_maximum_bytes = 896 * 1024;
+pub const cc_slot_bytes = 32768;
 pub const make_cache_base = 0xb00000;
 pub const make_cache_limit = 320 * 1024;
 pub fn parseMakeDevelopment(raw: []const u8) Error!Payload {
@@ -117,9 +118,9 @@ fn parseBuildDevelopment(raw: []const u8, comptime cc: bool) Error!Payload {
     result.raw = raw;
     result.phase = 8;
     var at: usize = 0;
-    const tags = [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", if (cc) "AEDEVCC2" else "AEDEVGC1", "AEDEVMA1" };
+    const tags = [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", if (cc) "AEDEVCC3" else "AEDEVGC1", "AEDEVMA1" };
     const notices = [_]usize{ 1286, 666, if (cc) 26428 else 18652, 35151 };
-    const limits = [_]usize{ 48 * 1024, 100 * 1024, if (cc) 352 * 1024 else 196 * 1024, 352 * 1024 };
+    const limits = [_]usize{ 48 * 1024, 100 * 1024, if (cc) 416 * 1024 else 196 * 1024, 352 * 1024 };
     for (tags, notices, limits, 0..) |tag, notice, limit, index| {
         const rest = raw[at..];
         if (rest.len < 64 or !std.mem.eql(u8, rest[0..8], tag) or
@@ -137,12 +138,13 @@ fn parseBuildDevelopment(raw: []const u8, comptime cc: bool) Error!Payload {
             }
             if (cc and index == 2) switch (i) {
                 2 => {
-                    if (length < cc_slot_bytes or length > 64 * 1024) return error.InvalidPayload;
+                    if (length < cc_slot_bytes or length > 112 * 1024) return error.InvalidPayload;
                     result.runner = .{ .length = length, .offset = at + total, .digest = @splat(0) };
                 },
                 3 => {
-                    if (length != 4) return error.InvalidPayload;
+                    if (length != 8) return error.InvalidPayload;
                     result.runner_slot = std.mem.readInt(u32, rest[total..][0..4], .little);
+                    result.runner_data_delta = std.mem.readInt(u32, rest[total + 4 ..][0..4], .little);
                 },
                 4, 5 => if (length != 32) return error.InvalidPayload,
                 else => {},
@@ -152,14 +154,15 @@ fn parseBuildDevelopment(raw: []const u8, comptime cc: bool) Error!Payload {
         at += total;
     }
     if (at != raw.len) return error.InvalidPayload;
-    if (cc) try validateRunner(raw[result.runner.offset..][0..result.runner.length], result.runner_slot);
+    if (cc) try validateRunner(raw[result.runner.offset..][0..result.runner.length], result.runner_slot, result.runner_data_delta);
     return result;
 }
 
 // The only bytes replaced in this sealed ELF are an RX slot. The Owner supplies
 // a complete snapshot before normal eager loading; no writable executable view
 // or later fixup is exposed to the generated program.
-fn validateRunner(bytes: []const u8, slot: usize) Error!void {
+fn validateRunner(bytes: []const u8, slot: usize, delta: usize) Error!void {
+    if (delta < cc_slot_bytes or delta > 65535 * 16 or delta % 16 != 0) return error.InvalidPayload;
     if (slot < 64 or slot > bytes.len or cc_slot_bytes > bytes.len - slot or
         !std.mem.allEqual(u8, bytes[slot..][0..cc_slot_bytes], 0)) return error.InvalidPayload;
     const image = elf.parseApplication(bytes) catch return error.InvalidPayload;
@@ -167,17 +170,28 @@ fn validateRunner(bytes: []const u8, slot: usize) Error!void {
     const phbytes: usize = @as(usize, std.mem.readInt(u16, bytes[56..58], .little)) * 56;
     if (slot < phoff + phbytes and phoff < slot + cc_slot_bytes) return error.InvalidPayload;
     var matched = false;
+    var slot_address: usize = 0;
     for (image.segments[0..image.count]) |segment| {
         if (segment.offset >= slot + cc_slot_bytes or slot >= segment.offset + segment.filesz) continue;
         if (matched or segment.flags != 5 or slot < segment.offset or
             slot - segment.offset > segment.filesz or cc_slot_bytes > segment.filesz - (slot - segment.offset))
             return error.InvalidPayload;
         matched = true;
+        slot_address = segment.address + slot - segment.offset;
     }
     if (!matched) return error.InvalidPayload;
+    const data_address = slot_address + delta;
+    var writable = false;
+    for (image.segments[0..image.count]) |segment| {
+        if (data_address < segment.address or data_address >= segment.address + segment.memsz) continue;
+        if (writable or segment.flags != 6 or data_address < segment.address + segment.filesz or
+            cc_slot_bytes > segment.address + segment.memsz - data_address) return error.InvalidPayload;
+        writable = true;
+    }
+    if (!writable) return error.InvalidPayload;
 }
 
-fn generatedSlot(slot: []const u8) bool {
+fn generatedSlot(slot: []const u8, data_delta: usize) bool {
     if (slot.len != cc_slot_bytes) return false;
     const legacy = std.mem.allEqual(u8, slot[0 .. cc_slot_bytes - 4096], 0);
     const bytes = if (legacy) slot[cc_slot_bytes - 4096 ..] else slot;
@@ -194,7 +208,7 @@ fn generatedSlot(slot: []const u8) bool {
         const bss: usize = std.mem.readInt(u16, bytes[20..22], .little);
         const delta = std.mem.readInt(u16, bytes[22..24], .little);
         if (text == 0 or entry >= text or length != 8 + text + data or
-            data + bss > 16384 or delta == 0) return false;
+            data + bss > cc_slot_bytes or @as(usize, delta) * 16 != data_delta) return false;
     }
     if (!std.mem.allEqual(u8, bytes[16 + length ..], 0)) return false;
     var sum: u32 = 2166136261;
@@ -221,7 +235,7 @@ pub fn matchesCcRole(reference: []const u8, bytes: []const u8, args: *const @imp
         std.mem.eql(u8, command, "/bin/run") and
         std.mem.eql(u8, bytes[0..slot], runner[0..slot]) and
         std.mem.eql(u8, bytes[slot + cc_slot_bytes ..], runner[slot + cc_slot_bytes ..]) and
-        generatedSlot(bytes[slot..][0..cc_slot_bytes])) return true;
+        generatedSlot(bytes[slot..][0..cc_slot_bytes], selected.runner_data_delta)) return true;
     for ([_]usize{ 0, 1, 3 }) |i| {
         if (args.role == 3 and i != 3 or callback and i == 3) continue;
         const member = selected.development_members[i];
@@ -427,7 +441,7 @@ test "Make development frames preserve old limits and reject mixed or malformed 
 
 test "compiler profile parses only its sealed rows and checks runner snapshots" {
     const alloc = std.testing.allocator;
-    const row_lengths = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 20480 + 4 + 32 + 32, 64 + 64 + 35151 + 4 };
+    const row_lengths = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 36864 + 8 + 32 + 32, 64 + 64 + 35151 + 4 };
     var offsets: [4]usize = undefined;
     var end: usize = 0;
     for (row_lengths, 0..) |n, i| {
@@ -437,7 +451,7 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     const raw = try alloc.alloc(u8, end);
     defer alloc.free(raw);
     @memset(raw, 0);
-    for (offsets, [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC2", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, 0..) |at, tag, notice, index| {
+    for (offsets, [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC3", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, 0..) |at, tag, notice, index| {
         @memcpy(raw[at..][0..8], tag);
         for (0..6) |i| std.mem.writeInt(u32, raw[at + 8 + i * 4 ..][0..4], 1, .little);
         std.mem.writeInt(u32, raw[at + 8 ..][0..4], 64, .little);
@@ -445,9 +459,9 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
         raw[at + 64] = @intCast(index + 1);
     }
     const cc = offsets[2];
-    for ([_]u32{ 20480, 4, 32, 32 }, 0..) |n, i| std.mem.writeInt(u32, raw[cc + 16 + i * 4 ..][0..4], n, .little);
+    for ([_]u32{ 36864, 8, 32, 32 }, 0..) |n, i| std.mem.writeInt(u32, raw[cc + 16 + i * 4 ..][0..4], n, .little);
     const runner_at = cc + 64 + 64 + 26428;
-    const runner = raw[runner_at..][0..20480];
+    const runner = raw[runner_at..][0..36864];
     const base = 0x200000;
     @memcpy(runner[0..8], "\x7fELF\x02\x01\x01\x00");
     std.mem.writeInt(u16, runner[16..18], 2, .little);
@@ -457,12 +471,13 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     std.mem.writeInt(u64, runner[32..40], 64, .little);
     std.mem.writeInt(u16, runner[52..54], 64, .little);
     std.mem.writeInt(u16, runner[54..56], 56, .little);
-    std.mem.writeInt(u16, runner[56..58], 4, .little);
+    std.mem.writeInt(u16, runner[56..58], 5, .little);
     const headers = [_][8]u64{
-        .{ 6, 4, 64, base + 64, 0, 224, 224, 8 },
-        .{ 1, 5, 0, base, 0, 20480, 20480, 4096 },
+        .{ 6, 4, 64, base + 64, 0, 280, 280, 8 },
+        .{ 1, 5, 0, base, 0, 36864, 36864, 4096 },
         .{ 7, 4, 500, base + 500, 0, 4, 4, 4 },
         .{ 0x6474e551, 6, 0, 0, 0, 0, 0, 0 },
+        .{ 1, 6, 0, base + 69632, 0, 0, 32768, 4096 },
     };
     for (headers, 0..) |h, i| {
         const at = 64 + i * 56;
@@ -470,8 +485,10 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
         std.mem.writeInt(u32, runner[at + 4 ..][0..4], @intCast(h[1]), .little);
         for (h[2..], 0..) |v, j| std.mem.writeInt(u64, runner[at + 8 + j * 8 ..][0..8], v, .little);
     }
-    std.mem.writeInt(u32, raw[runner_at + 20480 ..][0..4], 4096, .little);
+    std.mem.writeInt(u32, raw[runner_at + 36864 ..][0..4], 4096, .little);
+    std.mem.writeInt(u32, raw[runner_at + 36864 + 4 ..][0..4], 65536, .little);
     const data = try parseCcDevelopment(raw);
+    try std.testing.expectEqual(@as(usize, 65536), data.runner_data_delta);
     try std.testing.expectEqual(runner_at, data.runner.offset);
     try std.testing.expectEqual(@as(usize, 4096), data.runner_slot);
     try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw));
@@ -497,7 +514,7 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     @memcpy(args.strings[0..9], "/bin/run\x00");
     const snapshot = try alloc.dupe(u8, runner);
     defer alloc.free(snapshot);
-    const slot = snapshot[16384..][0..4096];
+    const slot = snapshot[32768..][0..4096];
     @memcpy(slot[0..8], "AETC0001");
     std.mem.writeInt(u16, slot[8..10], 1, .little);
     slot[16] = 0xc3;
@@ -518,12 +535,12 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     slot[7] = '1';
     try std.testing.expect(!matchesCcRole(raw, snapshot, &args, true));
     try std.testing.expect(!matchesCcRole(raw, runner, &args, false));
-    for ([_]usize{ 0, 4095, 4096, 16383, 16384, 16392, 16394, 16396, 16400, 16401, 20479 }) |at| {
+    for ([_]usize{ 0, 4095, 4096, 32767, 32768, 32776, 32778, 32780, 32784, 32785, 36863 }) |at| {
         snapshot[at] ^= 1;
         try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
         snapshot[at] ^= 1;
     }
-    try std.testing.expect(!matchesCcRole(raw, snapshot[0..20479], &args, false));
+    try std.testing.expect(!matchesCcRole(raw, snapshot[0..36863], &args, false));
     for ([_]u16{ 0, 4081, 65535 }) |length| {
         std.mem.writeInt(u16, slot[8..10], length, .little);
         try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
@@ -543,6 +560,19 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     args.role = 3;
     try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
     args.role = 0;
+    @memset(snapshot[4096..][0..cc_slot_bytes], 0);
+    const current = snapshot[4096..][0..cc_slot_bytes];
+    @memcpy(current[0..8], "AETC0003");
+    std.mem.writeInt(u16, current[8..10], 9, .little);
+    std.mem.writeInt(u16, current[16..18], 1, .little);
+    std.mem.writeInt(u16, current[20..22], 32768, .little);
+    std.mem.writeInt(u16, current[22..24], 4096, .little);
+    current[24] = 0xc3;
+    testGeneratedChecksum(current);
+    try std.testing.expect(matchesCcRole(raw, snapshot, &args, false));
+    std.mem.writeInt(u16, current[22..24], 4097, .little);
+    testGeneratedChecksum(current);
+    try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
     for (offsets) |at| {
         for ([_]usize{ 0, 12, 32, 63 }) |field| {
             raw[at + field] ^= 1;
@@ -554,28 +584,28 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
     runner[4096] = 0;
     for ([_]u32{ 0, 64, 4097, 0xffffffff }) |offset| {
-        std.mem.writeInt(u32, raw[runner_at + 20480 ..][0..4], offset, .little);
+        std.mem.writeInt(u32, raw[runner_at + 36864 ..][0..4], offset, .little);
         try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
     }
-    std.mem.writeInt(u32, raw[runner_at + 20480 ..][0..4], 4096, .little);
+    std.mem.writeInt(u32, raw[runner_at + 36864 ..][0..4], 4096, .little);
     std.mem.writeInt(u32, runner[64 + 56 + 4 ..][0..4], 6, .little);
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
     std.mem.writeInt(u32, runner[64 + 56 + 4 ..][0..4], 5, .little);
     // A virtual-disjoint writable segment cannot alias the runner's code bytes.
-    std.mem.writeInt(u16, runner[56..58], 5, .little);
-    std.mem.writeInt(u64, runner[64 + 32 ..][0..8], 280, .little);
-    std.mem.writeInt(u64, runner[64 + 40 ..][0..8], 280, .little);
-    const alias = [_]u64{ 1, 6, 4096, base + 32768, 0, 4096, 4096, 4096 };
-    const alias_at = 64 + 4 * 56;
+    std.mem.writeInt(u16, runner[56..58], 6, .little);
+    std.mem.writeInt(u64, runner[64 + 32 ..][0..8], 336, .little);
+    std.mem.writeInt(u64, runner[64 + 40 ..][0..8], 336, .little);
+    const alias = [_]u64{ 1, 6, 4096, base + 131072, 0, 4096, 4096, 4096 };
+    const alias_at = 64 + 5 * 56;
     std.mem.writeInt(u32, runner[alias_at..][0..4], 1, .little);
     std.mem.writeInt(u32, runner[alias_at + 4 ..][0..4], 6, .little);
     for (alias[2..], 0..) |v, j| std.mem.writeInt(u64, runner[alias_at + 8 + j * 8 ..][0..8], v, .little);
     _ = try elf.parseApplication(runner);
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
     @memset(runner[alias_at..][0..56], 0);
-    std.mem.writeInt(u16, runner[56..58], 4, .little);
-    std.mem.writeInt(u64, runner[64 + 32 ..][0..8], 224, .little);
-    std.mem.writeInt(u64, runner[64 + 40 ..][0..8], 224, .little);
+    std.mem.writeInt(u16, runner[56..58], 5, .little);
+    std.mem.writeInt(u64, runner[64 + 32 ..][0..8], 280, .little);
+    std.mem.writeInt(u64, runner[64 + 40 ..][0..8], 280, .little);
     for ([_]usize{ 16, 20, 24, 28 }) |field| {
         raw[cc + field] ^= 1;
         try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
@@ -585,13 +615,23 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     _ = try parseCcDevelopment(raw);
     @memcpy(raw[cc..][0..8], "AEDEVCC1");
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
-    @memcpy(raw[cc..][0..8], "AEDEVCC2");
+    @memcpy(raw[cc..][0..8], "AEDEVCC3");
 
-    // Exercise the complete 832 KiB reference without enlarging Make admission.
+    @memcpy(raw[cc..][0..8], "AEDEVCC2");
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
+    @memcpy(raw[cc..][0..8], "AEDEVCC3");
+    for ([_]u32{ 0, 32767, 32768, 65535, 65552, 65535 * 16 + 16 }) |delta| {
+        std.mem.writeInt(u32, raw[runner_at + 36864 + 4 ..][0..4], delta, .little);
+        try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(raw));
+    }
+    std.mem.writeInt(u32, raw[runner_at + 36864 + 4 ..][0..4], 65536, .little);
+    _ = try parseCcDevelopment(raw);
+
+    // Exercise the complete 896 KiB reference without enlarging Make admission.
     const extended = try alloc.alloc(u8, cc_development_maximum_bytes + 1);
     defer alloc.free(extended);
     @memset(extended, 0);
-    const capacities = [_]usize{ 48 * 1024, 100 * 1024, 332 * 1024, 352 * 1024 };
+    const capacities = [_]usize{ 48 * 1024, 100 * 1024, 396 * 1024, 352 * 1024 };
     var out: usize = 0;
     for (offsets, row_lengths, capacities, 0..) |at, n, capacity, index| {
         if (index != 2) {
@@ -599,17 +639,20 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
             const tail = std.mem.readInt(u32, extended[out + 28 ..][0..4], .little);
             std.mem.writeInt(u32, extended[out + 28 ..][0..4], @intCast(tail + capacity - n), .little);
         } else {
-            const compiler_bytes = capacity - (64 + 26428 + 20480 + 4 + 32 + 32);
+            const extended_runner = 69632;
+            const compiler_bytes = capacity - (64 + 26428 + extended_runner + 8 + 32 + 32);
             @memcpy(extended[out..][0..64], raw[at..][0..64]);
             std.mem.writeInt(u32, extended[out + 8 ..][0..4], @intCast(compiler_bytes), .little);
+            std.mem.writeInt(u32, extended[out + 16 ..][0..4], extended_runner, .little);
             const next_runner = out + 64 + compiler_bytes + 26428;
-            @memcpy(extended[next_runner..][0..20480], runner);
-            std.mem.writeInt(u32, extended[next_runner + 20480 ..][0..4], 4096, .little);
+            @memcpy(extended[next_runner..][0..36864], runner);
+            std.mem.writeInt(u32, extended[next_runner + extended_runner ..][0..4], 4096, .little);
+            std.mem.writeInt(u32, extended[next_runner + extended_runner + 4 ..][0..4], 65536, .little);
         }
         out += capacity;
     }
     try std.testing.expectEqual(cc_development_maximum_bytes, out);
-    try std.testing.expectEqual(@as(usize, 208), (try parseCcDevelopment(extended[0..out])).pages());
+    try std.testing.expectEqual(@as(usize, 224), (try parseCcDevelopment(extended[0..out])).pages());
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(extended));
     try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(extended[0..out]));
 }
@@ -623,31 +666,45 @@ fn testGeneratedChecksum(slot: []u8) void {
 }
 
 test "generated data records require bounded text data and zero fill" {
-    var slot: [16384]u8 = @splat(0);
+    var slot: [32768]u8 = @splat(0);
     @memcpy(slot[0..8], "AETC0003");
     std.mem.writeInt(u16, slot[8..10], 6008, .little);
     std.mem.writeInt(u16, slot[10..12], 4999, .little);
     std.mem.writeInt(u16, slot[16..18], 5000, .little);
     std.mem.writeInt(u16, slot[18..20], 1000, .little);
-    std.mem.writeInt(u16, slot[20..22], 15384, .little);
+    std.mem.writeInt(u16, slot[20..22], 31768, .little);
     std.mem.writeInt(u16, slot[22..24], 4096, .little);
     @memset(slot[24..6024], 0xc3);
     testGeneratedChecksum(&slot);
-    try std.testing.expect(generatedSlot(&slot));
-    for ([_]usize{ 0, 7, 8, 10, 12, 16, 18, 20, 22, 24, 6023, 16383 }) |at| {
+    try std.testing.expect(generatedSlot(&slot, 65536));
+    for ([_]usize{ 0, 7, 8, 10, 12, 16, 18, 20, 22, 24, 6023, 32767 }) |at| {
         slot[at] ^= 1;
-        try std.testing.expect(!generatedSlot(&slot));
+        try std.testing.expect(!generatedSlot(&slot, 65536));
         slot[at] ^= 1;
     }
-    for ([_][2]u16{ .{ 8, 6007 }, .{ 8, 16369 }, .{ 10, 5000 }, .{ 16, 0 }, .{ 18, 1001 }, .{ 20, 15385 }, .{ 22, 0 } }) |change| {
+    for ([_][2]u16{ .{ 8, 6007 }, .{ 8, 32753 }, .{ 10, 5000 }, .{ 16, 0 }, .{ 18, 1001 }, .{ 20, 31769 }, .{ 22, 0 } }) |change| {
         const at = change[0];
         const prior = std.mem.readInt(u16, slot[at..][0..2], .little);
         std.mem.writeInt(u16, slot[at..][0..2], change[1], .little);
         if (change[0] != 8 or change[1] <= slot.len - 16) testGeneratedChecksum(&slot);
-        try std.testing.expect(!generatedSlot(&slot));
+        try std.testing.expect(!generatedSlot(&slot, 65536));
         std.mem.writeInt(u16, slot[at..][0..2], prior, .little);
     }
     testGeneratedChecksum(&slot);
-    try std.testing.expect(generatedSlot(&slot));
-    try std.testing.expect(!generatedSlot(slot[0..16383]));
+    try std.testing.expect(generatedSlot(&slot, 65536));
+    try std.testing.expect(!generatedSlot(slot[0..32767], 65536));
+    try std.testing.expect(!generatedSlot(&slot, 65552));
+    @memset(&slot, 0);
+    @memcpy(slot[0..8], "AETC0003");
+    std.mem.writeInt(u16, slot[8..10], 32752, .little);
+    std.mem.writeInt(u16, slot[10..12], 32743, .little);
+    std.mem.writeInt(u16, slot[16..18], 32744, .little);
+    std.mem.writeInt(u16, slot[20..22], 32768, .little);
+    std.mem.writeInt(u16, slot[22..24], 4096, .little);
+    @memset(slot[24..], 0xc3);
+    testGeneratedChecksum(&slot);
+    try std.testing.expect(generatedSlot(&slot, 65536));
+    std.mem.writeInt(u16, slot[20..22], 32769, .little);
+    testGeneratedChecksum(&slot);
+    try std.testing.expect(!generatedSlot(&slot, 65536));
 }

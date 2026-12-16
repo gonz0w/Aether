@@ -136,7 +136,7 @@ The vanilla fit remains available for comparison.
   clock, with a 60-second first prompt deadline and 360 seconds total.
   Use a dedicated foreground terminal. Exit well before the deadline. Each new boot creates fresh process identities.
 - Use flat names of 1–64 bytes in `/home`. Files hold up to 4 KiB each
-  (16 KiB on the compiler image).
+  (32 KiB on the compiler image).
   `cat` is a Zsh helper for text. Rename requires a free destination and a
   closed source. Overwrite of a nonempty file requires closed aliases and
   uses unlink then create. An intervening failure can lose the old contents.
@@ -400,7 +400,7 @@ python3 -B sys-init/scripts/build-development.py "$image" --with-cc \
 python3 -B sys-init/tests/test_development_cc_builder.py
 python3 -B sys-init/tests/test_development_cc.py
 python3 -B userland/experiments/filesystem-service/check-development-engine.py \
-  --development-make --work "$image/controls" --toolchain "$work/tools.json"
+  --development-cc --work "$image/controls" --toolchain "$work/tools.json"
 ```
 
 The third row holds two read-only tools in place of the grep/cut bundle.
@@ -558,7 +558,7 @@ and no initial option for a final link. Supply at least one direct object
 when linking archives. The compiler accepts up to eight inputs and ten
 arguments total including `/bin/cc`, options and the output. Omit `-o`
 to use stdout. The archive is a deterministic short-name Unix ar container
-with one to eight Aether objects and a 16 KiB total limit. Member names
+with one to eight Aether objects and a 32 KiB total limit. Member names
 include the `.o` suffix and fit 15 bytes. The reader checks every member
 and rejects indexes, long names and other header encodings. It takes
 direct objects first and rescans archives in input order for unresolved
@@ -574,10 +574,69 @@ uses remove and create, so a storage failure can leave an absent or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
 
+### Install a local program
+
+On the compiler image, use the [freq Makefile and sources](../examples/freq)
+and the unchanged [bytecount.c](../../pkg-mgr/recipes/bytecount/bytecount.c).
+Place these files directly in `/home`. Import Make once, then start a fresh
+boot for the build. The example uses all eight foreground process slots.
+It counts up to 1024 distinct words of up to 19 ASCII letters in first-seen
+order, folding uppercase to lowercase.
+
+```sh
+print "Red blue RED green Red blue" > input
+/pkg/make -f/home/Makefile all
+/bin/run freq < input
+```
+
+On the next boot, check each command's status before continuing.
+
+```sh
+pkg install freq
+pkg install bc
+pkg verify freq
+pkg verify bc
+```
+
+The installed copies survive removal of the home executables and a clean
+restart. To count only words occurring at least twice and measure the result,
+run the following commands after restart.
+
+```sh
+pkg list
+pkg run freq 2 < input > result
+cat result
+pkg run bc --decimal < result
+```
+
+Expect two lines with counts 3 for red and 2 for blue, then 17 bytes.
+`pkg run NAME [args]` selects `/bin/run @NAME` explicitly. It inherits
+the same streams and argument limits as a named home run. It never
+searches PATH or runs an installation hook. Check the exit status.
+Success returns zero. The example returns 64 on an invalid threshold.
+
+Use a lowercase ASCII letter first, followed by lowercase letters,
+digits or hyphens, at most 24 bytes total. Reserved names are
+`bytecount`, `wc`, `make`, `toybox-dev`, `cc`, `run`, `grep` and `cut`.
+At most eight local programs share a 16-entry directory with embedded
+packages and staging files. A local install snapshots a closed, checked
+`/home/NAME` in the current `AETC0003` format. Rebuild older programs if
+the runner displacement changed. Installation refuses an existing name.
+
+The [package record](../../pkg-mgr/development_local.rs) starts with
+`ALP1`, 24 bytes of zero-padded name, a little-endian 32-bit program
+length, and SHA-256 over the first 32 bytes and the program. The service
+rereads the staged record, publishes it by held rename without replacement,
+then rereads the published bytes. Listing, verification and launch recheck
+the digest and executable. This detects corruption and does not authenticate
+the author. An interrupted install can leave a hidden stage blocking reuse
+or a published record. Check the result before proceeding. Updates, removal
+and automatic recovery are outside this profile.
+
 ### Compiler and runner contract
 
 [#308](https://github.com/gonz0w/Aether/issues/308) adds up to eight
-distinct regular files directly under `/home`, each 1–16384 bytes.
+distinct regular files directly under `/home`, each 1–32768 bytes.
 C source and header files must contain no NUL. Pass at least one `.c` file and name each project `.h` explicitly.
 Use 1–63 ASCII letters, digits, underscores, dots or hyphens per filename.
 No leading dot or hyphen, consecutive dots or path components. Only the
@@ -600,13 +659,17 @@ covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
 lists the supported calls, including heap allocation, `atoi`, string and
 memory operations, character classification and conversion, and buffered
 I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
-opaque streams. File opening, `printf`, `snprintf` and `strtol` are outside
-this subset. The image builder checks each eight-byte
+opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
+I/O. File opening and `strtol` remain outside this subset. The image builder
+checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
-The 16 KiB RX slot ends immediately before the libc jump table. The compiler
-image uses a 352 KiB `AEDEVCC2` row within the 832 KiB reference and a
-336-page Owner limit. The per-process budget is unchanged.
+The 32 KiB RX slot ends immediately before the libc jump table. The compiler
+image allows a 112 KiB runner and a 416 KiB `AEDEVCC3` row within the
+896 KiB reference. The row encodes the slot offset and data displacement
+as two little-endian 32-bit byte counts in its eight-byte geometry field.
+The Owner limits are 148 KiB of code and 360 pages. The per-process budget
+is unchanged.
 
 `AETO0001` is a [compiler-specific relocatable object](../../userland/experiments/filesystem-service/development-cc-object.h)
 with text, initialized data, zero-fill size, symbols, relocations and names.
@@ -621,8 +684,8 @@ entry offset relative to text and a 32-bit FNV-1a checksum of the encoded
 size, offset and payload. Four 16-bit values precede text and initial data
 in the payload. They give text length, initialized length, BSS length
 including padding, and the runner data displacement in units of 16 bytes.
-The complete file must fit 16 KiB. Initial data and BSS together can use
-up to 16 KiB. Every run starts with a cleared private array and copies
+The complete file must fit 32 KiB. Initial data and BSS together can use
+up to 32 KiB. Every run starts with a cleared private array and copies
 its checked initial bytes. Rebuild if a new runner changes the displacement.
 The runner also accepts `AETC0001` and `AETC0002` records of up to 4096 bytes
 at the end of the expanded slot to preserve existing jump displacements.
@@ -692,6 +755,34 @@ The linker control accepts `valid`, `named`, `static`, `bss`, `common`,
 `undefined`, `missing`, `offset`, `symbol`, `type`, `addend`, `relocation-size`,
 `table-size`, `string`, `length` and `literal` cases must return 2 with
 empty stdout.
+
+### Offline local package check
+
+Use a new private session. Review the image, source pins and seed command
+before launch. Run the command below once per stage, substituting `stage`
+in order. Add `--fixture "$sources/testpool_zstd.tar.gz"` only for
+`local-seed`. Separately review each exact stopped export before the next
+stage. Stop on failure. Each boot has a 360-second total deadline.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check "$stage"
+```
+
+1. `local-seed` imports Make.
+2. `local-source` verifies Make and writes the Makefile, freq.c and words.h.
+3. `local-words` writes words.c.
+4. `local-first` writes the first 1144 bytes of bytecount.c.
+5. `local-last` appends its remaining 1144 bytes and prepares input.
+6. `local-build` checks the five recipes, program size above 16 KiB and formatted output.
+7. `local-install` installs both programs, checks duplicate, malformed and
+   reserved name refusals, verifies freq and removes both home executables.
+8. `local-cold` confirms their absence, lists and verifies the packages,
+   runs both, checks the filtered output length and rejects threshold zero.
+
+Use `--zig "$zig"` with the development-cc Owner runtime host checks to
+exercise the linked SHA-256 implementation. The compiler engine controls
+include storage limits and the argument handoff.
 
 ### Offline library check
 

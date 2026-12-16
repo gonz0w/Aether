@@ -29,11 +29,11 @@ class Compiler(unittest.TestCase):
         make = frame(b'AEDEVMA1', 35151)
         members = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': b'o'}
         elf = b'\x7fELF\x02\x01\x01' + bytes(9) + struct.pack('<HHI', 2, 62, 1) + bytes(40)
-        app = elf + bytes(16384)
+        app = elf + bytes(32768)
         sdk = dict(sdk_receipt_sha256='ab' * 32, sdk_stage_sha256='cd' * 32)
         fit = dict(sdk, profile='development-cc', source_sha256=bundle.CC_SOURCE,
                    compiler_sha256=bundle._digest(elf), runner_sha256=bundle._digest(app),
-                   tools_sha256='ef' * 32, slot_offset=64)
+                   tools_sha256='ef' * 32, slot_offset=64, data_delta=65536)
 
         def record(selected):
             return bundle.cc_frame(elf, notice, app, fit['tools_sha256'], selected, sdk)
@@ -44,13 +44,16 @@ class Compiler(unittest.TestCase):
             for key in fit:
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     record({**fit, key: 65 if key == 'slot_offset' else ''})
+            for delta in (0, 16384, 32769, 65536 * 16):
+                with self.assertRaises(ValueError):
+                    record(dict(fit, data_delta=delta))
             cc = record(fit)
             members['boot-data.bin'] = prefix + cc + make
             self.assertEqual(image.pack_envelope('development-cc', b'e', members, None)[:8], b'AENFS018')
             for role in ('development', 'development-make', 'development-disk'):
                 with self.assertRaises(ValueError):
                     image.pack_envelope(role, b'e', members, None)
-            for offset in (0, 8, 12, 16, 20, 24, 28, 32, 63, -69, -68, -64):
+            for offset in (0, 8, 12, 16, 20, 24, 28, 32, 63, -73, -72, -68, -64):
                 bad = bytearray(cc)
                 bad[offset] ^= 1
                 with self.subTest(offset=offset), self.assertRaises(ValueError):
@@ -122,10 +125,41 @@ class Compiler(unittest.TestCase):
         with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
             runner.example_inputs('library-last')
 
+    def test_local_transfers(self):
+        parts = []
+        for mode in runner.LOCAL_STAGES[1:5]:
+            lines = runner.example_inputs(mode)
+            self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
+            for line in lines:
+                self.assertLessEqual(len(line), 71)
+                self.assertTrue(line.endswith(b'\r') and all(32 <= c < 127 for c in line[:-1]))
+                if line == b"src=''\r":
+                    parts.append(bytearray())
+                elif line.startswith(b"src+=$'"):
+                    parts[-1].extend(codecs.escape_decode(line[7:-2])[0])
+            with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+                runner.example_inputs(mode)
+        self.assertEqual(parts[:-2], [(ROOT / 'sys-init/examples/freq' / name).read_bytes()
+                                     for name in runner.FREQ])
+        self.assertEqual(parts[-2] + parts[-1], (ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c').read_bytes())
+
     def test_selection_and_evidence(self):
         rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
                    b'/bin/cc main.o libcase.a -o recase\n')
         checks = [
+            ('local-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
+            ('local-source', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 261\nFILE freq.c 0 698\n'
+             b'FILE words.h 0 108\n'),
+            ('local-words', 0, b'\nFILE words.c 0 965\n'),
+            ('local-first', 0, b'\nFIRST 0 1144\n'),
+            ('local-last', 0, b'\nLAST 0 1144\n'),
+            ('local-build', 8, b'\n/bin/cc -c freq.c words.h -o freq.o\n/bin/cc -c words.c words.h -o words.o\n'
+             b'/bin/cc -ar words.o -o libwords.a\n/bin/cc freq.o libwords.a -o freq\n/bin/cc bytecount.c -o bc\n'
+             b'BUILD 0\nMEASURE 0\n25673\nBYTES 0\nFREQ 0\n  3 red\n  2 blue\n  1 green\nWORDS 0\n'),
+            ('local-install', 0, b'\ninstalled freq local\nADD 0\ninstalled bc local\nSECOND 0\n'
+             b'DUP 1\nBAD 1\nBUILTIN 1\nverified freq local\nCHECK 0\nREMOVE 0\nGONE 0\n'),
+            ('local-cold', 3, b'\nGONE 0\nmake 4.4.1\nbc local\nfreq local\nLIST 0\nverified freq local\nFV 0\n'
+             b'verified bc local\nBV 0\nRUN 0\n  3 red\n  2 blue\nFILTER 0\nBC 0\n17\nCOUNT 0\nUSAGE 64\n'),
             ('library-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
             ('library-source', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 248\nFILE main.c 0 403\n'
              b'FILE map.c 0 210\nFILE mode.h 0 64\n'),
@@ -166,6 +200,14 @@ class Compiler(unittest.TestCase):
             runner.check_cc(text, mode, children)
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
+            failures = {
+                'local-build': [(b'25673', b'16384'), (b'25673', b'32769'), (b'-ar', b'-c')],
+                'local-install': [(label + b' 1', label + b' 0') for label in (b'DUP', b'BUILTIN', b'BAD')],
+                'local-cold': [(b'bc local\nfreq local', b'freq local\nfreq local'), (b'GONE 0', b'GONE 1')],
+            }
+            for field, bad in failures.get(mode, ()):
+                with self.assertRaises(ValueError):
+                    runner.check_cc(text.replace(field, bad), mode, children)
             if mode in ('library-build', 'library-rebuild'):
                 for bad in (text.replace(rebuild, b''), text + b'/bin/cc main.c -o extra\n'):
                     with self.assertRaises(ValueError):

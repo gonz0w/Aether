@@ -266,6 +266,11 @@ pub fn importApplicationBundle(raw: []const u8) Error!Bundle {
     if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX012")) return error.InvalidLaunch;
     return threeImageBundleLimit(raw, 192, @import("arch/x86_64/native_import_roles.zig").owner_code_limit, elf.application_limits.file_bytes);
 }
+/// Selected compiler image alone permits the larger filesystem Owner.
+pub fn ccApplicationBundle(raw: []const u8) Error!Bundle {
+    if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX012")) return error.InvalidLaunch;
+    return threeImageBundleLimit(raw, 192, @import("arch/x86_64/native_import_roles.zig").cc_owner_code_limit, elf.application_limits.file_bytes);
+}
 fn threeImageBundleLimit(raw: []const u8, header: usize, limit: usize, image_limit: usize) Error!Bundle {
     if (raw.len < header) return error.InvalidLaunch;
     const a: usize = std.mem.readInt(u32, raw[8..12], .little);
@@ -852,4 +857,22 @@ test "firewall restart envelope rejects reused or absent identity seeds" {
     raw = saved;
     raw[24] = 1;
     try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
+}
+
+
+test "compiler Owner code ceiling preserves the import ceiling" {
+    const limit = @import("arch/x86_64/native_import_roles.zig").cc_owner_code_limit;
+    const raw = try std.testing.allocator.alloc(u8, 192 + 3 + limit + 1);
+    defer std.testing.allocator.free(raw);
+    @memset(raw, 0);
+    @memcpy(raw[0..8], "AENMX012");
+    for ([_]usize{ 8, 12, 16 }) |offset| std.mem.writeInt(u32, raw[offset..][0..4], 1, .little);
+    std.mem.writeInt(u32, raw[20..24], limit, .little);
+    const exact = raw[0 .. raw.len - 1];
+    try std.testing.expectEqual(@as(usize, 148 * 1024), (try ccApplicationBundle(exact)).supervisor.len);
+    try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(exact));
+    std.mem.writeInt(u32, raw[20..24], limit + 1, .little);
+    try std.testing.expectError(error.InvalidLaunch, ccApplicationBundle(raw));
+    @memcpy(raw[0..8], "AENMX011");
+    try std.testing.expectError(error.InvalidLaunch, ccApplicationBundle(raw));
 }

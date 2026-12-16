@@ -231,7 +231,8 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
             compiler_start(&a.args[..a.argc])?;
         } else if !(1..=9).contains(&a.argc)
             || a.argc > 1
-                && (!source::cc_name(a.args[1], false)
+                && (!(source::cc_name(a.args[1], false)
+                    || a.args[1].strip_prefix(b"@").is_some_and(source::local_name))
                     || a.args[2..a.argc].iter().any(|arg| arg.is_empty()))
         {
             return Err(Error::Remote(-13));
@@ -1218,6 +1219,8 @@ impl<T: Channel> Files<T> {
                     self.descriptions
                         .source
                         .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
+                } else if let Some(name) = a.args[1].strip_prefix(b"@") {
+                    self.descriptions.source.runner_local(name)?
                 } else {
                     self.descriptions.source.runner_named(a.args[1])?
                 }
@@ -2103,6 +2106,13 @@ mod development_command_tests {
         a.argc = 3;
         a.args[..3].copy_from_slice(&[b"/bin/run", b"app", b"--decimal"]);
         assert!(development_command(b"/bin/run", &a).is_ok());
+        a.args[1] = b"@freq-1";
+        assert!(development_command(b"/bin/run", &a).is_ok());
+        for name in [b"@".as_slice(), b"@make", b"@bc.o", b"@../freq", b"@Upper"] {
+            a.args[1] = name;
+            assert!(development_command(b"/bin/run", &a).is_err());
+        }
+        a.args[1] = b"app";
         a.args[2] = b"";
         assert!(development_command(b"/bin/run", &a).is_err());
         a.argc = 2;

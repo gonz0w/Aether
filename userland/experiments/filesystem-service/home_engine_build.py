@@ -307,6 +307,9 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         for name in ('development-engine-policy.rs', 'native-development.rs', 'query-directory-policy.rs', 'query-directory-service.rs'):
             path = S / name
             sources[str(path)] = inputs[str(path)] = sha(path)
+    if development_cc:
+        path = S.parents[2] / 'pkg-mgr/development_name.rs'
+        sources[str(path)] = inputs[str(path)] = sha(path)
     retained = record.setdefault('inputs', {})
     for path, digest in inputs.items():
         if not Path(path).is_absolute() or path in retained and retained[path] != digest:
@@ -344,8 +347,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         package_file_bytes = dict(bytecount=49152, wc=102400, **{'toybox-dev': 200704})
         if development_make:
             package_file_bytes['make'] = 360448
+        if development_cc:
+            package_file_bytes['local'] = 32832
         env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations))
-        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=16384 if development_cc else 4096, observed_objects=20)
+        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=32768 if development_cc else 4096, observed_objects=20)
     if hash_payload is not None:
         if import_role is not None:
             names = payload['NAMES']
