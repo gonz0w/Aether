@@ -49,7 +49,9 @@ const LOCAL_VERIFY: u8 = 27;
 const PUFF_OFFSETS: [usize; 4] = [0, 37891, 39306, 44300];
 #[cfg(fs_development_cc)]
 const PUFF: u8 = 28;
-const PROJECT: u8 = if cfg!(fs_development_cc) { 31 } else { 28 };
+#[cfg(fs_development_cc)]
+const ZLIB: u8 = PUFF + 3;
+const PROJECT: u8 = if cfg!(fs_development_cc) { 44 } else { 28 };
 const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
 const BASE: u8 = if cfg!(fs_development_cc) {
     PROJECT + PROJECTS as u8
@@ -519,16 +521,33 @@ impl<T: Channel> Source<T> {
         if node == MAKE_VERIFY {
             return self.make_verification();
         }
-        // These three virtual files are slices of the verified, immutable
+        // Virtual source files are slices of the verified, immutable
         // reference. They never have physical home handles or executable roles.
         #[cfg(fs_development_cc)]
-        if (PUFF..PROJECT).contains(&node) {
+        if (PUFF..PUFF + 3).contains(&node) {
             let i = usize::from(node - PUFF);
             return &self.payload.puff_sources[PUFF_OFFSETS[i]..PUFF_OFFSETS[i + 1]];
+        }
+        #[cfg(fs_development_cc)]
+        if (ZLIB..PROJECT).contains(&node) {
+            let i = usize::from(node - ZLIB);
+            return &self.payload.zlib_sources[package::ZLIB_SOURCE_OFFSETS[i]..package::ZLIB_SOURCE_OFFSETS[i + 1]];
         }
         contents(node)
     }
     pub fn resolve(&mut self, dir: u8, path: &[u8]) -> Result<u8, i64> {
+        #[cfg(fs_development_cc)]
+        if !self.payload.zlib_sources.is_empty() {
+            // Keep the comparison a direct call. Hoisting memcmp into a
+            // register would hide the call edge from the Owner stack check.
+            #[inline(never)]
+            fn matches_source(name: &[u8], path: &[u8]) -> bool {
+                name == path
+            }
+            if let Some(i) = package::ZLIB_SOURCE_PATHS.iter().position(|name| matches_source(name, path)) {
+                return Ok(ZLIB + i as u8);
+            }
+        }
         match path {
             #[cfg(fs_development_cc)]
             b"/src/puff.c" if !self.payload.puff_sources.is_empty() => Ok(PUFF),
@@ -1310,6 +1329,8 @@ mod development_metadata_tests {
                 runner_delta: 65536,
                 #[cfg(fs_development_cc)]
                 puff_sources: &[],
+                #[cfg(fs_development_cc)]
+                zlib_sources: &[],
                 make_image: &[],
                 make_installed: &[],
                 wc_installed: &[],
@@ -1664,6 +1685,44 @@ mod development_metadata_tests {
             assert_eq!(src.unlink(PM, path, false), Err(-13));
         }
         for name in [b"/src".as_slice(), b"/src/../puff.c", b"/src/puff", b"/src/puff.c/"] {
+            assert_eq!(src.resolve(PM, name), Err(-2));
+        }
+        assert!(disk.borrow().operations.is_empty());
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn zlib_sources_use_exact_read_only_names_and_disjoint_extents() {
+        use std::boxed::Box;
+        let (mut src, disk) = source();
+        for name in package::ZLIB_SOURCE_PATHS {
+            assert_eq!(src.resolve(PM, name), Err(-2));
+        }
+        let mut bytes = vec![0; package::ZLIB_SOURCE_BYTES];
+        for (i, extent) in package::ZLIB_SOURCE_OFFSETS.windows(2).enumerate() {
+            bytes[extent[0]..extent[1]].fill(i as u8 + 1);
+        }
+        src.payload.zlib_sources = Box::leak(bytes.into_boxed_slice());
+        for (i, path) in package::ZLIB_SOURCE_PATHS.into_iter().enumerate() {
+            let length = (package::ZLIB_SOURCE_OFFSETS[i + 1] - package::ZLIB_SOURCE_OFFSETS[i]) as u64;
+            let opened = src.open(PM, path, 1, 0).unwrap();
+            assert_eq!(opened.node, ZLIB + i as u8);
+            assert!(!Source::<Wire>::ordinary_home_input(opened));
+            assert_eq!(src.size(opened), Ok(length));
+            assert_eq!(word(&src.metadata(opened.node), 1), 0o100400);
+            let mut buf = [0; 4096];
+            assert_eq!(src.read(opened, 0, 1, &mut buf), Ok(1));
+            assert_eq!(buf[0], i as u8 + 1);
+            assert_eq!(src.read(opened, length - 1, 4, &mut buf), Ok(1));
+            assert_eq!(buf[0], i as u8 + 1);
+            assert_eq!(src.read(opened, length, 4, &mut buf), Ok(0));
+            assert_eq!(src.write(opened, 0, b"x"), Err(-9));
+            src.close(opened).unwrap();
+            assert!(matches!(src.open(PM, path, 22, 0o600), Err(-13)));
+            assert_eq!(src.unlink(PM, path, false), Err(-13));
+        }
+        for name in [b"/src".as_slice(), b"/src/../inflate.c", b"/src/inflate", b"/src/inflate.c/",
+                     b"/src/INFLATE.c", b"/src/puff.c"] {
             assert_eq!(src.resolve(PM, name), Err(-2));
         }
         assert!(disk.borrow().operations.is_empty());

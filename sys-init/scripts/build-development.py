@@ -55,9 +55,14 @@ def main():
     selection.add_argument('--with-make-choices', type=Path, metavar='PINS',
                            help='build one development ISO for four pinned external Make packages')
     parser.add_argument('--make-choices-sha256', help='independently reviewed digest of PINS')
-    parser.add_argument('--with-puff', action='store_true',
-                        help='include pinned read-only puff sources; requires --with-cc')
+    source_set = parser.add_mutually_exclusive_group()
+    source_set.add_argument('--with-zpipe', action='store_true',
+                            help='include pinned zlib decoder sources and recipe; requires --with-cc')
+    source_set.add_argument('--with-puff', action='store_true',
+                            help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
+    if args.with_zpipe and not args.with_cc:
+        parser.error('--with-zpipe requires --with-cc')
     if args.with_puff and not args.with_cc:
         parser.error('--with-puff requires --with-cc')
     if (args.with_make_choices is None) != (args.make_choices_sha256 is None):
@@ -73,13 +78,17 @@ def main():
     work = args.work.absolute()
     base = args.base.resolve(strict=True)
     sources = args.sources.resolve(strict=True)
-    puff_args = ()
-    if args.with_puff:
+    source_args = ()
+    if args.with_puff or args.with_zpipe:
         sys.path.insert(0, str(ROOT / 'pkg-mgr'))
         import development_bundle
         archive = sources / 'zlib-1.3.2.tar.gz'
-        development_bundle.puff_sources(archive)
-        puff_args = ('--puff-archive', archive)
+        if args.with_zpipe:
+            development_bundle.zpipe_sources(archive)
+            source_args = ('--zpipe-archive', archive)
+        else:
+            development_bundle.puff_sources(archive)
+            source_args = ('--puff-archive', archive)
     lock = args.tools_lock.resolve(strict=True)
     tools = {}
     for name, row in json.loads(lock.read_bytes())['tools'].items():
@@ -140,7 +149,7 @@ def main():
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
         '--wc-fit', work / 'wc-fit', *tools_fit,
-        '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *puff_args, *compiler)
+        '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
     assemble(work, tools, engine, shell, owner, role, choices=choices)
 
 

@@ -239,7 +239,9 @@ def build(args, *, installed=None):
                     reference, (make / 'make.stripped.elf').read_bytes(), (make / 'COPYING').read_bytes(),
                     digest(args.tools_lock.read_bytes()), json.loads((make / 'receipt.json').read_bytes()), fit,
                     cc=args.role == 'development-cc')
-            if args.puff_archive:
+            if args.zpipe_archive:
+                reference = development_bundle.pack_zpipe(reference, args.zpipe_archive)
+            elif args.puff_archive:
                 reference = development_bundle.pack_puff(reference, args.puff_archive)
         if args.role in DEVELOPMENT:
             (work / 'boot-data.bin').write_bytes(reference)
@@ -590,7 +592,10 @@ def main():
     parser.add_argument('--make-fit', type=Path)
     parser.add_argument('--make-choices', type=Path)
     parser.add_argument('--make-choices-sha256')
-    parser.add_argument('--puff-archive', type=Path,
+    source_set = parser.add_mutually_exclusive_group()
+    source_set.add_argument('--zpipe-archive', type=Path,
+                            help='pinned zlib decoder archive; compiler image only')
+    source_set.add_argument('--puff-archive', type=Path,
                         help='pinned zlib 1.3.2 source archive; compiler image only')
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
@@ -600,6 +605,8 @@ def main():
         if any((arg is not None) != (args.role == 'development-choices')
                for arg in (args.make_choices, args.make_choices_sha256)):
             parser.error('provide both Make pin inputs only for development-choices')
+        if args.zpipe_archive and (args.role != 'development-cc' or args.runtime_host_tests or args.host_tests):
+            parser.error('--zpipe-archive is only for a compiler image build')
         if args.puff_archive and (args.role != 'development-cc' or args.runtime_host_tests or args.host_tests):
             parser.error('--puff-archive is only for a compiler image build')
         if not args.runtime_host_tests:

@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native zlib decoder sources (2026-12-16)
+
+For [#353](https://github.com/gonz0w/Aether/issues/353) Cam approved an
+opt-in compiler image with only pinned read-only zlib sources and the
+decoder recipe under `/src`. Keep existing file grants, 64 KiB files,
+process limits, other images and offline execution rules. The approved
+ceilings for this selection are 1088 KiB of reference data and 424 Owner
+pages if needed. The implementation uses at most 1020 KiB, preserving
+one unmapped page before the cache and the existing 392 Owner pages.
+
 ## Configurable GNU Make in a development guest (2026-12-16)
 
 Cam selected [one opt-in ISO for four independent builds](https://github.com/gonz0w/Aether/issues/341#issuecomment-7780172409).

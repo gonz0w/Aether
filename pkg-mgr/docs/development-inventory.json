@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "native-zpipe",
+      "sources": ["recipes/zpipe-native/Makefile", "recipes/zpipe-native/zpipe.c", "recipes/zpipe-native/zutil.h", "recipes/zpipe-native/config.h", "recipes/zpipe-native/LICENSE", "development_bundle.py", "development.rs"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md", "recipes/zlib/source.kv"],
+      "tests": ["tests/zpipe_native_test.py", "tests/development_bundle_test.py", "../sys-init/tests/test_development_cc.py"],
+      "oracle": "Compile and archive the inflate library, link zpipe, change config.h, rebuild only consumers, install and run after restart.",
+      "gap": "One zlib-wrapped stream in decoder mode. Uses inherited streams and the existing file limit."
+    },
+    {
       "id": "native-xxd",
       "sources": ["recipes/xxd/Makefile", "recipes/xxd/xxd.c", "recipes/xxd/LICENSE"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],

@@ -397,6 +397,36 @@ class PuffSourceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn('--with-puff requires --with-cc', result.stderr)
 
+    def test_decoder_source_selection(self):
+        source = bytes(bundle.ZPIPE_BYTES)
+        prefix = self.compiler_reference()
+        with patch.object(bundle, 'CC_LICENSE', bundle._digest(bytes(26428))), \
+                patch.object(bundle, 'ZPIPE_SHA256', bundle._digest(source)), \
+                patch.object(bundle, 'zpipe_sources', return_value=source):
+            rows = bundle.development_rows(prefix, True, cc=True)
+            raw = bundle.pack_zpipe(prefix, Path('unused'))
+            self.assertEqual(raw, prefix + source)
+            self.assertEqual(bundle.development_rows(raw, True, cc=True), rows)
+            for bad in (raw[:-1], raw + b'x', raw[:-1] + b'x', raw + self.sources()):
+                with self.assertRaises(ValueError):
+                    bundle.development_rows(bad, True, cc=True)
+            with self.assertRaises(ValueError):
+                bundle.pack_zpipe(raw, Path('unused'))
+            with self.assertRaises(ValueError):
+                bundle.development_rows(raw, True)
+            with self.assertRaisesRegex(ValueError, 'overflow'):
+                bundle.pack_zpipe(self.compiler_reference(saturated=True), Path('unused'))
+
+    def test_decoder_is_compiler_only_and_excludes_puff(self):
+        script = ROOT.parent / 'sys-init/scripts/build-development.py'
+        for flags in ([], ['--with-make'], ['--with-cc', '--with-puff']):
+            result = subprocess.run([sys.executable, '-B', str(script), 'unused',
+                                     '--tools-lock', 'missing', '--sources', 'missing',
+                                     '--base', 'missing', '--with-zpipe', *flags],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--with-zpipe', result.stderr)
+
     def test_outer_image_admits_validated_suffix_only_on_compiler(self):
         sys.path.insert(0, str(ROOT.parent / 'sys-init/scripts'))
         image = importlib.import_module('build-persistent-zsh')

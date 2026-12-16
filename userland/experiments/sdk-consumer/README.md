@@ -43,6 +43,15 @@ stale even though a fresh relink yields identical ELF bytes. Both input sets and
 relink/check commands are retained. This proves the local invalidation distinction;
 it does not implement package updates or qualify the modified archive on Aether.
 
+## Consume SDK rebuild decisions
+
+[The read-only consumer](REBUILD-PLAN.md) checks the package owner's current
+SDK plan before exposing unchanged, direct or transitive consumer decisions.
+It retains selected pins, report and planner identities and precise incomplete
+receipts. Its focused controls include actual registered SDK and consumer data
+when those private inputs are selected. This closes UL-078's planner consumption
+boundary without adding update or apply behavior.
+
 ## SDK-08 closure selection
 
 [Selection](../../docs/SDK-08-CLOSURE.md) pins the imported-SDK io_probe consumer
