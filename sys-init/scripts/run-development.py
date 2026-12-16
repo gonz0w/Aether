@@ -159,6 +159,63 @@ RECIPE_INPUTS = {
 }
 
 
+CC_INPUTS = {
+    'cc-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        b"printf 'app: main.c\\n\\t@/bin/cc\\n' > Makefile\r",
+        b'cat Makefile; print "RULES $?"\r',
+        b"print 'int main(void) { return 6 * 7; }' > main.c\r",
+        b'cat main.c; print "SOURCE $?"\r',
+        READ_CLOCK,
+        b'exit 0\r',
+    ),
+    'cc-build': (
+        READ_CLOCK,
+        b'pkg verify make; print "MV $?"\r',
+        b'/pkg/make -f/home/Makefile app < main.c > new; print "BUILD $?"\r',
+        b'mv new app; print "SAVE $?"\r',
+        b'/bin/run < app; print "RUN $?"\r',
+        b'exit 0\r',
+    ),
+    'cc-rebuild': (
+        READ_CLOCK,
+        b'/bin/run < app; print "SAVED $?"\r',
+        b'/pkg/make -f/home/Makefile app < main.c; print "SKIP $?"\r',
+        b"print 'int main(void) { return 6 * 7 + 1; }' > main.c\r",
+        b'/pkg/make -f/home/Makefile app < main.c > new; print "BUILD $?"\r',
+        b'/bin/run < new; print "CHANGED $?"\r',
+        b"print 'int main(void) { return +; }' > bad.c\r",
+        b'/bin/cc < bad.c > rejected; print "INVALID $?"\r',
+        b'[[ ! -s rejected ]]; print "EMPTY $?"\r',
+        b'/bin/run < bad.c; print "REFUSED $?"\r',
+        b'/bin/run < app; print "ORIGINAL $?"\r',
+        b'exit 0\r',
+    ),
+}
+
+
+def check_cc(text, mode, descendants):
+    if mode == 'cc-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0', b'app: main.c\n\t@/bin/cc\nRULES 0',
+                   b'int main(void) { return 6 * 7; }\nSOURCE 0')
+    elif mode == 'cc-build':
+        children = 3
+        markers = (b'verified make 4.4.1\nMV 0', b'BUILD 0', b'SAVE 0', b'RUN 42')
+    else:
+        children = 8
+        markers = (b'SAVED 42', b"make: 'app' is up to date.", b'SKIP 0', b'BUILD 0',
+                   b'CHANGED 43', b'INVALID 2', b'EMPTY 0', b'ORIGINAL 42')
+        require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
+                'expected invalid executable refusal')
+    require(descendants == children, 'unexpected compiler process count')
+    require(text.count(b'\ninstalled ') == int(mode == 'cc-seed'), 'unexpected install count')
+    require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
+            and b'in the future' not in text, 'invalid compiler build time')
+    for marker in markers:
+        require(text.count(b'\n' + marker + b'\n') == 1, f'missing compiler result {marker!r}')
+
+
 def check_time(text, start, end, previous):
     samples = re.findall(rb'(?m)^UTC ([0-9]{1,12})$', text)
     require(len(samples) == 1, 'expected one Zsh UTC observation')
@@ -228,6 +285,9 @@ def check(raw, mode, transport):
     if mode == 'manual':
         return
     text = raw.replace(b'\r', b'')
+    if mode in CC_INPUTS:
+        check_cc(text, mode, int(receipt[0][1]))
+        return
     if mode in RECIPE_INPUTS:
         check_recipe(text, mode, int(receipt[0][1]))
         return
@@ -283,9 +343,14 @@ PACKAGE_BYTES = 333312
 def selection(args, mode):
     disk_profile = getattr(args, 'with_package_disk', False)
     package = getattr(args, 'package_disk', None)
-    require(not (disk_profile and args.with_make), 'choose one development profile')
+    compiler = getattr(args, 'with_cc', False)
+    require(sum((disk_profile, args.with_make, compiler)) <= 1, 'choose one development profile')
+    require(mode not in CC_INPUTS or compiler, 'compiler checks require --with-cc')
+    require(not compiler or mode in (*CC_INPUTS, 'manual'), 'expected a compiler check')
     require(mode not in RECIPE_INPUTS or args.with_make, 'recipe checks require --with-make')
     require(disk_profile or package is None, '--package-disk requires --with-package-disk')
+    if compiler:
+        return 'development-cc'
     if disk_profile:
         require(mode != 'make-install' or package is not None, 'Make import requires its read-only disk')
         require(mode in ('make-install', 'manual') or package is None,
@@ -363,6 +428,10 @@ def run(args):
                 'expected a prepared development image')
         if role == 'development-make':
             check_embedded_make(image, report)
+        if role == 'development-cc':
+            envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
+            with envelope.open('rb') as stream:
+                require(stream.read(8) == b'AENFS018', 'expected a compiler image')
         iso = boot.checked(image / 'image/aether.iso', report['iso_sha256'])
         fw = ROOT / '.deps/firmware'
         pins = boot.read_json(ROOT / 'boot/dependencies.json')['firmware']
@@ -390,6 +459,8 @@ def run(args):
                     and (mode != 'install' or previous['mode'] == 'first')
                     and (mode != 'make-install' or previous['mode'] == 'install')
                     and (mode != 'make-cold' or previous['mode'] == 'make-install')
+                    and (mode != 'cc-build' or previous['mode'] == 'cc-seed')
+                    and (mode != 'cc-rebuild' or previous['mode'] == 'cc-build')
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
@@ -401,7 +472,7 @@ def run(args):
         shutil.copyfile(template, variables)
         argv = (command(qemu, iso, code, variables, disk, package) if role == 'development-disk'
                 else boot.command(qemu, iso, code, variables, disk))
-        if role == 'development-make':
+        if role in ('development-make', 'development-cc'):
             require(argv.count('-rtc') == 1, 'expected one QEMU RTC source')
             argv[argv.index('-rtc') + 1] = 'base=utc,clock=vm'
         result = dict(mode=mode, iso=report['iso_sha256'], disk=identity, before=before['sha256'],
@@ -414,20 +485,20 @@ def run(args):
         start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
-                                 inputs={**RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
+                                 inputs={**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
                                          'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ()))
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
-        if mode in RECIPE_INPUTS:
+        if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
         boot.write_json(stage / 'result.json', result)
         if package is not None:
             require(package_identity(package, disk, iso) == package_before,
                     'package media changed during the session')
         check(raw, mode, transport)
-        if mode in RECIPE_INPUTS:
-            prior = None if mode == 'recipe-seed' else previous['guest_utc']
+        if mode in RECIPE_INPUTS or mode in CC_INPUTS:
+            prior = None if mode in ('recipe-seed', 'cc-seed') else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
         require(boot.identity(disk) == identity, 'disk replaced')
         if mode == 'failure':
@@ -445,16 +516,17 @@ if __name__ == '__main__':
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
     selected = parser.add_mutually_exclusive_group()
+    selected.add_argument('--with-cc', action='store_true', help='require an AENFS018 development image')
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install',
-                                            'make-cold', *RECIPE_INPUTS))
+                                            'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
         parser.error('Make checks require --with-make or --with-package-disk')
-    if options.check and (options.check in ('first', 'recipe-seed')) != bool(options.fixture):
-        parser.error('only first and recipe-seed require --fixture')
+    if options.check and (options.check in ('first', 'recipe-seed', 'cc-seed')) != bool(options.fixture):
+        parser.error('only first, recipe-seed and cc-seed require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

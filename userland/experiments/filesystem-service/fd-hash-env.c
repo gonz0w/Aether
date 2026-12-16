@@ -43,6 +43,16 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
 static int query_path(const char *path, char *const argv[])
 {
 #ifdef AEFD_DEVELOPMENT
+#ifdef AEFD_DEVELOPMENT_CC
+    if (!strcmp(path, "/bin/cc"))
+        return !argv[1] && !strcmp(argv[0], path);
+#ifndef AEFD_MAKE_RECIPES
+    if (!strcmp(path, "/bin/run"))
+        return !argv[1] && !strcmp(argv[0], path);
+#endif
+    if (!strcmp(path, "/pkg/cut") || !strcmp(path, "/pkg/grep"))
+        return 0;
+#endif
     if (!argv[1]) return 0;
 #ifdef AEFD_DEVELOPMENT_MAKE
     if (!strcmp(path, "/pkg/make")) {

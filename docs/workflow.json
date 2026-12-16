@@ -2792,6 +2792,16 @@
       "gaps": "No clock adjustment, host rollback protection, arbitrary shell, recursive Make, compiler or installed-system qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-CC",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1080,
+      "command": "Build offline with --with-cc using build-development-cc.py through build-development.py. Run test_development_cc_builder.py, test_development_cc.py and the Make engine controls. After separate review run cc-seed, cc-build and cc-rebuild on a fresh guarded disk. Stop on failure. Each guest has 360 seconds including cleanup.",
+      "invariants": "AENFS018 only. A sealed compiler and explicit shell-only runner use inherited home input, private staging, a checked immutable RX snapshot and ordinary tool authority.",
+      "oracle": "Require native Make compilation, exit 42 before and after restart, no-op, changed-source exit 43, invalid source and executable refusal, preserved original output, advancing UTC and clean halt.",
+      "gaps": "One freestanding translation unit, no hosted C, general PATH execution, distribution or installed-system qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

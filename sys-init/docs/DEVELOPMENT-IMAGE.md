@@ -378,6 +378,112 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --with-make --qemu "$qemu" --check recipe-rebuild
 ```
 
+## Build and run freestanding C
+
+The optional AENFS018 image for [#304](https://github.com/gonz0w/Aether/issues/304)
+pairs GNU Make with TinyCC as a bootstrap. Clang remains the longer-term
+goal. Use the offline Make prerequisites above and add the unmodified
+[Debian upstream source archive](https://deb.debian.org/debian/pool/main/t/tcc/tcc_0.9.27+git20200814.62c30a4a.orig.tar.bz2)
+to `$sources`. The [compiler builder](../scripts/build-development-cc.py)
+requires that exact filename, 708943 bytes and SHA-256
+`d63c113bcdd657f51c8ee197a0b0a24203603313e19a52b5f678d40ab7f5df35`.
+It preserves TinyCC's COPYING file in the image. Keep the upstream source,
+license and rebuild instructions available together. These local checks
+do not establish signer identity or qualify distribution.
+
+```sh
+image="$PWD/userland/build/cc-image"
+session="$PWD/userland/build/cc-session"
+python3 -B sys-init/scripts/build-development.py "$image" --with-cc \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B sys-init/tests/test_development_cc_builder.py
+python3 -B sys-init/tests/test_development_cc.py
+python3 -B userland/experiments/filesystem-service/check-development-engine.py \
+  --development-make --work "$image/controls" --toolchain "$work/tools.json"
+```
+
+The third row holds two read-only tools in place of the grep/cut bundle.
+The image still supports the bytecount, wc and Make packages. The compiler
+and runner are built into this image only. No installation or activation
+step exists for either tool. Select `--with-cc` on every boot.
+
+For a manual session use a new private session path with the reviewed
+fixture. After a clean exit, omit `--fixture` to reopen the same disk.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+At the Zsh prompt, import Make once, early in a fresh boot. Save the rule
+and source, then exit cleanly.
+
+```sh
+pkg import make
+printf 'app: main.c\n\t@/bin/cc\n' > Makefile
+print 'int main(void) { return 6 * 7; }' > main.c
+exit 0
+```
+
+After reopening the disk, check that Make succeeds before renaming the
+output. The runner returns the program's exit status. Expect `42`.
+
+```sh
+pkg verify make
+/pkg/make -f/home/Makefile app < main.c > new
+print $?
+mv new app
+/bin/run < app
+print $?
+```
+
+Run `/pkg/make -f/home/Makefile app < main.c` with the saved input to
+see the up-to-date message. After editing `main.c`, redirect the rebuild
+to `new` again. Use `/bin/run < new` after success. Redirecting straight
+to `app` would truncate it before Make checks its timestamp. The direct
+command `/bin/cc < main.c > new` also works without Make.
+
+### Compiler and runner contract
+
+Use a single freestanding translation unit of up to 4096 bytes with an
+`int main(void)` entry. The bootstrap requires self-contained x86-64 text
+with no relocations or extra allocated sections. It supplies no SDK
+headers, library linking, dynamic loader or clock for calendar macros.
+Compiler flags and file operands are refused. Use ordinary home files as
+inherited input. Both commands use the normal tool role. Only Zsh may
+invoke the runner. Make recipes may invoke the compiler.
+
+The home file consists of `AETC0001`, a little-endian 16-bit text size
+(1–4080), a 16-bit entry offset within that text, a 32-bit FNV-1a checksum
+of the two encoded fields followed by the text, and the exact text.
+The checksum detects damage. It provides no authenticity or code safety.
+Treat every input program as untrusted native code. The FILE owner reads
+the whole held file at offset zero into private staging. The kernel checks
+the command, immutable runner bytes, complete record and zero padding
+before loading the snapshot in the runner's read-only executable slot.
+The application receives no writable executable mapping or extra device,
+process or file authority.
+
+### Offline compiler check
+
+Use a separate fresh session. Review the exact image and fixture before
+the first boot and each stopped export before proceeding. Stop on failure.
+Each invocation has the standard 360-second total bound.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check cc-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check cc-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check cc-rebuild
+```
+
+Require the original result across restart, a skipped build, a changed
+result of `43`, refusal of invalid C and malformed executable input,
+and the original result after both failures. Full hosted C, self-hosting
+and the installed OS remain outside this check.
+
 ## Read-only Make disk
 
 The opt-in AENFS016 image takes bytecount, wc and toybox-dev from the
