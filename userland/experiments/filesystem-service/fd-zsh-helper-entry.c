@@ -10,12 +10,20 @@
 #error                                                                         \
     "helper requires its fresh selected process entry without parent diagnostic"
 #endif
+#ifdef AEFD_MAKE_ENTRY
+extern int __real_main(int, char **, char **);
+#else
 extern int __real_main(int, char **);
+#endif
 _Noreturn void __real__exit(int);
 #ifdef AEFD_PACKAGE_BYTECOUNT
 extern int64_t aefd_shell_bytecount_stdio(void);
 #endif
+#ifdef AEFD_MAKE_ENTRY
+int __wrap_main(int argc, char **argv, char **envp)
+#else
 int __wrap_main(int argc, char **argv)
+#endif
 {
     if (aefd_shell_start() ||
 #ifdef AEFD_PACKAGE_HASH
@@ -34,5 +42,9 @@ int __wrap_main(int argc, char **argv)
         aefd_shell_ready())
         __real__exit(143);
     /* CRT arguments/environment come from the exact committed exec record. */
+#ifdef AEFD_MAKE_ENTRY
+    __wrap__exit(__real_main(argc, argv, envp));
+#else
     __wrap__exit(__real_main(argc, argv));
+#endif
 }

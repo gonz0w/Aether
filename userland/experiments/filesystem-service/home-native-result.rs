@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Integer-only private AF09 carriers, shared by the entry and executable owner.
+#[cfg(all(
+    fs_development_make,
+    not(all(
+        fs_development,
+        fs_package_hash,
+        fs_package_query,
+        fs_package_import,
+        fs_package_import_later
+    ))
+))]
+compile_error!("development-make requires its complete closed development selection");
+#[cfg(all(fs_development_make, fs_package_hash_cold))]
+compile_error!("development-make cannot select the cold hash engine");
 #[cfg(all(fs_package_hash_cold, not(fs_package_hash)))]
 compile_error!("cold hash leaf requires its closed package engine");
 #[cfg(all(
@@ -47,7 +60,9 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
         at += 1;
     }
     assert!(if cfg!(fs_package_import) {
-        value <= 80 && matches!(import_phase(), 1..=8)
+        value <= (if cfg!(fs_development_make) { 96 } else { 80 })
+            && matches!(import_phase(), 1..=8)
+            && (!cfg!(fs_development_make) || value == 96 && import_phase() == 4)
     } else if cfg!(fs_package_mawk) || cfg!(fs_package_query) {
         value >= 13 && value <= 80
     } else {
@@ -546,7 +561,7 @@ mod development_result_tests {
     use super::*;
     #[test]
     fn development_final_report_accepts_variable_work_and_rejects_false_order() {
-        for count in [0, 1, 2, 17, 80] {
+        for count in [0, 1, 2, 17, mutation_limit()] {
             let mut value = HomeResult::initial();
             value.flags = ENTRY | CALLBACK | ACCEPTED | CLOSE_ATTEMPTED | ACTIVATION | ORDERED;
             if count == 0 { value.flags &= !ORDERED; }
@@ -562,6 +577,9 @@ mod development_result_tests {
                 value.service.reader_close = 0;
             }
             value.flags ^= ORDERED;
+            assert!(!value.valid());
+            value.flags |= ORDERED;
+            value.mutation_attempts = mutation_limit() + 1;
             assert!(!value.valid());
         }
     }

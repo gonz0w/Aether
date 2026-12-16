@@ -1807,7 +1807,8 @@ impl<K: AppControl> Runtime<K> {
                 Role::Tool,
                 if address == 0x910000 {
                     7
-                } else if cfg!(native_package_import) && address == 0x9c0000 {
+                } else if cfg!(native_package_import)
+                    && address == if cfg!(fs_development_make) { 0xb00000 } else { 0x9c0000 } {
                     10
                 } else {
                     8

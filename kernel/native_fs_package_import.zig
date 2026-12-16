@@ -20,6 +20,7 @@ pub const Payload = struct {
     raw: []const u8,
     phase: u32,
     members: [19]Member,
+    development_members: [4]Member = std.mem.zeroes([4]Member),
     pub fn pages(self: Payload) usize {
         return (self.raw.len + 4095) / 4096;
     }
@@ -58,6 +59,86 @@ pub fn parseDevelopment(raw: []const u8) Error!Payload {
     }
     if (at != raw.len) return error.InvalidPayload;
     return result;
+}
+
+// AENFS016 seals only the three original rows. Make may be installed on
+// storage even when the external medium is absent on the next boot.
+pub const disk_base = 0xa58000;
+pub const disk_bytes = 651 * 512;
+pub const disk_pages = (disk_bytes + 4095) / 4096;
+pub const disk_make_length = 296016;
+pub fn parseDiskDevelopment(raw: []const u8) Error!Payload {
+    const result = try parseDevelopment(raw);
+    for (result.members[16..]) |member| {
+        if (member.length < 64) return error.InvalidPayload;
+    }
+    return result;
+}
+
+fn matchesDigest(bytes: []const u8, comptime hex: *const [64]u8) bool {
+    const expected = comptime blk: {
+        var pin: [32]u8 = undefined;
+        _ = std.fmt.hexToBytes(&pin, hex) catch unreachable;
+        break :blk pin;
+    };
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    return std.mem.eql(u8, &digest, &expected);
+}
+pub fn validDisk(bytes: []const u8) bool {
+    return bytes.len == disk_bytes and matchesDigest(bytes, "5866d45b24ed2f49f25a1991eb0bfcb32679ee6acf5cd95a23edddf716585ed5");
+}
+pub fn matchesDiskExecutable(reference: []const u8, bytes: []const u8) bool {
+    const selected = parseDiskDevelopment(reference) catch return false;
+    for (selected.members[16..]) |member| {
+        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length])) return true;
+    }
+    return bytes.len == disk_make_length and matchesDigest(bytes, "83845b9083275bd7759da60cb49263dddbb0935eca86875a462f508e6074d82f");
+}
+
+// Separate AENFS017 selection. The old three rows keep their exact ceilings.
+pub const make_development_maximum_bytes = 768 * 1024;
+pub const make_cache_base = 0xb00000;
+pub const make_cache_limit = 320 * 1024;
+pub fn parseMakeDevelopment(raw: []const u8) Error!Payload {
+    if (raw.len > make_development_maximum_bytes) return error.InvalidPayload;
+    var result = std.mem.zeroes(Payload);
+    result.raw = raw;
+    result.phase = 8;
+    var at: usize = 0;
+    const tags = [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVGC1", "AEDEVMA1" };
+    const notices = [_]usize{ 1286, 666, 18652, 35151 };
+    const limits = [_]usize{ 48 * 1024, 100 * 1024, 196 * 1024, 352 * 1024 };
+    for (tags, notices, limits, 0..) |tag, notice, limit, index| {
+        const rest = raw[at..];
+        if (rest.len < 64 or !std.mem.eql(u8, rest[0..8], tag) or
+            !std.mem.allEqual(u8, rest[32..64], 0) or
+            std.mem.readInt(u32, rest[12..16], .little) != notice) return error.InvalidPayload;
+        const bound = @min(limit, rest.len);
+        var total: usize = 64;
+        for (0..6) |i| {
+            const length: usize = std.mem.readInt(u32, rest[8 + i * 4 ..][0..4], .little);
+            if (length == 0 or length > bound - total) return error.InvalidPayload;
+            if (i == 0) {
+                if (length < 64 or length > (if (index == 3) @as(usize, make_cache_limit) else 176 * 1024)) return error.InvalidPayload;
+                result.development_members[index] = .{ .length = length, .offset = at + 64, .digest = @splat(0) };
+                if (index < 3) result.members[16 + index] = result.development_members[index];
+            }
+            total += length;
+        }
+        at += total;
+    }
+    if (at != raw.len) return error.InvalidPayload;
+    return result;
+}
+// The sealed reference is kernel-held boot input, independent of writable Owner
+// staging. Equal lengths or an untrusted path never select another executable.
+pub fn matchesMakeExecutable(reference: []const u8, bytes: []const u8) bool {
+    const selected = parseMakeDevelopment(reference) catch return false;
+    for (selected.development_members) |member| {
+        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length])) return true;
+    }
+    return false;
 }
 
 pub fn parse(raw: []const u8) Error!Payload {
@@ -160,4 +241,64 @@ test "development envelopes are ordered, bounded and complete" {
     try std.testing.expectError(error.InvalidPayload, parseDevelopment(&raw));
     @memset(raw[wc + 8 ..][0..4], 0xff);
     try std.testing.expectError(error.InvalidPayload, parseDevelopment(raw[0..end]));
+}
+
+// Four fixed producers; payload contents and executable identity remain Owner-checked.
+test "Make development frames preserve old limits and reject mixed or malformed rows" {
+    const offsets = [_]usize{ 0, 64 + 64 + 1286 + 4, 2 * (64 + 64 + 4) + 1286 + 666, 3 * (64 + 64 + 4) + 1286 + 666 + 18652 };
+    const end = offsets[3] + 64 + 300 * 1024 + 35151 + 4;
+    const allocator = std.testing.allocator;
+    const raw = try allocator.alloc(u8, make_development_maximum_bytes + 1);
+    defer allocator.free(raw);
+    @memset(raw, 0);
+    for (offsets, [_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVGC1", "AEDEVMA1" }, [_]u32{ 1286, 666, 18652, 35151 }, 0..) |at, tag, notice, i| {
+        @memcpy(raw[at..][0..8], tag);
+        for (0..6) |member| std.mem.writeInt(u32, raw[at + 8 + member * 4 ..][0..4], 1, .little);
+        std.mem.writeInt(u32, raw[at + 8 ..][0..4], if (i == 3) 300 * 1024 else 64, .little);
+        std.mem.writeInt(u32, raw[at + 12 ..][0..4], notice, .little);
+    }
+    const payload = try parseMakeDevelopment(raw[0..end]);
+    try std.testing.expectEqual(@as(usize, 300 * 1024), payload.development_members[3].length);
+    try std.testing.expectEqual(offsets[3] + 64, payload.development_members[3].offset);
+    for (0..3) |i| try std.testing.expectEqual(payload.members[16 + i], payload.development_members[i]);
+    const executable = raw[offsets[3] + 64 ..][0 .. 300 * 1024];
+    try std.testing.expect(matchesMakeExecutable(raw[0..end], executable));
+    const copy = try allocator.dupe(u8, executable);
+    defer allocator.free(copy);
+    copy[copy.len - 1] ^= 1;
+    try std.testing.expect(!matchesMakeExecutable(raw[0..end], copy));
+    try std.testing.expect(!matchesMakeExecutable(raw[0..end], executable[0 .. executable.len - 1]));
+    _ = try parseDevelopment(raw[0..offsets[3]]);
+    try std.testing.expectError(error.InvalidPayload, parseDevelopment(raw[0..end]));
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..offsets[3]]));
+    for ([_]usize{ 0, offsets[1], offsets[2], offsets[3], end - 1, end + 1, raw.len }) |length|
+        try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..length]));
+    for (offsets) |at| {
+        for ([_]usize{ 0, 12, 16, 32, 63 }) |field| {
+            raw[at + field] ^= 1;
+            try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..end]));
+            raw[at + field] ^= 1;
+        }
+        const length = std.mem.readInt(u32, raw[at + 8 ..][0..4], .little);
+        @memset(raw[at + 8 ..][0..4], 0xff);
+        try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..end]));
+        std.mem.writeInt(u32, raw[at + 8 ..][0..4], length, .little);
+    }
+    // A recognizable tag in the wrong position cannot change the selection.
+    @memcpy(raw[offsets[1]..][0..8], "AEDEV001");
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..end]));
+    @memcpy(raw[offsets[1]..][0..8], "AEDEVGC1");
+    @memcpy(raw[offsets[2]..][0..8], "AEDEVWC1");
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0..end]));
+    @memcpy(raw[offsets[1]..][0..8], "AEDEVWC1");
+    @memcpy(raw[offsets[2]..][0..8], "AEDEVGC1");
+    // ELF ceiling and frame ceiling are independent; aggregate checks before slicing.
+    const make = offsets[3];
+    std.mem.writeInt(u32, raw[make + 8 ..][0..4], 320 * 1024 + 1, .little);
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0 .. end + 20 * 1024 + 1]));
+    std.mem.writeInt(u32, raw[make + 8 ..][0..4], 320 * 1024 - 4096, .little);
+    std.mem.writeInt(u32, raw[make + 28 ..][0..4], 352 * 1024 - 64 - (320 * 1024 - 4096) - 35151 - 3, .little);
+    _ = try parseMakeDevelopment(raw[0 .. make + 352 * 1024]);
+    raw[make + 28] += 1;
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0 .. make + 352 * 1024 + 1]));
 }

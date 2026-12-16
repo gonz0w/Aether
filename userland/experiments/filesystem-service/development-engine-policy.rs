@@ -3,7 +3,7 @@
 use super::*;
 
 pub const IMPORT_PHASE: usize = 4;
-pub const HASH_SEED_MUTATIONS: usize = 80;
+pub const HASH_SEED_MUTATIONS: usize = if cfg!(fs_development_make) { 96 } else { 80 };
 pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
 pub const QUERY_BYTES: [usize; 19] = [0; 19];
 const BYTECOUNT_BYTES: usize = 48 * 1024;
@@ -11,7 +11,19 @@ const WC_BYTES: usize = 100 * 1024;
 const TOYBOX_BYTES: usize = 196 * 1024;
 // One create, at most 49 writes excluding the envelope header, one rename.
 const TOYBOX_INSTALL_MUTATIONS: usize = 2 + (TOYBOX_BYTES - 64).div_ceil(4096);
+#[cfg(fs_development_make)]
+const MAKE_BYTES: usize = 352 * 1024;
 const LEASES: usize = 20;
+fn candidate_limit(name: &[u8]) -> Option<usize> {
+    match name {
+        b"candidate" => Some(BYTECOUNT_BYTES),
+        b"wc-candidate" => Some(WC_BYTES),
+        b"toybox-dev-candidate" => Some(TOYBOX_BYTES),
+        #[cfg(fs_development_make)]
+        b"make-candidate" => Some(MAKE_BYTES),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Lease {
@@ -55,15 +67,9 @@ impl Guard {
         valid_name(name)
             && (Self::same(self.home, parent)
                 || Self::same(self.package, parent)
-                    && matches!(
-                        name,
-                        b"candidate"
-                            | b"bytecount"
-                            | b"wc-candidate"
-                            | b"wc"
-                            | b"toybox-dev-candidate"
-                            | b"toybox-dev"
-                    )
+                    && (candidate_limit(name).is_some()
+                        || matches!(name, b"bytecount" | b"wc" | b"toybox-dev")
+                        || cfg!(fs_development_make) && name == b"make")
                 || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
     }
     fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
@@ -197,10 +203,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 valid_name(name)
                     && (Guard::same(self.import_guard.home, parent)
                         || Guard::same(self.import_guard.package, parent)
-                            && matches!(
-                                *name,
-                                b"candidate" | b"wc-candidate" | b"toybox-dev-candidate"
-                            ))
+                            && candidate_limit(name).is_some())
             }
             // The extended rename operation binds the held child and updates provenance.
             Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
@@ -215,11 +218,22 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         // Refuse a new candidate before any provider effect when a complete
         // bounded installation cannot fit the current ledger. This does not
         // reserve attempts or exempt later operations from normal accounting.
-        if Guard::same(self.import_guard.package, parent)
-            && matches!(operation, Mutation::Create(b"toybox-dev-candidate"))
-            && MUTATION_LIMIT.saturating_sub(self.writes) < TOYBOX_INSTALL_MUTATIONS
-        {
-            return Err(Error::WriteLimit);
+        if Guard::same(self.import_guard.package, parent) {
+            if let Mutation::Create(name) = operation {
+                let required = if cfg!(fs_development_make) {
+                    // The engine has no decoded payload length: prepay the
+                    // selected ceiling minus the 64-byte unstored frame header.
+                    // Include create and publish, against the live shared ledger.
+                    2 + (candidate_limit(name).ok_or(Error::Denied)? - 64).div_ceil(4096)
+                } else if *name == b"toybox-dev-candidate" {
+                    TOYBOX_INSTALL_MUTATIONS
+                } else {
+                    0
+                };
+                if MUTATION_LIMIT.saturating_sub(self.writes) < required {
+                    return Err(Error::WriteLimit);
+                }
+            }
         }
         Ok(())
     }
@@ -233,12 +247,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let maximum = if Guard::same(self.import_guard.home, lease.parent) {
             4096
         } else if Guard::same(self.import_guard.package, lease.parent) {
-            match lease.name() {
-                b"candidate" => BYTECOUNT_BYTES,
-                b"wc-candidate" => WC_BYTES,
-                b"toybox-dev-candidate" => TOYBOX_BYTES,
-                _ => return Err(Error::Denied),
-            }
+            candidate_limit(lease.name()).ok_or(Error::Denied)?
         } else {
             return Err(Error::Denied);
         };
@@ -336,12 +345,12 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let lease = self.import_guard.lease(file.node)?;
         let required = Rights::new(9)?;
         let publish = Guard::same(self.import_guard.package, source.node)
-            && matches!(
+            && (matches!(
                 (from, to),
                 (b"candidate", b"bytecount")
                     | (b"wc-candidate", b"wc")
                     | (b"toybox-dev-candidate", b"toybox-dev")
-            );
+            ) || cfg!(fs_development_make) && from == b"make-candidate" && to == b"make");
         if !valid_name(from)
             || !valid_name(to)
             || from == to
@@ -435,6 +444,8 @@ mod development_tests {
         wc_published: bool,
         gc_published: bool,
         gc_occupied: bool,
+        make_published: bool,
+        make_occupied: bool,
         renamed: bool,
         size: u64,
         publication: Option<Rc<Cell<Publication>>>,
@@ -483,6 +494,9 @@ mod development_tests {
                 (2, b"toybox-dev-candidate") if !self.gc_published => Ok(node(7, 0)),
                 (2, b"toybox-dev") if self.gc_published => Ok(node(7, 0)),
                 (2, b"toybox-dev") if self.gc_occupied => Ok(node(8, 0)),
+                (2, b"make-candidate") if !self.make_published => Ok(node(9, 0)),
+                (2, b"make") if self.make_published => Ok(node(9, 0)),
+                (2, b"make") if self.make_occupied => Ok(node(10, 0)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
                 (3, b"saved") if self.renamed => Ok(node(5, self.size)),
                 _ => Err(Error::Backend(2)),
@@ -504,7 +518,7 @@ mod development_tests {
                     },
                 },
                 parent: match n.object {
-                    4 | 6 | 7 | 8 => 2,
+                    4 | 6 | 7 | 8 | 9 | 10 => 2,
                     5 => 3,
                     _ => 1,
                 },
@@ -569,6 +583,8 @@ mod development_tests {
                         self.wc_published = true;
                     } else if child.object == 7 {
                         self.gc_published = true;
+                    } else if child.object == 9 {
+                        self.make_published = true;
                     } else {
                         self.renamed = true;
                     }
@@ -603,6 +619,8 @@ mod development_tests {
                 wc_published: false,
                 gc_published: false,
                 gc_occupied: false,
+                make_published: false,
+                make_occupied: false,
                 renamed: false,
                 size: 0,
                 publication: None,
@@ -636,6 +654,169 @@ mod development_tests {
             .select_hash_root(1, admin.session, pkg.handle)
             .unwrap();
         (owner, admin, pkg, home)
+    }
+    #[cfg(not(fs_development_make))]
+    #[test]
+    fn development_default_denies_make_names_and_retains_eighty_attempts() {
+        let (owner, _, _, _) = setup();
+        assert_eq!(MUTATION_LIMIT, 80);
+        for name in [b"make".as_slice(), b"make-candidate"] {
+            assert_eq!(owner.hash_lookup(node(2, 0), name), Err(Error::Denied));
+            assert_eq!(
+                owner.hash_namespace(node(2, 0), &Mutation::Create(name)),
+                Err(Error::Denied)
+            );
+        }
+    }
+    #[cfg(fs_development_make)]
+    #[test]
+    fn development_make_checks_budget_bounds_held_pair_and_nonreplacement() {
+        let (mut owner, admin, pkg, home) = setup();
+        assert_eq!(MUTATION_LIMIT, 96);
+        for (name, attempts) in [
+            (b"candidate".as_slice(), 14),
+            (b"wc-candidate", 27),
+            (b"toybox-dev-candidate", 51),
+            (b"make-candidate", 90),
+        ] {
+            owner.writes = 96 - attempts;
+            assert_eq!(
+                owner.hash_namespace(node(2, 0), &Mutation::Create(name)),
+                Ok(())
+            );
+            owner.writes += 1;
+            assert_eq!(
+                owner.hash_namespace(node(2, 0), &Mutation::Create(name)),
+                Err(Error::WriteLimit)
+            );
+            assert_eq!(
+                owner.hash_namespace(node(2, 0), &Mutation::Remove(name)),
+                Ok(())
+            );
+        }
+        owner.writes = 0;
+        let make = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"make-candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let wc = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"wc-candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        let object = node(9, 0);
+        assert_eq!(owner.hash_write(object, 360447, b"x"), Ok(()));
+        for (offset, bytes) in [(360448, b"x".as_slice()), (360447, b"xy"), (u64::MAX, b"x")] {
+            assert_eq!(owner.hash_write(object, offset, bytes), Err(Error::Denied));
+        }
+        for (directories, child, from, to) in [
+            (
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make-candidate".as_slice(),
+                b"wc".as_slice(),
+            ),
+            (
+                (pkg.handle, pkg.handle),
+                wc.handle,
+                b"wc-candidate",
+                b"make",
+            ),
+            (
+                (pkg.handle, pkg.handle),
+                wc.handle,
+                b"make-candidate",
+                b"make",
+            ),
+            (
+                (pkg.handle, home.handle),
+                make.handle,
+                b"make-candidate",
+                b"make",
+            ),
+        ] {
+            assert_eq!(
+                owner.import_rename(1, admin.session, directories, child, from, to),
+                Err(Error::Denied)
+            );
+        }
+        owner.backend.as_mut().unwrap().make_occupied = true;
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make-candidate",
+                b"make"
+            ),
+            Err(Error::Backend(17))
+        );
+        assert_eq!(owner.mutation_attempts(), 0);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        owner.backend.as_mut().unwrap().make_occupied = false;
+        owner.writes = 96;
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make-candidate",
+                b"make"
+            ),
+            Err(Error::WriteLimit)
+        );
+        owner.writes = 95;
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make-candidate",
+                b"make",
+            )
+            .unwrap();
+        assert_eq!(owner.mutation_attempts(), 96);
+        assert_eq!(owner.import_guard.lease(object).unwrap().name(), b"make");
+        assert_eq!(owner.hash_write(object, 0, b"x"), Err(Error::Denied));
+        assert_eq!(
+            owner.hash_namespace(node(2, 0), &Mutation::Remove(b"make")),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make",
+                b"make-candidate"
+            ),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                make.handle,
+                b"make-candidate",
+                b"make"
+            ),
+            Err(Error::Denied)
+        );
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
     }
     #[test]
     fn development_grants_bind_distinct_roots_and_reject_escape_before_effect() {
@@ -704,7 +885,7 @@ mod development_tests {
             owner.write(1, admin.session, file.handle, 3, &[1; 4096]),
             Err(Error::Denied)
         );
-        owner.writes = 80;
+        owner.writes = MUTATION_LIMIT;
         assert_eq!(
             owner.write(1, admin.session, file.handle, 3, b"x"),
             Err(Error::WriteLimit)
@@ -879,9 +1060,13 @@ mod development_tests {
     fn development_toybox_candidate_preflights_remaining_mutations() {
         let (mut owner, admin, pkg, _home) = setup();
         let operation = Mutation::Create(b"toybox-dev-candidate");
-        owner.writes = 29;
+        owner.writes = MUTATION_LIMIT - TOYBOX_INSTALL_MUTATIONS;
         assert_eq!(owner.hash_namespace(node(2, 0), &operation), Ok(()));
-        for used in [30, 79, 80] {
+        for used in [
+            MUTATION_LIMIT - TOYBOX_INSTALL_MUTATIONS + 1,
+            MUTATION_LIMIT - 1,
+            MUTATION_LIMIT,
+        ] {
             owner.writes = used;
             assert_eq!(
                 owner.namespace(
@@ -903,7 +1088,11 @@ mod development_tests {
         );
         assert_eq!(
             owner.hash_namespace(node(2, 0), &Mutation::Create(b"wc-candidate")),
-            Ok(())
+            if cfg!(fs_development_make) {
+                Err(Error::WriteLimit)
+            } else {
+                Ok(())
+            }
         );
     }
     #[test]
@@ -979,7 +1168,7 @@ mod development_tests {
             ),
             Err(Error::Denied)
         );
-        owner.writes = 80;
+        owner.writes = MUTATION_LIMIT;
         assert_eq!(
             owner.import_rename(
                 1,

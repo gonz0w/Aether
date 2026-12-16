@@ -58,5 +58,9 @@ int aether_zsh_diagnostic_status(int);
 int64_t aefd_zsh_admit(void);
 int aefd_zsh_tls_valid(void);
 #endif
+#ifdef AEFD_MAKE_ENTRY
+int __wrap_main(int, char **, char **);
+#else
 int __wrap_main(int, char **);
+#endif
 #endif

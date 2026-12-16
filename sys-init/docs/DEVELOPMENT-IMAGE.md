@@ -178,3 +178,138 @@ The checks drive Zsh through serial input. Inspect `boot-*/result.json`
 and the scripted UART trace for failures. Manual sessions do not save a
 transcript. Keep only compact evidence after testing and remove owned build
 and session files once the emulator is confirmed stopped.
+
+## Opt-in GNU Make version probe
+
+[#265](https://github.com/gonz0w/Aether/issues/265) selects a separate
+`development-make` image. The default build and its three packages still
+use AENFS014. The [capacity proposal](../../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md)
+defines ceilings. The AENFS017 selection requires exactly four rows.
+Rebuild any older unpublished embedded-Make image before using this profile.
+AENFS015 belongs exclusively to installed sessions. The three-row live image
+remains AENFS014 and the separate read-only disk profile remains AENFS016.
+There is no runtime registration or automatic addition to the offline base.
+
+Use the same offline prerequisites, plus the unmodified GNU Make 4.4.1
+release archive `make-4.4.1.tar.gz` in the source directory. The
+[builder](../scripts/build-development-make.py) checks the
+[pinned source and COPYING](../../pkg-mgr/development_bundle.py), uses
+the guarded SDK and existing development providers, and bootstraps with
+`/bin/dash` and GNU sed. Use a trusted offline build host with private fresh
+output and network access disabled. The archive hash binds the selected bytes.
+Signer enrollment, source authenticity and distribution remain out of scope.
+The installed object contains the stripped executable, unmodified GPLv3
+notice, descriptor, package state, target and modes. No manual is selected.
+The license stays with the object. The upstream version text reports the
+configure host triple `x86_64-pc-linux-musl`. Execution uses the Aether ABI.
+
+```sh
+image="$PWD/userland/build/make-image"
+session="$PWD/userland/build/make-session"
+python3 -B sys-init/scripts/build-development.py "$image" --with-make \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B userland/experiments/filesystem-service/check-development-engine.py \
+  --development-make --work "$image/controls" --toolchain "$work/tools.json"
+python3 -B pkg-mgr/tests/development_bundle_test.py
+python3 -B sys-init/tests/test_development_make.py
+```
+
+Review the actual sources, fit, image and disposable inputs before booting.
+Run each stage only after the preceding one succeeds and QEMU has stopped.
+Use the same image and disk. The first two boots install bytecount and wc,
+then grep and cut. Start Make early on its own boot. The engine needs
+90 remaining attempts out of 96 before creation, based on the maximum
+frame. The Owner writes only the actual payload and checks it both before
+and after publication. An interrupted import can leave a private candidate.
+Stop on failure and retain the disk, attempt and UART evidence for review.
+
+```sh
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check first --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check install
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check make-install
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-make --qemu "$qemu" --check make-cold
+```
+
+The Make checks exercise `pkg import make`, `pkg list`, `pkg verify make`,
+duplicate refusal and `/pkg/make --version`. Cold reopen requires the
+same exported disk identity and hash, the saved home file, all four
+verified packages, bytecount and the same Make output without a new import.
+For manual use select `--with-make` and omit `--check`. Only the version
+invocation with the six fixed development environment entries is admitted.
+The Make entry forwards the original CRT environment to its three-argument
+main. Expect upstream TMPDIR and getcwd diagnostics on this restricted
+profile. They grant no access to temporary files or working directories.
+No build recipes, general process launch, directory grants or installer
+support follow from this probe.
+
+## Read-only Make disk
+
+The opt-in AENFS016 image takes bytecount, wc and toybox-dev from the
+ISO. Its kernel and package supervisor independently pin one GNU Make
+4.4.1 selection. Prepare this image once with the offline prerequisites
+above. The ISO build takes no Make fit or archive. Use the separate
+[package intake and packing steps](../../pkg-mgr/docs/BINARY-PACKAGE.md#image-independent-gnu-make-intake)
+to produce the medium from a registered private root. This works with
+a local checkout, without giving the guest a network connection.
+The original profiles keep their own boot formats.
+
+```sh
+image="$PWD/userland/build/disk-image"
+session="$PWD/userland/build/disk-session"
+media="$work/media/make.raw"
+python3 -B sys-init/scripts/build-development.py "$image" --with-package-disk \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B sys-init/tests/test_development_disk.py
+python3 -B pkg-mgr/tests/origins_make_test.py
+zig test kernel/arch/x86_64/package_block.zig
+zig test --dep contract --dep media --dep baseline \
+  -Mroot=tests/native_development_disk.zig -Mcontract=kernel/native_fs_package_import.zig \
+  -Mmedia="$media" -Mbaseline="$image/owner/boot-data.bin"
+python3 -B userland/experiments/filesystem-service/check-development-engine.py \
+  --development-make --work "$image/controls" --toolchain "$work/tools.json"
+```
+
+Test the actual package logic against bounded storage responses and the
+same SHA-256 provider. Use absolute paths and the reviewed Zig and Rust
+tools from the build. The tests exercise refused publication, interrupted
+writes, changed bytes, and execution staging without the source disk.
+
+```sh
+zig build-obj sys-init/prototypes/native-filesystem-session/query_digest.zig \
+  -O ReleaseSmall -femit-bin="$image/digest.o"
+AETHER_DEVELOPMENT_PIN="$image/owner/development.sha256" \
+AETHER_DEVELOPMENT_PREFIX_TEST_DATA="$image/owner/boot-data.bin" \
+AETHER_DEVELOPMENT_DISK_TEST_DATA="$media" \
+rustc --edition=2021 --cfg fs_development_make --cfg fs_development_disk \
+  --test -Dwarnings -Dunsafe_op_in_unsafe_fn -Clink-arg="$image/digest.o" \
+  pkg-mgr/tests/development-disk.rs -o "$image/disk-tests"
+"$image/disk-tests"
+```
+
+### Guest trial gate
+
+Require reviewed inputs, fits and explicit execution approval. Use only
+fresh disposable storage. Follow the four checks in the Make procedure
+above with `--with-package-disk` in place of `--with-make`. Add
+`--package-disk "$media"` **only** for `--check make-install`.
+Keep the ISO and exported pool unchanged between boots. Stop after any
+failure or uncertain shutdown. Each boot has 360 seconds including cleanup.
+
+The guarded writable fixture is at PCI slot 5. The optional 651-sector
+read-only disk is at slot 6. The kernel reads and stops the second device
+before handing the supervisor a read-only, non-executable snapshot.
+The host launcher holds the package file open and checks its identity and
+digest before and after use. QEMU owns the image lock. The launcher test
+requires the matching `qemu-io` tool to exercise this read-only open without
+starting a guest. The package disk must remain unchanged through shutdown. Only
+`pkg import make` publishes the verified candidate. The last check boots
+without that disk and must verify the installed object, run the pinned
+executable with `--version`, preserve the earlier packages and saved file,
+and export cleanly. No hot-plug, general builds, network fetch, installer
+changes or release trust are implied. See the
+[layout and limits](../../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md#read-only-make-disk-proposal).

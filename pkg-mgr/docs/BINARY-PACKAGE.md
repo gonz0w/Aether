@@ -80,3 +80,73 @@ cover five metadata fields during export/import and the host OS/architecture and
 record-version readers during import, preserving target files/modes without
 publication or success receipts. Ordinary compatible/incompatible identity behavior
 is unchanged. A matching host identity remains an observation, not ABI proof.
+
+## Image-independent GNU Make intake
+
+For [#272](https://github.com/gonz0w/Aether/issues/272), the host development
+helper reads one independently reviewed `packages/base/make/4.4.1/source.kv`
+from a local Origins snapshot. The record is inert. The archive comes from a
+separate offline cache. The checked private copy goes to the existing #265
+[guarded builder](../../sys-init/scripts/build-development-make.py). It builds
+a static x86_64 Aether executable. This does not run a recipe from the
+collection, fetch a URL, select a base package or build an OS image.
+
+Use the [offline preparation](../../sys-init/docs/R1-ZSH-SOURCE.md) through
+the guarded SDK step. Use a stable physical checkout, trusted tools, SDK and
+simple absolute paths. Start in the system checkout with an owned 0700
+`work` directory under `userland/build`, containing `sdk` and `tools.json`.
+Provide `origins`, `archive` and the independently retained `record_sha256`.
+Never derive approval from a record supplied alongside an untrusted archive.
+Run only in an approved offline build sandbox with writes restricted to this
+private run, one writer, no secrets and a private temporary directory.
+The helper does not set up isolation. The Make source remains deferred for
+authentication and release.
+
+```sh
+set -eu
+umask 077
+root="$work/packages"
+mkdir "$root"
+(cd pkg-mgr && make -s -f mk/pkg.mk ROOT="$root" init-root &&
+    sh mk/state.sh init "$root")
+python3 -B pkg-mgr/origins_make.py --origins "$origins" \
+    --record-sha256 "$record_sha256" --archive "$archive" \
+    --sdk "$work/sdk" --tools-lock "$work/tools.json" \
+    --work "$work/make-build" --root "$root"
+sh pkg-mgr/bin/pkg-mgr --root "$root" --format tsv list
+sh pkg-mgr/bin/pkg-mgr --root "$root" --format tsv files make
+sh pkg-mgr/bin/pkg-mgr --root "$root" --format tsv verify
+```
+
+The tool checks the record, source bytes, tool lock and SDK receipt before
+building. The reviewed native descriptor and target pin the package record,
+executable, COPYING notice, recorded modes and empty dependency set.
+The same Make member generator feeds the development image and this helper.
+The helper checks that [state registration](PACKAGE-STATE.md) reproduces the
+exact v2 record and checks conflicts before publishing it. Expect
+`stage/make/usr/local/bin/make` at 0755 and
+`stage/make/usr/local/share/licenses/make/LICENSE` at 0644 under this root.
+`world` stays unchanged, so an empty selection lists Make as a dependency.
+Do not run this target executable on the host. Use new scratch for every build.
+After interruption, inspect the stage and record before continuing. A stage
+can survive without its record. Occupied destinations are refused. There is
+no automatic repair, replacement or power-loss guarantee.
+
+The guest's bytecount-only `native-import` script has a fixed length in the
+boot contract. This experiment leaves it and the installer unchanged.
+For the separate [AENFS016 trial](../../sys-init/docs/DEVELOPMENT-IMAGE.md#read-only-make-disk),
+pack this verified stage in private scratch outside the registered root.
+
+```sh
+mkdir -m 700 "$work/media"
+python3 -B pkg-mgr/development_disk.py --root "$root" \
+    --fit "$work/make-build/fit/receipt.json" --output "$work/media/make.raw"
+```
+
+The packer reconstructs all six members, checks the installed record and
+independent pins, and creates a fresh mode 0400 file. Reject any partial
+output. The disk conveys the reviewed bytes only. A different Make build
+requires a new trusted selection. A private root is never an installed guest.
+
+Run `python3 -B pkg-mgr/tests/origins_make_test.py` from the system root for
+synthetic registration and rejection tests. They compile no package.

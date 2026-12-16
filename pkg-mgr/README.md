@@ -38,6 +38,7 @@ pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
 - [Interrupted-import recovery](docs/IMPORT-RECOVERY.md): explicit recovery and failure behavior.
 - [Update preflight](docs/UPDATE-PREFLIGHT.md): compare a proposed replacement without changing installed state.
 - [Configuration and replacement policy](docs/REPLACEMENT-POLICY.md): local-edit decisions, retained replacement, and recovery boundaries.
+- [Development package capacity](docs/DEVELOPMENT-CAPACITY.md) models a larger local selection without changing the image.
 - [Launch/channel/file transport](docs/NATIVE-LAUNCH-TRANSPORT.md): pinned profile and independent userland channel witnesses.
 - [Native-memory transport](docs/NATIVE-MEMORY-TRANSPORT.md): package-staged userland allocation/descriptor witness.
 - [Aether handoff](docs/AETHER-HANDOFF.md): staged boot artifacts and recorded QEMU evidence.

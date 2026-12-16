@@ -13,6 +13,8 @@ import struct
 ROOT = Path(__file__).resolve().parent
 HEADER = struct.Struct('<8s6I32x')
 MAX_BYTES = 49152
+MAKE_SOURCE = 'dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3'
+MAKE_LICENSE = 'e79e9c8a0c85d735ff98185918ec94ed7d175efc377012787aebcf3b80f0d90b'
 SOURCE_SHA256 = '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e'
 LICENSE_SHA256 = '904f4df177e4f135c1c39893a81db4c5199909a3bd9a2f5ad7c449fab7e92c1c'
 
@@ -240,3 +242,60 @@ def _members(name, version, binary, license_bytes, evidence, tools_sha256):
                   f'dependencies_sha256={_digest(b"")}\n'
                   f'authenticity=not-proven\nservice_activation=unsupported\n').encode('ascii')
     return binary, license_bytes, descriptor, record, target, modes
+
+
+def make_fit_members(binary, notice, tools_sha256, fit, sdk_fit):
+    _validate(binary, tools_sha256, 320 * 1024)
+    recipe = 'sys-init/scripts/build-development-make.py'
+    revision = _digest((ROOT.parent / recipe).read_bytes())
+    expected = dict(profile='development-make', version='4.4.1', source_sha256=MAKE_SOURCE,
+                    license_sha256=MAKE_LICENSE, tools_sha256=tools_sha256, patches=[],
+                    recipe_sha256=revision, elf_sha256=_digest(binary), elf_bytes=len(binary))
+    if (any(fit.get(k) != v for k, v in expected.items())
+            or len(notice) != 35151 or _digest(notice) != MAKE_LICENSE
+            or any(not re.fullmatch('[0-9a-f]{64}', sdk_fit.get(k, ''))
+                   or fit.get(k) != sdk_fit[k] for k in ('sdk_receipt_sha256', 'sdk_stage_sha256'))):
+        raise ValueError('Make fit does not match the selected build')
+    evidence = dict(record_type='build', repo_origin='https://github.com/gonz0w/Aether',
+                    namespace='base', package_name='make', version='4.4.1',
+                    recipe_path=recipe, recipe_revision=revision,
+                    source_hash_alg='sha256', source_hash=MAKE_SOURCE, manifest_hash='pending',
+                    materials_ref=recipe, material_path='make-4.4.1.tar.gz', sbom_ref='unavailable',
+                    builder_label='development-make', phase_label='package',
+                    command_label='development-make', provenance_confidence='advisory',
+                    verification_result='warn', result_label='reproducible-build-success-not-proven')
+    return _members('make', '4.4.1', binary, notice, evidence.items(), tools_sha256)
+
+
+def pack_make(prefix, binary, notice, tools_sha256, fit, sdk_fit):
+    """Extend only the opt-in image. The original packer owns the prefix."""
+    members = make_fit_members(binary, notice, tools_sha256, fit, sdk_fit)
+    result = prefix + HEADER.pack(b'AEDEVMA1', *map(len, members)) + b''.join(members)
+    development_rows(result, True)
+    return result
+
+
+def development_rows(raw, make):
+    """Validate the exact selected row shapes before building the outer image."""
+    selection = [(b'AEDEV001', 1286, 48), (b'AEDEVWC1', 666, 100), (b'AEDEVGC1', 18652, 196)]
+    if make:
+        selection.append((b'AEDEVMA1', 35151, 352))
+    if len(raw) > (768 if make else 344) * 1024:
+        raise ValueError('development reference overflow')
+    rows = []
+    at = 0
+    for tag, notice, limit in selection:
+        if len(raw) - at < HEADER.size:
+            raise ValueError('missing development frame')
+        fields = HEADER.unpack_from(raw, at)
+        end = at + HEADER.size + sum(fields[1:])
+        if (fields[0] != tag or fields[2] != notice or not all(fields[1:])
+                or any(raw[at + 32:at + HEADER.size]) or end > len(raw)
+                or end - at > limit * 1024
+                or not 64 <= fields[1] <= (320 if tag == b'AEDEVMA1' else 176) * 1024):
+            raise ValueError('invalid development frame')
+        rows.append(fields)
+        at = end
+    if at != len(raw):
+        raise ValueError('trailing development data')
+    return tuple(rows)

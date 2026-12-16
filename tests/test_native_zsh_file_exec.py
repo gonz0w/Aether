@@ -60,7 +60,7 @@ def checker_source(native, omission=None):
  s.count=launch.backingPages(image) catch unreachable;s.admitted=true;
 }''')
     bodies = '\n'.join(block(native, 'fn ' + name + '(') for name in
-        ('readUserBytes', 'importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
+        ('readUserBytes', 'importEnabled', 'appBindingValid', 'queryEnabled', 'hashLastSlot', 'mawkEnabled', 'hashEnabled', 'hashRootValid', 'hashParentSlot', 'hashProcessValid', 'imagePreflight', 'clearMakeStaging', 'fileExecOperation', 'execOperation', 'ordinaryAppEnabled', 'appLaunchOperation', 'launchOperation'))
     aliases = block(native, 'fn aliases(')
     bodies += '\n' + aliases[:aliases.index('    asm volatile')] + '}\n'
     changes = {
@@ -82,9 +82,13 @@ def checker_source(native, omission=None):
             assert bodies.count(old) == 1
             bodies = bodies.replace(old, 'if (false)')
     extra = '''
+const disk_development=false;const DiskDevice=struct{};const development=false;const make_development=false;
+var development_wc_length:usize=0;var development_pair_length:usize=0;
+var make_reference_first:usize=0;var make_reference_length:usize=0;
 const FsHash=K.FsHash;const FsMawk=K.FsMawk;const FsQuery=K.FsQuery;var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;
 const loopback=false;const virtio_net=false;const firewall=false;const firewall_restart=false;
 const networkLaunch=@compileError("OFFLINE_NETWORK_LAUNCH");
+const Net=struct{fn rearm()bool{unreachable;}};
 const af09_enabled=false;const af09=struct{const engine_bound=false;};
 fn af09Fail(_:usize,_:i64)void{unreachable;}
 const combined_init=true;const combined_owner_stack=true;const launch_profile=true;const connections_profile=true;

@@ -140,6 +140,8 @@ def provider_flags(base, profile, helper=False):
         flags += ["-DAEFD_PACKAGE_IMPORT"]
     if profile.get("development"):
         flags += ["-DAEFD_DEVELOPMENT"]
+        if profile.get("development_make"):
+            flags += ["-DAEFD_DEVELOPMENT_MAKE"]
     if helper:
         flags = [x for x in flags if x not in ("-DAEFD_ZSH_DIAGNOSTIC", "-DAEFD_ZSH_OPERATOR_NOTE_BINDINGS")]
         flags += ["-DAEFD_ZSH_HELPER_ENTRY"]
@@ -395,7 +397,7 @@ def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
     return _package_providers(label, musl, work, sdk_lib, sdk_inc, tool=tool, mawk=False)
 
 
-def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False, development=False):
+def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False, development=False, make_entry=False):
     """Real closed hash bindings, without an application or bytecount rebinding.
 
     The caller links its actual payload beside objects exactly once; wraps are
@@ -421,6 +423,8 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     for name in names:
         output = provider / (name + ".o")
         flags = [*common, "-Oz"] if package_import and tool and name == "fd-hash-native" else common
+        if make_entry and name == "fd-zsh-helper-entry":
+            flags = [*flags, "-DAEFD_MAKE_ENTRY"]
         compile_provider(name, F / (name + ".c"), output, flags)
         objects.append(output)
     memory = provider / "memory.o"
@@ -546,7 +550,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False):
+def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False, development_make=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -694,7 +698,7 @@ fi
     }
     if hash_leaf:
         profiles = {("development" if development else "import" if package_import else "query" if query else "mawk" if mawk else "hash"): dict(
-                                 mawk=mawk, query=query, package_import=package_import, development=development,
+                                 mawk=mawk, query=query, package_import=package_import, development=development, development_make=development_make,
                                  filesystem=True, external=True, home_redirection=False,
                                  login_startup=False, home_cwd=False, home_cwd_exec=False,
                                  operator_note=False, hash_leaf=True)}
@@ -796,11 +800,14 @@ def main():
     selected.add_argument("--hash-leaf-only", action="store_true")
     selected.add_argument("--mawk-only", action="store_true")
     selected.add_argument("--query-only", action="store_true")
+    selected.add_argument("--development-make", action="store_true",
+                          help="select only the development shell with Make version support")
     selected.add_argument("--development-only", action="store_true",
                           help="link the interactive development shell and bytecount")
     selected.add_argument("--import-only", action="store_true",
                           help="link the selected native import shell for target fit")
     args = parser.parse_args()
+    args.development_only |= args.development_make
     if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")
     SDK = args.sdk.resolve()
@@ -834,7 +841,8 @@ def main():
         else:
             _main(hash_leaf=args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only,
                   mawk=args.mawk_only, query=args.query_only or args.import_only or args.development_only,
-                  package_import=args.import_only or args.development_only, development=args.development_only)
+                  package_import=args.import_only or args.development_only, development=args.development_only,
+                  development_make=args.development_make)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

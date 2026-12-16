@@ -38,13 +38,15 @@ pub(super) fn exec_file_snapshot(
 ) -> i64 {
     #[cfg(native_package_query)]
     let valid = match address {
-        0x910000 | 0x954000 => (1..=272 * 1024).contains(&length),
+        0x910000 | 0x954000 if !cfg!(fs_development_make) => (1..=272 * 1024).contains(&length),
         // The kernel also requires phase 8 and the exact mapped member length.
         #[cfg(native_package_import)]
-        0x9c0000 => {
+        0x9c0000 if !cfg!(fs_development_make) => {
             let limit = if cfg!(native_development) { 176 } else { 48 };
             (1..=limit * 1024).contains(&length)
         }
+        #[cfg(all(native_package_import, native_development, fs_development_make))]
+        0xb00000 => (1..=320 * 1024).contains(&length),
         _ => false,
     };
     #[cfg(native_package_mawk)]

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Boot a development ISO on a new or previously exported private disk."""
 import argparse
+from contextlib import ExitStack
 import fcntl
 import importlib
 import os
@@ -80,6 +81,58 @@ INSTALL = (
 COLD = (b'cat saved; print " SAVED $?"\r', *TOOLS)
 
 
+MAKE_VERSION = (
+    b'GNU Make 4.4.1\nBuilt for x86_64-pc-linux-musl\n'
+    b'Copyright (C) 1988-2023 Free Software Foundation, Inc.\n'
+    b'License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>\n'
+    b'This is free software: you are free to change and redistribute it.\n'
+    b'There is NO WARRANTY, to the extent permitted by law.\n'
+)
+MAKE_CHECK = (
+    b'pkg list; print "LIST $?"\r',
+    b'pkg verify make; print "MVERIFY $?"\r',
+    b'/pkg/make -f bad; print "MFLAG $?"\r',
+    b'/pkg/make --version; print "MVERSION $?"\r',
+    b'exit 0\r',
+)
+MAKE_INSTALL = (
+    b'pkg verify make; print "MABSENT $?"\r',
+    b'pkg import make; print "MADD $?"\r',
+    b'pkg import make; print "MDUP $?"\r',
+    *MAKE_CHECK,
+)
+MAKE_COLD = (
+    b'cat saved; print " SAVED $?"\r',
+    b'pkg verify; print "VERIFY $?"\r',
+    b'pkg verify wc; print "WCVERIFY $?"\r',
+    b'pkg verify toybox-dev; print "TV $?"\r',
+    RUN,
+    *MAKE_CHECK,
+)
+
+
+def check_make(text, mode):
+    expected = [b'bytecount 0.1\nwc 0.8.14\ntoybox-dev 0.8.14\nmake 4.4.1\nLIST 0',
+                b'verified make 4.4.1\nMVERIFY 0']
+    denied = [b'MFLAG']
+    if mode == 'make-install':
+        expected.append(b'installed make 4.4.1\nMADD 0')
+        denied.extend((b'MABSENT', b'MDUP'))
+        require(text.count(b'\ninstalled ') == 1, 'unexpected publication')
+    else:
+        require(b'\ninstalled ' not in text, 'unexpected cold installation')
+        expected.extend((b'abcdef SAVED 0', b'verified bytecount 0.1\nVERIFY 0',
+                         b'verified wc 0.8.14\nWCVERIFY 0', b'verified toybox-dev 0.8.14\nTV 0'))
+        require(re.search(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', text),
+                'cold bytecount failed')
+    for line in expected:
+        require(text.count(b'\n' + line + b'\n') == 1, f'missing or duplicate output {line!r}')
+    for label in denied:
+        require(re.search(rb'\n' + label + rb' [1-9]\d*\n', text), 'missing refusal ' + str(label))
+    pattern = rb'(?m)^' + re.escape(MAKE_VERSION) + rb'(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*MVERSION 0\n'
+    require(text.count(b'\nGNU Make ') == 1 and re.search(pattern, text), 'wrong Make version or exit')
+
+
 def check(raw, mode, transport):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
@@ -92,6 +145,10 @@ def check(raw, mode, transport):
     if mode == 'manual':
         return
     text = raw.replace(b'\r', b'')
+    if mode in ('make-install', 'make-cold'):
+        require(int(receipt[0][1]) >= 1, 'missing Make collection')
+        check_make(text, mode)
+        return
     first = mode == 'first'
     require(int(receipt[0][1]) >= 4, 'missing child reclamation')
     expected = ([b'EDITED', b'longer CREATE 0', b'abcdef APPEND 0', b'MOVE 0',
@@ -130,21 +187,93 @@ def check(raw, mode, transport):
             require(re.search(rb'\n' + label + rb' [1-9]\d*\n', text), 'missing refusal ' + str(label))
 
 
+sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+import development_disk as package_disk_format
+PACKAGE_BYTES = 333312
+
+
+def selection(args, mode):
+    disk_profile = getattr(args, 'with_package_disk', False)
+    package = getattr(args, 'package_disk', None)
+    require(not (disk_profile and args.with_make), 'choose one development profile')
+    require(disk_profile or package is None, '--package-disk requires --with-package-disk')
+    if disk_profile:
+        require(mode != 'make-install' or package is not None, 'Make import requires its read-only disk')
+        require(mode in ('make-install', 'manual') or package is None,
+                'attach package media only for Make import or a manual session')
+    return 'development-disk' if disk_profile else 'development-make' if args.with_make else 'development'
+
+
+def check_embedded_make(image, report):
+    # Older four-row images used the tag now reserved for installed boots.
+    envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
+    with envelope.open('rb') as stream:
+        require(stream.read(8) == b'AENFS017', 'rebuild the embedded Make image for AENFS017')
+
+
+def package_identity(path, pool, iso):
+    """Check a stopped, owner-held file without accepting identity from its contents."""
+    path = boot.regular(path)
+    before = path.stat()
+    require(before.st_uid == os.getuid() and before.st_nlink == 1
+            and before.st_mode & 0o222 == 0 and before.st_size == PACKAGE_BYTES,
+            'package file must be owned, singly linked, read-only and exactly 651 sectors')
+    for other in (pool, iso):
+        require(path != other.resolve(), 'package file aliases another role')
+        if other.exists():
+            require(boot.identity(path) != boot.identity(other), 'package backing aliases another role')
+    with path.open('rb') as stream:
+        package_disk_format.validate(stream.read(PACKAGE_BYTES + 1))
+    after = path.stat()
+    fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns', 'st_mode', 'st_nlink')
+    require(all(getattr(before, name) == getattr(after, name) for name in fields),
+            'package file changed during verification')
+    return dict(identity=[before.st_dev, before.st_ino], bytes=before.st_size, sha256=package_disk_format.DISK_SHA256,
+                mode=before.st_mode & 0o777, stamp=[getattr(before, name) for name in fields])
+
+
+def hold_package(handles, package, pool, iso):
+    # Keep the inode open. QEMU owns the image lock during use. A separate
+    # flock on this descriptor conflicts with its consistent-read lock.
+    handle = handles.enter_context(boot.regular(package).open('rb'))
+    before = package_identity(package, pool, iso)
+    opened = os.fstat(handle.fileno())
+    require([opened.st_dev, opened.st_ino] == before['identity'],
+            'package changed while opening')
+    return before
+
+
+def command(qemu, image, code, variables, pool, package=None):
+    """Give the new profile explicit PCI roles while preserving the original command."""
+    argv = boot.command(qemu, image, code, variables, pool)
+    old = 'virtio-blk-pci,drive=work,disable-modern=on'
+    require(argv.count(old) == 1, 'unexpected base disk command')
+    argv[argv.index(old)] = old + ',addr=0x5'
+    if package is not None:
+        package = boot.regular(package)
+        argv.extend(('-drive', f'if=none,id=packages,format=raw,readonly=on,file={package}',
+                     '-device', 'virtio-blk-pci,drive=packages,disable-modern=on,addr=0x6'))
+    return argv
+
+
 def run(args):
     session = args.session.absolute()
     mode = args.check or 'manual'
+    role = selection(args, mode)
     if args.fixture or mode == 'failure':
         session.mkdir(mode=0o700)
     require(session == session.resolve(strict=True), 'use a private session directory')
     require(session.is_dir() and session.stat().st_uid == os.getuid()
             and session.stat().st_mode & 0o077 == 0, 'session must be private and owned')
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
-    with os.fdopen(os.open(session / '.lock', flags, 0o600), 'w') as lock:
+    with os.fdopen(os.open(session / '.lock', flags, 0o600), 'w') as lock, ExitStack() as handles:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         image = args.image.resolve(strict=True)
         report = boot.read_json(image / 'image.json')
-        require(report['role'] == 'development' and report['status'] == 'prepared',
+        require(report['role'] == role and report['status'] == 'prepared',
                 'expected a prepared development image')
+        if role == 'development-make':
+            check_embedded_make(image, report)
         iso = boot.checked(image / 'image/aether.iso', report['iso_sha256'])
         fw = ROOT / '.deps/firmware'
         pins = boot.read_json(ROOT / 'boot/dependencies.json')['firmware']
@@ -156,6 +285,11 @@ def run(args):
                 'unexpected QEMU version')
         disk = session / 'native-namespace.raw'
         state = session / 'export.json'
+        package = getattr(args, 'package_disk', None)
+        package_before = None
+        if package is not None:
+            package = boot.regular(package)
+            package_before = hold_package(handles, package, disk, iso)
         if args.fixture:
             before = boot.prepare_native_fixture(session, archive=boot.regular(args.fixture))
         elif mode == 'failure':
@@ -165,6 +299,8 @@ def run(args):
             previous = boot.read_json(state)
             require(previous['iso'] == report['iso_sha256'] and previous['disk'] == boot.identity(disk)
                     and (mode != 'install' or previous['mode'] == 'first')
+                    and (mode != 'make-install' or previous['mode'] == 'install')
+                    and (mode != 'make-cold' or previous['mode'] == 'make-install')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
             before = boot.written_native_media_snapshot(disk, previous['after'])
         identity = boot.identity(disk)
@@ -172,19 +308,26 @@ def run(args):
         stage.mkdir(mode=0o700)
         variables = stage / 'vars.fd'
         shutil.copyfile(template, variables)
-        argv = boot.command(qemu, iso, code, variables, disk)
+        argv = (command(qemu, iso, code, variables, disk, package) if role == 'development-disk'
+                else boot.command(qemu, iso, code, variables, disk))
         result = dict(mode=mode, iso=report['iso_sha256'], disk=identity, before=before['sha256'],
                       qemu=boot.digest(qemu), command=argv)
+        if role == 'development-disk':
+            result.update(role=role, package_disk=package_before)
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
-                                 inputs={'first': FIRST, 'install': INSTALL, 'cold': COLD}.get(mode, ()))
+                                 inputs={'first': FIRST, 'install': INSTALL, 'cold': COLD,
+                                         'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ()))
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
         boot.write_json(stage / 'result.json', result)
+        if package is not None:
+            require(package_identity(package, disk, iso) == package_before,
+                    'package media changed during the session')
         check(raw, mode, transport)
         require(boot.identity(disk) == identity, 'disk replaced')
         if mode == 'failure':
@@ -201,8 +344,14 @@ if __name__ == '__main__':
     parser.add_argument('session', type=Path)
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure'))
+    selected = parser.add_mutually_exclusive_group()
+    selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
+    selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
+    parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install', 'make-cold'))
     options = parser.parse_args()
+    if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
+        parser.error('Make checks require --with-make or --with-package-disk')
     if options.check and (options.check == 'first') != bool(options.fixture):
         parser.error('only first boot requires --fixture')
     try:

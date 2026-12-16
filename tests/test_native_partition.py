@@ -18,6 +18,9 @@ class NativePartition(unittest.TestCase):
         envelope = b'AENFS015paired'
         disk = [*records[2][:4], 'b' * 64]
         pins = installed.selection(disk[0], guids, 41, 42, envelope)
+        for tag in (b'AENFS014', b'AENFS016', b'AENFS017'):
+            with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, 'installed envelope'):
+                installed.selection(disk[0], guids, 41, 42, tag + envelope[8:])
         fields = dict(record=disk, generation=7, guids=guids, pool=41, leaf=42, envelope=envelope, pins=pins)
         for change in (dict(record=records[2]), dict(record=[9, *disk[1:]]), dict(generation=0),
                        dict(guids=guids[16:] + guids[:16]), dict(pool=40), dict(leaf=43),

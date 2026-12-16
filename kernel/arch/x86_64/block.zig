@@ -282,3 +282,81 @@ pub fn experiment(pbase: u64, vbase: u64, verify: bool) noreturn {
     // No DMA backing is reclaimed. VM teardown is the quiescence boundary.
     serial.halt();
 }
+
+// The caller selects this only for the closed #274 profile, before any service
+// starts. All validation completes before the pool driver can submit writes.
+const package_block = @import("package_block.zig");
+const PackageIO = struct {
+    pub fn config(device: u32, offset: u8) u32 {
+        return configRead(device, offset);
+    }
+    pub fn command(device: u32, value: u16) void {
+        write32(0xcf8, device | 4);
+        write16(0xcfc, value);
+    }
+    pub fn in32(p: u16) u32 {
+        return read32(p);
+    }
+    pub fn in16(p: u16) u16 {
+        return read16(p);
+    }
+    pub fn in8(p: u16) u8 {
+        return read8(p);
+    }
+    pub fn out32(p: u16, value: u32) void {
+        write32(p, value);
+    }
+    pub fn out16(p: u16, value: u16) void {
+        write16(p, value);
+    }
+    pub fn out8(p: u16, value: u8) void {
+        serial.out(p, value);
+    }
+    pub fn barrier() void {
+        fence();
+    }
+    pub fn pause() void {
+        asm volatile ("pause");
+    }
+};
+fn configRead(device: u32, offset: u8) u32 {
+    return config(device, offset);
+}
+fn fence() void {
+    barrier();
+}
+const PackageDriver = package_block.Driver(PackageIO);
+
+pub fn initializeWithPackage(pbase: u64, vbase: u64) void {
+    if (port != 0) @panic("package block repeated initialization");
+    var selected = package_block.Selection{};
+    for (0..256) |function| {
+        const device: u32 = 0x80000000 | (@as(u32, @intCast(function)) << 8);
+        if (config(device, 0) == 0x10011af4)
+            selected.add(function, config(device, 0x10)) catch @panic("package block topology");
+    }
+    selected.validate() catch @panic("package block roles overlap");
+    const pool = selected.pool;
+    const pool_device = 0x80000000 | (package_block.pool_function << 8);
+    // Firmware may leave I/O decoding disabled. Keep mastering off while
+    // inspecting both device roles; no request is submitted in this phase.
+    const pool_command: u16 = @truncate(config(pool_device, 4));
+    PackageIO.command(pool_device, (pool_command | 0x401) & ~@as(u16, 4));
+    if (config(pool_device, 4) & 0x405 != 0x401) @panic("package pool PCI isolation");
+    const first = @as(u64, read32(pool + 20)) | (@as(u64, read32(pool + 24)) << 32);
+    const second = @as(u64, read32(pool + 20)) | (@as(u64, read32(pool + 24)) << 32);
+    if (first != second) @panic("package pool capacity changed");
+    package_block.geometry(read32(pool), read32(pool + 40), read8(pool + 44), first, false) catch @panic("package pool geometry");
+    if (selected.package) |package| {
+        PackageDriver.prepare(pbase, vbase, package) catch @panic("package block preparation");
+    } else PackageDriver.omit() catch @panic("package block repeated absence");
+    physical = pbase;
+    virtual = vbase;
+    attach(0x80000000 | (package_block.pool_function << 8), null);
+}
+
+/// Exactly one immutable snapshot. Absence never substitutes embedded bytes.
+pub fn readPackage(destination: []u8) bool {
+    if (destination.len != package_block.bytes) @panic("package block snapshot length");
+    return PackageDriver.read(destination) catch @panic("package block read or shutdown failed");
+}

@@ -193,6 +193,45 @@ impl<'a> Arguments<'a> {
         Ok(result)
     }
 }
+#[cfg(fs_development)]
+fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package, Error> {
+    if a.argc != 2
+        || a.envc != 6
+        || ![
+            b"PATH=/pkg".as_slice(),
+            b"LC_ALL=C",
+            b"HOME=/home",
+            b"PWD=/home",
+            b"ROOT=/pkg",
+            b"TMPDIR=/home",
+        ]
+        .iter()
+        .all(|v| a.env[..a.envc].contains(v))
+    {
+        return Err(Error::Remote(-13));
+    }
+    let (name, argument, package): (&[u8], &[u8], _) = match path {
+        b"/pkg/bytecount" => (b"bytecount", b"--decimal", source::Package::Bytecount),
+        b"/pkg/wc" => (b"wc", b"-l", source::Package::Wc),
+        b"/pkg/cut" => (b"cut", b"-f3", source::Package::ToyboxDev),
+        b"/pkg/grep" => (
+            b"grep",
+            b"GENERATE_STDIO_H_FALSE\"]=\"\"",
+            source::Package::ToyboxDev,
+        ),
+        #[cfg(fs_development_make)]
+        b"/pkg/make" => (b"make", b"--version", source::Package::Make),
+        _ => return Err(Error::Remote(-13)),
+    };
+    if a.args[0] != name && a.args[0] != path || a.args[1] != argument {
+        return Err(Error::Remote(-13));
+    }
+    Ok(package)
+}
+#[cfg(fs_development)]
+fn development_requires_stdin(path: &[u8]) -> bool {
+    path != b"/pkg/bytecount" && !(cfg!(fs_development_make) && path == b"/pkg/make")
+}
 pub struct Files<T: Channel> {
     descriptions: Descriptions<Source<T>, VIEWS>,
     views: [Option<Binding>; VIEWS],
@@ -518,7 +557,15 @@ impl<T: Channel> Files<T> {
                         .windows(b"/stage/bytecount/".len())
                         .any(|p| p == b"/stage/bytecount/")
             }
-            [_, b"/pm/mk/binary.sh", b"native-import", b"/pkg", b"/bundle", descriptor, target] => {
+            [
+                _,
+                b"/pm/mk/binary.sh",
+                b"native-import",
+                b"/pkg",
+                b"/bundle",
+                descriptor,
+                target,
+            ] => {
                 let digest_matches = |value: &&[u8], id| {
                     let Ok(member) = self.descriptions.source.payload.member(id) else {
                         return false;
@@ -890,6 +937,7 @@ impl<T: Channel> Files<T> {
             && self.ticket.is_none()
             && !self.open_node(source::WC_IMPORT)
             && !self.open_node(source::TOOLS_IMPORT)
+            && !(cfg!(fs_development_make) && self.open_node(20))
             && self.views[1..].iter().all(Option::is_none)
         {
             Ok(())
@@ -911,38 +959,11 @@ impl<T: Channel> Files<T> {
         {
             let i = self.view(b)?;
             let a = Arguments::parse(raw)?;
-            if i == 0
-                || !self.shell[i]
-                || self.pending[i]
-                || self.ticket.is_some()
-                || a.argc != 2
-                || !(path == b"/pkg/bytecount"
-                    && matches!(a.args[0], b"bytecount" | b"/pkg/bytecount")
-                    && a.args[1] == b"--decimal"
-                    || path == b"/pkg/wc"
-                        && matches!(a.args[0], b"wc" | b"/pkg/wc")
-                        && a.args[1] == b"-l"
-                    || path == b"/pkg/cut"
-                        && matches!(a.args[0], b"cut" | b"/pkg/cut")
-                        && a.args[1] == b"-f3"
-                    || path == b"/pkg/grep"
-                        && matches!(a.args[0], b"grep" | b"/pkg/grep")
-                        && a.args[1] == b"GENERATE_STDIO_H_FALSE\"]=\"\"")
-                || a.envc != 6
-                || ![
-                    b"PATH=/pkg".as_slice(),
-                    b"LC_ALL=C",
-                    b"HOME=/home",
-                    b"PWD=/home",
-                    b"ROOT=/pkg",
-                    b"TMPDIR=/home",
-                ]
-                .iter()
-                .all(|v| a.env[..a.envc].contains(v))
-            {
+            if i == 0 || !self.shell[i] || self.pending[i] || self.ticket.is_some() {
                 return Err(Error::Remote(-13));
             }
-            if path != b"/pkg/bytecount" {
+            let package = development_command(path, &a)?;
+            if development_requires_stdin(path) {
                 let selector = stdin.filter(|&v| v < 16).ok_or(Error::Remote(-13))?;
                 let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
                 let (_, cloexec) = self.file_view(b)?;
@@ -954,11 +975,6 @@ impl<T: Channel> Files<T> {
                     return Err(Error::Remote(-13));
                 }
             }
-            let package = match path {
-                b"/pkg/bytecount" => source::Package::Bytecount,
-                b"/pkg/wc" => source::Package::Wc,
-                _ => source::Package::ToyboxDev,
-            };
             let image = self.descriptions.source.executable_for(package)?;
             let exec = Exec::Tool {
                 address: image.as_ptr() as usize,
@@ -1082,6 +1098,8 @@ impl<T: Channel> Files<T> {
             return Err(Error::Invalid);
         }
         self.ticket = None;
+        #[cfg(fs_development_make)]
+        self.descriptions.source.clear_image();
         #[cfg(all(fs_package_import, not(fs_development)))]
         {
             self.ticket_scope = None;
@@ -1095,6 +1113,8 @@ impl<T: Channel> Files<T> {
         exec: Exec,
     ) -> Result<Binding, Error> {
         let i = self.view(b)?;
+        #[cfg(fs_development_make)]
+        self.descriptions.source.clear_image();
         if self.ticket != Some((b, exec)) || b.map_generation.checked_add(1) != Some(generation) {
             return Err(Error::Invalid);
         }
@@ -1572,3 +1592,101 @@ mod tests;
 #[cfg(all(test, fs_package_import, not(fs_development)))]
 #[path = "import-files-tests.rs"]
 mod import_tests;
+
+#[cfg(all(test, fs_development))]
+mod development_command_tests {
+    use super::*;
+    fn arguments() -> Arguments<'static> {
+        let mut a = Arguments {
+            args: [&[]; 20],
+            env: [&[]; ENV_COUNT],
+            argc: 2,
+            envc: 6,
+        };
+        a.args[..2].copy_from_slice(&[b"make", b"--version"]);
+        a.env[..6].copy_from_slice(&[
+            b"PATH=/pkg",
+            b"LC_ALL=C",
+            b"HOME=/home",
+            b"PWD=/home",
+            b"ROOT=/pkg",
+            b"TMPDIR=/home",
+        ]);
+        a
+    }
+    #[test]
+    fn make_command_is_selected_only_in_its_profile() {
+        let mut a = arguments();
+        assert_eq!(
+            development_command(b"/pkg/make", &a).is_ok(),
+            cfg!(fs_development_make)
+        );
+        assert_eq!(
+            development_requires_stdin(b"/pkg/make"),
+            !cfg!(fs_development_make)
+        );
+        a.args[0] = b"/pkg/make";
+        assert_eq!(
+            development_command(b"/pkg/make", &a).is_ok(),
+            cfg!(fs_development_make)
+        );
+        for path in [b"make".as_slice(), b"/pkg/make-candidate", b"/home/make"] {
+            assert!(development_command(path, &a).is_err());
+        }
+    }
+    #[test]
+    fn make_rejects_build_arguments_and_uncontrolled_environment() {
+        let mut a = arguments();
+        for arg in [b"-f".as_slice(), b"all", b"--version=1", b""] {
+            a.args[1] = arg;
+            assert!(development_command(b"/pkg/make", &a).is_err());
+        }
+        a.args[1] = b"--version";
+        a.argc = 3;
+        assert!(development_command(b"/pkg/make", &a).is_err());
+        a.argc = 2;
+        for env in [
+            b"MAKEFLAGS=-f /home/x".as_slice(),
+            b"MAKEFILES=/home/x",
+            b"PATH=/home",
+            b"PWD=/pkg",
+            b"LC_ALL=en_US",
+            b"HOME=/pkg",
+            b"ROOT=/",
+            b"TMPDIR=/pkg",
+        ] {
+            a.env[0] = env;
+            assert!(development_command(b"/pkg/make", &a).is_err());
+        }
+        a = arguments();
+        a.env[6] = b"MAKEFLAGS=";
+        a.envc = 7;
+        assert!(development_command(b"/pkg/make", &a).is_err());
+    }
+    #[test]
+    fn existing_commands_keep_their_arguments_and_input_rules() {
+        let mut a = arguments();
+        for (name, arg, path, stdin) in [
+            (
+                b"bytecount".as_slice(),
+                b"--decimal".as_slice(),
+                b"/pkg/bytecount".as_slice(),
+                false,
+            ),
+            (b"wc", b"-l", b"/pkg/wc", true),
+            (b"cut", b"-f3", b"/pkg/cut", true),
+            (
+                b"grep",
+                b"GENERATE_STDIO_H_FALSE\"]=\"\"",
+                b"/pkg/grep",
+                true,
+            ),
+        ] {
+            a.args[..2].copy_from_slice(&[name, arg]);
+            assert!(development_command(path, &a).is_ok());
+            assert_eq!(development_requires_stdin(path), stdin);
+            a.args[1] = b"--version";
+            assert!(development_command(path, &a).is_err());
+        }
+    }
+}

@@ -48,6 +48,8 @@ pub fn firstPage(slot: usize) Error!usize {
 pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
 pub const owner_pages = 208;
+pub const make_owner_pages = 320;
+pub const make_backing_pages = 8192 + process_count * application_pages + make_owner_pages;
 pub const mawk_owner_pages = owner_pages;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {
@@ -94,4 +96,12 @@ test "import guarded stack fits the unchanged Owner backing" {
     try std.testing.expect(maximum_mapped <= owner_pages);
     try std.testing.expectEqual(@as(usize, 3), zsh_external_owner_stack_pages);
     try std.testing.expectEqual(@as(usize, 0x7ff000), zsh_external_owner_stack_base);
+}
+
+test "Make development capacity keeps 318 mappings and two slack pages in the same pool" {
+    const mapped = owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 192 + 80;
+    try std.testing.expectEqual(@as(usize, 318), mapped);
+    try std.testing.expectEqual(@as(usize, 2), make_owner_pages - mapped);
+    try std.testing.expectEqual(@as(usize, 14272), make_backing_pages);
+    try std.testing.expectEqual(@as(usize, 2112), 16384 - make_backing_pages);
 }

@@ -2,6 +2,19 @@
 //! Native engine entry for the bounded service; requires matched provisioning.
 #![no_std]
 #[cfg(all(
+    fs_development_make,
+    not(all(
+        fs_development,
+        fs_package_hash,
+        fs_package_query,
+        fs_package_import,
+        fs_package_import_later
+    ))
+))]
+compile_error!("development-make requires its complete closed development selection");
+#[cfg(all(fs_development_make, fs_package_hash_cold))]
+compile_error!("development-make cannot select the cold hash engine");
+#[cfg(all(
     any(
         fs_home_cold_reopen,
         fs_home_cold_note,
