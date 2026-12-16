@@ -151,6 +151,38 @@ int main(void)
 #else
     assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
 #endif
+    char *read_run[] = {"/bin/run", "--read", "data/input.deflate", "@puff", "data/input.deflate", NULL};
+#if defined(AEFD_DEVELOPMENT_CC) && !defined(AEFD_MAKE_RECIPES)
+    assert(aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    assert(output[0] == 5 && output[2] == 6);
+    read_run[3] = "build/puff";
+    assert(aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    const char *bad_reads[] = {"", "/home/input", "/dev/pkg/list", "../input", "./input", "a/b/c", "a//b", "a/../b", ".hidden", "-input"};
+    for (unsigned i = 0; i < sizeof bad_reads / sizeof *bad_reads; ++i) {
+        read_run[2] = (char *)bad_reads[i];
+        assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    }
+    read_run[2] = "Makefile";
+    assert(aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    read_run[3] = "@../puff";
+    assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    read_run[3] = NULL;
+    assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    read_run[2] = NULL;
+    assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
+    char *limit[] = {"/bin/run", "--read", "input", "puff", "1", "2", "3", "4", "5", NULL, NULL};
+    assert(aefd_hash_arguments(output, "/bin/run", limit, environment));
+    limit[9] = "6";
+    assert(!aefd_hash_arguments(output, "/bin/run", limit, environment));
+    limit[9] = NULL;
+    limit[4] = "";
+    assert(!aefd_hash_arguments(output, "/bin/run", limit, environment));
+    named[1] = "app";
+    named[2] = "--read";
+    assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+#else
+    assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
+#endif
     char *cut[] = {"cut", "-f3", NULL, NULL};
 #ifdef AEFD_DEVELOPMENT_CC
     assert(!aefd_hash_arguments(output, "/pkg/cut", cut, environment));

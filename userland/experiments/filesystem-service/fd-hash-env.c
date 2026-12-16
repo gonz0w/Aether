@@ -50,14 +50,19 @@ static int cc_arguments(const char *path, char *const argv[], int compiler)
         return aecc_parse(argv, &cmd);
     }
     if (!argv[1]) return 1;
-    if (argv[1][0] == '@') {
-        const char *local = argv[1] + 1;
+    unsigned program = 1;
+    if (!strcmp(argv[1], "--read")) {
+        if (!argv[2] || !aecc_leaf(argv[2], strnlen(argv[2], 64)) || !argv[3]) return 0;
+        program = 3;
+    }
+    if (argv[program][0] == '@') {
+        const char *local = argv[program] + 1;
         size_t length = strnlen(local, 25);
         if (!length || length > 24 || *local < 'a' || *local > 'z' ||
             strspn(local, "abcdefghijklmnopqrstuvwxyz0123456789-") != length) return 0;
         /* FILE also excludes reserved names and verifies the published record. */
-    } else if (!aecc_leaf(argv[1], strnlen(argv[1], 64))) return 0;
-    for (unsigned i = 2; argv[i]; ++i)
+    } else if (!aecc_leaf(argv[program], strnlen(argv[program], 64))) return 0;
+    for (unsigned i = program + 1; argv[i]; ++i)
         if (i >= 9 || !*argv[i]) return 0;
     return 1;
 }

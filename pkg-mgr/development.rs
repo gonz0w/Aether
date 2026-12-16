@@ -32,6 +32,8 @@ pub struct Payload<'a> {
     #[cfg(fs_development_cc)]
     pub runner_image: &'a [u8],
     #[cfg(fs_development_cc)]
+    pub puff_sources: &'a [u8],
+    #[cfg(fs_development_cc)]
     pub runner_slot: usize,
     #[cfg(fs_development_cc)]
     pub runner_delta: usize,
@@ -142,12 +144,30 @@ impl<'a> Payload<'a> {
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         let (fourth, make_n) = make_envelope(&raw[tools_end..])?;
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
-        if tools_end + fourth != raw.len() {
+        if !cfg!(fs_development_cc) && tools_end + fourth != raw.len() {
             return Err(Error::Invalid);
         }
         #[cfg(any(not(fs_development_make), fs_development_disk))]
         if tools_end != raw.len() {
             return Err(Error::Invalid);
+        }
+        #[cfg(fs_development_cc)]
+        let puff_sources = &raw[tools_end + fourth..];
+        #[cfg(fs_development_cc)]
+        if !puff_sources.is_empty() {
+            const PUFF_DIGEST: [u8; 32] = [
+                0xc8, 0x8e, 0xbc, 0x77, 0xd6, 0x00, 0x94, 0xf6, 0xa1, 0xbf, 0x0f, 0x2a, 0x80, 0xdf,
+                0xb4, 0xe8, 0x7c, 0xc1, 0x2a, 0xfa, 0x86, 0xa3, 0xb0, 0x82, 0x23, 0x31, 0x52, 0x4e,
+                0x6c, 0x92, 0xa5, 0x50,
+            ];
+            if puff_sources.len() != 44300 {
+                return Err(Error::Invalid);
+            }
+            let mut hash = Sha256::new();
+            hash.update(puff_sources);
+            if hash.finish() != PUFF_DIGEST {
+                return Err(Error::Invalid);
+            }
         }
         let mut state = DigestState([0; 16]);
         let mut digest = [0; 32];
@@ -175,13 +195,15 @@ impl<'a> Payload<'a> {
             #[cfg(fs_development_cc)]
             runner_image,
             #[cfg(fs_development_cc)]
+            puff_sources,
+            #[cfg(fs_development_cc)]
             runner_slot,
             #[cfg(fs_development_cc)]
             runner_delta,
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             make_image: &raw[tools_end + 64..tools_end + 64 + make_n],
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
-            make_installed: &raw[tools_end + 64..],
+            make_installed: &raw[tools_end + 64..tools_end + fourth],
             #[cfg(fs_development_disk)]
             make_image: &[],
             #[cfg(fs_development_disk)]
@@ -307,11 +329,16 @@ fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize, usize), Error>
             .try_into()
             .unwrap(),
     ) as usize;
-    let delta = u32::from_le_bytes(raw[start + runner_len + 4..start + runner_len + 8].try_into().unwrap()) as usize;
+    let delta = u32::from_le_bytes(
+        raw[start + runner_len + 4..start + runner_len + 8]
+            .try_into()
+            .unwrap(),
+    ) as usize;
     if slot < 64
         || slot.checked_add(65536).is_none_or(|n| n > runner.len())
         || runner[slot..slot + 65536].iter().any(|b| *b != 0)
-        || !(65536..=65535 * 16).contains(&delta) || delta % 16 != 0
+        || !(65536..=65535 * 16).contains(&delta)
+        || delta % 16 != 0
     {
         return Err(Error::Invalid);
     }
@@ -506,7 +533,9 @@ impl<T: Channel> Source<T> {
             self.image[at + offset..at + offset + count].copy_from_slice(&self.workspace[..count]);
         }
         if !valid_native_code(&self.image[at..at + size])
-            || self.image[at + 7] == b'3' && u16::from_le_bytes([self.image[at + 22], self.image[at + 23]]) as usize * 16 != self.payload.runner_delta
+            || self.image[at + 7] == b'3'
+                && u16::from_le_bytes([self.image[at + 22], self.image[at + 23]]) as usize * 16
+                    != self.payload.runner_delta
         {
             return Err(Error::Remote(-8));
         }
@@ -643,6 +672,8 @@ mod tests {
             tools_installed: &[6, 7, 8, 9],
             #[cfg(fs_development_cc)]
             runner_image: &[],
+            #[cfg(fs_development_cc)]
+            puff_sources: &[],
             #[cfg(fs_development_cc)]
             runner_slot: 0,
             #[cfg(fs_development_cc)]

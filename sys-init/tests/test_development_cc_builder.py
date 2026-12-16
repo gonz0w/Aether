@@ -64,12 +64,12 @@ class DevelopmentCCBuilder(unittest.TestCase):
                  'isalnum isalpha isblank iscntrl isdigit isgraph islower isprint '
                  'ispunct isspace isupper isxdigit tolower toupper getchar fread fwrite '
                  'ferror feof fflush fgetc fputc fgets fputs '
-                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol').split()
+                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol fopen fclose setjmp longjmp').split()
         raw = image()
         symbols = [f'aether_cc_enter T {0x212000 + len(names) * 8:x}']
         for index, name in enumerate(names):
             target = 0x201000 + 16 * index
-            symbols.append(f'{name} T {target:x}')
+            symbols.append(f'{"__wrap_fopen" if name == "fopen" else name} T {target:x}')
             struct.pack_into('<Bi', raw, 69632 + 8 * index, 0xe9, target - (0x212005 + 8 * index))
         self.assertEqual(builder.check_exports(raw, 4096, 0x202000, symbols), names)
         for at in (69632, 69633, 69632 + 8 * (len(names) - 1) + 4):
@@ -77,9 +77,81 @@ class DevelopmentCCBuilder(unittest.TestCase):
             bad[at] ^= 1
             with self.assertRaises(ValueError):
                 builder.check_exports(bad, 4096, 0x202000, symbols)
+        unwrapped = [row.replace('__wrap_fopen T ', 'fopen T ') for row in symbols]
+        with self.assertRaisesRegex(ValueError, 'incorrect runner export fopen'):
+            builder.check_exports(raw, 4096, 0x202000, unwrapped)
         for missing in (symbols[1:], symbols[:-1]):
             with self.assertRaises(ValueError):
                 builder.check_exports(raw, 4096, 0x202000, missing)
+
+    def test_runner_read_option_modes_and_stdio_close_provider(self):
+        # Execute hand-written runner glue against explicit provider doubles;
+        # never execute compiler-generated application bytes on the host.
+        source = r'''#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include "development-cc-format.h"
+static int fake_layout(const unsigned char *slot, uintptr_t delta,
+                  struct aether_cc_layout *out) {
+ (void)slot; (void)delta; *out=(struct aether_cc_layout){0}; return 1;
+}
+static int closed=-1, calls, opened, expected_argc;
+static char **expected_argv;
+static int provider_close(int fd) { closed=fd; return 0; }
+#define aether_cc_layout(slot, delta, out) fake_layout(slot, delta, out)
+#define close provider_close
+#define main runner_main
+#include "development-cc-runner.c"
+#undef main
+#undef close
+const unsigned char aether_cc_slot[AETHER_CC_SLOT_BYTES]={0};
+int aether_cc_enter(const unsigned char *code, int argc, char **argv) {
+ (void)code; assert(argc==expected_argc && argv==expected_argv);
+ assert(!argv[argc]); ++calls; return 7;
+}
+FILE *__real_fopen(const char *path, const char *mode) {
+ assert(!strcmp(path,"input")); assert(!strcmp(mode,"r") || !strcmp(mode,"rb"));
+ ++opened; errno=ENOENT; return NULL;
+}
+int main(void) {
+ char *plain[]={"/bin/run",NULL};
+ char *named[]={"/bin/run","prog","arg",NULL};
+ char *grant[]={"/bin/run","--read","input","@prog","a","b","c","d","e",NULL};
+ char *missing[]={"/bin/run","--read","input",NULL};
+ char *empty[]={"/bin/run","--read","","prog",NULL};
+ char *empty_program[]={"/bin/run","--read","input","",NULL};
+ char *too_many[]={"/bin/run","--read","input","prog","a","b","c","d","e","f",NULL};
+ expected_argc=1; expected_argv=plain; assert(runner_main(1,plain)==7);
+ expected_argc=2; expected_argv=named+1; assert(runner_main(3,named)==7);
+ expected_argc=6; expected_argv=grant+3; assert(runner_main(9,grant)==7);
+ assert(runner_main(3,missing)==126); assert(runner_main(4,empty)==126);
+ assert(runner_main(4,empty_program)==126); assert(runner_main(10,too_many)==126);
+ assert(calls==3);
+ const char *modes[]={"", "w", "wb", "a", "r+", "rb+", "re", "rt", NULL};
+ for (unsigned i=0;i<sizeof modes/sizeof *modes;++i) {
+  errno=0; assert(!__wrap_fopen("input",modes[i]) && errno==EACCES);
+ }
+ assert(!opened);
+ assert(!__wrap_fopen("input","r") && errno==ENOENT);
+ assert(!__wrap_fopen("input","rb") && errno==ENOENT && opened==2);
+ FILE *file=tmpfile(); assert(file);
+ int fd=fileno(file); assert(!__stdio_close(file) && closed==fd);
+ assert(!fclose(file));
+ return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'runner.c').write_text(source)
+            build = subprocess.run(['cc', '-std=c17', '-Wall', '-Wextra', '-Werror',
+                                    '-I', str(builder.SOURCE), str(root / 'runner.c'),
+                                    '-o', str(root / 'runner')], capture_output=True, timeout=30)
+            self.assertEqual(build.returncode, 0, build.stderr)
+            result = subprocess.run([root / 'runner'], capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_runner_slot_requires_one_complete_zero_rx_extent(self):
         raw = image()
@@ -132,6 +204,20 @@ class DevelopmentCCBuilder(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('AETHER_CC_HOST_COMPILER'), 'requires the separately built host compiler control')
 class DevelopmentCompiler(unittest.TestCase):
+    def test_puff_libc_headers_and_exports(self):
+        source = b"""#include <setjmp.h>
+#include <stdio.h>
+typedef char check_jump_size[sizeof(jmp_buf) == 200 ? 1 : -1];
+jmp_buf state;
+int main(void) {
+ FILE *input = fopen("input", "rb");
+ if (setjmp(state)) return input ? fclose(input) : 1;
+ longjmp(state, 1);
+}"""
+        result = self.compile(source)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        record(result.stdout)
+
     def compile(self, source, *args, cwd=None):
         binary = Path(os.environ['AETHER_CC_HOST_COMPILER']).absolute()
         return subprocess.run([binary, *args], input=source, cwd=cwd,

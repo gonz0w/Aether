@@ -8,6 +8,7 @@ import struct
 import sys
 from types import SimpleNamespace
 import unittest
+import zlib
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -161,6 +162,28 @@ class Compiler(unittest.TestCase):
         self.assertEqual(contents, [(ROOT / 'sys-init/examples/lines' / name).read_bytes()
                                     for name in runner.LINES])
 
+    def test_puff_transfer(self):
+        lines = runner.puff_inputs()
+        self.assertLess(sum(map(len, lines + runner.CC_INPUTS['puff-prepare'])), 1900)
+        received = []
+        for line in lines:
+            self.assertTrue(line.endswith(b'\r') and len(line) <= 71)
+            self.assertTrue(all(32 <= b < 127 for b in line[:-1]))
+            if line == b"src=''\r":
+                received.append(bytearray())
+            elif line.startswith(b"src+=$'"):
+                received[-1].extend(codecs.escape_decode(line[7:-2])[0])
+        self.assertEqual(received, [(ROOT / path).read_bytes() for path in
+                                   ('pkg-mgr/recipes/puff/Makefile', 'sys-init/examples/puff/copy.c')])
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+            runner.puff_inputs()
+        good, short = [codecs.escape_decode(line.split(b"'")[1])[0]
+                       for line in runner.CC_INPUTS['puff-source'] if line.startswith(b'printf ')]
+        self.assertEqual(zlib.decompress(good, -15), b'Aether Aether Aether\n')
+        self.assertEqual(short, good[:1])
+        with self.assertRaises(zlib.error):
+            zlib.decompress(short, -15)
+
     def test_writer_pins_and_selection(self):
         args = SimpleNamespace(with_make=False, with_cc=True, zlib_archive=None)
         with self.assertRaises(ValueError):
@@ -200,6 +223,20 @@ class Compiler(unittest.TestCase):
         rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
                    b'/bin/cc main.o libcase.a -o recase\n')
         checks = [
+            ('puff-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
+            ('puff-prepare', 1, b'\nRULES 0 176\nHELPER 0 597\nCOPY 0\n'),
+            ('puff-source', 3, b'\nCORE 0\nHEADER 0\nCLI 0\nINPUT 0\nSHORT 0\n'),
+            ('puff-build', 6, b'\n/bin/cc -c pufftest.c puff.h -o pufftest.o\n'
+             b'/bin/cc -c puff.c puff.h -o puff.o\n/bin/cc pufftest.o puff.o -o puff\n'
+             b"BUILD 0\nmake: 'puff' is up to date.\nSKIP 0\n"
+             b'puff() succeeded uncompressing 21 bytes\nHOME 0\nAether Aether Aether\nTEXT 0\n'
+             b'installed puff local\nADD 0\nREMOVE 0\n'),
+            ('puff-cold', 5, b'\nGONE 0\nverified puff local\nVERIFY 0\n'
+             b'puff() succeeded uncompressing 21 bytes\nRUN 0\nAether Aether Aether\nCOLD 0\n'
+             b'could not read data/in, or it was empty\nDENIED 3\n'
+             b'could not read data/in, or it was empty\nOTHER 3\n'
+             b'could not read data/lost, or it was empty\nMISSING 3\n'
+             b'puff() failed with return code 2\nTRUNCATED 2\n'),
             ('writer-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
             ('writer-source', 0, b'\nRULES 0 87\nSRC 0 748\nverified make 4.4.1\nMV 0\n'),
             ('writer-build', 4, b'\n/bin/cc src/bin-writer.c -o bin-writer\nBUILD 0\n'
@@ -273,6 +310,13 @@ class Compiler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
             failures = {
+                'puff-prepare': [(b'597', b'596')],
+                'puff-source': [(b'CORE 0', b'CORE 1')],
+                'puff-build': [(b'pufftest.o', b'puff.o'), (b'SKIP 0', b'/bin/cc x.c\nSKIP 0'),
+                               (b'REMOVE 0', b'REMOVE 1')],
+                'puff-cold': [(b'DENIED 3', b'DENIED 0'), (b'OTHER 3', b'OTHER 0'),
+                              (b'read data/in', b'read data/bad'), (b'MISSING 3', b'MISSING 0'),
+                              (b'TRUNCATED 2', b'TRUNCATED 3'), (b'Aether Aether', b'Aether')],
                 'writer-source': [(b'748', b'747')],
                 'writer-build': [(b'src/bin-writer.c', b'other.c'), (b'REMOVE 0', b'REMOVE 1')],
                 'writer-cold': [(b'NUL 0', b'NUL 1'), (b'EOF 1', b'EOF 0'), (b'BYTES 0', b'BYTES 1'),

@@ -187,6 +187,15 @@ def quoted_source(source):
     return tuple(lines)
 
 
+def puff_inputs():
+    rules = source_inputs(ROOT / 'pkg-mgr/recipes/puff/Makefile',
+                          '74cf32d2e7acb288ff6732c753df6f77618c6fdd24cb4b13ecb83075ec15e9cc')
+    helper = source_inputs(ROOT / 'sys-init/examples/puff/copy.c',
+                           '1256bf5cd6f1308e65cf16f05395c8f91c4bcce94e89ae80490f445500384c9b')
+    return (rules + (b'print -rn -- "$src" > Makefile; print "RULES $? ${#src}"\r',)
+            + helper + (b'print -rn -- "$src" > copy.c; print "HELPER $? ${#src}"\r',))
+
+
 def writer_inputs(archive):
     """Read only the reviewed source member. Never unpack or run archive contents."""
     pin = importlib.import_module('fetch-r1-zsh-sources').ARCHIVES['zlib-1.3.2.tar.gz'][1]
@@ -283,9 +292,53 @@ LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'loc
                 'local-build', 'local-install', 'local-cold')
 PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
                   'project-rebuild', 'project-cold')
+PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
-CC_SEEDS = ('writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+CC_SEEDS = ('puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 CC_INPUTS = {
+    'puff-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        READ_CLOCK,
+        b'mkdir data; print "DIR $?"\r',
+        b'exit 0\r',
+    ),
+    'puff-prepare': (
+        READ_CLOCK,
+        b'/bin/cc copy.c -o copy; print "COPY $?"\r',
+        b'exit 0\r',
+    ),
+    'puff-source': (
+        READ_CLOCK,
+        b'/bin/run copy 37891 < /src/puff.c > puff.c; print "CORE $?"\r',
+        b'/bin/run copy 1415 < /src/puff.h > puff.h; print "HEADER $?"\r',
+        b'/bin/run copy 4994 < /src/pufftest.c > pufftest.c; print "CLI $?"\r',
+        b"printf '\\x73\\x4c\\x2d\\xc9\\x48\\x2d\\x52\\x70\\x44\\xa6\\xb8\\x00' > data/in\r",
+        b'print "INPUT $?"\r',
+        b"printf '\\x73' > data/bad; print \"SHORT $?\"\r",
+        b'exit 0\r',
+    ),
+    'puff-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile puff; print "BUILD $?"\r',
+        b'/pkg/make -f/home/Makefile puff; print "SKIP $?"\r',
+        b'/bin/run --read data/in puff -w data/in > out; print "HOME $?"\r',
+        b'cat out; print "TEXT $?"\r',
+        b'pkg install puff; print "ADD $?"\r',
+        b'rm puff; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'puff-cold': (
+        READ_CLOCK,
+        b'[[ ! -e puff ]]; print "GONE $?"\r',
+        b'pkg verify puff; print "VERIFY $?"\r',
+        b'pkg run --read data/in puff -w data/in > cold; print "RUN $?"\r',
+        b'cat cold; print "COLD $?"\r',
+        b'pkg run puff data/in; print "DENIED $?"\r',
+        b'pkg run --read data/bad puff data/in; print "OTHER $?"\r',
+        b'pkg run --read data/lost puff data/lost; print "MISSING $?"\r',
+        b'pkg run --read data/bad puff data/bad; print "TRUNCATED $?"\r',
+        b'exit 0\r',
+    ),
     'writer-seed': (
         b'pkg import make; print "MADD $?"\r',
         READ_CLOCK,
@@ -579,7 +632,32 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'writer-seed':
+    if mode == 'puff-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
+    elif mode == 'puff-prepare':
+        children = 1
+        markers = (b'RULES 0 176', b'HELPER 0 597', b'COPY 0')
+    elif mode == 'puff-source':
+        children = 3
+        markers = (b'CORE 0', b'HEADER 0', b'CLI 0', b'INPUT 0', b'SHORT 0')
+    elif mode == 'puff-build':
+        children = 6
+        recipes = [b'/bin/cc -c pufftest.c puff.h -o pufftest.o',
+                   b'/bin/cc -c puff.c puff.h -o puff.o', b'/bin/cc pufftest.o puff.o -o puff']
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == recipes, 'unexpected puff build')
+        markers = (b'BUILD 0', b"make: 'puff' is up to date.", b'SKIP 0', b'HOME 0',
+                   b'puff() succeeded uncompressing 21 bytes', b'Aether Aether Aether\nTEXT 0',
+                   b'installed puff local\nADD 0', b'REMOVE 0')
+    elif mode == 'puff-cold':
+        children = 5
+        require(text.count(b'\ncould not read data/in, or it was empty\n') == 2,
+                'missing ungranted input refusals')
+        markers = (b'GONE 0', b'verified puff local\nVERIFY 0', b'RUN 0',
+                   b'puff() succeeded uncompressing 21 bytes', b'Aether Aether Aether\nCOLD 0',
+                   b'DENIED 3', b'OTHER 3', b'could not read data/lost, or it was empty',
+                   b'MISSING 3', b'puff() failed with return code 2', b'TRUNCATED 2')
+    elif mode == 'writer-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
     elif mode == 'writer-source':
@@ -730,7 +808,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode in ('project-rebuild', 'writer-build'))
+    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode in ('project-rebuild', 'writer-build', 'puff-build'))
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
@@ -943,8 +1021,13 @@ def run(args):
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
-            or mode in PROJECT_STAGES[1:3] or mode == 'writer-source'):
-        transfer = writer_inputs(args.zlib_archive) if mode == 'writer-source' else example_inputs(mode)
+            or mode in PROJECT_STAGES[1:3] or mode in ('puff-prepare', 'writer-source')):
+        if mode == 'puff-prepare':
+            transfer = puff_inputs()
+        elif mode == 'writer-source':
+            transfer = writer_inputs(args.zlib_archive)
+        else:
+            transfer = example_inputs(mode)
         inputs = inputs[:1] + transfer + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
@@ -965,6 +1048,10 @@ def run(args):
             envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
             with envelope.open('rb') as stream:
                 require(stream.read(8) == b'AENFS018', 'expected a compiler image')
+                if mode in PUFF_STAGES:
+                    import development_bundle
+                    stream.seek(-development_bundle.PUFF_BYTES, os.SEEK_END)
+                    development_bundle.validate_puff_sources(stream.read())
         iso = boot.checked(image / 'image/aether.iso', report['iso_sha256'])
         fw = ROOT / '.deps/firmware'
         pins = boot.read_json(ROOT / 'boot/dependencies.json')['firmware']
@@ -997,6 +1084,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in PUFF_STAGES[1:]
+                         or previous['mode'] == PUFF_STAGES[PUFF_STAGES.index(mode) - 1])
                     and (mode not in WRITER_STAGES[1:]
                          or previous['mode'] == WRITER_STAGES[WRITER_STAGES.index(mode) - 1])
                     and (mode not in PROJECT_STAGES[1:]
