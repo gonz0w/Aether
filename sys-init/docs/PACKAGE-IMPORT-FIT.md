@@ -88,10 +88,17 @@ input identity, confirmed export and host stop, and the previous whole-disk
 hash. The first run creates and writes `/pkg/output`. The repeated run checks the
 held two-byte preimage and writes exactly `6` plus LF at offset zero.
 
-Phase 4 needs at least 592 namespace requests for startup, necessary mutation
+In phases 4 through 8 the [pending transaction check](../../userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md#scripted-command-admission)
+adds two requests on success. Opcode 15 lists the held package root into
+the existing 4 KiB buffer. Opcode 12 rechecks its identity and metadata.
+The import host tests cover both requests and refusal before payload access.
+The limits below are unchanged. Full native fit and timing on this revision
+still require measurement.
+
+Phase 4 needs at least 594 namespace requests for startup, necessary mutation
 work and shutdown. Adding the first pass of each required Find scan raises the
-current source-derived floor to 1,048. Ordinary reads, stats and further
-directory requests are additional. Verify has a partial floor of 332
+current source-derived floor to 1,050. Ordinary reads, stats and further
+directory requests are additional. Verify has a partial floor of 334
 including its first state and stage scans and shutdown. Read-only phases
 reuse complete directory snapshots and load the verified installed record
 into the otherwise unused binary.sh cache while the session holds the disk

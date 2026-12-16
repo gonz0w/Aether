@@ -887,6 +887,15 @@ mod tests {
         fn directory(&mut self, node: Node) -> Result<Node, Error> {
             Ok(self.items[(node.identity().0 - 1) as usize].node)
         }
+        fn directory_entries(
+            &mut self,
+            directory: Node,
+            out: &mut [u8; MAX_READ],
+        ) -> Result<usize, Error> {
+            assert_eq!(directory.identity(), self.items[1].node.identity());
+            out[..20].copy_from_slice(b"\x01\0\0\0\0\0\0\0\x08\0\x04\0.removal");
+            Ok(20)
+        }
         fn metadata(&mut self, node: Node) -> Result<Metadata, Error> {
             let i = self.items[(node.identity().0 - 1) as usize];
             Ok(Metadata {
@@ -1016,6 +1025,34 @@ mod tests {
             handles[i] = owner.entry(serial, it.node).handle;
         }
         (owner, attachment.session, handles)
+    }
+    #[test]
+    fn import_reader_can_observe_a_guard_without_opening_it() {
+        let mut owner = Owner::new(Storage::new(), Time, 1).unwrap();
+        let admin = owner.attach(7, Rights::ALL).unwrap();
+        let pkg = owner
+            .lookup(7, admin.session, admin.root.handle, b"pkg", Rights::ALL)
+            .unwrap();
+        owner
+            .select_hash_root(7, admin.session, pkg.handle)
+            .unwrap();
+        let reader = owner.attach_home(7, admin.session, pkg.handle, 8).unwrap();
+        let mut work = [0; MAX_READ];
+        let root = reader.home.handle;
+        let before = owner.metadata(8, reader.session, root).unwrap();
+        let n = owner
+            .directory_entries(8, reader.session, root, &mut work)
+            .unwrap();
+        assert_eq!(&work[12..n], b".removal");
+        let after = owner.metadata(8, reader.session, root).unwrap();
+        assert_eq!(before.node.object, after.node.object);
+        assert_eq!(before.node.generation, after.node.generation);
+        assert!(matches!(
+            owner.lookup(8, reader.session, root, b".removal", Rights::LOOKUP),
+            Err(Error::Denied)
+        ));
+        assert_eq!(owner.mutation_attempts(), 0);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
     }
     #[test]
     fn import_held_modes_and_publication_are_scoped() {
