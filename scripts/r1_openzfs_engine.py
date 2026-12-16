@@ -95,7 +95,7 @@ def build(args):
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
     else:
         need(pool == leaf == 0, 'only root import accepts GUIDs')
-    development_make = args.role in ('development-make', 'development-disk')
+    development_make = args.role in ('development-make', 'development-disk', 'development-cc')
     development = args.role == 'development' or development_make or installed
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
@@ -224,7 +224,7 @@ def build(args):
                  import_role=import_role, import_inputs=import_files,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
-                 development_disk=args.role == 'development-disk')
+                 development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -314,7 +314,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
     installed_partition.fixture_options(parser.add_mutually_exclusive_group())
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')

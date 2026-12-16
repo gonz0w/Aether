@@ -34,7 +34,7 @@ static struct aether_cc_include aether_cc_includes[16];
 static int aether_cc_name(const char *name, size_t size)
 {
     if (size < 3 || size > 63 || name[size - 2] != '.' ||
-        (name[size - 1] != 'h' && name[size - 1] != 'c')) return 0;
+        !strchr("cho", name[size - 1])) return 0;
     for (size_t i = 0; i < size; ++i) {
         unsigned char ch = (unsigned char)name[i];
         if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||

@@ -55,7 +55,7 @@ fn import_package(node: u8) -> Package {
         _ => Package::ToyboxDev,
     }
 }
-const LIMIT: usize = 4096;
+const LIMIT: usize = if cfg!(fs_development_cc) { 16384 } else { 4096 };
 #[derive(Clone, Copy)]
 pub struct Open {
     pub node: u8,
@@ -130,7 +130,7 @@ pub(super) fn cc_name(name: &[u8], source: bool) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
         && !name.windows(2).any(|bytes| bytes == b"..")
-        && (!source || name.ends_with(b".c") || name.ends_with(b".h"))
+        && (!source || name.ends_with(b".c") || name.ends_with(b".h") || name.ends_with(b".o"))
 }
 fn readable_directory(node: u8) -> Result<(), i64> {
     match node {
@@ -802,11 +802,13 @@ mod development_metadata_tests {
                     disk.offsets.push(word(request, 4));
                     put(&mut raw, 1, disk.read_error as u64);
                     if disk.read_error == 0 {
-                        let n = (word(request, 5) as usize).min(disk.code.len())
+                        let offset = word(request, 4) as usize;
+                        let n = (word(request, 5) as usize)
+                            .min(disk.code.len().saturating_sub(offset))
                             - usize::from(disk.short);
                         put(&mut raw, 5, n as u64);
                         disk.replies.push_back(raw);
-                        for chunk in disk.code[..n].to_vec().chunks(64) {
+                        for chunk in disk.code[offset..offset + n].to_vec().chunks(64) {
                             let mut body = [0; 64];
                             body[..chunk.len()].copy_from_slice(chunk);
                             disk.replies.push_back(body);
@@ -921,11 +923,11 @@ mod development_metadata_tests {
         source.leaves[0].size = bytes.len() as u64;
         disk.borrow_mut().size = bytes.len() as u64;
         disk.borrow_mut().code = bytes;
-        let mut runner = vec![0; 4160];
+        let mut runner = vec![0; 16448];
         runner[..64].fill(0xa5);
         source.payload.runner_image = Box::leak(runner.into_boxed_slice());
         source.payload.runner_slot = 64;
-        source.image = Box::leak(vec![0xfe; 8192].into_boxed_slice());
+        source.image = Box::leak(vec![0xfe; 32768].into_boxed_slice());
         let entry = source
             .client
             .lookup(source.client.home().unwrap(), b"a.c", 18)
@@ -946,14 +948,45 @@ mod development_metadata_tests {
         let code = disk.borrow().code.clone();
         let image = source.runner_for(input).unwrap();
         assert_eq!(&image[..64], &[0xa5; 64]);
-        assert_eq!(&image[64..81], code);
-        assert!(image[81..].iter().all(|b| *b == 0));
+        assert!(image[64..12352].iter().all(|b| *b == 0));
+        assert_eq!(&image[12352..12369], code);
+        assert!(image[12369..].iter().all(|b| *b == 0));
         disk.borrow_mut().code.fill(0);
-        assert_eq!(&source.image[64..81], code);
+        assert_eq!(&source.image[12352..12369], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert!(source.workspace.iter().all(|b| *b == 0));
-        assert!(source.image[4160..].iter().all(|b| *b == 0));
+        assert!(source.image[16448..].iter().all(|b| *b == 0));
         source.client.close(input.physical.unwrap()).unwrap();
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_streams_the_complete_large_record_and_clears_previous_snapshot() {
+        let (mut source, disk, input) = runner_source();
+        let mut code = vec![0; 16384];
+        code[..8].copy_from_slice(b"AETC0003");
+        code[8..10].copy_from_slice(&16368u16.to_le_bytes());
+        code[16..18].copy_from_slice(&12000u16.to_le_bytes());
+        code[18..20].copy_from_slice(&4360u16.to_le_bytes());
+        code[20..22].copy_from_slice(&12024u16.to_le_bytes());
+        code[22..24].copy_from_slice(&4096u16.to_le_bytes());
+        code[12024..].fill(0x71);
+        let hash = code[8..12]
+            .iter()
+            .chain(&code[16..])
+            .fold(2166136261u32, |sum, b| {
+                (sum ^ u32::from(*b)).wrapping_mul(16777619)
+            });
+        code[12..16].copy_from_slice(&hash.to_le_bytes());
+        disk.borrow_mut().code = code.clone();
+        disk.borrow_mut().size = code.len() as u64;
+        source.leaves[0].size = code.len() as u64;
+        assert_eq!(&source.runner_for(input).unwrap()[64..16448], &code);
+        assert_eq!(disk.borrow().offsets, [0, 4096, 8192, 12288]);
+        assert!(source.workspace.iter().all(|b| *b == 0));
+        disk.borrow_mut().code[16000] ^= 1;
+        assert!(source.runner_for(input).is_err());
+        assert!(source.image.iter().all(|b| *b == 0));
+        assert!(source.workspace.iter().all(|b| *b == 0));
     }
     #[cfg(fs_development_cc)]
     #[test]
@@ -1056,9 +1089,9 @@ mod development_metadata_tests {
         let exec = files
             .validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd))
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 4160, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 16448, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[64..81], code);
+        assert_eq!(&files.descriptions.source.image[12352..12369], code);
         assert_eq!(disk.borrow().offsets, [0]);
         files.exec_refused(b).unwrap();
         assert!(files.descriptions.source.image.iter().all(|b| *b == 0));
@@ -1108,9 +1141,9 @@ mod development_metadata_tests {
                 None,
             )
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 4160, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 16448, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[64..81], code);
+        assert_eq!(&files.descriptions.source.image[12352..12369], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
         assert!(files.descriptions.source.workspace.iter().all(|b| *b == 0));
@@ -1122,7 +1155,7 @@ mod development_metadata_tests {
             let (mut source, disk, _) = runner_source();
             match mode {
                 0 => disk.borrow_mut().kind = 1,
-                1 => disk.borrow_mut().size = 4097,
+                1 => disk.borrow_mut().size = 16385,
                 2 => disk.borrow_mut().code[16] ^= 1,
                 3 => disk.borrow_mut().short = true,
                 4 => disk.borrow_mut().close_error = -5,
@@ -1199,6 +1232,28 @@ mod development_metadata_tests {
         assert_eq!(files.compiler.as_ref().unwrap().lengths[..2], [3, 6]);
         files.settle(next).unwrap();
         assert!(files.compiler.is_none());
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compile_only_grants_inputs_without_granting_the_flag_or_output_name() {
+        let (mut files, disk, b, _) = runner_files();
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"-c", b"a.c", b"defs.h"]),
+                None,
+            )
+            .unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let grant = files.compiler.as_ref().unwrap();
+        assert_eq!(grant.lengths[..3], [3, 6, 0]);
+        let before = disk.borrow().operations.len();
+        for name in [b"-c".as_slice(), b"a.o", b"other.h"] {
+            assert_eq!(file_request(&mut files, next, 16, 16, 1, name), -13);
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+        assert!(file_request(&mut files, next, 16, 16, 1, b"a.c") >= 0);
     }
     #[cfg(fs_development_cc)]
     #[test]

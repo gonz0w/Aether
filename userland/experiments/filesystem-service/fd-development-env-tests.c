@@ -29,6 +29,16 @@ int main(void)
     make[2] = "count-files";
     assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
     assert(output[0] == 3);
+    make[2] = "main.o";
+#ifdef AEFD_DEVELOPMENT_CC
+    assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
+#else
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+#endif
+    make[2] = "main.c";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+    make[2] = "../main.o";
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
     make[2] = "X=changed";
     assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
     make[2] = "-j8";
@@ -77,6 +87,17 @@ int main(void)
 #ifdef AEFD_DEVELOPMENT_CC
     assert(aefd_hash_arguments(output, "/bin/cc", units, environment));
     assert(output[0] == 4 && output[2] == 6);
+    char *compile[] = {"/bin/cc", "-c", "main.c", "api.h", NULL};
+    char *link[] = {"/bin/cc", "main.o", "more.o", NULL};
+    assert(aefd_hash_arguments(output, "/bin/cc", compile, environment));
+    assert(aefd_hash_arguments(output, "/bin/cc", link, environment));
+    compile[3] = "two.c";
+    assert(!aefd_hash_arguments(output, "/bin/cc", compile, environment));
+    compile[2] = "a.o";
+    compile[3] = NULL;
+    assert(!aefd_hash_arguments(output, "/bin/cc", compile, environment));
+    link[2] = "main.o";
+    assert(!aefd_hash_arguments(output, "/bin/cc", link, environment));
     const char *bad[] = {"", "/home/more.c", "dir/x.c", "main.c", "a..c", ".b.c", "-b.c", "foo.o"};
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
         units[2] = (char *)bad[i];

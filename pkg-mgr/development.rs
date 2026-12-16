@@ -110,7 +110,9 @@ impl<'a> Payload<'a> {
     fn parse_reference(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
         if phase != 8
             || raw.len()
-                > if cfg!(all(fs_development_make, not(fs_development_disk))) {
+                > if cfg!(fs_development_cc) {
+                    832 * 1024
+                } else if cfg!(all(fs_development_make, not(fs_development_disk))) {
                     768 * 1024
                 } else {
                     344 * 1024
@@ -282,12 +284,12 @@ fn make_envelope(raw: &[u8]) -> Result<(usize, usize), Error> {
 }
 #[cfg(fs_development_cc)]
 fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
-    let (end, compiler) = envelope(raw, b"AEDEVCC1", 320 * 1024, 26428)?;
+    let (end, compiler) = envelope(raw, b"AEDEVCC2", 352 * 1024, 26428)?;
     let field =
         |i: usize| u32::from_le_bytes(raw[8 + i * 4..12 + i * 4].try_into().unwrap()) as usize;
     let runner_len = field(2);
     if !(64..=320 * 1024).contains(&compiler)
-        || !(4096..=64 * 1024).contains(&runner_len)
+        || !(16384..=64 * 1024).contains(&runner_len)
         || field(3) != 4
         || field(4) != 32
         || field(5) != 32
@@ -302,8 +304,8 @@ fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
             .unwrap(),
     ) as usize;
     if slot < 64
-        || slot.checked_add(4096).is_none_or(|n| n > runner.len())
-        || runner[slot..slot + 4096].iter().any(|b| *b != 0)
+        || slot.checked_add(16384).is_none_or(|n| n > runner.len())
+        || runner[slot..slot + 16384].iter().any(|b| *b != 0)
     {
         return Err(Error::Invalid);
     }
@@ -312,13 +314,38 @@ fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
 
 #[cfg(fs_development_cc)]
 pub(super) fn valid_native_code(raw: &[u8]) -> bool {
-    if !(17..=4096).contains(&raw.len()) || !matches!(&raw[..8], b"AETC0001" | b"AETC0002") {
+    if !(17..=16384).contains(&raw.len()) {
+        return false;
+    }
+    let legacy = matches!(&raw[..8], b"AETC0001" | b"AETC0002");
+    if !legacy && &raw[..8] != b"AETC0003" {
         return false;
     }
     let length = u16::from_le_bytes([raw[8], raw[9]]) as usize;
     let main = u16::from_le_bytes([raw[10], raw[11]]) as usize;
-    if length == 0 || length > 4080 || raw.len() != 16 + length || main >= length {
+    if raw.len() != 16 + length {
         return false;
+    }
+    if legacy {
+        if length == 0 || length > 4080 || main >= length {
+            return false;
+        }
+    } else {
+        if length < 9 {
+            return false;
+        }
+        let field = |at| u16::from_le_bytes([raw[at], raw[at + 1]]) as usize;
+        let text = field(16);
+        let data = field(18);
+        let bss = field(20);
+        if text == 0
+            || main >= text
+            || length != 8 + text + data
+            || data + bss > 16384
+            || field(22) == 0
+        {
+            return false;
+        }
     }
     let expected = u32::from_le_bytes(raw[12..16].try_into().unwrap());
     let checksum = raw[8..12]
@@ -446,7 +473,7 @@ impl<T: Channel> Source<T> {
             }
             let home = self.client.home()?;
             let entry = self.client.lookup(home, name, 18)?;
-            let result = if entry.kind != Kind::File || entry.size > 4096 {
+            let result = if entry.kind != Kind::File || entry.size > 16384 {
                 Err(Error::Remote(-8))
             } else {
                 self.runner_snapshot(entry.handle, entry.size as usize)
@@ -457,17 +484,29 @@ impl<T: Channel> Source<T> {
     }
     #[cfg(fs_development_cc)]
     fn runner_snapshot(&mut self, handle: Handle, size: usize) -> Result<usize, Error> {
-        if !(17..=4096).contains(&size) {
-            return Err(Error::Remote(-8));
-        }
-        let n = self.client.read(handle, 0, size, &mut self.workspace)?;
-        if n != size || !valid_native_code(&self.workspace[..n]) {
+        if !(17..=16384).contains(&size) {
             return Err(Error::Remote(-8));
         }
         let bytes = self.payload.runner_image;
         let at = self.payload.runner_slot;
         self.image[..bytes.len()].copy_from_slice(bytes);
-        self.image[at..at + n].copy_from_slice(&self.workspace[..n]);
+        for offset in (0..size).step_by(4096) {
+            let count = (size - offset).min(4096);
+            let n = self
+                .client
+                .read(handle, offset as u64, count, &mut self.workspace)?;
+            if n != count {
+                return Err(Error::Remote(-8));
+            }
+            self.image[at + offset..at + offset + count].copy_from_slice(&self.workspace[..count]);
+        }
+        if !valid_native_code(&self.image[at..at + size]) {
+            return Err(Error::Remote(-8));
+        }
+        if self.image[at + 7] != b'3' {
+            self.image.copy_within(at..at + size, at + 12288);
+            self.image[at..at + 12288].fill(0);
+        }
         Ok(bytes.len())
     }
     #[cfg(fs_development_cc)]
@@ -742,14 +781,53 @@ mod cc_tests {
         full.push(0);
         assert!(!valid_native_code(&full));
     }
+    fn checksum(bytes: &mut [u8]) {
+        let value = bytes[8..12]
+            .iter()
+            .chain(&bytes[16..])
+            .fold(2166136261u32, |sum, b| {
+                (sum ^ u32::from(*b)).wrapping_mul(16777619)
+            });
+        bytes[12..16].copy_from_slice(&value.to_le_bytes());
+    }
+    #[test]
+    fn linked_data_record_checks_all_extents_and_full_payload() {
+        let mut bytes = vec![0; 16384];
+        bytes[..8].copy_from_slice(b"AETC0003");
+        bytes[8..10].copy_from_slice(&16368u16.to_le_bytes());
+        bytes[16..18].copy_from_slice(&12000u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&4360u16.to_le_bytes());
+        bytes[20..22].copy_from_slice(&12024u16.to_le_bytes());
+        bytes[22..24].copy_from_slice(&4096u16.to_le_bytes());
+        checksum(&mut bytes);
+        assert!(valid_native_code(&bytes));
+        for (at, value) in [
+            (8, 16367u16),
+            (10, 12000),
+            (16, 0),
+            (18, 4361),
+            (20, 12025),
+            (22, 0),
+        ] {
+            let mut bad = bytes.clone();
+            bad[at..at + 2].copy_from_slice(&value.to_le_bytes());
+            checksum(&mut bad);
+            assert!(!valid_native_code(&bad), "field {at}");
+        }
+        bytes[16000] ^= 1;
+        assert!(!valid_native_code(&bytes));
+        bytes[16000] ^= 1;
+        bytes.push(0);
+        assert!(!valid_native_code(&bytes));
+    }
     fn envelope_bytes() -> Vec<u8> {
-        let lengths = [64, 26428, 4160, 4, 32, 32];
+        let lengths = [64, 26428, 16448, 4, 32, 32];
         let mut bytes = vec![0; 64 + lengths.iter().sum::<usize>()];
-        bytes[..8].copy_from_slice(b"AEDEVCC1");
+        bytes[..8].copy_from_slice(b"AEDEVCC2");
         for (i, length) in lengths.into_iter().enumerate() {
             bytes[8 + i * 4..12 + i * 4].copy_from_slice(&(length as u32).to_le_bytes());
         }
-        let at = 64 + 64 + 26428 + 4160;
+        let at = 64 + 64 + 26428 + 16448;
         bytes[at..at + 4].copy_from_slice(&64u32.to_le_bytes());
         bytes
     }
@@ -759,7 +837,7 @@ mod cc_tests {
         let (end, compiler, runner, slot) = cc_envelope(&bytes).unwrap();
         assert_eq!(
             (end, compiler, runner.len(), slot),
-            (bytes.len(), 64, 4160, 64)
+            (bytes.len(), 64, 16448, 64)
         );
         for at in [0, 12, 20, 24, 28, 32, 64 + 64 + 26428 + 64] {
             let mut changed = bytes.clone();
@@ -770,7 +848,7 @@ mod cc_tests {
             assert!(cc_envelope(&bytes[..length]).is_err());
         }
         let mut changed = bytes;
-        let at = 64 + 64 + 26428 + 4160;
+        let at = 64 + 64 + 26428 + 16448;
         changed[at..at + 4].copy_from_slice(&65u32.to_le_bytes());
         assert!(cc_envelope(&changed).is_err());
     }

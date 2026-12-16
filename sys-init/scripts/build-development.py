@@ -104,7 +104,7 @@ def main():
                 or '#define USE_POSIX_SPAWN 1' in config):
             raise ValueError('GNU Make must use the staged fork provider')
         make_args = ('--make-fit', work / 'make-fit')
-    run(ROOT / 'scripts/r1_openzfs_engine.py', 'development-make' if args.with_cc else role, '--work', engine,
+    run(ROOT / 'scripts/r1_openzfs_engine.py', role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock)
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,

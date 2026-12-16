@@ -45,6 +45,11 @@ pub const Partition = struct {
         const selected = try filesystemPackageImport(owner, owners);
         return .{ .first = selected.first, .count = if (owner == roles.owner_slot) roles.make_owner_pages else selected.count };
     }
+    pub fn filesystemDevelopmentCc(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_import_roles.zig");
+        const selected = try filesystemDevelopmentMake(owner, owners);
+        return .{ .first = selected.first, .count = if (owner == roles.owner_slot) roles.cc_owner_pages else selected.count };
+    }
     pub fn frame(p: Partition, plan: geometry.Plan, index: usize) geometry.Error!u64 {
         if (index >= p.count) return error.Invalid;
         return plan.frame(p.first + index);
@@ -221,4 +226,21 @@ test "Make development partition is distinct from the old import Owner" {
     try std.testing.expectEqual(@as(usize, 14272), stop);
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentMake(11, 11));
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentMake(0, 7));
+}
+
+test "compiler partition extends only the selected Owner within the fixed pool" {
+    var stop: usize = 0;
+    for (0..11) |owner| {
+        const selected = try Partition.filesystemDevelopmentCc(owner, 11);
+        const make = try Partition.filesystemDevelopmentMake(owner, 11);
+        try std.testing.expectEqual(stop, selected.first);
+        try std.testing.expectEqual(make.first, selected.first);
+        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 10) 336 else 640), selected.count);
+        if (owner != 10) try std.testing.expectEqual(make.count, selected.count);
+        stop += selected.count;
+    }
+    try std.testing.expectEqual(@as(usize, 14288), stop);
+    try std.testing.expect(stop <= geometry.pages);
+    try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(11, 11));
+    try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(0, 7));
 }

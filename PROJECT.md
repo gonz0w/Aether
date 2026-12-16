@@ -7,6 +7,15 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native objects and writable data (2026-12-16)
+
+For [#311](https://github.com/gonz0w/Aether/issues/311) Cam approved
+the compiler development profile reading explicitly named home `.o`
+files read-only. This profile permits 16 KiB per home file and executable,
+16 KiB of private non-executable writable data per run, an 832 KiB
+reference and up to 16 additional Owner pages. Keep the existing process
+limits, other profiles, isolated offline boots and review rules.
+
 ## Native C builds (2026-12-16)
 
 For [#308](https://github.com/gonz0w/Aether/issues/308) Cam approved

@@ -161,16 +161,18 @@ RECIPE_INPUTS = {
 
 
 def package_inputs():
-    """Type the pinned package source as data using Zsh's quoted strings."""
     path = ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c'
+    return source_inputs(path, '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e')
+
+
+def source_inputs(path, digest, part=slice(None)):
+    """Type pinned source as data using Zsh's quoted strings."""
     source = boot.regular(path).read_bytes()
-    require(hashlib.sha256(source).hexdigest() ==
-            '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e',
-            'unexpected bytecount source')
+    require(hashlib.sha256(source).hexdigest() == digest, 'unexpected source ' + path.name)
     lines = [b"src=''\r"]
     chunk = bytearray()
-    for byte in source:
-        token = {10: b'\\n', 39: b"\\'", 92: b'\\\\'}.get(byte, bytes([byte]))
+    for byte in source[part]:
+        token = {9: b'\\t', 10: b'\\n', 39: b"\\'", 92: b'\\\\'}.get(byte, bytes([byte]))
         if len(chunk) + len(token) > 60:
             lines.append(b"src+=$'" + chunk + b"'\r")
             chunk.clear()
@@ -179,7 +181,84 @@ def package_inputs():
     return tuple(lines)
 
 
+STATS = {
+    'Makefile': '2c56d8e442ca45ce059d9d8266713ba5fdbc2d255341a7e08a8019f8c3b363ef',
+    'main.c': 'fc5955cc4167ca3911e0eb84a5c1f129dee5f24c693eb54706ad53f87646df8c',
+    'scan.c': '298631a7946e0748dc19d42e52c20a44d57b83293ebf9d0878dafd2e1c064f05',
+    'stats.h': 'd866dab3daea0b374c866ab98e0e6c49698b51edabde4676d0f2a30773504e4b',
+    'tabs.h': 'e4a028641e7784a2cd019262ade4ef573c1a799790806bd2820d73a22a239619',
+}
+
+
+# Keep each source transfer well under the interactive session credit
+# ceiling. Verify the entire pinned file before selecting either part.
+STATS_PARTS = {
+    'object-prepare': (('Makefile', slice(None)), ('stats.h', slice(None)),
+                       ('tabs.h', slice(None)), ('main.c', slice(682))),
+    'object-main': (('main.c', slice(682, None)),),
+    'object-build': (('scan.c', slice(None)),),
+}
+
+
+def stats_inputs(mode):
+    lines = []
+    for name, part in STATS_PARTS[mode]:
+        lines.extend(source_inputs(ROOT / 'sys-init/examples/stats' / name, STATS[name], part))
+        write = b'>>' if part.start else b'>'
+        lines.append(b'print -rn -- "$src" %s %s; print "FILE %s $? ${#src}"\r'
+                     % (write, name.encode(), name.encode()))
+    return tuple(lines)
+
+
+CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed')
 CC_INPUTS = {
+    'object-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
+    'object-prepare': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
+    'object-main': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile main.o > tmp; print "MAIN $?"\r',
+        b'mv tmp main.o; print "FIRST $?"\r',
+        b'exit 0\r',
+    ),
+    'object-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile scan.o > tmp; print "SCAN $?"\r',
+        b'mv tmp scan.o; print "SECOND $?"\r',
+        b"printf 'a\\tb\\none two' > input\r",
+        b'exit 0\r',
+    ),
+    'object-link': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile stats > tmp; print "LINK $?"\r',
+        b'mv tmp stats; print "SAVE $?"\r',
+        b'/bin/run stats < input > result; print "RUN $?"\r',
+        b'cat result; print "OUTPUT $?"\r',
+        b'/bin/run stats -c < main.o > size; print "MEASURE $?"\r',
+        b'cat size; print "OBJECT $?"\r',
+        b'/bin/run stats -c < stats > size; print "PROGRAM $?"\r',
+        b'cat size; print "BYTES $?"\r',
+        b'/bin/run main.o; print "REFUSED $?"\r',
+        b'print broken > bad.o\r',
+        b'/bin/cc main.o bad.o > bad; print "INVALID $?"\r',
+        b'[[ ! -s bad ]]; print "EMPTY $?"\r',
+        b'exit 0\r',
+    ),
+    'object-rebuild': (
+        READ_CLOCK,
+        b'/bin/run stats < input > result; print "COLD $?"\r',
+        b'cat result; print "RESET $?"\r',
+        b'/pkg/make -f/home/Makefile stats; print "SKIP $?"\r',
+        b"print '#define TAB_WIDTH 4' > tabs.h\r",
+        b'[[ tabs.h -nt scan.o ]]; print "STALE $?"\r',
+        b'/pkg/make -f/home/Makefile scan.o > tmp; print "REBUILD $?"\r',
+        b'mv scan.o old.o; mv tmp scan.o; print "REPLACE $?"\r',
+        b'/pkg/make -f/home/Makefile stats > next; print "RELINK $?"\r',
+        b'/bin/run next < input > result; print "CHANGED $?"\r',
+        b'cat result; print "UPDATED $?"\r',
+        b'/bin/run stats < input > result; print "SAVED $?"\r',
+        b'cat result; print "ORIGINAL $?"\r',
+        b'exit 0\r',
+    ),
     'link-seed': (
         b'pkg import make; print "MADD $?"\r',
         b"printf 'app: main.c plus.c api.h\\n' > Makefile\r",
@@ -260,7 +339,32 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'link-seed':
+    if mode == 'object-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0',)
+    elif mode == 'object-prepare':
+        children = 0
+        markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 201', b'FILE main.c 0 682',
+                   b'FILE stats.h 0 165', b'FILE tabs.h 0 64')
+    elif mode == 'object-main':
+        children = 2
+        markers = (b'FILE main.c 0 1201', b'MAIN 0', b'FIRST 0')
+    elif mode == 'object-build':
+        children = 2
+        markers = (b'FILE scan.c 0 1025', b'SCAN 0', b'SECOND 0')
+    elif mode == 'object-link':
+        children = 7
+        markers = (b'LINK 0', b'SAVE 0', b'RUN 0', b'1 4 11 9\nOUTPUT 0', b'MEASURE 0',
+                   b'PROGRAM 0', b'REFUSED 126', b'INVALID 2', b'EMPTY 0')
+        for label in (b'OBJECT', b'BYTES'):
+            sizes = re.findall(rb'(?m)^(\d+)\n' + label + rb' 0$', text)
+            require(len(sizes) == 1 and 4096 < int(sizes[0]) <= 16384, 'expected a multi-page file')
+    elif mode == 'object-rebuild':
+        children = 8
+        markers = (b'COLD 0', b'1 4 11 9\nRESET 0', b"make: 'stats' is up to date.", b'SKIP 0',
+                   b'STALE 0', b'REBUILD 0', b'REPLACE 0', b'RELINK 0', b'CHANGED 0',
+                   b'1 4 11 7\nUPDATED 0', b'SAVED 0', b'1 4 11 9\nORIGINAL 0')
+    elif mode == 'link-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0',
                    b'app: main.c plus.c api.h\n\t@/bin/cc main.c plus.c api.h\n'
@@ -289,7 +393,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    require(text.count(b'\ninstalled ') == int(mode in ('cc-seed', 'link-seed')), 'unexpected install count')
+    require(text.count(b'\ninstalled ') == int(mode in CC_SEEDS), 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
     for marker in markers:
@@ -498,6 +602,9 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
+    if mode in STATS_PARTS:
+        inputs = inputs[:1] + stats_inputs(mode) + inputs[1:]
+        require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
         session.mkdir(mode=0o700)
     require(session == session.resolve(strict=True), 'use a private session directory')
@@ -548,6 +655,11 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode != 'object-prepare' or previous['mode'] == 'object-seed')
+                    and (mode != 'object-main' or previous['mode'] == 'object-prepare')
+                    and (mode != 'object-build' or previous['mode'] == 'object-main')
+                    and (mode != 'object-link' or previous['mode'] == 'object-build')
+                    and (mode != 'object-rebuild' or previous['mode'] == 'object-link')
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
@@ -584,7 +696,7 @@ def run(args):
                     'package media changed during the session')
         check(raw, mode, transport)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
-            prior = None if mode in ('recipe-seed', 'cc-seed', 'link-seed') else previous['guest_utc']
+            prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
         require(boot.identity(disk) == identity, 'disk replaced')
         if mode == 'failure':
@@ -611,8 +723,8 @@ if __name__ == '__main__':
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
         parser.error('Make checks require --with-make or --with-package-disk')
-    if options.check and (options.check in ('first', 'recipe-seed', 'cc-seed', 'link-seed')) != bool(options.fixture):
-        parser.error('only first, recipe-seed, cc-seed and link-seed require --fixture')
+    if options.check and (options.check in ('first', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('only first and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

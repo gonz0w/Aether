@@ -24,7 +24,9 @@ pub extern "C" fn owner_main(
                 abi, factory, block, image, channels, cleanup, base, bytes,
             ])?;
             let n = number(env!("AETHER_QUERY_REFERENCE_BYTES"));
-            let maximum = if cfg!(fs_development_make) {
+            let maximum = if cfg!(fs_development_cc) {
+                832 * 1024
+            } else if cfg!(fs_development_make) {
                 768 * 1024
             } else if cfg!(native_development) {
                 344 * 1024

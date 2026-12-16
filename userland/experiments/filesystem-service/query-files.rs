@@ -224,25 +224,17 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
     }
     #[cfg(fs_development_cc)]
     if matches!(path, b"/bin/cc" | b"/bin/run") {
-        if !(1..=9).contains(&a.argc) || a.args[0] != path {
+        if a.args[0] != path {
             return Err(Error::Remote(-13));
         }
-        if a.argc > 1 {
-            if path == b"/bin/cc" {
-                let names = &a.args[1..a.argc];
-                if !names.iter().any(|name| name.ends_with(b".c"))
-                    || names
-                        .iter()
-                        .enumerate()
-                        .any(|(i, name)| !source::cc_name(name, true) || names[..i].contains(name))
-                {
-                    return Err(Error::Remote(-13));
-                }
-            } else if !source::cc_name(a.args[1], false)
-                || a.args[2..a.argc].iter().any(|arg| arg.is_empty())
-            {
-                return Err(Error::Remote(-13));
-            }
+        if path == b"/bin/cc" {
+            compiler_start(&a.args[..a.argc])?;
+        } else if !(1..=9).contains(&a.argc)
+            || a.argc > 1
+                && (!source::cc_name(a.args[1], false)
+                    || a.args[2..a.argc].iter().any(|arg| arg.is_empty()))
+        {
+            return Err(Error::Remote(-13));
         }
         return Ok(if path == b"/bin/cc" {
             source::Package::Cc
@@ -280,6 +272,10 @@ fn development_requires_stdin(path: &[u8]) -> bool {
 
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
 fn make_target(name: &[u8]) -> bool {
+    #[cfg(fs_development_cc)]
+    if source::cc_name(name, true) && name.ends_with(b".o") {
+        return true;
+    }
     (1..=64).contains(&name.len())
         && name[0] != b'-'
         && name
@@ -301,6 +297,39 @@ fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
         _ => false,
     }
 }
+#[cfg(fs_development_cc)]
+fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
+    let start = if args.get(1) == Some(&b"-c".as_slice()) {
+        2
+    } else {
+        1
+    };
+    if args.len() == 1 {
+        return Ok(start);
+    }
+    let names = args.get(start..).ok_or(Error::Remote(-13))?;
+    if names.is_empty()
+        || names.len() > 8
+        || names
+            .iter()
+            .enumerate()
+            .any(|(i, name)| !source::cc_name(name, true) || names[..i].contains(name))
+    {
+        return Err(Error::Remote(-13));
+    }
+    let sources = names.iter().filter(|name| name.ends_with(b".c")).count();
+    let headers = names.iter().filter(|name| name.ends_with(b".h")).count();
+    if (start == 2 && sources == 1 && sources + headers == names.len())
+        || (start == 1
+            && (sources > 0 && sources + headers == names.len()
+                || names.iter().all(|name| name.ends_with(b".o"))))
+    {
+        Ok(start)
+    } else {
+        Err(Error::Remote(-13))
+    }
+}
+
 #[cfg(fs_development_cc)]
 struct CompilerGrant {
     binding: Binding,
@@ -1179,7 +1208,10 @@ impl<T: Channel> Files<T> {
                     lengths: [0; 8],
                 });
                 let grant = self.compiler.as_mut().ok_or(Error::Invalid)?;
-                for (i, name) in a.args[1..a.argc].iter().enumerate() {
+                for (i, name) in a.args[compiler_start(&a.args[..a.argc])?..a.argc]
+                    .iter()
+                    .enumerate()
+                {
                     grant.names[i][..name.len()].copy_from_slice(name);
                     grant.lengths[i] = name.len() as u8;
                 }
@@ -1842,6 +1874,10 @@ mod import_tests;
 #[cfg(all(test, fs_development))]
 mod development_command_tests {
     use super::*;
+    #[cfg(fs_development_cc)]
+    extern crate std;
+    #[cfg(fs_development_cc)]
+    use std::vec;
     fn arguments() -> Arguments<'static> {
         let mut a = Arguments {
             args: [&[]; 20],
@@ -1887,6 +1923,39 @@ mod development_command_tests {
             a.args[0] = path;
             assert!(development_command(path, &a).is_err());
         }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_object_modes_select_only_distinct_input_names() {
+        for valid in [
+            vec![b"/bin/cc".as_slice(), b"-c", b"one.c", b"defs.h"],
+            vec![b"/bin/cc".as_slice(), b"one.o", b"two.o"],
+        ] {
+            assert!(compiler_start(&valid).is_ok());
+        }
+        for bad in [
+            vec![b"/bin/cc".as_slice(), b"-c"],
+            vec![b"/bin/cc".as_slice(), b"-c", b"one.c", b"two.c"],
+            vec![b"/bin/cc".as_slice(), b"-c", b"one.o"],
+            vec![b"/bin/cc".as_slice(), b"one.o", b"defs.h"],
+            vec![b"/bin/cc".as_slice(), b"one.o", b"one.c"],
+            vec![b"/bin/cc".as_slice(), b"one.o", b"one.o"],
+        ] {
+            assert!(compiler_start(&bad).is_err());
+        }
+        let names = [
+            b"/bin/cc".as_slice(),
+            b"-c",
+            b"a.c",
+            b"b.h",
+            b"c.h",
+            b"d.h",
+            b"e.h",
+            b"f.h",
+            b"g.h",
+            b"h.h",
+        ];
+        assert_eq!(compiler_start(&names), Ok(2));
     }
     #[cfg(fs_development_cc)]
     #[test]
@@ -1995,8 +2064,16 @@ mod development_command_tests {
         a.argc = 3;
         a.args[2] = b"count-files";
         assert_eq!(development_command(b"/pkg/make", &a).is_ok(), enabled);
+        a.args[2] = b"main.o";
+        assert_eq!(
+            development_command(b"/pkg/make", &a).is_ok(),
+            cfg!(fs_development_cc)
+        );
         for target in [
             b"".as_slice(),
+            b"main.c",
+            b"../main.o",
+            b"/home/main.o",
             b"-j8",
             b"X=1",
             b"../other",

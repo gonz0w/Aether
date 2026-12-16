@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Object-bound flat home and package grants for the interactive development image.
 use super::*;
+#[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
+compile_error!("development cc requires embedded development Make");
 
 pub const IMPORT_PHASE: usize = 4;
 pub const HASH_SEED_MUTATIONS: usize = if cfg!(fs_development_make) { 96 } else { 80 };
@@ -14,6 +16,7 @@ const TOYBOX_INSTALL_MUTATIONS: usize = 2 + (TOYBOX_BYTES - 64).div_ceil(4096);
 #[cfg(fs_development_make)]
 const MAKE_BYTES: usize = 352 * 1024;
 const LEASES: usize = 20;
+const HOME_BYTES: usize = if cfg!(fs_development_cc) { 16384 } else { 4096 };
 fn candidate_limit(name: &[u8]) -> Option<usize> {
     match name {
         b"candidate" => Some(BYTECOUNT_BYTES),
@@ -245,7 +248,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
     ) -> Result<(), Error> {
         let lease = self.import_guard.lease(file)?;
         let maximum = if Guard::same(self.import_guard.home, lease.parent) {
-            4096
+            HOME_BYTES
         } else if Guard::same(self.import_guard.package, lease.parent) {
             candidate_limit(lease.name()).ok_or(Error::Denied)?
         } else {
@@ -881,9 +884,20 @@ mod development_tests {
             1
         );
         assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 3);
+        let node = owner.handles[owner.open(1, admin.session, file.handle).unwrap()]
+            .unwrap()
+            .node;
         assert_eq!(
-            owner.write(1, admin.session, file.handle, 3, &[1; 4096]),
+            owner.hash_write(node, (HOME_BYTES - 1) as u64, &[1, 2]),
             Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.hash_write(node, (HOME_BYTES - 1) as u64, &[1]),
+            Ok(())
+        );
+        assert_eq!(
+            HOME_BYTES,
+            if cfg!(fs_development_cc) { 16384 } else { 4096 }
         );
         owner.writes = MUTATION_LIMIT;
         assert_eq!(
@@ -891,6 +905,20 @@ mod development_tests {
             Err(Error::WriteLimit)
         );
         assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_compiler_home_accepts_four_chunks_and_refuses_a_fifth() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = owner.lookup(1, admin.session, home.handle, b"note",
+            Rights::new(22).unwrap()).unwrap();
+        for chunk in 0..4 {
+            assert_eq!(owner.write(1, admin.session, file.handle,
+                chunk * 4096, &[1; 4096]).unwrap().bytes, 4096);
+        }
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 16384);
+        assert_eq!(owner.write(1, admin.session, file.handle, 16384, &[1]), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
     }
     #[test]
     fn development_package_publication_is_confined_and_installed_write_denied() {
