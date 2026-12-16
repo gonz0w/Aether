@@ -649,6 +649,16 @@
       "gaps": "Host fixtures. Real persistence requires two separately reviewed offline boots."
     },
     {
+      "id": "AT-ORIGINS-CHOICES",
+      "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 60,
+      "command": "python3 -B pkg-mgr/tests/origins-choice-cases.py",
+      "invariants": "Inspect a local package selection without executing a recipe or changing package state.",
+      "oracle": "Check independently pinned choices, input bytes and ordered patches. Reject drift, conflicting settings and implicit overlays.",
+      "gaps": "Synthetic host inspection only. No replacement, trust, full closure or target qualification."
+    },
+    {
       "id": "AT-OFFLINE-BASE",
       "reference": "pkg-mgr/docs/OFFLINE-BASE.md",
       "owner": "pkg-mgr",

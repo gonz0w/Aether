@@ -36,6 +36,7 @@ pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
 - [Real source packages](docs/ZLIB-PACKAGE.md): zlib and its dependent utility.
 - [Local binary transport](docs/BINARY-PACKAGE.md): integrity, target checks, and runnable imported packages.
 - [Interrupted-import recovery](docs/IMPORT-RECOVERY.md): explicit recovery and failure behavior.
+- [Package options and patches](docs/ORIGINS-CHOICES.md) let you inspect a pinned selection without applying it.
 - [Update preflight](docs/UPDATE-PREFLIGHT.md): compare a proposed replacement without changing installed state.
 - [Configuration and replacement policy](docs/REPLACEMENT-POLICY.md): local-edit decisions, retained replacement, and recovery boundaries.
 - [Development package capacity](docs/DEVELOPMENT-CAPACITY.md) models a larger local selection without changing the image.

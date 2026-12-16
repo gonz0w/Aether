@@ -14,6 +14,7 @@ python3 "$repo_root/tests/sdk-rebuild-plan.py"
 python3 "$repo_root/tests/check-manuals.py"
 python3 "$repo_root/tests/origins-source-handoff.py"
 python3 "$repo_root/tests/origins-source-records.py"
+python3 -B "$repo_root/tests/origins-choice-cases.py"
 python3 "$repo_root/tests/origins-closure-cases.py"
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/pkg-mgr-check.XXXXXX")
 trap 'rm -rf "$test_root"' 0
