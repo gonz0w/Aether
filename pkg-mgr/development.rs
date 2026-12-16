@@ -3,6 +3,8 @@
 use super::*;
 #[cfg(all(fs_development_disk, not(fs_development_make)))]
 compile_error!("development disk requires the closed Make profile");
+#[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
+compile_error!("development cc requires the embedded Make profile");
 
 #[cfg(fs_development_disk)]
 pub const MAKE_IMAGE_BYTES: usize = 296016;
@@ -27,6 +29,10 @@ pub struct Payload<'a> {
     pub wc_image: &'a [u8],
     pub tools_image: &'a [u8],
     pub tools_installed: &'a [u8],
+    #[cfg(fs_development_cc)]
+    pub runner_image: &'a [u8],
+    #[cfg(fs_development_cc)]
+    pub runner_slot: usize,
     #[cfg(fs_development_make)]
     pub make_image: &'a [u8],
     #[cfg(fs_development_make)]
@@ -38,6 +44,10 @@ pub enum Package {
     Bytecount,
     Wc,
     ToyboxDev,
+    #[cfg(fs_development_cc)]
+    Cc,
+    #[cfg(fs_development_cc)]
+    Runner,
     #[cfg(fs_development_make)]
     Make,
 }
@@ -47,6 +57,10 @@ impl Package {
             Self::Bytecount => (b"bytecount", b"candidate"),
             Self::Wc => (b"wc", b"wc-candidate"),
             Self::ToyboxDev => (b"toybox-dev", b"toybox-dev-candidate"),
+            #[cfg(fs_development_cc)]
+            Self::Cc => (b"cc", b""),
+            #[cfg(fs_development_cc)]
+            Self::Runner => (b"run", b""),
             #[cfg(fs_development_make)]
             Self::Make => (b"make", b"make-candidate"),
         }
@@ -107,8 +121,17 @@ impl<'a> Payload<'a> {
         let (first, n) = envelope(raw, b"AEDEV001", 48 * 1024, 1286)?;
         let (second, wc_n) = envelope(&raw[first..], b"AEDEVWC1", 100 * 1024, 666)?;
         let at = first + second;
+        #[cfg(not(fs_development_cc))]
         let (third, tools_n) = envelope(&raw[at..], b"AEDEVGC1", 196 * 1024, 18652)?;
-        if tools_n > 176 * 1024 {
+        #[cfg(fs_development_cc)]
+        let (third, tools_n, runner_image, runner_slot) = cc_envelope(&raw[at..])?;
+        if tools_n
+            > if cfg!(fs_development_cc) {
+                320 * 1024
+            } else {
+                176 * 1024
+            }
+        {
             return Err(Error::Invalid);
         }
         let tools_end = at + third;
@@ -140,7 +163,15 @@ impl<'a> Payload<'a> {
             wc_image: &raw[first + 64..first + 64 + wc_n],
             wc_installed: &raw[first + 64..at],
             tools_image: &raw[at + 64..at + 64 + tools_n],
-            tools_installed: &raw[at + 64..tools_end],
+            tools_installed: if cfg!(fs_development_cc) {
+                &[]
+            } else {
+                &raw[at + 64..tools_end]
+            },
+            #[cfg(fs_development_cc)]
+            runner_image,
+            #[cfg(fs_development_cc)]
+            runner_slot,
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             make_image: &raw[tools_end + 64..tools_end + 64 + make_n],
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -195,13 +226,26 @@ impl<'a> Payload<'a> {
             .max(self.tools_image.len());
         #[cfg(fs_development_make)]
         let size = size.max(self.image_len(Package::Make));
+        #[cfg(fs_development_cc)]
+        let size = size.max(self.runner_image.len());
         size
     }
     pub fn selected(self, package: Package) -> (&'a [u8], &'a [u8]) {
         match package {
             Package::Bytecount => (self.image, self.installed),
             Package::Wc => (self.wc_image, self.wc_installed),
-            Package::ToyboxDev => (self.tools_image, self.tools_installed),
+            Package::ToyboxDev => (
+                if cfg!(fs_development_cc) {
+                    &[]
+                } else {
+                    self.tools_image
+                },
+                self.tools_installed,
+            ),
+            #[cfg(fs_development_cc)]
+            Package::Cc => (self.tools_image, &[]),
+            #[cfg(fs_development_cc)]
+            Package::Runner => (self.runner_image, &[]),
             #[cfg(fs_development_make)]
             Package::Make => (self.make_image, self.make_installed),
         }
@@ -236,6 +280,56 @@ fn make_envelope(raw: &[u8]) -> Result<(usize, usize), Error> {
     }
     Ok(result)
 }
+#[cfg(fs_development_cc)]
+fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
+    let (end, compiler) = envelope(raw, b"AEDEVCC1", 320 * 1024, 26428)?;
+    let field =
+        |i: usize| u32::from_le_bytes(raw[8 + i * 4..12 + i * 4].try_into().unwrap()) as usize;
+    let runner_len = field(2);
+    if !(64..=320 * 1024).contains(&compiler)
+        || !(4096..=64 * 1024).contains(&runner_len)
+        || field(3) != 4
+        || field(4) != 32
+        || field(5) != 32
+    {
+        return Err(Error::Invalid);
+    }
+    let start = 64 + compiler + 26428;
+    let runner = &raw[start..start + runner_len];
+    let slot = u32::from_le_bytes(
+        raw[start + runner_len..start + runner_len + 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    if slot < 64
+        || slot.checked_add(4096).is_none_or(|n| n > runner.len())
+        || runner[slot..slot + 4096].iter().any(|b| *b != 0)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok((end, compiler, runner, slot))
+}
+
+#[cfg(fs_development_cc)]
+pub(super) fn valid_native_code(raw: &[u8]) -> bool {
+    if !(17..=4096).contains(&raw.len()) || &raw[..8] != b"AETC0001" {
+        return false;
+    }
+    let length = u16::from_le_bytes([raw[8], raw[9]]) as usize;
+    let main = u16::from_le_bytes([raw[10], raw[11]]) as usize;
+    if length == 0 || length > 4080 || raw.len() != 16 + length || main >= length {
+        return false;
+    }
+    let expected = u32::from_le_bytes(raw[12..16].try_into().unwrap());
+    let checksum = raw[8..12]
+        .iter()
+        .chain(&raw[16..])
+        .fold(2166136261u32, |hash, byte| {
+            (hash ^ u32::from(*byte)).wrapping_mul(16777619)
+        });
+    checksum == expected
+}
+
 fn envelope(
     raw: &[u8],
     magic: &[u8; 8],
@@ -267,6 +361,10 @@ impl<T: Channel> Source<T> {
         package: Package,
         copy_image: bool,
     ) -> Result<(), Error> {
+        #[cfg(fs_development_cc)]
+        if matches!(package, Package::ToyboxDev | Package::Cc | Package::Runner) {
+            return Err(Error::Remote(-13));
+        }
         let (_, installed) = self.payload.selected(package);
         let image_len = self.payload.image_len(package);
         let installed_len = self.payload.installed_len(package);
@@ -317,8 +415,45 @@ impl<T: Channel> Source<T> {
     }
     pub fn executable_for(&mut self, package: Package) -> Result<&[u8], Error> {
         self.image.fill(0);
+        #[cfg(fs_development_cc)]
+        if package == Package::Cc {
+            let bytes = self.payload.tools_image;
+            self.image[..bytes.len()].copy_from_slice(bytes);
+            return Ok(&self.image[..bytes.len()]);
+        }
         self.load_package(package.names().0, package, true)?;
         Ok(&self.image[..self.payload.image_len(package)])
+    }
+    #[cfg(fs_development_cc)]
+    pub fn runner_for(&mut self, input: Open) -> Result<&[u8], Error> {
+        self.image.fill(0);
+        let result = (|| {
+            if !input.read || input.write || input.node < BASE {
+                return Err(Error::Remote(-13));
+            }
+            let handle = input.physical.ok_or(Error::Remote(-13))?;
+            let size = self.info(input.node).size as usize;
+            if !(17..=4096).contains(&size) {
+                return Err(Error::Remote(-8));
+            }
+            let n = self.client.read(handle, 0, size, &mut self.workspace)?;
+            if n != size || !valid_native_code(&self.workspace[..n]) {
+                return Err(Error::Remote(-8));
+            }
+            let bytes = self.payload.runner_image;
+            let at = self.payload.runner_slot;
+            self.image[..bytes.len()].copy_from_slice(bytes);
+            self.image[at..at + n].copy_from_slice(&self.workspace[..n]);
+            Ok(bytes.len())
+        })();
+        self.workspace.fill(0);
+        match result {
+            Ok(n) => Ok(&self.image[..n]),
+            Err(e) => {
+                self.image.fill(0);
+                Err(e)
+            }
+        }
     }
     pub(super) fn verify(&mut self, package: Package) -> Result<(), Error> {
         self.load_package(package.names().0, package, false)
@@ -433,6 +568,10 @@ mod tests {
             wc_installed: &[3, 4, 5],
             tools_image: &[6, 7, 8],
             tools_installed: &[6, 7, 8, 9],
+            #[cfg(fs_development_cc)]
+            runner_image: &[],
+            #[cfg(fs_development_cc)]
+            runner_slot: 0,
             #[cfg(fs_development_make)]
             make_image: &[10, 11, 12],
             #[cfg(fs_development_make)]
@@ -444,7 +583,14 @@ mod tests {
         );
         assert_eq!(
             payload.selected(Package::ToyboxDev),
-            (&[6, 7, 8][..], &[6, 7, 8, 9][..])
+            (
+                if cfg!(fs_development_cc) {
+                    &[][..]
+                } else {
+                    &[6, 7, 8][..]
+                },
+                &[6, 7, 8, 9][..]
+            )
         );
         assert_eq!(payload.selected(Package::Wc), (&[3, 4][..], &[3, 4, 5][..]));
         assert_eq!(
@@ -516,5 +662,85 @@ mod tests {
         assert!(envelope(&raw, b"AEDEVWC1", 100, 666).is_err());
         raw[32] = 1;
         assert!(envelope(&raw, b"AEDEVWC1", 100 * 1024, 666).is_err());
+    }
+}
+
+#[cfg(all(test, fs_development_cc))]
+mod cc_tests {
+    use super::*;
+    extern crate std;
+    use std::{vec, vec::Vec};
+    fn code() -> [u8; 17] {
+        let mut bytes = [0u8; 17];
+        bytes[..8].copy_from_slice(b"AETC0001");
+        bytes[8] = 1;
+        bytes[16] = 0xc3;
+        let checksum = bytes[8..12]
+            .iter()
+            .chain(&bytes[16..])
+            .fold(2166136261u32, |h, b| {
+                (h ^ u32::from(*b)).wrapping_mul(16777619)
+            });
+        bytes[12..16].copy_from_slice(&checksum.to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn native_code_requires_exact_length_main_and_checksum() {
+        let bytes = code();
+        assert!(valid_native_code(&bytes));
+        for at in 0..bytes.len() {
+            let mut changed = bytes;
+            changed[at] ^= 1;
+            assert!(!valid_native_code(&changed));
+        }
+        assert!(!valid_native_code(&bytes[..16]));
+        let mut trailing = [0; 18];
+        trailing[..17].copy_from_slice(&bytes);
+        assert!(!valid_native_code(&trailing));
+        let mut full = vec![0; 4096];
+        full[..8].copy_from_slice(b"AETC0001");
+        full[8..10].copy_from_slice(&4080u16.to_le_bytes());
+        let checksum = full[8..12]
+            .iter()
+            .chain(&full[16..])
+            .fold(2166136261u32, |h, b| {
+                (h ^ u32::from(*b)).wrapping_mul(16777619)
+            });
+        full[12..16].copy_from_slice(&checksum.to_le_bytes());
+        assert!(valid_native_code(&full));
+        full.push(0);
+        assert!(!valid_native_code(&full));
+    }
+    fn envelope_bytes() -> Vec<u8> {
+        let lengths = [64, 26428, 4160, 4, 32, 32];
+        let mut bytes = vec![0; 64 + lengths.iter().sum::<usize>()];
+        bytes[..8].copy_from_slice(b"AEDEVCC1");
+        for (i, length) in lengths.into_iter().enumerate() {
+            bytes[8 + i * 4..12 + i * 4].copy_from_slice(&(length as u32).to_le_bytes());
+        }
+        let at = 64 + 64 + 26428 + 4160;
+        bytes[at..at + 4].copy_from_slice(&64u32.to_le_bytes());
+        bytes
+    }
+    #[test]
+    fn compiler_frame_validates_slot_and_complete_member_shapes() {
+        let bytes = envelope_bytes();
+        let (end, compiler, runner, slot) = cc_envelope(&bytes).unwrap();
+        assert_eq!(
+            (end, compiler, runner.len(), slot),
+            (bytes.len(), 64, 4160, 64)
+        );
+        for at in [0, 12, 20, 24, 28, 32, 64 + 64 + 26428 + 64] {
+            let mut changed = bytes.clone();
+            changed[at] ^= 1;
+            assert!(cc_envelope(&changed).is_err());
+        }
+        for length in [0, 63, bytes.len() - 1] {
+            assert!(cc_envelope(&bytes[..length]).is_err());
+        }
+        let mut changed = bytes;
+        let at = 64 + 64 + 26428 + 4160;
+        changed[at..at + 4].copy_from_slice(&65u32.to_le_bytes());
+        assert!(cc_envelope(&changed).is_err());
     }
 }

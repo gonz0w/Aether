@@ -28,7 +28,7 @@ CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'packag
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
 CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
-DEVELOPMENT = ('development', 'development-make', 'development-disk')
+DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
 CODE_LIMITS.update(dict.fromkeys(DEVELOPMENT, package_import.OWNER_CODE_CAP))
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
@@ -158,11 +158,13 @@ def owner_rows(role, *, installed=False):
             cfg.append('native_development')
             if installed and name == 'native_app_runtime':
                 cfg.append('native_installed')
-            if role in ('development-make', 'development-disk') and name in (
+            if role in ('development-make', 'development-disk', 'development-cc') and name in (
                     'filesystem_client', 'filesystem_readonly', 'native_app_runtime', 'owner_control', None):
                 cfg.append('fs_development_make')
                 if role == 'development-disk':
                     cfg.append('fs_development_disk')
+                if role == 'development-cc':
+                    cfg.append('fs_development_cc')
             if name in ('filesystem_readonly', 'filesystem_client'):
                 cfg.extend(('fs_development', 'fs_package_import_write'))
             if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
@@ -207,21 +209,31 @@ def build(args, *, installed=None):
             wc = args.wc_fit / 'wc/wc.stripped.elf'
             if wc.stat().st_size > 100 * 1024 or fit.get('status') != 'linked; development bundle and guest checks required':
                 raise ValueError('missing complete development wc fit')
-            pair_fit = json.loads((args.pair_fit / 'receipt.json').read_bytes())
-            pair = args.pair_fit / 'grep-cut/grep-cut.stripped.elf'
-            if (pair.stat().st_size > 176 * 1024
-                    or pair_fit.get('status') != 'linked; command grants and native checks required'
-                    or pair_fit.get('sdk_receipt_sha256') != fit.get('sdk_receipt_sha256')
-                    or pair_fit.get('sdk_stage_sha256') != fit.get('sdk_stage_sha256')):
-                raise ValueError('missing or mismatched development grep/cut fit')
-            reference = development_bundle.pack_development(
-                binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
-                pair.read_bytes(), pair_fit)
-            if args.role == 'development-make':
+            if args.role == 'development-cc':
+                cc = args.cc_fit
+                tools = digest(args.tools_lock.read_bytes())
+                reference = development_bundle.pack_pair(binary, wc.read_bytes(), tools, fit)
+                reference += development_bundle.cc_frame(
+                    (cc / 'cc.stripped.elf').read_bytes(), (cc / 'COPYING').read_bytes(),
+                    (cc / 'runner.stripped.elf').read_bytes(), tools,
+                    json.loads((cc / 'receipt.json').read_bytes()), fit)
+            else:
+                pair_fit = json.loads((args.pair_fit / 'receipt.json').read_bytes())
+                pair = args.pair_fit / 'grep-cut/grep-cut.stripped.elf'
+                if (pair.stat().st_size > 176 * 1024
+                        or pair_fit.get('status') != 'linked; command grants and native checks required'
+                        or pair_fit.get('sdk_receipt_sha256') != fit.get('sdk_receipt_sha256')
+                        or pair_fit.get('sdk_stage_sha256') != fit.get('sdk_stage_sha256')):
+                    raise ValueError('missing or mismatched development grep/cut fit')
+                reference = development_bundle.pack_development(
+                    binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
+                    pair.read_bytes(), pair_fit)
+            if args.role in ('development-make', 'development-cc'):
                 make = args.make_fit
                 reference = development_bundle.pack_make(
                     reference, (make / 'make.stripped.elf').read_bytes(), (make / 'COPYING').read_bytes(),
-                    digest(args.tools_lock.read_bytes()), json.loads((make / 'receipt.json').read_bytes()), fit)
+                    digest(args.tools_lock.read_bytes()), json.loads((make / 'receipt.json').read_bytes()), fit,
+                    cc=args.role == 'development-cc')
         if args.role in DEVELOPMENT:
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
@@ -318,7 +330,7 @@ pub static LAYOUT: [u64; 2] =
         result.pop('snapshot_bytes')
         result.pop('snapshot_address')
         result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
-                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk') else
+                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk', 'development-cc') else
                                        [0x9c0000] if args.role in ('import-run', *DEVELOPMENT) else
                                        [0x910000, 0x954000, 0x9a0000]
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
@@ -543,15 +555,20 @@ def main():
     parser.add_argument('--installed-settings', type=Path,
                         help='80-byte expected input for installed Runtime host controls only')
     parser.add_argument('--wc-fit', type=Path)
-    parser.add_argument('--pair-fit', type=Path)
+    tools = parser.add_mutually_exclusive_group()
+    tools.add_argument('--pair-fit', type=Path)
+    tools.add_argument('--cc-fit', type=Path)
     parser.add_argument('--make-fit', type=Path)
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
-        if not args.runtime_host_tests and (args.role == 'development-make') != bool(args.make_fit):
-            parser.error('--make-fit is exclusive to the development-make role and required there')
+        if not args.runtime_host_tests:
+            if (args.role in ('development-make', 'development-cc')) != bool(args.make_fit):
+                parser.error('--make-fit is required only for embedded Make and compiler images')
+            if (args.role == 'development-cc') != bool(args.cc_fit):
+                parser.error('--cc-fit is required only for the compiler image')
         if args.role == IMPORT_HOST_ROLE and not (args.runtime_host_tests or args.host_tests):
             parser.error('import-fit selects only Runtime or filesystem host controls')
         if args.installed_settings and (args.role != 'development' or not args.runtime_host_tests):
@@ -572,7 +589,7 @@ def main():
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
             if args.role in DEVELOPMENT:
-                required = (*required, 'zig', 'tools_lock', 'wc_fit', 'pair_fit')
+                required = (*required, 'zig', 'tools_lock', 'wc_fit', 'cc_fit' if args.role == 'development-cc' else 'pair_fit')
             elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')
             elif args.role in package_import.ROLES:

@@ -53,7 +53,29 @@ int main(void)
     assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
     wc[1] = NULL;
     assert(!aefd_hash_arguments(output, "/pkg/wc", wc, environment));
+    char *cc[] = {"/bin/cc", NULL, NULL};
+    char *run[] = {"/bin/run", NULL, NULL};
+#ifdef AEFD_DEVELOPMENT_CC
+    assert(aefd_hash_arguments(output, "/bin/cc", cc, environment));
+    assert(output[0] == 1 && output[2] == 6);
+#else
+    assert(!aefd_hash_arguments(output, "/bin/cc", cc, environment));
+#endif
+#if defined(AEFD_DEVELOPMENT_CC) && !defined(AEFD_MAKE_RECIPES)
+    assert(aefd_hash_arguments(output, "/bin/run", run, environment));
+#else
+    assert(!aefd_hash_arguments(output, "/bin/run", run, environment));
+#endif
+    assert(!aefd_hash_arguments(output, "/bin/cc", run, environment));
+    assert(!aefd_hash_arguments(output, "/bin/run", cc, environment));
+    cc[1] = "-run";
+    run[1] = "app";
+    assert(!aefd_hash_arguments(output, "/bin/cc", cc, environment));
+    assert(!aefd_hash_arguments(output, "/bin/run", run, environment));
     char *cut[] = {"cut", "-f3", NULL, NULL};
+#ifdef AEFD_DEVELOPMENT_CC
+    assert(!aefd_hash_arguments(output, "/pkg/cut", cut, environment));
+#else
     assert(aefd_hash_arguments(output, "/pkg/cut", cut, environment));
     cut[0] = "/pkg/cut";
     assert(aefd_hash_arguments(output, "/pkg/cut", cut, environment));
@@ -75,6 +97,7 @@ int main(void)
     grep[1] = "GENERATE_STDIO_H_FALSE\"]=\"\"";
     grep[2] = "/home/input";
     assert(!aefd_hash_arguments(output, "/pkg/grep", grep, environment));
+#endif
     memcpy(before, output, sizeof output);
     const char *denied[] = {"/home/bytecount", "/pm/bin/sh", "/pkg/candidate",
                             "/pkg/../bytecount"};

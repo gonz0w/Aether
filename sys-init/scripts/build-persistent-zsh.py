@@ -42,8 +42,9 @@ PROFILES = {
         'owner_limit': 90112,
     },
 }
-DEVELOPMENT = ('development', 'development-make', 'development-disk')
+DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
 PROFILES['development-disk'] = dict(magic=b'AENFS016', owner_limit=package_import_payload.OWNER_CODE_CAP)
+PROFILES['development-cc'] = dict(magic=b'AENFS018', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development-make'] = dict(magic=b'AENFS017', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development'] = dict(magic=b'AENFS014', owner_limit=package_import_payload.OWNER_CODE_CAP)
 for package_role in ("package-seed", "package-cold"):
@@ -256,8 +257,9 @@ def pack_envelope(role, engine, app, expected):
         if role in DEVELOPMENT:
             sys.path.insert(0, str(ROOT / 'pkg-mgr'))
             from development_bundle import development_rows
-            development_rows(data, role == 'development-make')
-            header, maximum = 192, (768 if role == 'development-make' else 344) * 1024
+            embedded = role in ('development-make', 'development-cc')
+            development_rows(data, embedded, cc=role == 'development-cc')
+            header, maximum = 192, (768 if embedded else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role in DEVELOPMENT and data[:8] != b'AEDEV001'
@@ -328,6 +330,7 @@ def check_source_geometry(role, work, zig, environment, *, installed=False):
            'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
     parser = ('parseInstalledApplication' if installed else
               'parseDiskApplication' if role == 'development-disk' else
+              'parseCcApplication' if role == 'development-cc' else
               'parseMakeApplication' if role == 'development-make' else
               'parseDevelopmentApplication' if role in DEVELOPMENT else 'parseImportApplication' if imports else
               'parseQueryApplication' if role.startswith('query-') else
@@ -415,11 +418,18 @@ pub fn main() !void {
     std.debug.print(''' if role.startswith('hash-') else '    std.debug.print('))
     if imports:
         code = check.read_text().replace('DEVELOPMENT', str(role in DEVELOPMENT).lower())
-        if role == 'development-make':
-            code = (code.replace('kernel.package.parse(', 'kernel.package.parseMakeDevelopment(')
+        if role in ('development-make', 'development-cc'):
+            parser = 'parseCcDevelopment' if role == 'development-cc' else 'parseMakeDevelopment'
+            code = (code.replace('kernel.package.parse(', 'kernel.package.' + parser + '(')
                     .replace('reference.members, 0..', 'reference.development_members, 16..')
                     .replace('index == 18', 'index == 18 or index == 19')
                     .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
+            if role == 'development-cc':
+                code = code.replace('    var cached_pages:', '''    const runner = reference.runner;
+    const tool_image = try kernel.elf.parseApplication(reference.raw[runner.offset..][0..runner.length]);
+    try kernel.launch.layout(&tool_image);
+    if (try kernel.launch.backingPages(&tool_image) > 640) return error.RunnerBacking;
+    var cached_pages:''')
         elif role == 'development-disk':
             code = (code.replace('kernel.package.parse(', 'kernel.package.parseDiskDevelopment(')
                     .replace('var cached_pages: usize = 0;', 'var cached_pages: usize = 80;')
@@ -540,8 +550,10 @@ def build(args, work, report):
         command.append('-Dnative-package-import=true')
     if args.role in DEVELOPMENT:
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
-    if args.role in ('development-make', 'development-disk'):
+    if args.role in ('development-make', 'development-disk', 'development-cc'):
         command.append('-Dnative-development-make=true')
+    if args.role == 'development-cc':
+        command.append('-Dnative-development-cc=true')
     if args.role == 'development-disk':
         command.append('-Dnative-development-disk=true')
     report['command'] = command

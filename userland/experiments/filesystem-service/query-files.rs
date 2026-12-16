@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #![no_std]
 //! One query session owns verified persisted inputs and its volatile scratch.
+#[cfg(all(
+    fs_development_cc,
+    any(not(fs_development_make), not(fs_development), fs_development_disk)
+))]
+compile_error!("development cc requires the embedded development Make profile");
 use core::mem::MaybeUninit;
 use filesystem_client::{Client, Handle, Kind, NamespaceMutation};
 pub use filesystem_client::{ConnectFailure, Error};
@@ -217,13 +222,26 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
     {
         return Ok(source::Package::Make);
     }
+    #[cfg(fs_development_cc)]
+    if matches!(path, b"/bin/cc" | b"/bin/run") {
+        if a.argc != 1 || a.args[0] != path {
+            return Err(Error::Remote(-13));
+        }
+        return Ok(if path == b"/bin/cc" {
+            source::Package::Cc
+        } else {
+            source::Package::Runner
+        });
+    }
     if a.argc != 2 {
         return Err(Error::Remote(-13));
     }
     let (name, argument, package): (&[u8], &[u8], _) = match path {
         b"/pkg/bytecount" => (b"bytecount", b"--decimal", source::Package::Bytecount),
         b"/pkg/wc" => (b"wc", b"-l", source::Package::Wc),
+        #[cfg(not(fs_development_cc))]
         b"/pkg/cut" => (b"cut", b"-f3", source::Package::ToyboxDev),
+        #[cfg(not(fs_development_cc))]
         b"/pkg/grep" => (
             b"grep",
             b"GENERATE_STDIO_H_FALSE\"]=\"\"",
@@ -1030,6 +1048,12 @@ impl<T: Channel> Files<T> {
                 return Err(Error::Remote(-13));
             }
             let package = development_command(path, &a)?;
+            #[cfg(fs_development_cc)]
+            if package == source::Package::Runner && !self.shell[i] {
+                return Err(Error::Remote(-13));
+            }
+            #[cfg(fs_development_cc)]
+            let mut cc_input = None;
             if development_requires_stdin(path) {
                 let selector = stdin.filter(|&v| v < 16).ok_or(Error::Remote(-13))?;
                 let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
@@ -1041,7 +1065,23 @@ impl<T: Channel> Files<T> {
                 {
                     return Err(Error::Remote(-13));
                 }
+                #[cfg(fs_development_cc)]
+                if matches!(package, source::Package::Cc | source::Package::Runner) {
+                    if !Source::<T>::ordinary_home_input(input) {
+                        return Err(Error::Remote(-13));
+                    }
+                    cc_input = Some(input);
+                }
             }
+            #[cfg(fs_development_cc)]
+            let image = if package == source::Package::Runner {
+                self.descriptions
+                    .source
+                    .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
+            } else {
+                self.descriptions.source.executable_for(package)?
+            };
+            #[cfg(not(fs_development_cc))]
             let image = self.descriptions.source.executable_for(package)?;
             let address = image.as_ptr() as usize;
             let length = image.len();
@@ -1713,6 +1753,34 @@ mod development_command_tests {
         a
     }
     #[test]
+    fn compiler_commands_require_the_profile_and_exact_argument() {
+        let mut a = arguments();
+        a.argc = 1;
+        for path in [b"/bin/cc".as_slice(), b"/bin/run"] {
+            a.args[0] = path;
+            assert_eq!(
+                development_command(path, &a).is_ok(),
+                cfg!(fs_development_cc)
+            );
+            assert!(development_requires_stdin(path));
+            a.argc = 2;
+            assert!(development_command(path, &a).is_err());
+            a.argc = 1;
+            a.args[0] = b"cc";
+            assert!(development_command(path, &a).is_err());
+        }
+        for path in [
+            b"cc".as_slice(),
+            b"/home/cc",
+            b"/pkg/cc",
+            b"/bin/cc/",
+            b"/bin/run/",
+        ] {
+            a.args[0] = path;
+            assert!(development_command(path, &a).is_err());
+        }
+    }
+    #[test]
     fn make_command_is_selected_only_in_its_profile() {
         let mut a = arguments();
         assert_eq!(
@@ -1843,7 +1911,10 @@ mod development_command_tests {
             ),
         ] {
             a.args[..2].copy_from_slice(&[name, arg]);
-            assert!(development_command(path, &a).is_ok());
+            assert_eq!(
+                development_command(path, &a).is_ok(),
+                !(cfg!(fs_development_cc) && matches!(path, b"/pkg/cut" | b"/pkg/grep"))
+            );
             assert_eq!(development_requires_stdin(path), stdin);
             a.args[1] = b"--version";
             assert!(development_command(path, &a).is_err());

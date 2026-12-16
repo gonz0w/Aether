@@ -79,12 +79,17 @@ def main():
                     *['-D' + value for value in defines], *['-I' + str(path) for path in includes],
                     SOURCE / 'development-result-tests.c', '-o', work / 'c-tests'])
     run('c-result', [work / 'c-tests'])
-    run('argv-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
-                       '-DAEFD_DEVELOPMENT', '-DAEFD_PACKAGE_QUERY', '-DAEFD_PACKAGE_IMPORT',
-                       *(['-DAEFD_DEVELOPMENT_MAKE'] if args.development_make else []),
-                       SOURCE / 'fd-hash-env.c', SOURCE / 'fd-development-env-tests.c',
-                       '-o', work / 'argv-tests'])
-    run('argv', [work / 'argv-tests'])
+    callers = {'argv': ['-DAEFD_DEVELOPMENT_MAKE'] if args.development_make else []}
+    if args.development_make and not args.development_disk:
+        callers['cc-shell'] = ['-DAEFD_DEVELOPMENT_MAKE', '-DAEFD_DEVELOPMENT_CC']
+        callers['cc-recipe'] = ['-DAEFD_MAKE_RECIPES', '-DAEFD_DEVELOPMENT_CC']
+    for label, flags in callers.items():
+        binary = work / (label + '-tests')
+        run(label + '-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                               '-DAEFD_DEVELOPMENT', '-DAEFD_PACKAGE_QUERY', '-DAEFD_PACKAGE_IMPORT',
+                               *flags, SOURCE / 'fd-hash-env.c', SOURCE / 'fd-development-env-tests.c',
+                               '-o', binary])
+        run(label, [binary])
     time_flags = ['-DAEFD_DEVELOPMENT', '-DAEFD_PACKAGE_HASH', '-DAEFD_PACKAGE_QUERY',
                   '-DAEFD_PACKAGE_IMPORT', '-DAEFD_EXTERNAL_STARTUP']
     if args.development_make and not args.development_disk:
