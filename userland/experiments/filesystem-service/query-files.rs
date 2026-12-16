@@ -1422,7 +1422,6 @@ impl<T: Channel> Files<T> {
                         .offset = next;
                     Ok(b)
                 }
-                #[cfg(not(fs_development))]
                 18 => {
                     let (d, handle, offset) = self.handle(i, a)?;
                     if !handle.read {
@@ -1468,7 +1467,7 @@ impl<T: Channel> Files<T> {
                     Ok(0)
                 }
                 #[cfg(fs_development)]
-                18 | 19 | 25 => Err(-13),
+                19 | 25 => Err(-13),
                 #[cfg(all(fs_package_import, not(fs_development)))]
                 25 => {
                     let dir = self.directory(i, a)?;

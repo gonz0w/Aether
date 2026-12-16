@@ -80,6 +80,29 @@ disk identity and stopped media hash against the previous clean export.
 A timeout, interruption or uncertain shutdown blocks automatic reuse. Retain
 the failure receipt and start a different disposable session.
 
+## List source files
+
+With `wc` installed, try this at the Zsh prompt in a fresh home with no
+other C files. Create the files in reverse order to see how Zsh sorts
+the matches.
+
+```sh
+print "int z;" > z.c
+print "int a;" > a.c
+print -rl -- *.c > sources
+cat sources
+/pkg/wc -l < /home/sources
+```
+
+Expect `a.c` and `z.c` on separate lines, then `2`. After a clean export
+and restart, run `print -r -- *.c` to discover the names again and repeat
+the last two commands to check the saved list. Regenerate it after changes.
+This counts lines, so use filenames without embedded newlines.
+
+Directory reads cover up to 16 regular files in the flat home. A larger
+listing fails as a whole. Zsh can still open eligible files by name.
+Neither the package directory nor the system root is browsable.
+
 ## Install grep and cut on the next boot
 
 After the first clean export, use the same ISO and session without
@@ -174,7 +197,9 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/blank" \
   --qemu "$qemu" --check failure
 ```
 
-The checks drive Zsh through serial input. Inspect `boot-*/result.json`
+The first check generates the source list. The first, install and cold
+checks each expand the pattern again, read the saved list and count its
+lines with installed wc. Inspect `boot-*/result.json`
 and the scripted UART trace for failures. Manual sessions do not save a
 transcript. Keep only compact evidence after testing and remove owned build
 and session files once the emulator is confirmed stopped.

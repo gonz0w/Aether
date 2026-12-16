@@ -106,6 +106,62 @@ fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     }
     Ok(name)
 }
+fn readable_directory(node: u8) -> Result<(), i64> {
+    match node {
+        PM => Ok(()),
+        ROOT | PKG | TERM_DIR => Err(-13),
+        _ => Err(-20),
+    }
+}
+
+// Client::query_directory has checked framing, uniqueness and EOF. Validate
+// the entire flat home view before emitting even the first short read.
+fn home_entries(snapshot: &[u8], offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
+    let mut names = [&[][..]; 2 + 16];
+    names[0] = b".";
+    names[1] = b"..";
+    let mut count = 2;
+    let mut entries = &snapshot[8..];
+    while !entries.is_empty() {
+        let len = u16::from_le_bytes([entries[0], entries[1]]) as usize;
+        let name = &entries[4..4 + len];
+        if entries[2] != 8 || home_name(PM, name)? != name {
+            return Err(-13);
+        }
+        names[count] = name;
+        count += 1;
+        entries = &entries[4 + len..];
+    }
+
+    let mut used = 0;
+    let mut next = offset;
+    for (index, name) in names[..count].iter().enumerate().skip(offset as usize) {
+        let len = (20 + name.len()).next_multiple_of(8);
+        if len > out.len() - used {
+            if used == 0 {
+                return Err(-22);
+            }
+            break;
+        }
+        // Stream-local numbers only. No storage identity or open slot escapes.
+        let id = match index {
+            0 => PM,
+            1 => ROOT,
+            _ => BASE + index as u8 - 2,
+        };
+        next += 1;
+        let record = &mut out[used..used + len];
+        record.fill(0);
+        record[..8].copy_from_slice(&(u64::from(id) + 1).to_le_bytes());
+        record[8..16].copy_from_slice(&next.to_le_bytes());
+        record[16..18].copy_from_slice(&(len as u16).to_le_bytes());
+        record[18] = if index < 2 { 4 } else { 8 };
+        record[19..19 + name.len()].copy_from_slice(name);
+        used += len;
+    }
+    Ok((used, next))
+}
+
 fn contents(node: u8) -> &'static [u8] {
     match node {
         TERM => include_bytes!(env!("AETHER_ZSH_TERMINFO")),
@@ -157,6 +213,15 @@ impl<T: Channel> Source<T> {
     }
     pub fn is_directory(&self, node: u8) -> bool {
         node <= PKG || node == TERM_DIR
+    }
+    pub fn getdents(&mut self, dir: u8, offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
+        readable_directory(dir)?;
+        let home = self.client.home().map_err(error)?;
+        let size = self
+            .client
+            .query_directory(home, &mut self.workspace)
+            .map_err(error)?;
+        home_entries(&self.workspace[..size], offset, out)
     }
     pub fn path(&self, node: u8, out: &mut [u8]) -> Result<usize, i64> {
         let path: &[u8] = match node {
@@ -522,5 +587,63 @@ impl<T: Channel> Store for Source<T> {
     }
     fn disconnect(&mut self) -> Result<[i64; 2], Error> {
         self.client.disconnect_checked(|_| Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod development_directory_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_home_directory_can_be_listed() {
+        assert_eq!(readable_directory(PM), Ok(()));
+        for node in [ROOT, PKG, TERM_DIR] {
+            assert_eq!(readable_directory(node), Err(-13));
+        }
+        for node in [BASE, COMMAND, IMPORT, TERM] {
+            assert_eq!(readable_directory(node), Err(-20));
+        }
+    }
+
+    #[test]
+    fn short_reads_resume_at_record_boundaries_and_end_at_eof() {
+        let raw = b"\x02\0\0\0\0\0\0\0\x03\0\x08\0a.c\x06\0\x08\0test.c";
+        let mut out = [0xff; 96];
+        assert_eq!(home_entries(raw, 0, &mut out[..23]), Err(-22));
+        assert_eq!(out, [0xff; 96]);
+        assert_eq!(home_entries(raw, 0, &mut out), Ok((72, 3)));
+        for (i, name) in [b".".as_slice(), b"..", b"a.c"].iter().enumerate() {
+            let entry = &out[i * 24..][..24];
+            assert_ne!(word(entry, 0), 0);
+            assert_eq!(word(entry, 1), i as u64 + 1);
+            assert_eq!(&entry[16..19], &[24, 0, if i < 2 { 4 } else { 8 }]);
+            assert_eq!(&entry[19..19 + name.len()], *name);
+            assert!(entry[19 + name.len()..].iter().all(|b| *b == 0));
+        }
+        assert_eq!(&out[72..], &[0xff; 24]);
+        assert_eq!(home_entries(raw, 3, &mut out[..31]), Err(-22));
+        assert_eq!(home_entries(raw, 3, &mut out[..32]), Ok((32, 4)));
+        assert_eq!(&out[16..26], b"\x20\0\x08test.c\0");
+        assert_eq!(home_entries(raw, 4, &mut out), Ok((0, 4)));
+        assert_eq!(home_entries(raw, u64::MAX, &mut out), Ok((0, u64::MAX)));
+        assert_eq!(home_entries(&[0; 8], 0, &mut out), Ok((48, 2)));
+    }
+
+    #[test]
+    fn reject_ineligible_leaves_before_returning_any_names() {
+        let mut out = [0xff; 88];
+        for raw in [
+            b"\x01\0\0\0\0\0\0\0\x01\0\x04\0d".as_slice(),
+            b"\x02\0\0\0\0\0\0\0\x01\0\x08\0a\x09\0\x08\0.terminfo",
+        ] {
+            assert_eq!(home_entries(raw, 0, &mut out[..24]), Err(-13));
+        }
+        let mut raw = [b'x'; 12 + 65];
+        raw[..12].copy_from_slice(b"\x01\0\0\0\0\0\0\0\x41\0\x08\0");
+        assert_eq!(home_entries(&raw, 0, &mut out), Err(-13));
+        assert_eq!(out, [0xff; 88]);
+        raw[8] = 64;
+        assert_eq!(home_entries(&raw[..76], 2, &mut out), Ok((88, 3)));
+        assert_eq!(&out[19..83], &[b'x'; 64]);
     }
 }
