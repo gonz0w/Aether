@@ -41,30 +41,19 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
     return 1;
 }
 #ifdef AEFD_DEVELOPMENT_CC
+#include "development-cc-arguments.h"
 static int cc_arguments(const char *path, char *const argv[], int compiler)
 {
     if (strcmp(argv[0], path)) return 0;
-    if (!argv[1]) return 1; /* original stdin-only form */
-    int compile = compiler && !strcmp(argv[1], "-c");
-    unsigned first = compile ? 2 : 1, sources = 0, objects = 0, i;
-    for (i = first; argv[i]; ++i) {
-        const char *name = argv[i];
-        if (i >= first + 8 || !*name) return 0;
-        if (!compiler && i > 1) continue; /* program arguments are opaque */
-        size_t n = strnlen(name, 64);
-        if (n > 63 || *name == '.' || *name == '-' || strstr(name, "..") ||
-            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != n)
-            return 0;
-        if (compiler) {
-            if (n < 3 || name[n - 2] != '.' || !strchr("cho", name[n - 1])) return 0;
-            sources += name[n - 1] == 'c';
-            objects += name[n - 1] == 'o';
-            for (unsigned j = first; j < i; ++j)
-                if (!strcmp(name, argv[j])) return 0;
-        }
+    if (compiler) {
+        struct aecc_command cmd;
+        return aecc_parse(argv, &cmd);
     }
-    if (objects) return !compile && objects == i - first;
-    return !compiler || (compile ? sources == 1 : sources > 0);
+    if (!argv[1]) return 1;
+    if (!aecc_flat(argv[1], strnlen(argv[1], 64))) return 0;
+    for (unsigned i = 2; argv[i]; ++i)
+        if (i >= 9 || !*argv[i]) return 0;
+    return 1;
 }
 #endif
 static int query_path(const char *path, char *const argv[])
@@ -90,7 +79,7 @@ static int query_path(const char *path, char *const argv[])
         if (argv[3] || !*argv[2] || argv[2][0] == '-') return 0;
         size_t n = strnlen(argv[2], 65);
 #ifdef AEFD_DEVELOPMENT_CC
-        if (n >= 3 && n <= 63 && !strcmp(argv[2] + n - 2, ".o"))
+        if (n >= 3 && n <= 63 && (!strcmp(argv[2] + n - 2, ".o") || !strcmp(argv[2] + n - 2, ".a")))
             return argv[2][0] != '.' && !strstr(argv[2], "..") &&
                 strspn(argv[2], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == n;
 #endif

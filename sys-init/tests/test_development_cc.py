@@ -74,7 +74,7 @@ class Compiler(unittest.TestCase):
     def test_stats_transfer_and_file_sizes(self):
         received = {}
         for mode, parts in runner.STATS_PARTS.items():
-            lines = runner.stats_inputs(mode)
+            lines = runner.example_inputs(mode)
             self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
             for line in lines:
                 self.assertTrue(line.endswith(b'\r') and len(line) <= 71)
@@ -95,7 +95,7 @@ class Compiler(unittest.TestCase):
         for name, body in received.items():
             self.assertEqual(body, (ROOT / 'sys-init/examples/stats' / name).read_bytes())
         with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
-            runner.stats_inputs('object-main')
+            runner.example_inputs('object-main')
         text = (b'\nLINK 0\nSAVE 0\nRUN 0\n1 4 11 9\nOUTPUT 0\nMEASURE 0\n4386\nOBJECT 0\n'
                 b'PROGRAM 0\n4200\nBYTES 0\nREFUSED 126\nINVALID 2\nEMPTY 0\n')
         runner.check_cc(text, 'object-link', 7)
@@ -104,8 +104,37 @@ class Compiler(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     runner.check_cc(text.replace(field, bad), 'object-link', 7)
 
+    def test_library_transfer_and_recipes(self):
+        parts = []
+        for mode in runner.LIBRARY_STAGES[1:4]:
+            lines = runner.example_inputs(mode)
+            self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
+            for line in lines:
+                self.assertLessEqual(len(line), 71)
+                self.assertTrue(line.endswith(b'\r') and all(32 <= b < 127 for b in line[:-1]))
+                if line == b"src=''\r":
+                    parts.append(bytearray())
+                elif line.startswith(b"src+=$'"):
+                    parts[-1].extend(codecs.escape_decode(line[7:-2])[0])
+        self.assertEqual(parts[:-2], [(ROOT / 'sys-init/examples/recase' / name).read_bytes()
+                                     for name in runner.RECASE])
+        self.assertEqual(parts[-2] + parts[-1], (ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c').read_bytes())
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+            runner.example_inputs('library-last')
+
     def test_selection_and_evidence(self):
+        rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
+                   b'/bin/cc main.o libcase.a -o recase\n')
         checks = [
+            ('library-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
+            ('library-source', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 248\nFILE main.c 0 403\n'
+             b'FILE map.c 0 210\nFILE mode.h 0 64\n'),
+            ('library-first', 0, b'\nFIRST 0 1144\n'),
+            ('library-last', 0, b'\nLAST 0 1144\n'),
+            ('library-build', 8, b'\n/bin/cc -c main.c -o main.o\n' + rebuild +
+             b'/bin/cc bytecount.c -o bc\nBUILD 0\nCASE 0\nAETHER 42\nUPPER 0\nBC 0\n10\nCOUNT 0\n'),
+            ('library-rebuild', 8, b"\nmake: 'recase' is up to date.\nSKIP 0\nSTALE 0\n" + rebuild +
+             b'REBUILD 0\nPROTECT 2\nINVALID 2\nRUN 0\naether 42\nLOWER 0\n'),
             ('object-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
             ('object-prepare', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 201\nFILE main.c 0 682\n'
              b'FILE stats.h 0 165\nFILE tabs.h 0 64\n'),
@@ -137,6 +166,10 @@ class Compiler(unittest.TestCase):
             runner.check_cc(text, mode, children)
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
+            if mode in ('library-build', 'library-rebuild'):
+                for bad in (text.replace(rebuild, b''), text + b'/bin/cc main.c -o extra\n'):
+                    with self.assertRaises(ValueError):
+                        runner.check_cc(bad, mode, children)
             for bad in (text * 2, text[:-2], text + b'clock skew\n'):
                 with self.assertRaises(ValueError):
                     runner.check_cc(bad, mode, children)

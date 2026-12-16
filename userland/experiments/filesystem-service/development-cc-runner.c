@@ -8,6 +8,12 @@ _Alignas(16) unsigned char aether_cc_data[AETHER_CC_DATA_BYTES];
 extern const unsigned char aether_cc_slot[AETHER_CC_SLOT_BYTES];
 extern int aether_cc_enter(const unsigned char *, int, char **);
 
+/* Generated code observes only the inherited standard streams. The FILE
+ * representation stays private to the linked, sealed libc. */
+FILE *__aether_stdin(void) { return stdin; }
+FILE *__aether_stdout(void) { return stdout; }
+FILE *__aether_stderr(void) { return stderr; }
+
 int main(int argc, char **argv)
 {
     struct aether_cc_layout layout;
