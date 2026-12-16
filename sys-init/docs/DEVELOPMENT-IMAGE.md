@@ -378,7 +378,7 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --with-make --qemu "$qemu" --check recipe-rebuild
 ```
 
-## Build and run freestanding C
+## Build and run native C
 
 The optional AENFS018 image for [#304](https://github.com/gonz0w/Aether/issues/304)
 pairs GNU Make with TinyCC as a bootstrap. Clang remains the longer-term
@@ -443,19 +443,76 @@ to `new` again. Use `/bin/run < new` after success. Redirecting straight
 to `app` would truncate it before Make checks its timestamp. The direct
 command `/bin/cc < main.c > new` also works without Make.
 
+### Build a program from multiple files
+
+With Make installed, use a fresh working set in `/home`. This example
+replaces the earlier example's Makefile and source. It exercises a shared
+header, a separate translation unit and the runner's libc.
+
+```sh
+printf 'app: main.c plus.c api.h\n' > Makefile
+printf '\t@/bin/cc main.c plus.c api.h\n' >> Makefile
+printf '#define STEP 0\nint plus(int);\n' > api.h
+printf '#include "api.h"\n#include <string.h>\n' > main.c
+print 'int main(void){return plus(strlen("aether"));}' >> main.c
+print '#include "api.h"' > plus.c
+print 'int plus(int n){return n*7+STEP;}' >> plus.c
+/pkg/make -f/home/Makefile app > new
+print $?
+```
+
+After status zero, run `mv new app`, then `/bin/run app` and `print $?`.
+Expect 42. After a clean restart, `/pkg/make -f/home/Makefile app` should
+skip the build. Change just the header and build into a separate file.
+
+```sh
+printf '#define STEP 1\nint plus(int);\n' > api.h
+/pkg/make -f/home/Makefile app > new
+print $?
+```
+
+After status zero, expect `/bin/run new` to return 43. Always check the
+compiler or Make status before running or promoting an output. A skipped
+recipe writes Make's diagnostic to stdout. Check that a dependency is
+newer before redirecting a rebuild.
+
 ### Compiler and runner contract
 
-Use a single freestanding translation unit of up to 4096 bytes with an
-`int main(void)` entry. The bootstrap requires self-contained x86-64 text
-with no relocations or extra allocated sections. It supplies no SDK
-headers, library linking, dynamic loader or clock for calendar macros.
-Compiler flags and file operands are refused. Use ordinary home files as
-inherited input. Both commands use the normal tool role. Only Zsh may
-invoke the runner. Make recipes may invoke the compiler.
+[#308](https://github.com/gonz0w/Aether/issues/308) adds up to eight
+distinct regular files directly under `/home`, each 1–4096 bytes without
+NUL. Pass at least one `.c` file and name each project `.h` explicitly.
+Use 1–63 ASCII letters, digits, underscores, dots or hyphens per filename.
+No leading dot or hyphen, consecutive dots, path components or compiler
+flags. The read-only grant follows the committed compiler process and
+expires with it. The preprocessor reads from memory only. A user header
+cannot replace a built-in header. With no operands the compiler reads
+one source from stdin.
 
-The home file consists of `AETC0001`, a little-endian 16-bit text size
-(1–4080), a 16-bit entry offset within that text, a 32-bit FNV-1a checksum
-of the two encoded fields followed by the text, and the exact text.
+Each C file is compiled separately, then linked in memory by the same
+invocation. Define one external `int main(void)` or
+`int main(int argc, char **argv)`. Only Zsh can invoke `/bin/run`.
+Use `/bin/run app [args]` for a named snapshot, with up to seven nonempty
+arguments. The program sees `app` as `argv[0]` and can consume redirected
+stdin, for example `/bin/run out --decimal < data > count`. Make recipes
+can invoke the compiler. Neither command adds a PATH search.
+
+The [built-in header subset](../../userland/experiments/filesystem-service/development-cc-headers.h)
+covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
+`stdlib.h`, `string.h` and `stdio.h`. The runner links the Aether target
+libc providers for `read`, `write`, `close`, `__errno_location`, `getenv`,
+`strcmp`, `strncmp`, `strlen`, `memcpy`, `memmove`, `memset`, `memcmp`,
+`strchr`, `puts` and `putchar`. The image builder checks each eight-byte
+jump slot against its linked provider. The compiler resolves x86-64
+PC32 and PLT32 relocations to internal text, anonymous literals and these
+fixed entries immediately after the 4096-byte slot. Unsupported references,
+writable globals, BSS and calendar macros fail. There is no object-file
+interface, dynamic loading, full SDK or package publication.
+
+The home file consists of `AETC0002`, a little-endian 16-bit payload size
+(1–4080), a 16-bit entry offset, a 32-bit FNV-1a checksum of the two
+encoded fields followed by the payload, and the exact payload. Text,
+alignment padding and immutable literals share the payload budget.
+The runner still accepts the original `AETC0001` text-only records.
 The checksum detects damage. It provides no authenticity or code safety.
 Treat every input program as untrusted native code. The FILE owner reads
 the whole held file at offset zero into private staging. The kernel checks
@@ -550,3 +607,39 @@ executable with `--version`, preserve the earlier packages and saved file,
 and export cleanly. No hot-plug, general builds, network fetch, installer
 changes or release trust are implied. See the
 [layout and limits](../../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md#read-only-make-disk-proposal).
+
+For the multi-file and package check use a **different fresh session**
+and the same separate review, export and stop rules. Use the preceding
+launcher commands with `link-seed`, `link-build`, `link-rebuild` in place of
+the three `cc-*` checks. Finally run the following command on that export.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check link-package
+```
+
+Require the header-only change from 42 to 43, refusal of an undeclared
+header with empty output, refusal of malformed input, and a preserved
+original. The package stage transfers the pinned, unchanged 2288-byte
+`pkg-mgr/recipes/bytecount/bytecount.c` through Zsh, builds it using Make,
+then expects six input bytes to produce `6` followed by LF.
+
+For host controls, use the verified compiler build's extracted TinyCC
+source and generated config with the pinned host Clang. Build in private
+scratch. The checks inspect output bytes without executing generated code.
+
+```sh
+fs="$PWD/userland/experiments/filesystem-service"
+"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
+  "$fs/development-cc.c" -o "$image/host-cc"
+AETHER_CC_HOST_COMPILER="$image/host-cc" \
+  python3 -B sys-init/tests/test_development_cc_builder.py
+"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
+  "$fs/development-cc-link-tests.c" -o "$image/link-controls"
+"$image/link-controls" units > "$image/units.record"
+```
+
+The linker control also accepts `valid` for a successful libc relocation.
+The `named`, `static`, `bss`, `common`, `text-object`, `undefined`, `missing`,
+`offset`, `symbol`, `type`, `addend`, `relocation-size`, `table-size`, `string`,
+`length` and `literal` cases must return 2 with empty stdout.

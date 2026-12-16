@@ -23,6 +23,11 @@ int main(void)
     slot[16] = 0xc3;
     seal(slot, 1, 0);
     assert(aether_cc_entry(slot, &entry) && entry == 16);
+    slot[7] = '2';
+    assert(aether_cc_entry(slot, &entry) && entry == 16);
+    slot[7] = '9';
+    assert(!aether_cc_entry(slot, &entry));
+    slot[7] = '1';
     for (unsigned i = 0; i < AETHER_CC_SLOT_BYTES; ++i) {
         slot[i] ^= 1;
         entry = 12345;

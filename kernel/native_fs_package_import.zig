@@ -176,7 +176,8 @@ fn validateRunner(bytes: []const u8, slot: usize) Error!void {
 }
 
 fn generatedSlot(bytes: []const u8) bool {
-    if (bytes.len != 4096 or !std.mem.eql(u8, bytes[0..8], "AETC0001")) return false;
+    if (bytes.len != 4096 or !(std.mem.eql(u8, bytes[0..8], "AETC0001") or
+        std.mem.eql(u8, bytes[0..8], "AETC0002"))) return false;
     const length: usize = std.mem.readInt(u16, bytes[8..10], .little);
     const entry: usize = std.mem.readInt(u16, bytes[10..12], .little);
     if (length == 0 or length > 4080 or entry >= length or
@@ -193,13 +194,15 @@ fn generatedSlot(bytes: []const u8) bool {
 pub fn matchesCcRole(reference: []const u8, bytes: []const u8, args: *const @import("native_launch.zig").ImportArguments, callback: bool) bool {
     const selected = parseCcDevelopment(reference) catch return false;
     if (args.role != 0 and args.role != 3 or callback and args.role != 0) return false;
+    // importArguments checked each string. FILE enforces names and rights.
+    if (args.argc == 0) return false;
     const command = std.mem.sliceTo(args.strings[args.offsets[0]..args.used], 0);
     const compiler = selected.development_members[2];
     if (bytes.len == compiler.length and std.mem.eql(u8, bytes, reference[compiler.offset..][0..compiler.length]))
-        return args.role == 0 and args.argc == 1 and std.mem.eql(u8, command, "/bin/cc");
+        return args.role == 0 and args.argc <= 9 and std.mem.eql(u8, command, "/bin/cc");
     const runner = reference[selected.runner.offset..][0..selected.runner.length];
     const slot = selected.runner_slot;
-    if (bytes.len == runner.len and args.role == 0 and args.argc == 1 and !callback and
+    if (bytes.len == runner.len and args.role == 0 and args.argc <= 9 and !callback and
         std.mem.eql(u8, command, "/bin/run") and
         std.mem.eql(u8, bytes[0..slot], runner[0..slot]) and
         std.mem.eql(u8, bytes[slot + 4096..], runner[slot + 4096..]) and
@@ -468,7 +471,9 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     args.role = 3;
     try std.testing.expect(!matchesCcRole(raw, compiler, &args, false));
     args.role = 0;
-    args.argc = 2;
+    args.argc = 9;
+    try std.testing.expect(matchesCcRole(raw, compiler, &args, true));
+    args.argc = 10;
     try std.testing.expect(!matchesCcRole(raw, compiler, &args, false));
     args.argc = 1;
     @memcpy(args.strings[0..8], "/bin/no\x00");
@@ -486,6 +491,16 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     sum = (sum ^ slot[16]) *% 16777619;
     std.mem.writeInt(u32, slot[12..16], sum, .little);
     try std.testing.expect(matchesCcRole(raw, snapshot, &args, false));
+    slot[7] = '2';
+    args.argc = 9;
+    try std.testing.expect(matchesCcRole(raw, snapshot, &args, false));
+    try std.testing.expect(!matchesCcRole(raw, snapshot, &args, true));
+    args.argc = 10;
+    try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
+    args.argc = 1;
+    slot[7] = '3';
+    try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));
+    slot[7] = '1';
     try std.testing.expect(!matchesCcRole(raw, snapshot, &args, true));
     try std.testing.expect(!matchesCcRole(raw, runner, &args, false));
     for ([_]usize{ 0, 4095, 4096, 4104, 4106, 4108, 4112, 4113, 8191 }) |at| {

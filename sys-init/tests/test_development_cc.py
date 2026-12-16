@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Synthetic compiler selection, handoff and serial controls."""
+import codecs
 import importlib
 from pathlib import Path
 import struct
@@ -58,8 +59,26 @@ class Compiler(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bundle.development_rows(prefix + bad + make, True, cc=True)
 
+    def test_package_transfer(self):
+        lines = runner.package_inputs()
+        self.assertEqual(lines[0], b"src=''\r")
+        body = bytearray()
+        for line in lines[1:]:
+            self.assertTrue(line.startswith(b"src+=$'") and line.endswith(b"'\r"))
+            self.assertTrue(len(line) <= 71 and all(32 <= c < 127 for c in line[:-1]))
+            body.extend(codecs.escape_decode(line[7:-2])[0])
+        self.assertEqual(body, (ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c').read_bytes())
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+            runner.package_inputs()
+
     def test_selection_and_evidence(self):
         checks = [
+            ('link-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\napp: main.c plus.c api.h\n'
+             b'\t@/bin/cc main.c plus.c api.h\nbc: bc.c\n\t@/bin/cc bc.c\nRULES 0\n'),
+            ('link-build', 3, b'\nverified make 4.4.1\nMV 0\nBUILD 0\nSAVE 0\nRUN 42\n'),
+            ('link-rebuild', 8, b"\nSAVED 42\nmake: 'app' is up to date.\nSKIP 0\nSTALE 0\nBUILD 0\n"
+             b'CHANGED 43\nMISSING 2\nEMPTY 0\nREFUSED 126\nORIGINAL 42\n'),
+            ('link-package', 3, b'\nSOURCE 0 2288\nBC 0\nCOUNT 0\n6\nVALUE 0\n'),
             ('cc-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\napp: main.c\n\t@/bin/cc\nRULES 0\n'
              b'int main(void) { return 6 * 7; }\nSOURCE 0\n'),
             ('cc-build', 3, b'\nverified make 4.4.1\nMV 0\nBUILD 0\nSAVE 0\nRUN 42\n'),

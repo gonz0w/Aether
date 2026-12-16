@@ -122,6 +122,16 @@ pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     }
     Ok(name)
 }
+#[cfg(fs_development_cc)]
+pub(super) fn cc_name(name: &[u8], source: bool) -> bool {
+    (1..=63).contains(&name.len())
+        && (name[0].is_ascii_alphanumeric() || name[0] == b'_')
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        && !name.windows(2).any(|bytes| bytes == b"..")
+        && (!source || name.ends_with(b".c") || name.ends_with(b".h"))
+}
 fn readable_directory(node: u8) -> Result<(), i64> {
     match node {
         PM => Ok(()),
@@ -970,24 +980,33 @@ mod development_metadata_tests {
     }
     #[cfg(fs_development_cc)]
     fn command(path: &[u8]) -> [u8; ARG_BYTES] {
+        command_arguments(&[path])
+    }
+    #[cfg(fs_development_cc)]
+    fn command_arguments(arguments: &[&[u8]]) -> [u8; ARG_BYTES] {
         let mut raw = [0; ARG_BYTES];
-        raw[0..2].copy_from_slice(&1u16.to_le_bytes());
+        raw[0..2].copy_from_slice(&(arguments.len() as u16).to_le_bytes());
         raw[2..4].copy_from_slice(&6u16.to_le_bytes());
         raw[6..8].copy_from_slice(&1u16.to_le_bytes());
         let mut used = 0;
-        for (i, value) in [
-            path,
-            b"PATH=/pkg",
-            b"LC_ALL=C",
-            b"HOME=/home",
-            b"PWD=/home",
-            b"ROOT=/pkg",
-            b"TMPDIR=/home",
-        ]
-        .into_iter()
-        .enumerate()
+        for (i, value) in arguments
+            .iter()
+            .copied()
+            .chain([
+                b"PATH=/pkg".as_slice(),
+                b"LC_ALL=C",
+                b"HOME=/home",
+                b"PWD=/home",
+                b"ROOT=/pkg",
+                b"TMPDIR=/home",
+            ])
+            .enumerate()
         {
-            let at = if i == 0 { 16 } else { 56 + (i - 1) * 2 };
+            let at = if i < arguments.len() {
+                16 + i * 2
+            } else {
+                56 + (i - arguments.len()) * 2
+            };
             raw[at..at + 2].copy_from_slice(&(used as u16).to_le_bytes());
             raw[128 + used..128 + used + value.len()].copy_from_slice(value);
             used += value.len() + 1;
@@ -999,6 +1018,8 @@ mod development_metadata_tests {
     fn runner_files() -> (Files<Wire>, Rc<RefCell<Disk>>, Binding, u8) {
         let (mut source, disk, input) = runner_source();
         source.payload.tools_image = &[0xaa, 0xbb];
+        // The fixture installs this held lease as an actual open description.
+        source.leaves[0].opens = 1;
         let b = Binding {
             slot: 2,
             process_generation: 1,
@@ -1015,6 +1036,7 @@ mod development_metadata_tests {
             ticket: None,
             maker: None,
             recipe_copy: None,
+            compiler: None,
             retired: false,
         };
         files.views[1] = Some(b);
@@ -1072,6 +1094,160 @@ mod development_metadata_tests {
             Err(Error::Remote(-13))
         );
         assert!(disk.borrow().offsets.is_empty());
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn named_runner_uses_a_closed_transient_lease_independent_of_stdin() {
+        let (mut files, disk, b, fd) = runner_files();
+        let code = disk.borrow().code.clone();
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/run",
+                &command_arguments(&[b"/bin/run", b"a.c", b"--decimal"]),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(exec, Exec::Tool { length: 4160, .. }));
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+        assert_eq!(&files.descriptions.source.image[64..81], code);
+        assert_eq!(disk.borrow().offsets, [0]);
+        assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
+        assert!(files.descriptions.source.workspace.iter().all(|b| *b == 0));
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn named_runner_closes_after_rejection_and_erases_snapshot_on_close_error() {
+        for mode in 0..5 {
+            let (mut source, disk, _) = runner_source();
+            match mode {
+                0 => disk.borrow_mut().kind = 1,
+                1 => disk.borrow_mut().size = 4097,
+                2 => disk.borrow_mut().code[16] ^= 1,
+                3 => disk.borrow_mut().short = true,
+                4 => disk.borrow_mut().close_error = -5,
+                _ => unreachable!(),
+            }
+            assert!(source.runner_named(b"a.c").is_err());
+            assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
+            assert!(source.image.iter().all(|b| *b == 0));
+            assert!(source.workspace.iter().all(|b| *b == 0));
+        }
+    }
+    #[cfg(fs_development_cc)]
+    fn file_request(
+        files: &mut Files<Wire>,
+        b: Binding,
+        op: u64,
+        dir: u64,
+        flags: u64,
+        path: &[u8],
+    ) -> i64 {
+        let mut request = [0; 64];
+        request[..8].copy_from_slice(MAGIC);
+        put(&mut request, 1, op);
+        put(&mut request, 2, b.map_generation);
+        put(&mut request, 3, files.sequence[b.index().unwrap()]);
+        put(&mut request, 4, dir);
+        put(&mut request, 5, path.len() as u64);
+        put(&mut request, 6, flags);
+        let mut workspace = [0; 4096];
+        workspace[..path.len()].copy_from_slice(path);
+        let (reply, _) = files.prepare(b, &request, &mut workspace).unwrap();
+        files.delivered(b).unwrap();
+        word(&reply, 1) as i64
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_file_grant_requires_committed_identity_and_exact_read_only_names() {
+        let (mut files, disk, b, _) = runner_files();
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"a.c", b"defs.h"]),
+                None,
+            )
+            .unwrap();
+        assert!(!files.compiler.as_ref().unwrap().committed);
+        assert!(
+            !files
+                .compiler
+                .as_ref()
+                .unwrap()
+                .permits(b, PM, 16, 16, 1, b"a.c")
+        );
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        assert!(files.compiler.as_ref().unwrap().committed);
+        assert_eq!(files.compiler.as_ref().unwrap().binding, next);
+        let before = disk.borrow().operations.len();
+        for (op, dir, flags, path) in [
+            (16, 16, 1, b"other.c".as_slice()),
+            (16, 16, 2, b"a.c"),
+            (16, 16, 3, b"a.c"),
+            (16, 16, 5, b"a.c"),
+            (16, 16, 1, b"/home/a.c"),
+            (16, 16, 1, b"./a.c"),
+            (16, 0, 1, b"a.c"),
+            (1, 0, 0, b"a.c"),
+            (10, 0, 0, b"a.c"),
+        ] {
+            assert_eq!(file_request(&mut files, next, op, dir, flags, path), -13);
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+        assert!(file_request(&mut files, next, 16, 16, 65, b"a.c") >= 0);
+        assert_eq!(files.compiler.as_ref().unwrap().lengths[..2], [3, 6]);
+        files.settle(next).unwrap();
+        assert!(files.compiler.is_none());
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_grant_is_erased_after_refused_exec_and_never_shared_by_slot_reuse() {
+        let (mut files, _, b, _) = runner_files();
+        files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"a.c"]),
+                None,
+            )
+            .unwrap();
+        files.exec_refused(b).unwrap();
+        assert!(files.compiler.is_none());
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"a.c"]),
+                None,
+            )
+            .unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let grant = files.compiler.as_ref().unwrap();
+        assert!(!grant.permits(b, PM, 16, 16, 1, b"a.c"));
+        assert!(!grant.permits(next, PKG, 16, 16, 1, b"a.c"));
+        files.abort();
+        assert!(files.compiler.is_none());
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_grant_cannot_open_directories_and_retires_before_uncertain_settlement() {
+        let (mut files, disk, b, _) = runner_files();
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"a.c"]),
+                None,
+            )
+            .unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        disk.borrow_mut().kind = 1;
+        assert_eq!(file_request(&mut files, next, 16, 16, 1, b"a.c"), -5);
+        assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
+        disk.borrow_mut().close_error = -5;
+        assert!(files.settle(next).is_err());
+        assert!(files.compiler.is_none());
     }
     #[cfg(fs_development_cc)]
     #[test]

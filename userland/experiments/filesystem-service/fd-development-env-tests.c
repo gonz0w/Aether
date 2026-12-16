@@ -69,9 +69,27 @@ int main(void)
     assert(!aefd_hash_arguments(output, "/bin/cc", run, environment));
     assert(!aefd_hash_arguments(output, "/bin/run", cc, environment));
     cc[1] = "-run";
-    run[1] = "app";
+    run[1] = "../app";
     assert(!aefd_hash_arguments(output, "/bin/cc", cc, environment));
     assert(!aefd_hash_arguments(output, "/bin/run", run, environment));
+    char *units[] = {"/bin/cc", "main.c", "more.c", "api.h", NULL};
+    char *named[] = {"/bin/run", "app", "--decimal", NULL};
+#ifdef AEFD_DEVELOPMENT_CC
+    assert(aefd_hash_arguments(output, "/bin/cc", units, environment));
+    assert(output[0] == 4 && output[2] == 6);
+    const char *bad[] = {"", "/home/more.c", "dir/x.c", "main.c", "a..c", ".b.c", "-b.c", "foo.o"};
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        units[2] = (char *)bad[i];
+        assert(!aefd_hash_arguments(output, "/bin/cc", units, environment));
+    }
+#else
+    assert(!aefd_hash_arguments(output, "/bin/cc", units, environment));
+#endif
+#if defined(AEFD_DEVELOPMENT_CC) && !defined(AEFD_MAKE_RECIPES)
+    assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+#else
+    assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
+#endif
     char *cut[] = {"cut", "-f3", NULL, NULL};
 #ifdef AEFD_DEVELOPMENT_CC
     assert(!aefd_hash_arguments(output, "/pkg/cut", cut, environment));

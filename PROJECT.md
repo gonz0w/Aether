@@ -7,6 +7,14 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native C builds (2026-12-16)
+
+For [#308](https://github.com/gonz0w/Aether/issues/308) Cam approved
+read-only compiler access to explicitly named C source and header files
+directly in `/home`. Zsh may select a named home program for the checked
+runner and pass arguments and inherited streams independently. Keep the
+immutable snapshot, fixed resource limits and restrictions on other tools.
+
 ## Native build time and compiler bootstrap (2026-12-15)
 
 For [#303](https://github.com/gonz0w/Aether/issues/303) Cam approved

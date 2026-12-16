@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack
 import fcntl
+import hashlib
 import importlib
 import os
 from pathlib import Path
@@ -159,7 +160,71 @@ RECIPE_INPUTS = {
 }
 
 
+def package_inputs():
+    """Type the pinned package source as data using Zsh's quoted strings."""
+    path = ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c'
+    source = boot.regular(path).read_bytes()
+    require(hashlib.sha256(source).hexdigest() ==
+            '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e',
+            'unexpected bytecount source')
+    lines = [b"src=''\r"]
+    chunk = bytearray()
+    for byte in source:
+        token = {10: b'\\n', 39: b"\\'", 92: b'\\\\'}.get(byte, bytes([byte]))
+        if len(chunk) + len(token) > 60:
+            lines.append(b"src+=$'" + chunk + b"'\r")
+            chunk.clear()
+        chunk.extend(token)
+    lines.append(b"src+=$'" + chunk + b"'\r")
+    return tuple(lines)
+
+
 CC_INPUTS = {
+    'link-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        b"printf 'app: main.c plus.c api.h\\n' > Makefile\r",
+        b"printf '\\t@/bin/cc main.c plus.c api.h\\n' >> Makefile\r",
+        b"printf 'bc: bc.c\\n\\t@/bin/cc bc.c\\n' >> Makefile\r",
+        b'cat Makefile; print "RULES $?"\r',
+        READ_CLOCK,
+        b'exit 0\r',
+    ),
+    'link-build': (
+        READ_CLOCK,
+        b'pkg verify make; print "MV $?"\r',
+        b"printf '#define STEP 0\\nint plus(int);\\n' > api.h\r",
+        b'printf \'#include "api.h"\\n#include <string.h>\\n\' > main.c\r',
+        b'print \'int main(void){return plus(strlen("aether"));}\' >> main.c\r',
+        b'print \'#include "api.h"\' > plus.c\r',
+        b"print 'int plus(int n){return n*7+STEP;}' >> plus.c\r",
+        b'/pkg/make -f/home/Makefile app > new; print "BUILD $?"\r',
+        b'mv new app; print "SAVE $?"\r',
+        b'/bin/run app; print "RUN $?"\r',
+        b'exit 0\r',
+    ),
+    'link-rebuild': (
+        READ_CLOCK,
+        b'/bin/run app; print "SAVED $?"\r',
+        b'/pkg/make -f/home/Makefile app; print "SKIP $?"\r',
+        b"printf '#define STEP 1\\nint plus(int);\\n' > api.h\r",
+        b'[[ api.h -nt app ]]; print "STALE $?"\r',
+        b'/pkg/make -f/home/Makefile app > new; print "BUILD $?"\r',
+        b'/bin/run new; print "CHANGED $?"\r',
+        b'/bin/cc main.c plus.c > bad; print "MISSING $?"\r',
+        b'[[ ! -s bad ]]; print "EMPTY $?"\r',
+        b'/bin/run main.c; print "REFUSED $?"\r',
+        b'/bin/run app; print "ORIGINAL $?"\r',
+        b'exit 0\r',
+    ),
+    'link-package': (
+        READ_CLOCK,
+        b'print -rn -- "$src" > bc.c; print "SOURCE $? ${#src}"\r',
+        b'print -rn -- abcdef > data\r',
+        b'/pkg/make -f/home/Makefile bc > out; print "BC $?"\r',
+        b'/bin/run out --decimal < data > count; print "COUNT $?"\r',
+        b'cat count; print "VALUE $?"\r',
+        b'exit 0\r',
+    ),
     'cc-seed': (
         b'pkg import make; print "MADD $?"\r',
         b"printf 'app: main.c\\n\\t@/bin/cc\\n' > Makefile\r",
@@ -195,7 +260,22 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'cc-seed':
+    if mode == 'link-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0',
+                   b'app: main.c plus.c api.h\n\t@/bin/cc main.c plus.c api.h\n'
+                   b'bc: bc.c\n\t@/bin/cc bc.c\nRULES 0')
+    elif mode == 'link-build':
+        children = 3
+        markers = (b'verified make 4.4.1\nMV 0', b'BUILD 0', b'SAVE 0', b'RUN 42')
+    elif mode == 'link-rebuild':
+        children = 8
+        markers = (b'SAVED 42', b"make: 'app' is up to date.", b'SKIP 0', b'STALE 0',
+                   b'BUILD 0', b'CHANGED 43', b'MISSING 2', b'EMPTY 0', b'REFUSED 126', b'ORIGINAL 42')
+    elif mode == 'link-package':
+        children = 3
+        markers = (b'SOURCE 0 2288', b'BC 0', b'COUNT 0', b'6\nVALUE 0')
+    elif mode == 'cc-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'app: main.c\n\t@/bin/cc\nRULES 0',
                    b'int main(void) { return 6 * 7; }\nSOURCE 0')
@@ -209,7 +289,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    require(text.count(b'\ninstalled ') == int(mode == 'cc-seed'), 'unexpected install count')
+    require(text.count(b'\ninstalled ') == int(mode in ('cc-seed', 'link-seed')), 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
     for marker in markers:
@@ -414,6 +494,10 @@ def run(args):
     session = args.session.absolute()
     mode = args.check or 'manual'
     role = selection(args, mode)
+    inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
+              'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
+    if mode == 'link-package':
+        inputs = inputs[:1] + package_inputs() + inputs[1:]
     if args.fixture or mode == 'failure':
         session.mkdir(mode=0o700)
     require(session == session.resolve(strict=True), 'use a private session directory')
@@ -461,6 +545,9 @@ def run(args):
                     and (mode != 'make-cold' or previous['mode'] == 'make-install')
                     and (mode != 'cc-build' or previous['mode'] == 'cc-seed')
                     and (mode != 'cc-rebuild' or previous['mode'] == 'cc-build')
+                    and (mode != 'link-build' or previous['mode'] == 'link-seed')
+                    and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
+                    and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
@@ -485,8 +572,7 @@ def run(args):
         start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
-                                 inputs={**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
-                                         'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ()))
+                                 inputs=inputs)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
@@ -498,7 +584,7 @@ def run(args):
                     'package media changed during the session')
         check(raw, mode, transport)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
-            prior = None if mode in ('recipe-seed', 'cc-seed') else previous['guest_utc']
+            prior = None if mode in ('recipe-seed', 'cc-seed', 'link-seed') else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
         require(boot.identity(disk) == identity, 'disk replaced')
         if mode == 'failure':
@@ -525,8 +611,8 @@ if __name__ == '__main__':
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
         parser.error('Make checks require --with-make or --with-package-disk')
-    if options.check and (options.check in ('first', 'recipe-seed', 'cc-seed')) != bool(options.fixture):
-        parser.error('only first, recipe-seed and cc-seed require --fixture')
+    if options.check and (options.check in ('first', 'recipe-seed', 'cc-seed', 'link-seed')) != bool(options.fixture):
+        parser.error('only first, recipe-seed, cc-seed and link-seed require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
