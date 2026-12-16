@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "native-puff",
+      "sources": ["recipes/puff/Makefile", "recipes/zlib/source.kv", "development_bundle.py", "development.rs", "../sys-init/examples/puff/copy.c"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/development_bundle_test.py", "../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
+      "oracle": "Read only the three pinned sources, build puff from separate objects and verify native installation, named input, cold output and refusals.",
+      "gap": "One optional source payload and one explicitly granted home file. No general archive import."
+    },
+    {
       "id": "native-bin-writer",
       "sources": ["recipes/bin-writer/Makefile", "recipes/zlib/source.kv"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],

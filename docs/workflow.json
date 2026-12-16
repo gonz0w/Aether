@@ -2862,6 +2862,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-PUFF",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1800,
+      "command": "Build --with-cc --with-puff. Separately review puff-seed, puff-prepare, puff-source, puff-build and puff-cold before each offline boot. Allow 360 seconds per stage and stop on failure.",
+      "invariants": "Verify the pinned read-only source suffix and stopped disk identities. Only an explicit launch grant adds one named home read. No prebuilt puff or writable host mount.",
+      "oracle": "Copy three sources, compile two objects, link, skip the unchanged build, expand a file and install. Remove the executable and verify installed output after restart. Check absent, different, missing and truncated inputs.",
+      "gaps": "Small raw DEFLATE streams, local compiler image and inherited output. No archive installation or general filesystem access."
+    },
+    {
       "id": "AT-DEVELOPMENT-BIN-WRITER",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

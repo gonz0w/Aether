@@ -121,6 +121,7 @@ pub fn matchesDiskExecutable(reference: []const u8, bytes: []const u8) bool {
 pub const make_development_maximum_bytes = 768 * 1024;
 pub const cc_development_maximum_bytes = 960 * 1024;
 pub const cc_slot_bytes = 65536;
+pub const puff_source_bytes = 44300;
 pub const make_cache_base = 0xb00000;
 pub const make_cache_limit = 320 * 1024;
 pub fn parseMakeDevelopment(raw: []const u8) Error!Payload {
@@ -170,7 +171,10 @@ fn parseBuildDevelopment(raw: []const u8, comptime cc: bool) Error!Payload {
         }
         at += total;
     }
-    if (at != raw.len) return error.InvalidPayload;
+    // Only the compiler image may append the fixed, non-executable source
+    // suffix. The host and immutable Owner pin its exact bytes; it never joins
+    // the executable member list used by the kernel's sealed launcher.
+    if (at != raw.len and (!cc or raw.len - at != puff_source_bytes)) return error.InvalidPayload;
     if (cc) try validateRunner(raw[result.runner.offset..][0..result.runner.length], result.runner_slot, result.runner_data_delta);
     return result;
 }
@@ -399,6 +403,9 @@ test "Make development frames preserve old limits and reject mixed or malformed 
         std.mem.writeInt(u32, raw[at + 12 ..][0..4], notice, .little);
     }
     const payload = try parseMakeDevelopment(raw[0..end]);
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(raw[0 .. end + puff_source_bytes]));
+    try std.testing.expectError(error.InvalidPayload, parseDevelopment(raw[0 .. offsets[3] + puff_source_bytes]));
+    try std.testing.expectError(error.InvalidPayload, parseDiskDevelopment(raw[0 .. offsets[3] + puff_source_bytes]));
     try std.testing.expectEqual(@as(usize, 300 * 1024), payload.development_members[3].length);
     try std.testing.expectEqual(offsets[3] + 64, payload.development_members[3].offset);
     for (0..3) |i| try std.testing.expectEqual(payload.members[16 + i], payload.development_members[i]);
@@ -645,6 +652,18 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     }
     std.mem.writeInt(u32, raw[runner_at + 69632 + 4 ..][0..4], 131072, .little);
     _ = try parseCcDevelopment(raw);
+
+    const with_puff = try alloc.alloc(u8, raw.len + puff_source_bytes + 1);
+    defer alloc.free(with_puff);
+    @memcpy(with_puff[0..raw.len], raw);
+    @memset(with_puff[raw.len..], 0x50);
+    const sourced = try parseCcDevelopment(with_puff[0 .. with_puff.len - 1]);
+    try std.testing.expectEqual((try parseCcDevelopment(raw)).development_members, sourced.development_members);
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(with_puff));
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(with_puff[0 .. with_puff.len - 2]));
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(with_puff[0 .. with_puff.len - 1]));
+    try std.testing.expectError(error.InvalidPayload, parseDevelopment(with_puff[0 .. with_puff.len - 1]));
+    try std.testing.expectError(error.InvalidPayload, parseDiskDevelopment(with_puff[0 .. with_puff.len - 1]));
 
     // Exercise the complete 960 KiB reference without enlarging Make admission.
     const extended = try alloc.alloc(u8, cc_development_maximum_bytes + 1);

@@ -17,6 +17,19 @@ and version-only execution. Preserve the installer, compiler and fixed
 disk profiles. Require linked fits and separate review before the
 [bounded trial](https://github.com/gonz0w/Aether/issues/341#issuecomment-7780595734).
 This grants no release, network, arbitrary patches or replacement.
+## Native puff port and explicit input (2026-12-16)
+
+For [#345](https://github.com/gonz0w/Aether/issues/345#issuecomment-7782799993)
+Cam approved one named read-only regular file beneath `/home` per explicit
+`/bin/run --read FILE` or `pkg run --read FILE` launch on the compiler image.
+Preserve the existing directory depth, default stream-only access, immutable
+runner snapshot and resource limits. Add `fopen`, `fclose`, `setjmp` and
+`longjmp` to the compiler and runner subset. Output stays on inherited streams.
+
+An opt-in offline compiler image may also expose the three original puff
+sources from the pinned zlib 1.3.2 archive read-only for explicit copying
+to home. Verify the exact bytes, preserve notices and keep host mounts
+and prebuilt puff binaries out of the image.
 
 ## Native project directories and session limits (2026-12-16)
 
