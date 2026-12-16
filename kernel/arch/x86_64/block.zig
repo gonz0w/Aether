@@ -325,7 +325,8 @@ fn configRead(device: u32, offset: u8) u32 {
 fn fence() void {
     barrier();
 }
-const PackageDriver = package_block.Driver(PackageIO);
+const choice_profile = @hasDecl(@import("build_options"), "native_development_choices") and @import("build_options").native_development_choices;
+const PackageDriver = if (choice_profile) package_block.ChoiceDriver(PackageIO) else package_block.Driver(PackageIO);
 
 pub fn initializeWithPackage(pbase: u64, vbase: u64) void {
     if (port != 0) @panic("package block repeated initialization");
@@ -357,6 +358,6 @@ pub fn initializeWithPackage(pbase: u64, vbase: u64) void {
 
 /// Exactly one immutable snapshot. Absence never substitutes embedded bytes.
 pub fn readPackage(destination: []u8) bool {
-    if (destination.len != package_block.bytes) @panic("package block snapshot length");
+    if (destination.len != (if (choice_profile) package_block.choice_bytes else package_block.bytes)) @panic("package block snapshot length");
     return PackageDriver.read(destination) catch @panic("package block read or shutdown failed");
 }

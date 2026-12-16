@@ -96,7 +96,7 @@ def mapping_source():
     scaffold = scaffold.replace('/@sizeOf(State)*128+i', '/@sizeOf(State)*192+i')
     bodies = '\n'.join(file_exec.block(native, 'fn ' + name + '(') for name in
                        ('importEnabled', 'queryEnabled', 'addPage', 'byte', 'mapOwnerStack', 'mapQueryOwner'))
-    return scaffold + 'const disk_development=false;const DiskDevice=struct{};const development=false;const make_development=false;var development_wc_length:usize=0;var development_pair_length:usize=0;var make_reference_first:usize=0;var make_reference_length:usize=0;const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;var import_channel_phase:u32=0;\n' + bodies + r'''
+    return scaffold + 'const choice_development=false;const cc_development=false;const disk_development=false;const DiskDevice=struct{};const development=false;const make_development=false;var development_wc_length:usize=0;var development_pair_length:usize=0;var make_reference_first:usize=0;var make_reference_length:usize=0;const FsQuery=@import("query");var query_cache_lengths:[2]usize=.{0,0};var import_installed_length:usize=0;var import_channel_phase:u32=0;\n' + bodies + r'''
 pub fn main()void{
  const s=&states[6];for(0..31)|i|addPage(s,0x400000+i*4096,5);mapOwnerStack(s);
  const raw=@embedFile("reference.bin");mapQueryOwner(s,raw);

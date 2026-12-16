@@ -908,3 +908,71 @@ executable with `--version`, preserve the earlier packages and saved file,
 and export cleanly. No hot-plug, general builds, network fetch, installer
 changes or release trust are implied. See the
 [layout and limits](../../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md#read-only-make-disk-proposal).
+
+## Four configurable Make packages
+
+Use this optional AENFS019 profile to test one registered Make selection
+per private pool. The [host preparation](../../pkg-mgr/docs/ORIGINS-CHOICES.md#prepare-four-read-only-make-disks)
+produces four disks and a separate table. Review the table independently
+and supply its approved SHA-256 as `pins_sha256`. Keep the same offline
+prerequisites and trusted tools as the read-only disk profile.
+
+```sh
+image="$PWD/userland/build/make-choices"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --with-make-choices "$media/pins.bin" --make-choices-sha256 "$pins_sha256" \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B pkg-mgr/tests/origins_make_install_test.py
+python3 -B sys-init/tests/test_development_choices.py
+python3 -B sys-init/tests/test_development_disk.py
+python3 -B userland/experiments/filesystem-service/check-development-engine.py \
+  --development-disk --work "$image/controls" --toolchain "$work/tools.json"
+zig test kernel/native_make_choices.zig
+zig test kernel/arch/x86_64/package_block.zig
+zig test --dep elf --dep image -Mroot=tests/native_make_choices.zig \
+  -Melf=kernel/native_elf.zig -Mimage="$v_stage/usr/bin/make"
+```
+
+Run the Rust controls with the same digest object and compiler as above.
+Keep the test concatenation separate from the four read-only disks.
+
+```sh
+cat "$media/vanilla.raw" "$media/lean.raw" "$media/docs.raw" \
+  "$media/corrected.raw" > "$image/test-data.bin"
+AETHER_DEVELOPMENT_PIN="$image/owner/development.sha256" \
+AETHER_DEVELOPMENT_PREFIX_TEST_DATA="$image/owner/boot-data.bin" \
+AETHER_DEVELOPMENT_DISK_TEST_DATA="$media/vanilla.raw" \
+AETHER_MAKE_CHOICES="$media/pins.bin" \
+AETHER_MAKE_CHOICES_TEST_DATA="$image/test-data.bin" \
+rustc --edition=2021 --cfg fs_development_make --cfg fs_development_disk \
+  --cfg fs_development_choices --test -Dwarnings -Dunsafe_op_in_unsafe_fn \
+  -Clink-arg="$image/digest.o" pkg-mgr/tests/development-disk.rs -o "$image/choice-tests"
+"$image/choice-tests"
+```
+
+After linked fit checks, separate review and execution approval, start
+with `choice=vanilla`. Repeat for `lean`, `docs` and `corrected` only
+after a complete success. Each selection requires a new session directory
+and a new writable pool. Use the same ISO throughout. Stop on the first
+failure or uncertain shutdown. Keep the existing 360-second boot limit.
+
+```sh
+set -eu
+session="$work/session-$choice"
+qemu="$(command -v qemu-system-x86_64)"
+make_boot() {
+  python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+    --with-make-choices --qemu "$qemu" --check "$@"
+}
+make_boot first --fixture "$sources/testpool_zstd.tar.gz"
+make_boot install
+make_boot make-install --make-choice "$choice" --package-disk "$media/$choice.raw"
+make_boot make-cold
+```
+
+Only the import boot attaches the read-only disk. The last boot must
+report `verified make 4.4.1` followed by the same choice name, run
+`/pkg/make --version`, refuse other arguments, recover prior packages
+and saved data, and export cleanly. The manual is a pinned
+member of the checked object for three selections. This profile adds
+no manual reader, recipe builds, arbitrary overlays or installer changes.

@@ -71,6 +71,23 @@ pub const disk_base = 0xa58000;
 pub const disk_bytes = 651 * 512;
 pub const disk_pages = (disk_bytes + 4095) / 4096;
 pub const disk_make_length = 296016;
+const choices = @import("native_make_choices.zig");
+pub const choice_disk_bytes = choices.disk_bytes;
+pub const choice_disk_pages = choices.disk_pages;
+pub const choice_make_length = choices.image_bytes;
+pub fn parseChoiceDevelopment(raw: []const u8) Error!Payload {
+    return parseDiskDevelopment(raw);
+}
+pub fn choiceDiskIndex(raw: []const u8, pins: *const [128]u8) ?usize {
+    return choices.index(raw, pins);
+}
+pub fn matchesChoiceExecutable(reference: []const u8, bytes: []const u8) bool {
+    const selected = parseChoiceDevelopment(reference) catch return false;
+    for (selected.members[16..]) |member| {
+        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length])) return true;
+    }
+    return bytes.len == choice_make_length and matchesDigest(bytes, choices.image_sha256);
+}
 pub fn parseDiskDevelopment(raw: []const u8) Error!Payload {
     const result = try parseDevelopment(raw);
     for (result.members[16..]) |member| {

@@ -181,6 +181,8 @@ class DevelopmentMakeKernel(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='aether-make-kernel-') as directory:
             root = Path(directory)
             shutil.copytree(ROOT / 'kernel', root / 'kernel')
+            if mapping:
+                source = package_import.mapping_fixture(root, source)
             (root / 'main.zig').write_text(source)
             (root / 'reference.bin').write_bytes(reference()[:344 * 1024] if disk else reference())
             options = {**external.OPTIONS, **file_exec.OPTIONS,
@@ -189,14 +191,13 @@ class DevelopmentMakeKernel(unittest.TestCase):
                        'native_package_bytecount': False, 'native_development': True,
                        'native_development_make': True, 'native_development_disk': disk}
             (root / 'options.zig').write_text(''.join(
-                f'pub const {key}={str(value).lower()};\n' for key, value in options.items()))
+                f'pub const {key}={str(value).lower()};\n' for key, value in options.items())
+                + 'pub const native_development_choice_pins:[128]u8=@splat(0);')
             command = ['zig', 'run', '--cache-dir', str(root / 'cache'),
                        '--global-cache-dir', str(root / 'global')]
             if mapping:
-                command += ['--dep', 'query', '--dep', 'roles', '--dep', 'build_options',
-                            f'-Mroot={root}/main.zig',
-                            f'-Mroles={root}/kernel/arch/x86_64/native_import_roles.zig',
-                            f'-Mquery={root}/kernel/native_fs_package_import.zig']
+                command += ['--dep', 'kernel', '--dep', 'build_options',
+                            f'-Mroot={root}/main.zig', f'-Mkernel={root}/kernel/fixture.zig']
             else:
                 facade = file_exec.FACADE.replace('native_fs_package_query.zig', 'native_fs_package_import.zig')
                 facade += 'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");'
@@ -228,6 +229,10 @@ const DiskDevice=struct{fn readPackage(media:[]u8)bool{
  }
  const pinned:''')
         self.run_program(source, mapping=True, disk=True)
+        choices = source.replace('choice_development=false', 'choice_development=true')
+        choices = choices.replace('333312', '352256').replace('s.count==294', 's.count==298')
+        choices = choices.replace('0xaaa000', '0xaae000').replace('for(0..82)', 'for(0..86)')
+        self.run_program(choices, mapping=True, disk=True)
 
     def test_actual_copy_authority_identity_and_all_exit_cleanup(self):
         self.run_program(process_source(), mapping=False)
@@ -246,3 +251,5 @@ pub fn main()void{
 }
 '''
         self.run_program(source, mapping=False, disk=True)
+        self.run_program(source.replace('choice_development=false', 'choice_development=true'),
+                         mapping=False, disk=True)

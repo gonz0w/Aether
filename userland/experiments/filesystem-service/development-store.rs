@@ -118,6 +118,8 @@ pub struct Source<T: Channel> {
     listing_len: usize,
     install_next: Option<(Package, usize)>,
     install_published: bool,
+    #[cfg(fs_development_choices)]
+    make_verified: Option<u8>,
 }
 pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     let name = if let Some(n) = path.strip_prefix(b"/home/") {
@@ -339,6 +341,8 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
             core::ptr::addr_of_mut!((*p).install_next).write(None);
             core::ptr::addr_of_mut!((*p).install_published).write(false);
+            #[cfg(fs_development_choices)]
+            core::ptr::addr_of_mut!((*p).make_verified).write(None);
         }
     }
     pub fn cold(&mut self, _: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
@@ -488,6 +492,8 @@ impl<T: Channel> Source<T> {
             #[cfg(fs_development_cc)]
             RUN_COMMAND => (0o100500, self.payload.runner_image.len() as u64),
             ALL_LIST => (0o100400, self.listing_len as u64),
+            #[cfg(fs_development_choices)]
+            MAKE_VERIFY => (0o100400, self.make_verification().len() as u64),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
             _ => (0o100400, contents(node).len() as u64),
         };
@@ -818,6 +824,13 @@ impl<T: Channel> Store for Source<T> {
         let bytes = if h.node == ALL_LIST {
             &self.listing[..self.listing_len]
         } else {
+            #[cfg(fs_development_choices)]
+            if h.node == MAKE_VERIFY {
+                self.make_verification()
+            } else {
+                contents(h.node)
+            }
+            #[cfg(not(fs_development_choices))]
             contents(h.node)
         };
         let at = (off as usize).min(bytes.len());
@@ -1100,6 +1113,8 @@ mod development_metadata_tests {
                 make_image: &[],
                 make_installed: &[],
                 wc_installed: &[],
+                #[cfg(fs_development_choices)]
+                make_choice: None,
             },
             image: &mut [],
             workspace: [0; 4096],
@@ -1108,6 +1123,8 @@ mod development_metadata_tests {
             listing_len: 0,
             install_next: None,
             install_published: false,
+            #[cfg(fs_development_choices)]
+            make_verified: None,
         };
         source.leaves[0].set(b"a.c");
         source.leaves[0].size = 3;

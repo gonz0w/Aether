@@ -14,7 +14,7 @@ ROOT = image.ROOT
 HERE = Path(__file__).resolve().parent
 
 
-def assemble(work, tools, engine, shell, owner, role='development'):
+def assemble(work, tools, engine, shell, owner, role='development', choices=None):
     inputs = work / 'inputs'
     inputs.mkdir(mode=0o700)
     members = {}
@@ -30,6 +30,11 @@ def assemble(work, tools, engine, shell, owner, role='development'):
     raw = image.pack_envelope(role, members['filesystem.elf'], members, None)
     lock = dict(schema='aether-r1-source-zsh-v1', roles={role: dict(
         envelope=image.digest(raw), members={k: image.digest(v) for k, v in members.items()})})
+    if choices is not None:
+        if role != 'development-choices' or choices not in members['owner.bin']:
+            raise ValueError('Make pins differ from linked Owner')
+        (inputs / 'make-choices.bin').write_bytes(choices)
+        lock['roles'][role]['members']['make-choices.bin'] = image.digest(choices)
     data = json.dumps(lock, sort_keys=True).encode()
     (inputs / 'artifacts.json').write_bytes(data)
     subprocess.run([sys.executable, '-B', HERE / 'build-persistent-zsh.py', role,
@@ -47,9 +52,19 @@ def main():
     selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
     selection.add_argument('--with-cc', action='store_true', help='include TinyCC and Make in the compiler image')
     selection.add_argument('--with-package-disk', action='store_true', help='prepare the image without the external Make payload')
+    selection.add_argument('--with-make-choices', type=Path, metavar='PINS',
+                           help='build one development ISO for four pinned external Make packages')
+    parser.add_argument('--make-choices-sha256', help='independently reviewed digest of PINS')
     args = parser.parse_args()
+    if (args.with_make_choices is None) != (args.make_choices_sha256 is None):
+        parser.error('supply both Make pin inputs together')
+    choices = None
+    if args.with_make_choices is not None:
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        import development_choices
+        choices = development_choices.pins(args.with_make_choices, args.make_choices_sha256)
     embedded = args.with_make or args.with_cc
-    role = ('development-cc' if args.with_cc else 'development-disk' if args.with_package_disk
+    role = ('development-choices' if choices else 'development-cc' if args.with_cc else 'development-disk' if args.with_package_disk
             else 'development-make' if args.with_make else 'development')
     work = args.work.absolute()
     base = args.base.resolve(strict=True)
@@ -80,7 +95,7 @@ def main():
         sources / 'ncurses-6.6.tar.gz', '--tic', tools['tic'], *compiler)
     run(ROOT / 'userland/experiments/filesystem-service/r1-zsh-source.py',
         '--sdk', sdk, '--sources', sources, '--tools-lock', lock, '--out-dir', shell,
-        '--development-make' if embedded or args.with_package_disk else '--development-only')
+        '--development-make' if embedded or args.with_package_disk or choices else '--development-only')
     run(ROOT / 'userland/experiments/package-hash-fit/build.py',
         '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
         '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'wc-fit')
@@ -104,14 +119,18 @@ def main():
                 or '#define USE_POSIX_SPAWN 1' in config):
             raise ValueError('GNU Make must use the staged fork provider')
         make_args = ('--make-fit', work / 'make-fit')
-    run(ROOT / 'scripts/r1_openzfs_engine.py', role, '--work', engine,
+    if choices:
+        make_args = ('--make-choices', args.with_make_choices.resolve(strict=True),
+                     '--make-choices-sha256', args.make_choices_sha256)
+    engine_role = 'development-disk' if choices else role
+    run(ROOT / 'scripts/r1_openzfs_engine.py', engine_role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock)
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
         '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *compiler)
-    assemble(work, tools, engine, shell, owner, role)
+    assemble(work, tools, engine, shell, owner, role, choices=choices)
 
 
 if __name__ == '__main__':

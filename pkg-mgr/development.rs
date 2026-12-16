@@ -3,25 +3,64 @@
 use super::*;
 #[cfg(all(fs_development_disk, not(fs_development_make)))]
 compile_error!("development disk requires the closed Make profile");
+#[cfg(all(fs_development_choices, not(fs_development_disk)))]
+compile_error!("development choices require the read-only Make disk profile");
 #[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
 compile_error!("development cc requires the embedded Make profile");
 
 #[cfg(fs_development_disk)]
-pub const MAKE_IMAGE_BYTES: usize = 296016;
+pub const MAKE_IMAGE_BYTES: usize = if cfg!(fs_development_choices) { 302960 } else { 296016 };
 #[cfg(fs_development_disk)]
-pub const MAKE_INSTALLED_BYTES: usize = 333141;
+pub const MAKE_INSTALLED_BYTES: usize = if cfg!(fs_development_choices) { 352192 } else { 333141 };
 #[cfg(fs_development_disk)]
-pub const MAKE_DISK_BYTES: usize = 333312;
-#[cfg(fs_development_disk)]
+pub const MAKE_DISK_BYTES: usize = if cfg!(fs_development_choices) { 688 * 512 } else { 333312 };
+#[cfg(all(fs_development_disk, not(fs_development_choices)))]
 const MAKE_DISK_DIGEST: [u8; 32] = [
     0x58, 0x66, 0xd4, 0x5b, 0x24, 0xed, 0x2f, 0x49, 0xf2, 0x5a, 0x19, 0x91, 0xeb, 0x0b, 0xfc, 0xb3,
     0x26, 0x79, 0xee, 0x6a, 0xcf, 0x5c, 0xd9, 0x5a, 0x23, 0xed, 0xdd, 0xf7, 0x16, 0x58, 0x5e, 0xd5,
 ];
-#[cfg(fs_development_disk)]
+#[cfg(all(fs_development_disk, not(fs_development_choices)))]
 const MAKE_INSTALLED_DIGEST: [u8; 32] = [
     0x36, 0x2e, 0xbe, 0xa6, 0x74, 0x93, 0x09, 0xd0, 0x2b, 0xbb, 0x6f, 0x9a, 0x5e, 0x4d, 0xf9, 0x67,
     0xbb, 0x2a, 0x0c, 0x14, 0x11, 0xcf, 0xbd, 0xf2, 0xf7, 0x75, 0x4e, 0x16, 0x86, 0x70, 0xa4, 0x5e,
 ];
+#[cfg(fs_development_choices)]
+const MAKE_CHOICE_PINS: &[u8; 256] = include_bytes!(env!("AETHER_MAKE_CHOICES"));
+#[cfg(fs_development_choices)]
+const fn choice_pins_valid(pins: &[u8; 256]) -> bool {
+    let mut i = 0;
+    while i < 8 {
+        let mut nonzero = false;
+        let mut at = 0;
+        while at < 32 {
+            nonzero |= pins[i * 32 + at] != 0;
+            at += 1;
+        }
+        if !nonzero { return false; }
+        let mut j = 0;
+        while j < i {
+            let mut equal = true;
+            let mut at = 0;
+            while at < 32 {
+                equal &= pins[i * 32 + at] == pins[j * 32 + at];
+                at += 1;
+            }
+            if equal { return false; }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+#[cfg(fs_development_choices)]
+const _: () = assert!(choice_pins_valid(MAKE_CHOICE_PINS));
+#[cfg(fs_development_choices)]
+fn choice_for_digest(digest: &[u8; 32], installed: bool) -> Option<u8> {
+    MAKE_CHOICE_PINS.chunks_exact(64).position(|pins| {
+        let offset = if installed { 32 } else { 0 };
+        pins[offset..offset + 32] == digest[..]
+    }).map(|index| index as u8)
+}
 #[derive(Clone, Copy)]
 pub struct Payload<'a> {
     pub image: &'a [u8],
@@ -40,6 +79,8 @@ pub struct Payload<'a> {
     #[cfg(fs_development_make)]
     pub make_installed: &'a [u8],
     pub wc_installed: &'a [u8],
+    #[cfg(fs_development_choices)]
+    pub make_choice: Option<u8>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Package {
@@ -100,7 +141,7 @@ impl<'a> Payload<'a> {
     pub fn parse(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
         #[cfg(fs_development_disk)]
         {
-            // SAFETY: this closed profile supplies 82 immutable NX pages at this
+            // SAFETY: this closed profile supplies its fixed immutable NX pages at this
             // fixed address, zero-filled when the optional media is absent.
             let disk =
                 unsafe { core::slice::from_raw_parts(0xa58000 as *const u8, MAKE_DISK_BYTES) };
@@ -186,6 +227,8 @@ impl<'a> Payload<'a> {
             make_image: &[],
             #[cfg(fs_development_disk)]
             make_installed: &[],
+            #[cfg(fs_development_choices)]
+            make_choice: None,
         })
     }
     #[cfg(fs_development_disk)]
@@ -197,17 +240,39 @@ impl<'a> Payload<'a> {
         if disk.iter().all(|&v| v == 0) {
             return Ok(payload);
         }
-        let (end, n) = make_envelope(disk)?;
-        if end != 64 + MAKE_INSTALLED_BYTES || n != MAKE_IMAGE_BYTES {
-            return Err(Error::Invalid);
+        #[cfg(not(fs_development_choices))]
+        {
+            let (end, n) = make_envelope(disk)?;
+            if end != 64 + MAKE_INSTALLED_BYTES || n != MAKE_IMAGE_BYTES {
+                return Err(Error::Invalid);
+            }
+            let mut hash = Sha256::new();
+            hash.update(disk);
+            if hash.finish() != MAKE_DISK_DIGEST {
+                return Err(Error::Invalid);
+            }
+            payload.make_image = &disk[64..64 + n];
+            payload.make_installed = &disk[64..end];
         }
-        let mut hash = Sha256::new();
-        hash.update(disk);
-        if hash.finish() != MAKE_DISK_DIGEST {
-            return Err(Error::Invalid);
+        #[cfg(fs_development_choices)]
+        {
+            // Exact independent pins select the complete fixed medium. No length
+            // or digest supplied by that medium grants admission.
+            if &disk[..8] != b"AEDEVMC1" {
+                return Err(Error::Invalid);
+            }
+            let mut hash = Sha256::new();
+            hash.update(disk);
+            let choice = choice_for_digest(&hash.finish(), false).ok_or(Error::Invalid)?;
+            let mut hash = Sha256::new();
+            hash.update(&disk[64..]);
+            if choice_for_digest(&hash.finish(), true) != Some(choice) {
+                return Err(Error::Invalid);
+            }
+            payload.make_image = &disk[64..64 + MAKE_IMAGE_BYTES];
+            payload.make_installed = &disk[64..];
+            payload.make_choice = Some(choice);
         }
-        payload.make_image = &disk[64..64 + n];
-        payload.make_installed = &disk[64..end];
         Ok(payload)
     }
     pub fn image_len(self, package: Package) -> usize {
@@ -278,7 +343,7 @@ impl Caches<'static> {
         }))
     }
 }
-#[cfg(fs_development_make)]
+#[cfg(all(fs_development_make, any(not(fs_development_choices), test)))]
 fn make_envelope(raw: &[u8]) -> Result<(usize, usize), Error> {
     let result = envelope(raw, b"AEDEVMA1", 352 * 1024, 35151)?;
     if !(64..=320 * 1024).contains(&result.1) {
@@ -394,6 +459,12 @@ impl<T: Channel> Source<T> {
         package: Package,
         copy_image: bool,
     ) -> Result<(), Error> {
+        #[cfg(fs_development_choices)]
+        if package == Package::Make {
+            self.make_verified = None;
+        }
+        #[cfg(fs_development_choices)]
+        let mut verified = None;
         #[cfg(fs_development_cc)]
         if matches!(package, Package::ToyboxDev | Package::Cc | Package::Runner) {
             return Err(Error::Remote(-13));
@@ -434,17 +505,39 @@ impl<T: Channel> Source<T> {
                 }
                 start += count;
             }
-            #[cfg(fs_development_disk)]
+            #[cfg(all(fs_development_disk, not(fs_development_choices)))]
             if package == Package::Make && hash.finish() != MAKE_INSTALLED_DIGEST {
                 return Err(Error::Remote(-8));
+            }
+            #[cfg(fs_development_choices)]
+            if package == Package::Make {
+                let choice = choice_for_digest(&hash.finish(), true).ok_or(Error::Remote(-8))?;
+                if self.payload.make_choice.is_some() && self.payload.make_choice != Some(choice) {
+                    return Err(Error::Remote(-8));
+                }
+                verified = Some(choice);
             }
             Ok(())
         })();
         let result = self.client.close(entry.handle).and(result);
+        #[cfg(fs_development_choices)]
+        if package == Package::Make && name == package.names().0 && result.is_ok() {
+            self.make_verified = verified;
+        }
         if result.is_err() && copy_image {
             self.image.fill(0);
         }
         result
+    }
+    #[cfg(fs_development_choices)]
+    pub(super) fn make_verification(&self) -> &'static [u8] {
+        match self.make_verified {
+            Some(0) => b"verified make 4.4.1 vanilla\n",
+            Some(1) => b"verified make 4.4.1 lean\n",
+            Some(2) => b"verified make 4.4.1 docs\n",
+            Some(3) => b"verified make 4.4.1 corrected\n",
+            _ => b"",
+        }
     }
     pub fn executable_for(&mut self, package: Package) -> Result<&[u8], Error> {
         self.image.fill(0);
@@ -639,6 +732,8 @@ mod tests {
             installed: &[1, 2],
             wc_image: &[3, 4],
             wc_installed: &[3, 4, 5],
+            #[cfg(fs_development_choices)]
+            make_choice: None,
             tools_image: &[6, 7, 8],
             tools_installed: &[6, 7, 8, 9],
             #[cfg(fs_development_cc)]
@@ -654,7 +749,7 @@ mod tests {
         };
         assert_eq!(
             payload.cache_len(),
-            if cfg!(fs_development_disk) { 296016 } else { 3 }
+            if cfg!(fs_development_choices) { 302960 } else if cfg!(fs_development_disk) { 296016 } else { 3 }
         );
         assert_eq!(
             payload.selected(Package::ToyboxDev),

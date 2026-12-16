@@ -72,7 +72,7 @@ def payload(stage, plan, files):
     return data, rows
 
 
-def install(args):
+def review(args):
     root, stage = args.root, args.stage
     require(stage.resolve(strict=True) == stage and root.resolve(strict=True) == root
             and not stage.is_relative_to(root) and not root.is_relative_to(stage),
@@ -97,7 +97,12 @@ def install(args):
               + ''.join(f'evidence\t{k}\t{v}\n' for k, v in evidence.items())
               + ''.join(f'file\t{row}\t0{file["mode"][2:]}\n'
                         for row, file in zip(rows, receipt['files'], strict=True))).encode('ascii')
-    intake.publish(root, data, record)
+    return data, record, plan
+
+
+def install(args):
+    data, record, _ = review(args)
+    intake.publish(args.root, data, record)
     return sha(record)
 
 

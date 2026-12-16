@@ -53,11 +53,11 @@
     },
     {
       "id": "development-disk",
-      "sources": ["development_disk.py", "development.rs", "tests/development-disk.rs", "tests/origins_make_test.py"],
-      "references": ["docs/BINARY-PACKAGE.md", "docs/DEVELOPMENT-CAPACITY.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],
-      "tests": ["tests/origins_make_test.py", "tests/development-disk.rs"],
+      "sources": ["development_disk.py", "development_choices.py", "development.rs", "tests/development-disk.rs", "tests/origins_make_test.py"],
+      "references": ["docs/BINARY-PACKAGE.md", "docs/ORIGINS-CHOICES.md", "docs/DEVELOPMENT-CAPACITY.md", "../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/origins_make_test.py", "tests/origins_make_install_test.py", "tests/development-disk.rs"],
       "oracle": "Require exact independent selection, private fresh disk, no absent-media import and complete installed-object verification.",
-      "gap": "Synthetic storage and real pinned media. Native reopen belongs to AT-DEVELOPMENT-DISK."
+      "gap": "Synthetic storage and real pinned media. Native reopen belongs to AT-DEVELOPMENT-DISK and AT-DEVELOPMENT-CHOICES."
     },
     {
       "id": "origins-make",
@@ -374,6 +374,20 @@
       "oracle": "Reopen the exact native record. Detect content and mode changes.",
       "forbidden": "Overwriting another package, changing world, accepting drift or confusing host staging with guest installation.",
       "limits": "Private roots and synthetic bytes. No OS image or upstream code."
+    },
+    {
+      "id": "DEV-MAKE-CHOICES",
+      "surface": "development-disk",
+      "owner": "pkg-mgr maintainer",
+      "family": "development packages",
+      "stage": "opt-in",
+      "layer": "host",
+      "test": "tests/development-disk.rs",
+      "anchor": "fn choices_cold_verification_names_each_persisted_selection(",
+      "clauses": ["#341 selectable Make disks"],
+      "oracle": "Identify each exact stored object after reread and close without its package medium.",
+      "forbidden": "Unselected or substituted bytes, replacement, stale identity or executable after failure.",
+      "limits": "Four reviewed digest pairs and the actual storage code with bounded storage responses."
     },
     {
       "id": "DEV-DISK",

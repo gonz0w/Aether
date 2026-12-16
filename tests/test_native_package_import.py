@@ -14,6 +14,15 @@ import test_native_zsh_file_exec as file_exec
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def mapping_fixture(root, program):
+    # Query imports launch, which imports roles. Zig requires a single module owner.
+    (root / 'kernel/fixture.zig').write_text(
+        'pub const roles=@import("arch/x86_64/native_import_roles.zig");'
+        'pub const query=@import("native_fs_package_import.zig");')
+    return (program.replace('@import("roles")', '@import("kernel").roles')
+            .replace('@import("query")', '@import("kernel").query'))
+
+
 def source():
     raw = query.process_source().rsplit('pub fn main()void{', 1)[0]
     raw = raw.replace('const FsRoles=K.roles;', 'const FsRoles=K.import_roles;')
@@ -227,14 +236,14 @@ pub fn main()void{
 }'''
         with tempfile.TemporaryDirectory(prefix='aether-import-memory-') as directory:
             root = Path(directory)
-            (root / 'mapping.zig').write_text(program)
+            shutil.copytree(ROOT / 'kernel', root / 'kernel')
+            (root / 'mapping.zig').write_text(mapping_fixture(root, program))
             (root / 'reference.bin').write_bytes(raw)
             (root / 'options.zig').write_text('pub const stack=true;pub const native_zsh_external=true;pub const native_package_import=true;pub const native_package_query=true;pub const native_package_hash=true;')
             result = subprocess.run(['zig', 'run', '--cache-dir', str(root / 'cache'),
-                '--global-cache-dir', str(root / 'global'), '--dep', 'query', '--dep', 'roles',
+                '--global-cache-dir', str(root / 'global'), '--dep', 'kernel',
                 '--dep', 'build_options', f'-Mroot={root}/mapping.zig',
-                f'-Mroles={ROOT}/kernel/arch/x86_64/native_import_roles.zig',
-                f'-Mquery={ROOT}/kernel/native_fs_package_import.zig', f'-Mbuild_options={root}/options.zig'],
+                f'-Mkernel={root}/kernel/fixture.zig', f'-Mbuild_options={root}/options.zig'],
                 capture_output=True, text=True, timeout=60, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('IMPORT_MAX_MAPPING_PASS', result.stderr)
@@ -271,14 +280,13 @@ pub fn main()void{
         with tempfile.TemporaryDirectory(prefix='aether-import-mapping-') as directory:
             root = Path(directory)
             shutil.copytree(ROOT / 'kernel', root / 'kernel')
-            (root / 'mapping.zig').write_text(program)
+            (root / 'mapping.zig').write_text(mapping_fixture(root, program))
             (root / 'reference.bin').write_bytes(raw)
             (root / 'options.zig').write_text('pub const stack=true;pub const native_zsh_external=true;pub const native_package_import=true;pub const native_package_query=true;')
             result = subprocess.run(['zig', 'run', '--cache-dir', str(root / 'cache'),
-                '--global-cache-dir', str(root / 'global'), '--dep', 'query', '--dep', 'roles',
+                '--global-cache-dir', str(root / 'global'), '--dep', 'kernel',
                 '--dep', 'build_options', f'-Mroot={root}/mapping.zig',
-                f'-Mroles={root}/kernel/arch/x86_64/native_import_roles.zig',
-                f'-Mquery={root}/kernel/native_fs_package_import.zig', f'-Mbuild_options={root}/options.zig'],
+                f'-Mkernel={root}/kernel/fixture.zig', f'-Mbuild_options={root}/options.zig'],
                 capture_output=True, text=True, timeout=60, cwd=ROOT)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('IMPORT_MAPPING_PASS', result.stderr)

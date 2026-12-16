@@ -257,3 +257,45 @@ clean export, matching pool identity and bytes across handoff, preserved
 home and earlier packages, successful cold verification and restricted
 version output with no source disk. The [AENFS016 procedure](../../sys-init/docs/DEVELOPMENT-IMAGE.md#read-only-make-disk)
 separates host validation from the gated guest trial.
+
+## Four Make selections
+
+[Issue 341](https://github.com/gonz0w/Aether/issues/341) adds a separate
+AENFS019 development profile for the [four registered selections](ORIGINS-CHOICES.md#prepare-four-read-only-make-disks).
+AENFS016 retains its original size, pins and executable. The new ISO
+contains the three original package rows and accepts any one of four
+external disks. The boot reference contains no Make payload.
+
+Each disk has 688 sectors of 512 bytes. Its 64-byte header contains
+`AEDEVMC1`, seven little-endian 32-bit lengths and 28 zero bytes.
+The following members occur in order. Zero-fill the rest of the disk.
+
+| Member | With manual | Lean |
+| --- | ---: | ---: |
+| Make executable | 302960 | 302960 |
+| COPYING | 35151 | 35151 |
+| make.1 | 11853 | 0 |
+| Native descriptor | 409 | 409 |
+| v2 registration | 1427 | 1320 |
+| Native target | 259 | 259 |
+| Modes | 90 | 59 |
+| Padding | 43 | 12034 |
+
+The separate 256-byte build input has four ordered pairs of raw
+SHA-256 digests, vanilla, lean, docs and corrected. Each pair covers
+the complete disk and then all 352192 bytes after its header, including
+padding. Reject duplicate or zero digests. Pin the four disk hashes in
+the kernel and the full table in the Owner. The kernel also requires
+the exact 302960-byte executable and the closed version invocation.
+Equal executable hashes do not establish equal selections.
+
+Reuse the four device pages. Map 86 pages read-only and non-executable
+at 0xa58000 inside the 320-page Owner allocation. Retain the 80-page
+execution cache at 0xb00000. The object fits the existing 352 KiB file
+limit. Budget 86 writes in 18 batches plus creation and non-replacing
+rename. Keep the engine preflight of 90 available mutations out of 96.
+Verify the mounted selection against both candidate and published bytes.
+On cold boot, require a full read and close before reporting the matching
+variant. The launcher compares that identity with the previous clean
+export. Without the external disk, import must fail. No automatic repair
+or upgrade follows an interrupted publication.

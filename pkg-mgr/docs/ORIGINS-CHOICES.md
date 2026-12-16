@@ -213,3 +213,53 @@ Preserve the affected root for diagnosis and use fresh scratch if unsure.
 The command refuses to overwrite or adopt either path. This is single-writer
 host registration, with no power-loss guarantee, live prefix, service,
 guest activation or change to the [pinned disk intake](BINARY-PACKAGE.md).
+
+## Prepare four read-only Make disks
+
+Run `development_choices.py` from pkg-mgr after registering each
+selection in a separate private root. Use the same reviewed base and
+package tree throughout. Keep upstream defaults for ordinary builds.
+This opt-in experiment requires all four inputs to prepare one ISO.
+
+| Input | Profile | Explicit option | Manual |
+| --- | --- | --- | --- |
+| vanilla | default | none | yes |
+| lean | lean | none | no |
+| docs | lean | +docs | yes |
+| corrected | default | +grep-status | yes |
+
+Supply seven values per row in this order. Use the absolute registration
+root, original absolute stage, absolute preview, then the independent
+SHA-256 pins for preview, effective selection, build receipt and installed
+v2 record. Keep those inputs stable and private. Use a fresh output name
+under a private directory outside all inputs. The example uses shell
+variables named after the four rows.
+
+```sh
+python3 -B development_choices.py --packages "$packages" \
+  --base-sha256 "$base_sha256" --output "$media" \
+  --vanilla "$v_root" "$v_stage" "$v_preview" "$v_preview_sha" \
+    "$v_selection_sha" "$v_receipt_sha" "$v_record_sha" \
+  --lean "$l_root" "$l_stage" "$l_preview" "$l_preview_sha" \
+    "$l_selection_sha" "$l_receipt_sha" "$l_record_sha" \
+  --docs "$d_root" "$d_stage" "$d_preview" "$d_preview_sha" \
+    "$d_selection_sha" "$d_receipt_sha" "$d_record_sha" \
+  --corrected "$c_root" "$c_stage" "$c_preview" "$c_preview_sha" \
+    "$c_selection_sha" "$c_receipt_sha" "$c_record_sha"
+```
+
+The packer repeats the build and receipt checks without executing Make.
+It verifies each registered file and mode against the selected stage.
+Success writes four mode 0400 files named after the rows with a `.raw`
+suffix and a separate `pins.bin`. Check the exit status. Reject the
+whole output on interruption or failure and use fresh scratch next time.
+Use `--help` or `--version` without inputs.
+
+Review each [frame and stored object](DEVELOPMENT-CAPACITY.md#four-make-selections)
+against the independent registrations. Verify both hashes per row and
+retain the approved table digest outside the media directory. The printed
+digest alone cannot authorize an input. Rebuilding in a different path
+can change a receipt even when all executable bytes match. Use fresh pins
+and a fresh [development image](../../sys-init/docs/DEVELOPMENT-IMAGE.md#four-configurable-make-packages)
+for changed selections. Keep the stages, receipts and original GPL sources
+for inspection. This test makes no distribution or signer trust decision.

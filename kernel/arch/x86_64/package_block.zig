@@ -6,6 +6,8 @@ const std = @import("std");
 const pool_sectors = (1024 * 1024 * 1024 + 2 * 4096) / 512;
 pub const sectors = 651;
 pub const bytes = sectors * 512;
+pub const choice_sectors = 688;
+pub const choice_bytes = choice_sectors * 512;
 pub const dma_bytes = 4 * 4096;
 pub const pool_function = 5 * 8;
 pub const package_function = 6 * 8;
@@ -45,8 +47,14 @@ pub const Selection = struct {
 };
 
 pub fn geometry(features: u32, block_size: u32, logical_shift: u8, capacity: u64, readonly: bool) Error!void {
+    return geometryFor(sectors, features, block_size, logical_shift, capacity, readonly);
+}
+pub fn geometryChoices(features: u32, block_size: u32, logical_shift: u8, capacity: u64, readonly: bool) Error!void {
+    return geometryFor(choice_sectors, features, block_size, logical_shift, capacity, readonly);
+}
+fn geometryFor(comptime selected: usize, features: u32, block_size: u32, logical_shift: u8, capacity: u64, readonly: bool) Error!void {
     if ((features & readonly_bit != 0) != readonly or features & geometry_bits != geometry_bits or
-        block_size != 512 or logical_shift != 0 or capacity != (if (readonly) @as(u64, sectors) else pool_sectors))
+        block_size != 512 or logical_shift != 0 or capacity != (if (readonly) @as(u64, selected) else pool_sectors))
         return error.InvalidGeometry;
 }
 
@@ -57,6 +65,12 @@ fn completion(observed_index: u16, expected_index: u16, id: u32, length: u32, st
 
 /// IO is the kernel's port adapter. Tests simulate its device, including DMA.
 pub fn Driver(comptime IO: type) type {
+    return DriverFor(IO, sectors);
+}
+pub fn ChoiceDriver(comptime IO: type) type {
+    return DriverFor(IO, choice_sectors);
+}
+fn DriverFor(comptime IO: type, comptime selected: usize) type {
     return struct {
         const Self = @This();
         // Queue at 0..12288. The fourth page contains the header, sector,
@@ -116,7 +130,7 @@ pub fn Driver(comptime IO: type) type {
             if (IO.in8(port + 18) != 0) return error.Quiescence;
             IO.out8(port + 18, 1);
             IO.out8(port + 18, 3);
-            try geometry(IO.in32(port), IO.in32(port + 40), IO.in8(port + 44), capacity(port), true);
+            try geometryFor(selected, IO.in32(port), IO.in32(port + 40), IO.in8(port + 44), capacity(port), true);
             IO.out32(port + 4, readonly_bit | geometry_bits);
             IO.out16(port + 14, 0);
             const size = IO.in16(port + 12);
@@ -150,7 +164,7 @@ pub fn Driver(comptime IO: type) type {
                 IO.config(package_device, 0x10) != @as(u32, s.port) + 1 or
                 IO.config(package_device, 4) & 0x405 != 0x405 or IO.in8(s.port + 18) != 7)
                 return error.DeviceChanged;
-            try geometry(IO.in32(s.port), IO.in32(s.port + 40), IO.in8(s.port + 44), capacity(s.port), true);
+            try geometryFor(selected, IO.in32(s.port), IO.in32(s.port + 40), IO.in8(s.port + 44), capacity(s.port), true);
         }
 
         fn descriptor(index: usize, offset: usize, length: u32, flags: u16, next: u16) void {
@@ -204,11 +218,11 @@ pub fn Driver(comptime IO: type) type {
             if (s.phase == .absent) return false;
             if (s.phase != .ready) return error.Reused;
             s.phase = .spent;
-            if (destination.len != bytes) {
+            if (destination.len != selected * 512) {
                 try stop();
                 return error.InvalidDestination;
             }
-            for (0..sectors) |sector| {
+            for (0..selected) |sector| {
                 one(sector) catch |err| {
                     try stop();
                     return err;
@@ -273,6 +287,7 @@ test "package geometry and exact completions fail closed" {
 }
 
 const TestBus = struct {
+    var choice: bool = false;
     var pci_command: u16 = 0;
     var device_status: u8 = 0;
     var pfn: u32 = 0;
@@ -284,6 +299,7 @@ const TestBus = struct {
     var hold_reset: bool = false;
 
     fn reset() void {
+        choice = false;
         pci_command = 0;
         device_status = 0;
         pfn = 0;
@@ -313,7 +329,7 @@ const TestBus = struct {
         return switch (port - 0xc080) {
             0 => offered,
             8 => pfn,
-            20 => sectors,
+            20 => if (choice) choice_sectors else sectors,
             24 => 0,
             40 => 512,
             else => unreachable,
@@ -347,12 +363,12 @@ const TestBus = struct {
         std.debug.assert(value == 0);
         if (port == 0xc080 + 14) return;
         std.debug.assert(port == 0xc080 + 16 and pci_command & 4 != 0 and device_status == 7);
-        const raw = TestDriver.testBytes();
+        const raw = if (choice) ChoiceTestDriver.testBytes() else TestDriver.testBytes();
         const header = raw[12288..][0..16];
         std.debug.assert(std.mem.readInt(u32, header[0..4], .little) == 0);
         std.debug.assert(std.mem.readInt(u32, header[4..8], .little) == 0);
         const sector = std.mem.readInt(u64, header[8..16], .little);
-        std.debug.assert(sector == reads and sector < sectors);
+        std.debug.assert(sector == reads and sector < (if (choice) @as(usize, choice_sectors) else sectors));
         for (0..3) |i| {
             const d = raw[i * 16 ..][0..16];
             const offset = std.mem.readInt(u64, d[0..8], .little) - 0x100000;
@@ -376,6 +392,7 @@ const TestBus = struct {
     pub fn pause() void {}
 };
 const TestDriver = Driver(TestBus);
+const ChoiceTestDriver = ChoiceDriver(TestBus);
 fn prepareTest() Error!void {
     try TestDriver.prepare(0x100000, @intFromPtr(TestDriver.testBytes().ptr), 0xc080);
 }
@@ -435,4 +452,59 @@ test "secondary reader denies failed preflight, destination, short transfer and 
     TestBus.hold_reset = true;
     try std.testing.expectError(error.Quiescence, TestDriver.read(out));
     try std.testing.expectEqual(@as(u16, 0), TestBus.pci_command & 4);
+}
+
+test "choice geometry and one-shot read are separate from the fixed disk" {
+    try geometryChoices(readonly_bit | geometry_bits, 512, 0, choice_sectors, true);
+    try std.testing.expectError(error.InvalidGeometry, geometryChoices(readonly_bit | geometry_bits, 512, 0, sectors, true));
+    try std.testing.expectError(error.InvalidGeometry, geometry(readonly_bit | geometry_bits, 512, 0, choice_sectors, true));
+    try std.testing.expectError(error.InvalidGeometry, geometryChoices(geometry_bits, 512, 0, choice_sectors, true));
+    try std.testing.expectError(error.InvalidGeometry, geometryChoices(readonly_bit | geometry_bits, 4096, 0, choice_sectors, true));
+    try std.testing.expectError(error.InvalidGeometry, geometryChoices(readonly_bit | geometry_bits, 512, 1, choice_sectors, true));
+    TestBus.reset();
+    TestBus.choice = true;
+    @memset(ChoiceTestDriver.testBytes(), 0);
+    try ChoiceTestDriver.prepare(0x100000, @intFromPtr(ChoiceTestDriver.testBytes().ptr), 0xc080);
+    const out = try std.testing.allocator.alloc(u8, choice_bytes);
+    defer std.testing.allocator.free(out);
+    try std.testing.expect(try ChoiceTestDriver.read(out));
+    try std.testing.expectEqual(@as(usize, choice_sectors), TestBus.reads);
+    for (0..choice_sectors) |sector| {
+        try std.testing.expect(std.mem.allEqual(u8, out[sector * 512 ..][0..512], @truncate(sector)));
+    }
+    try std.testing.expectEqual(@as(u16, 0), TestBus.pci_command & 4);
+    try std.testing.expectEqual(@as(u8, 0), TestBus.device_status);
+    try std.testing.expectEqual(@as(u32, 0), TestBus.pfn);
+    try std.testing.expectError(error.Reused, ChoiceTestDriver.read(out));
+}
+
+test "choice reader preserves absence, failed transfer and shutdown refusal" {
+    const out = try std.testing.allocator.alloc(u8, choice_bytes);
+    defer std.testing.allocator.free(out);
+    TestBus.reset();
+    TestBus.choice = true;
+    @memset(ChoiceTestDriver.testBytes(), 0);
+    try ChoiceTestDriver.omit();
+    try std.testing.expect(!try ChoiceTestDriver.read(out));
+    try std.testing.expectEqual(@as(usize, 0), TestBus.reads);
+    for (0..3) |case| {
+        TestBus.reset();
+        TestBus.choice = true;
+        @memset(ChoiceTestDriver.testBytes(), 0);
+        try ChoiceTestDriver.prepare(0x100000, @intFromPtr(ChoiceTestDriver.testBytes().ptr), 0xc080);
+        switch (case) {
+            0 => try std.testing.expectError(error.InvalidDestination, ChoiceTestDriver.read(out[1..])),
+            1 => {
+                TestBus.short = true;
+                try std.testing.expectError(error.InvalidCompletion, ChoiceTestDriver.read(out));
+                try std.testing.expectEqual(@as(usize, 1), TestBus.reads);
+            },
+            2 => {
+                TestBus.hold_reset = true;
+                try std.testing.expectError(error.Quiescence, ChoiceTestDriver.read(out));
+            },
+            else => unreachable,
+        }
+        try std.testing.expectEqual(@as(u16, 0), TestBus.pci_command & 4);
+    }
 }

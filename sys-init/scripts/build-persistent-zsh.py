@@ -42,7 +42,8 @@ PROFILES = {
         'owner_limit': 90112,
     },
 }
-DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
+DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-choices', 'development-cc')
+PROFILES['development-choices'] = dict(magic=b'AENFS019', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development-disk'] = dict(magic=b'AENFS016', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development-cc'] = dict(magic=b'AENFS018', owner_limit=148 * 1024)
 PROFILES['development-make'] = dict(magic=b'AENFS017', owner_limit=package_import_payload.OWNER_CODE_CAP)
@@ -166,7 +167,7 @@ def envelope(role, app_root, engine_root):
     return pack_envelope(role, engine, app, profile['envelope'])
 
 
-def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
+def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=None):
     imports = role in package_import_payload.ROLES
     local_lock = role in DEVELOPMENT or imports or role.startswith('query-')
     lock_path = inputs / 'artifacts.json' if local_lock else SOURCE_ARTIFACT_LOCK
@@ -180,6 +181,8 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
     if role in DEVELOPMENT:
         names.add('boot-data.bin')
+    if role == 'development-choices':
+        names.add('make-choices.bin')
     if role.startswith('hash-'):
         names.update(('verify-metadata.sh', 'dirname.elf', 'sha256sum.elf'))
     if role.startswith('mawk-'):
@@ -202,6 +205,16 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None):
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
+    if role == 'development-choices':
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        import development_choices
+        table = development_choices.validate_pins(payloads.pop('make-choices.bin'),
+                                                   role_lock['members']['make-choices.bin'])
+        if table not in payloads['owner.bin']:
+            raise ValueError('Make pins differ from linked Owner')
+        if report is not None:
+            report['make_choices'] = {name: table[i:i+32].hex()
+                                      for i, name in zip(range(0, 256, 64), development_choices.NAMES, strict=True)}
     engine = payloads.pop('filesystem.elf')
     if role.startswith('hash-'):
         script = payloads.pop('verify-metadata.sh')
@@ -317,7 +330,7 @@ def check_source_geometry(role, work, zig, environment, *, installed=False):
     view = work / 'kernel-view'
     view.mkdir()
     for name in ('native_fs_session.zig', 'native_fs_package_hash.zig', 'native_fs_package_awk.zig', 'native_fs_package_query.zig',
-                 'native_fs_package_import.zig', 'native_elf.zig', 'native_launch.zig', 'arch'):
+                 'native_fs_package_import.zig', 'native_make_choices.zig', 'native_elf.zig', 'native_launch.zig', 'arch'):
         (view / name).symlink_to(ROOT / 'kernel' / name)
     (view / 'facade.zig').write_text(
         'pub const session=@import("native_fs_session.zig");\n'
@@ -329,6 +342,7 @@ def check_source_geometry(role, work, zig, environment, *, installed=False):
         + ('pub const package=@import("native_fs_package_import.zig");\n'
            'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
     parser = ('parseInstalledApplication' if installed else
+              'parseChoiceApplication' if role == 'development-choices' else
               'parseDiskApplication' if role == 'development-disk' else
               'parseCcApplication' if role == 'development-cc' else
               'parseMakeApplication' if role == 'development-make' else
@@ -431,10 +445,12 @@ pub fn main() !void {
     try kernel.launch.layout(&tool_image);
     if (try kernel.launch.backingPages(&tool_image) > 640) return error.RunnerBacking;
     var cached_pages:''')
-        elif role == 'development-disk':
-            code = (code.replace('kernel.package.parse(', 'kernel.package.parseDiskDevelopment(')
+        elif role in ('development-disk', 'development-choices'):
+            parser, pages = (('parseChoiceDevelopment', 86) if role == 'development-choices'
+                             else ('parseDiskDevelopment', 82))
+            code = (code.replace('kernel.package.parse(', f'kernel.package.{parser}(')
                     .replace('var cached_pages: usize = 0;', 'var cached_pages: usize = 80;')
-                    .replace('reference.pages() + cached_pages', 'reference.pages() + 82 + cached_pages')
+                    .replace('reference.pages() + cached_pages', f'reference.pages() + {pages} + cached_pages')
                     .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
         elif role == 'development':
             code = code.replace('kernel.package.parse(', 'kernel.package.parseDevelopment(')
@@ -460,7 +476,7 @@ def build(args, work, report):
         raw, lock_sha = source_envelope(args.role, args.source_inputs.resolve(strict=True),
                                        lock_sha256=getattr(args, 'source_artifact_lock_sha256', None),
                                        import_pins=(args.import_descriptor_sha256, args.import_target_sha256)
-                                       if imports else None)
+                                       if imports else None, report=report)
         report['source_artifact_lock_sha256'] = lock_sha
     packed.write_bytes(raw)
     if args.role.startswith('hash-'):
@@ -551,12 +567,14 @@ def build(args, work, report):
         command.append('-Dnative-package-import=true')
     if args.role in DEVELOPMENT:
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
-    if args.role in ('development-make', 'development-disk', 'development-cc'):
+    if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc'):
         command.append('-Dnative-development-make=true')
     if args.role == 'development-cc':
         command.append('-Dnative-development-cc=true')
     if args.role == 'development-disk':
         command.append('-Dnative-development-disk=true')
+    if args.role == 'development-choices':
+        command.append('-Dnative-development-choices=' + ''.join(report['make_choices'].values()))
     report['command'] = command
     run_tool(command, environment, work / 'build.log', timeout=180, cwd=ROOT)
     report['build_child_reaped'] = True

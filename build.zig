@@ -65,8 +65,16 @@ pub fn build(b: *std.Build) void {
     const development_disk = b.option(bool, "native-development-disk", "Separate AENFS016 read-only Make medium") orelse false;
     if (development_disk and !development_make) @panic("disk profile requires Make development capacity");
     options.addOption(bool, "native_development_disk", development_disk);
+    const choice_encoded = b.option([]const u8, "native-development-choices", "Separate AENFS019 four-pin read-only Make medium");
+    var choice_pins: [128]u8 = @splat(0);
+    if (choice_encoded) |encoded| {
+        if (!development_make or development_disk) @panic("choice profile requires Make capacity and excludes the fixed disk profile");
+        choice_pins = @import("kernel/native_make_choices.zig").decode(encoded) catch @panic("choice profile requires four distinct nonzero lowercase SHA-256 pins");
+    }
+    options.addOption(bool, "native_development_choices", choice_encoded != null);
+    options.addOption([128]u8, "native_development_choice_pins", choice_pins);
     const development_cc = b.option(bool, "native-development-cc", "Separate AENFS018 freestanding compiler development profile") orelse false;
-    if (development_cc and (!development_make or development_disk)) @panic("compiler development requires embedded Make capacity");
+    if (development_cc and (!development_make or development_disk or choice_encoded != null)) @panic("compiler development requires embedded Make capacity");
     options.addOption(bool, "native_development_cc", development_cc);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
