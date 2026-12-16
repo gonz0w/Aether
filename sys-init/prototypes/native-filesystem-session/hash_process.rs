@@ -138,8 +138,8 @@ impl Tree {
         }
         Ok(())
     }
-    /// Only a successfully committed exact Find invocation may fork once-level
-    /// callback copies. Copied Find code cannot recursively pass that authority.
+    /// Only the committed scoped program may fork one level of callback copies.
+    /// A copied callback cannot pass that authority to another generation.
     #[cfg(native_package_import)]
     pub fn forker(&self, identity: Identity) -> Result<(), i64> {
         let peer = self.peer(identity)?;
@@ -147,6 +147,16 @@ impl Tree {
             || !(peer.role == Role::Shell || peer.role == Role::Find && !peer.callback_child)
         {
             return Err(-13);
+        }
+        // The embedded Make profile runs one foreground command. Retain this
+        // refusal until the direct parent has received and reaped its status.
+        if cfg!(all(fs_development_make, not(fs_development_disk)))
+            && self
+                .peers
+                .iter()
+                .any(|child| child.identity.is_some() && child.parent == identity.pid)
+        {
+            return Err(-11);
         }
         Ok(())
     }
@@ -336,7 +346,14 @@ impl Tree {
     fn callback_commit(before: Peer, role: Role) -> bool {
         #[cfg(native_package_import)]
         {
-            before.role == Role::Find && before.callback_child && role == Role::Shell
+            before.role == Role::Find
+                && before.callback_child
+                && role
+                    == if cfg!(all(fs_development_make, not(fs_development_disk))) {
+                        Role::Tool
+                    } else {
+                        Role::Shell
+                    }
         }
         #[cfg(not(native_package_import))]
         {
@@ -518,6 +535,67 @@ mod tests {
         let c = fork(&mut t, r, 2);
         let old = Identity::admitted(c.slot, c.epoch + 1, c.handle + 256).unwrap();
         assert_eq!(t.peer(old), Err(-9));
+    }
+    #[cfg(all(native_package_import, fs_development_make, not(fs_development_disk)))]
+    #[test]
+    fn development_make_reaps_one_direct_tool_before_another_recipe() {
+        let (mut tree, root) = root();
+        let make = fork(&mut tree, root, 1);
+        tree.exec_begin(make, 2).unwrap();
+        tree.find_committed(make, 102).unwrap();
+        assert_eq!(tree.forker(root), Err(-11));
+        assert_eq!(tree.shell(make), Err(-13));
+        assert_eq!(tree.exec_begin(make, 1), Err(-13));
+        let recipe = fork(&mut tree, make, 1);
+        assert_eq!(tree.forker(make), Err(-11));
+        assert_eq!(tree.forker(recipe), Err(-13));
+        assert_eq!(tree.stage(recipe, 2, 102), Err(-13));
+        tree.exec_begin(recipe, 2).unwrap();
+        assert_eq!(tree.shell_committed(recipe, 102), Err(-9));
+        assert_eq!(tree.find_committed(recipe, 102), Err(-9));
+        tree.exec_committed(recipe, 102).unwrap();
+        assert_eq!(tree.forker(recipe), Err(-13));
+        assert_eq!(tree.child(root, recipe.pid as i32), Err(-10));
+        tree.terminal(recipe, (8, 0, 1)).unwrap();
+        assert_eq!(tree.status(make, recipe), Ok(None));
+        for kind in [
+            Settlement::Streams,
+            Settlement::Files,
+            Settlement::Endpoints,
+            Settlement::NativeReclaim,
+        ] {
+            tree.settled(recipe, kind, 0).unwrap();
+        }
+        assert_eq!(tree.forker(make), Err(-11));
+        assert_eq!(tree.reaped(root, recipe), Err(-10));
+        assert_eq!(tree.reaped(make, recipe), Ok(7 << 8));
+        assert_eq!(tree.peer(recipe), Err(-9));
+        let next = fork(&mut tree, make, 2);
+        assert_ne!(next.pid, recipe.pid);
+        assert_eq!(tree.peer(next).unwrap().role, Role::Find);
+    }
+    #[cfg(all(native_package_import, fs_development_make, not(fs_development_disk)))]
+    #[test]
+    fn development_make_refused_exec_keeps_the_copy_scoped_to_one_tool() {
+        let (mut tree, root) = root();
+        let make = fork(&mut tree, root, 1);
+        tree.exec_begin(make, 2).unwrap();
+        tree.find_committed(make, 102).unwrap();
+        let recipe = fork(&mut tree, make, 1);
+        tree.exec_begin(recipe, 2).unwrap();
+        let before = *tree.peer(recipe).unwrap();
+        tree.exec_refused(recipe, -13).unwrap();
+        let mut expected = before;
+        expected.phase = Phase::Ready;
+        assert_eq!(*tree.peer(recipe).unwrap(), expected);
+        assert_eq!(tree.stage(recipe, 3, 103), Err(-13));
+        assert_eq!(tree.shell(recipe), Err(-13));
+        assert_eq!(tree.exec_begin(recipe, 2), Err(-13));
+        tree.exec_begin(recipe, 3).unwrap();
+        assert_eq!(tree.exec_committed(recipe, 101), Err(-9));
+        assert_eq!(tree.shell_committed(recipe, 102), Err(-9));
+        tree.exec_committed(recipe, 102).unwrap();
+        assert_eq!(tree.peer(recipe).unwrap().role, Role::Tool);
     }
     #[test]
     fn root_with_descendants_and_unknown_cleanup_poison_instead_of_reusing() {

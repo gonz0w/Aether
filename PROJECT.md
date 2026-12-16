@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native Make recipes (2026-12-15)
+
+For [#301](https://github.com/gonz0w/Aether/issues/301) Cam approved
+installed GNU Make reading `/home/Makefile` and running one foreground
+recipe command at a time from the already approved tools, using inherited
+input and output. Keep resource limits, offline QEMU review and denials for
+other programs. This selection applies to the embedded development Make
+image. No general shell, recursive build, new device or service authority
+follows.
+
 ## Installed settings failure fixtures (2026-12-14)
 
 For [#291](https://github.com/gonz0w/Aether/issues/291) Cam approved a

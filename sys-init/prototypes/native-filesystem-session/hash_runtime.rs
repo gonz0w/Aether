@@ -1774,7 +1774,13 @@ impl<K: AppControl> Runtime<K> {
             Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
         };
         #[cfg(native_package_import)]
-        if e.role == Role::Find && !matches!(exec, filesystem_readonly::Exec::Shell) {
+        if e.role == Role::Find
+            && !if cfg!(all(fs_development_make, not(fs_development_disk))) {
+                matches!(exec, filesystem_readonly::Exec::Tool { .. })
+            } else {
+                matches!(exec, filesystem_readonly::Exec::Shell)
+            }
+        {
             return self.refuse_exec(i, sequence, freeze, before, -13);
         }
         self.budget.before(&mut self.kernel)?;
@@ -1787,7 +1793,7 @@ impl<K: AppControl> Runtime<K> {
             ),
             #[cfg(native_package_import)]
             filesystem_readonly::Exec::Find { address, length } => {
-                // Only the trusted validator selects this exact Find instance.
+                // Only the trusted validator selects this scoped process image.
                 // The workspace view and saved request remain canonical. Mark
                 // only the existing private copy for this synchronous call.
                 self.arguments[8..10].copy_from_slice(&3u16.to_le_bytes());
@@ -1838,7 +1844,14 @@ impl<K: AppControl> Runtime<K> {
         self.streams
             .commit_exec(caller(e.identity), &mut plan)
             .map_err(i64::from)?;
-        if role != Role::Shell {
+        let retire_factory = role != Role::Shell;
+        #[cfg(native_package_import)]
+        // Make's copied recipe has inherited an already retired factory.
+        let retire_factory = retire_factory
+            && !(cfg!(all(fs_development_make, not(fs_development_disk)))
+                && e.role == Role::Find
+                && role == Role::Tool);
+        if retire_factory {
             self.streams
                 .retire_factory(caller(e.identity))
                 .map_err(i64::from)?;

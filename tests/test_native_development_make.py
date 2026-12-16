@@ -81,7 +81,9 @@ fn makeSetup()void{
  for([_] []const u8{"AEDEV001","AEDEVWC1","AEDEVGC1","AEDEVMA1"},[_]u32{1286,666,18652,35151},0..)|tag,notice,index|{
   @memset(pinned[at..][0..64],0);@memcpy(pinned[at..][0..8],tag);
   for(0..6)|member|std.mem.writeInt(u32,pinned[at+8+member*4..][0..4],1,.little);
-  const size:usize=if(index==3)300*1024 else 64;
+  const size:usize=if(index==3)300*1024 else 512;
+  ph(0,1,5,0,0x200000,size,size);
+  raw_file[511]=@intCast(index);
   std.mem.writeInt(u32,pinned[at+8..][0..4],@intCast(size),.little);
   std.mem.writeInt(u32,pinned[at+12..][0..4],notice,.little);
   @memcpy(pinned[at+64..][0..size],raw_file[0..size]);at+=64+size+notice+4;
@@ -89,18 +91,71 @@ fn makeSetup()void{
  make_reference_first=0;make_reference_length=at;
 }
 fn makeFrame()Frame{return .{.rax=0x2300b,.rdi=0xa001,.rsi=2,.rdx=0xb00000,.r10=states[2].freeze_sequence,.r8=0x1000,.r9=300*1024};}
+fn stageMember(index:usize)usize{
+ const pinned:[*]const u8=@ptrCast(&states[10].backing[0]);
+ const reference_raw=pinned[0..make_reference_length];
+ const selected=FsQuery.parseMakeDevelopment(reference_raw) catch unreachable;
+ const member=selected.development_members[index];
+ file_mapped=member.length;@memcpy(raw_file[0..file_mapped],reference_raw[member.offset..][0..file_mapped]);
+ return member.length;
+}
+fn makeParent()void{
+ makeSetup();raw_args[8]=3;_=fileExecOperation(&makeFrame());
+ check(response==0 and states[2].import_find and states[2].image_commit.image==0xc005,"MAKE_ROLE_BINDS_VERIFIED_EXECUTABLE");
+ _=execOperation(&.{.rax=0x23009,.rdi=0xa001,.rsi=2,.rdx=states[2].freeze_sequence});
+ check(response==0 and hashProcessValid(2,true),"MAKE_ROLE_PUBLISHED");
+ // The harness load records image effects. Give the real copy body one page.
+ states[2].count=1;states[2].pages[0]=.{.address=0x200000,.flags=5};
+ states[2].freeze_sequence+=1;
+}
+fn recipeChild()void{
+ makeParent();copyChild(2,3);states[3].frozen=true;states[3].freeze_sequence=7;
+ check(states[3].import_callback,"MAKE_COPY_RETAINS_PROVENANCE");
+ raw_args[8]=0;
+}
+fn recipeFrame(length:usize)Frame{return .{.rax=0x2300b,.rdi=0xa001,.rsi=3,.rdx=0xb00000,.r10=7,.r8=0x1000,.r9=length};}
+fn recipes()void{
+ for(0..3)|index|{
+  recipeChild();const length=stageMember(index);
+  _=fileExecOperation(&recipeFrame(length));
+  check(response==0 and loaded_len==512 and states[3].image_commit.image==0xc004 and !states[3].import_callback and !states[3].import_find,"MAKE_RECIPE_COMMITS_ORDINARY_TOOL");
+  check(std.mem.allEqual(u8,raw_file[0..file_mapped],0) and std.mem.allEqual(u8,third_bytes[0..327680],0),"RECIPE_STAGING_AND_SCRATCH_CLEARED");
+  _=execOperation(&.{.rax=0x23009,.rdi=0xa001,.rsi=3,.rdx=7});
+  check(response==0 and !hashProcessValid(3,true),"RECIPE_TOOL_LOSES_PROCESS_AUTHORITY");
+ }
+ for(0..8)|case|{
+  recipeChild();var length=stageMember(1);var f=recipeFrame(length);
+  switch(case){
+   0=>{length=stageMember(3);f.r9=length;},
+   1=>raw_args[8]=3,2=>f.r10+=1,3=>states[2].generation+=1,
+   4=>raw_file[510]^=1,5=>f.r9-=1,6=>states[3].generation+=1,
+   7=>args_mapped-=1,else=>unreachable,
+  }
+  const before=states[3];const effects=mutations;_=fileExecOperation(&f);
+  check(response<0 and std.meta.eql(before,states[3]) and mutations==effects,"MAKE_RECIPE_REFUSAL_PRESERVES_COPIED_PROCESS");
+  check(std.mem.allEqual(u8,raw_file[0..file_mapped],0) and std.mem.allEqual(u8,third_bytes[0..327680],0),"RECIPE_REFUSAL_CLEARS_STAGING");
+ }
+ recipeChild();const effects=mutations;const before=states[3];
+ _=copyOperation(&copyFrame(3,4));
+ check(response==-95 and mutations==effects and std.meta.eql(before,states[3]) and !states[4].admitted,"MAKE_RECIPE_CANNOT_RECURSIVELY_COPY");
+ _=execOperation(&.{.rax=0x23007,.rdi=0xa001,.rsi=3,.rdx=0xc001,.r10=7,.r8=0x1000});
+ check(response==-13 and mutations==effects and std.meta.eql(before,states[3]),"MAKE_RECIPE_CANNOT_ENTER_SHELL");
+ makeParent();states[2].frozen=true;raw_args[8]=0;const len=stageMember(1);var f=makeFrame();f.r9=len;
+ const parent=states[2];const parent_effects=mutations;_=fileExecOperation(&f);
+ check(response==-13 and mutations==parent_effects and std.meta.eql(parent,states[2]),"MAKE_PARENT_CANNOT_REPLACE_ITSELF");
+}
 pub fn main()void{
  makeSetup();_=fileExecOperation(&makeFrame());
  check(response==0 and loaded_len==300*1024 and states[2].image_commit.pending,"PINNED_MAKE_COPY_COMMITS");
  check(std.mem.allEqual(u8,third_bytes[0..327680],0),"MAKE_KERNEL_SCRATCH_ZERO_SUCCESS");
  check(std.mem.allEqual(u8,raw_file[0..file_mapped],0),"MAKE_STAGING_ZERO_SUCCESS");
- for(0..11)|case|{
+ for(0..10)|case|{
   makeSetup();var f=makeFrame();
   switch(case){
    0=>active=2,1=>f.rdi=0,2=>f.rdx=0x9c0000,3=>f.rdx=0xb00001,
    4=>f.r9-=1,5=>f.r9=327681,6=>raw_file[300*1024-1]^=1,
-   7=>f.r10+=1,8=>states[10].admitted=false,9=>raw_args[8]=3,
-   10=>states[2].import_callback=true,else=>unreachable,
+   7=>f.r10+=1,8=>states[10].admitted=false,
+   9=>states[2].import_callback=true,else=>unreachable,
   }
   const before=states[2];const effects=mutations;
   const stage=raw_file[0];_=fileExecOperation(&f);
@@ -110,6 +165,12 @@ pub fn main()void{
   if(case==0 or case==1 or case==8)check(raw_file[0]==stage,"PEER_REFUSAL_CANNOT_CLEAR_OWNER")
   else check(std.mem.allEqual(u8,raw_file[0..file_mapped],0),"OWNER_REFUSAL_CLEARS_STAGING");
  }
+ for(0..3)|index|{
+  makeSetup();raw_args[8]=3;var f=makeFrame();f.r9=stageMember(index);
+  const before=states[2];const effects=mutations;_=fileExecOperation(&f);
+  check(response==-13 and mutations==effects and std.meta.eql(before,states[2]),"ORDINARY_TOOL_CANNOT_GAIN_MAKE_ROLE");
+ }
+ recipes();
  std.debug.print("MAKE_COPY_PASS\n",.{});
 }
 '''
@@ -170,3 +231,18 @@ const DiskDevice=struct{fn readPackage(media:[]u8)bool{
 
     def test_actual_copy_authority_identity_and_all_exit_cleanup(self):
         self.run_program(process_source(), mapping=False)
+
+    def test_disk_profile_keeps_make_role_and_callback_denied(self):
+        source = process_source().rsplit('pub fn main()void{', 1)[0]
+        source = source.replace('const disk_development=false;', 'const disk_development=true;')
+        source += r'''
+pub fn main()void{
+ for(0..3)|case|{
+  makeSetup();switch(case){0=>raw_args[8]=3,1=>states[2].import_callback=true,2=>states[2].import_find=true,else=>unreachable,}
+  const before=states[2];const effects=mutations;_=fileExecOperation(&makeFrame());
+  check(response==-13 and mutations==effects and std.meta.eql(before,states[2]),"DISK_PROFILE_HAS_NO_MAKE_RECIPE_AUTHORITY");
+ }
+ std.debug.print("MAKE_COPY_PASS\n",.{});
+}
+'''
+        self.run_program(source, mapping=False, disk=True)

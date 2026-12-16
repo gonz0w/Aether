@@ -104,7 +104,9 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
     if (
 #ifdef AEFD_PACKAGE_HASH
         !AEFD_HASH_PROCESS_ROLE(b->hash_role) ||
-#ifdef AEFD_PACKAGE_IMPORT
+#ifdef AEFD_MAKE_RECIPES
+        b->hash_role != 3 || !f->find_callback_child ||
+#elif defined(AEFD_PACKAGE_IMPORT)
         (b->hash_role == 3 && (!f->find_callback_child || strcmp(path, "/pm/bin/sh"))) ||
 #endif
         !aefd_hash_arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, path, argv, envp)
@@ -112,7 +114,13 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
         b->identity.slot != 2 || !arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, argv, envp)
 #endif
     )
+#ifdef AEFD_MAKE_RECIPES
+        // Recipe commands must match a closed tool invocation, including
+        // its arguments and environment. A mismatch is an access refusal.
+        return -13;
+#else
         return -7;
+#endif
     int64_t result = aefd_native_enter(&b->context.native);
     if (result)
         return failed(f);
