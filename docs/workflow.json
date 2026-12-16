@@ -2852,6 +2852,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-BIN-WRITER",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1440,
+      "command": "Build --with-cc. Run compiler and pinned transfer checks. Separately review writer-seed, writer-source, writer-build and writer-cold before each offline boot. Allow 360 seconds per stage and stop on failure.",
+      "invariants": "Only the source step accepts the pinned zlib archive. Transfer no host executable. Keep existing libc indices, inherited streams, checked installation and stopped disk identities.",
+      "oracle": "Build unchanged bin-writer with Make, skip an unchanged target, run, install and remove the home copy. Verify and run the installed package after restart with text, binary and empty results.",
+      "gaps": "One upstream utility with fixed input grammar. No archive distribution, online acquisition or unrestricted application file access."
+    },
+    {
       "id": "AT-DEVELOPMENT-PROJECTS",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

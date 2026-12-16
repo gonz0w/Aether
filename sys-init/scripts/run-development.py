@@ -6,12 +6,14 @@ from contextlib import ExitStack
 import fcntl
 import hashlib
 import importlib
+import io
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 
 from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK
@@ -169,9 +171,13 @@ def source_inputs(path, digest, part=slice(None)):
     """Type pinned source as data using Zsh's quoted strings."""
     source = boot.regular(path).read_bytes()
     require(hashlib.sha256(source).hexdigest() == digest, 'unexpected source ' + path.name)
+    return quoted_source(source[part])
+
+
+def quoted_source(source):
     lines = [b"src=''\r"]
     chunk = bytearray()
-    for byte in source[part]:
+    for byte in source:
         token = {9: b'\\t', 10: b'\\n', 39: b"\\'", 92: b'\\\\'}.get(byte, bytes([byte]))
         if len(chunk) + len(token) > 60:
             lines.append(b"src+=$'" + chunk + b"'\r")
@@ -179,6 +185,27 @@ def source_inputs(path, digest, part=slice(None)):
         chunk.extend(token)
     lines.append(b"src+=$'" + chunk + b"'\r")
     return tuple(lines)
+
+
+def writer_inputs(archive):
+    """Read only the reviewed source member. Never unpack or run archive contents."""
+    pin = importlib.import_module('fetch-r1-zsh-sources').ARCHIVES['zlib-1.3.2.tar.gz'][1]
+    with boot.regular(archive).open('rb') as stream:
+        raw = stream.read(1502830 + 1)
+    require(len(raw) == 1502830 and hashlib.sha256(raw).hexdigest() == pin, 'unexpected zlib archive')
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as bundle:
+        member = bundle.getmember('zlib-1.3.2/contrib/puff/bin-writer.c')
+        require(member.isfile() and member.size == 748, 'unexpected bin-writer member')
+        with bundle.extractfile(member) as stream:
+            source = stream.read()
+    require(hashlib.sha256(source).hexdigest() ==
+            '3e425db304213f97b268a5372b606224e3ea72f3728d277e640bdc1ec5315cd8',
+            'unexpected bin-writer source')
+    rules = source_inputs(ROOT / 'pkg-mgr/recipes/bin-writer/Makefile',
+                          '2a606db9ed8dffd299c427abd6a73c31f568f7b3acead83285a981e2c3cb5efe')
+    return (rules + (b'print -rn -- "$src" > Makefile; print "RULES $? ${#src}"\r',)
+            + quoted_source(source)
+            + (b'print -rn -- "$src" > src/bin-writer.c; print "SRC $? ${#src}"\r',))
 
 
 STATS = {
@@ -256,8 +283,45 @@ LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'loc
                 'local-build', 'local-install', 'local-cold')
 PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
                   'project-rebuild', 'project-cold')
-CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
+CC_SEEDS = ('writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 CC_INPUTS = {
+    'writer-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        READ_CLOCK,
+        b'mkdir src; print "DIR $?"\r',
+        b'exit 0\r',
+    ),
+    'writer-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
+    'writer-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile bin-writer; print "BUILD $?"\r',
+        b'/pkg/make -f/home/Makefile bin-writer; print "SKIP $?"\r',
+        b'print "41 65 74 68 65 72 0a" > hex; print "INPUT $?"\r',
+        b'/bin/run bin-writer < hex > text; print "HOME $?"\r',
+        b'cat text; print "TEXT $?"\r',
+        b'pkg install bin-writer; print "ADD $?"\r',
+        b'rm bin-writer; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'writer-cold': (
+        READ_CLOCK,
+        b'[[ ! -e bin-writer ]]; print "GONE $?"\r',
+        b'pkg verify bin-writer; print "VERIFY $?"\r',
+        b'pkg run bin-writer < hex > copy; print "RUN $?"\r',
+        b'cat copy; print "COPY $?"\r',
+        b'print -rn -- "41,00,7A,21" > pairs; print "PAIRS $?"\r',
+        b'pkg run bin-writer < pairs > raw; print "BINARY $?"\r',
+        b'exec {fd}< raw; print "OPEN $?"\r',
+        b"IFS= read -r -u $fd -d '' left; print \"NUL $?\"\r",
+        b"IFS= read -r -u $fd -d '' right; print \"EOF $?\"\r",
+        b"[[ $left == A && $right == 'z!' ]]; print \"BYTES $?\"\r",
+        b'exec {fd}<&-; print "CLOSE $?"\r',
+        b'print -rn -- "" > empty; print "EMPTY $?"\r',
+        b'pkg run bin-writer < empty > zero; print "ZERO $?"\r',
+        b'[[ -f zero && ! -s zero ]]; print "SIZE $?"\r',
+        b'exit 0\r',
+    ),
     'project-seed': (
         b'pkg import make; print "MADD $?"\r',
         READ_CLOCK,
@@ -515,7 +579,24 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'project-seed':
+    if mode == 'writer-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
+    elif mode == 'writer-source':
+        children = 0
+        markers = (b'RULES 0 87', b'SRC 0 748', b'verified make 4.4.1\nMV 0')
+    elif mode == 'writer-build':
+        children = 4
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == [b'/bin/cc src/bin-writer.c -o bin-writer'],
+                'unexpected bin-writer recipe')
+        markers = (b'BUILD 0', b"make: 'bin-writer' is up to date.", b'SKIP 0', b'INPUT 0',
+                   b'HOME 0', b'Aether\nTEXT 0', b'installed bin-writer local\nADD 0', b'REMOVE 0')
+    elif mode == 'writer-cold':
+        children = 3
+        markers = (b'GONE 0', b'verified bin-writer local\nVERIFY 0', b'RUN 0', b'Aether\nCOPY 0',
+                   b'PAIRS 0', b'BINARY 0', b'OPEN 0', b'NUL 0', b'EOF 1', b'BYTES 0', b'CLOSE 0',
+                   b'EMPTY 0', b'ZERO 0', b'SIZE 0')
+    elif mode == 'project-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'DIRS 0', b'READY 0')
     elif mode == 'project-source':
@@ -649,7 +730,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode == 'project-rebuild')
+    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode in ('project-rebuild', 'writer-build'))
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
@@ -786,6 +867,8 @@ def selection(args, mode):
     package = getattr(args, 'package_disk', None)
     compiler = getattr(args, 'with_cc', False)
     require(sum((disk_profile, args.with_make, compiler)) <= 1, 'choose one development profile')
+    require((getattr(args, 'zlib_archive', None) is not None) == (mode == 'writer-source'),
+            'supply --zlib-archive only for writer-source')
     require(mode not in CC_INPUTS or compiler, 'compiler checks require --with-cc')
     require(not compiler or mode in (*CC_INPUTS, 'manual'), 'expected a compiler check')
     require(mode not in RECIPE_INPUTS or args.with_make, 'recipe checks require --with-make')
@@ -860,8 +943,9 @@ def run(args):
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
-            or mode in PROJECT_STAGES[1:3]):
-        inputs = inputs[:1] + example_inputs(mode) + inputs[1:]
+            or mode in PROJECT_STAGES[1:3] or mode == 'writer-source'):
+        transfer = writer_inputs(args.zlib_archive) if mode == 'writer-source' else example_inputs(mode)
+        inputs = inputs[:1] + transfer + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
         session.mkdir(mode=0o700)
@@ -913,6 +997,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in WRITER_STAGES[1:]
+                         or previous['mode'] == WRITER_STAGES[WRITER_STAGES.index(mode) - 1])
                     and (mode not in PROJECT_STAGES[1:]
                          or previous['mode'] == PROJECT_STAGES[PROJECT_STAGES.index(mode) - 1])
                     and (mode not in LOCAL_STAGES[1:]
@@ -983,6 +1069,7 @@ if __name__ == '__main__':
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
+    parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
     parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
