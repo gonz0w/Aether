@@ -288,6 +288,12 @@ effective flags, ordered patch bytes, stale pins, file types and
 unchanged inputs. The normal gate includes this check. No external
 package repository or build is required.
 
+Run `python3 -B tests/origins_make_build_test.py` for the private Make
+stage, exact correction and rejection cases. These synthetic tests also
+run in the normal gate. For a real offline build, follow the
+[Make stage instructions](ORIGINS-CHOICES.md#build-a-private-gnu-make-stage).
+Keep real package inputs and SDK products outside the fixture suite.
+
 ## Origins declared closure
 
 The normal gate also runs `python3 tests/origins-closure-cases.py`. The local host-review

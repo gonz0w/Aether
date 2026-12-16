@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-make-build",
+      "sources": ["origins_make_build.py", "tests/origins_make_build_test.py"],
+      "references": ["docs/ORIGINS-CHOICES.md", "docs/BINARY-PACKAGE.md"],
+      "tests": ["tests/origins_make_build_test.py"],
+      "oracle": "Verify the selected Make bootstrap, executable, notice and conditional manual in fresh private scratch.",
+      "gap": "Synthetic fixtures. Actual cross-builds require an offline guarded SDK and reviewed archive."
+    },
+    {
       "id": "origins-choices",
       "sources": [
         "tests/origins_choices.py",
@@ -301,6 +309,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-MAKE-BUILD",
+      "surface": "origins-make-build",
+      "owner": "pkg-mgr maintainer",
+      "family": "package choices",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_make_build_test.py",
+      "anchor": "def test_stage_choices(",
+      "clauses": ["#313 private Make stage"],
+      "oracle": "Keep the executable and COPYING. Select the manual independently of the optional bootstrap correction.",
+      "forbidden": "Implicit patches, user series execution, drift, overwrites or a successful stage after failure.",
+      "limits": "Synthetic host inputs. No SDK or target execution."
+    },
     {
       "id": "ORIGINS-CHOICES",
       "surface": "origins-choices",
