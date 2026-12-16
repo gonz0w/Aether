@@ -4,6 +4,22 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-choices",
+      "sources": [
+        "tests/origins_choices.py",
+        "tests/origins-choice-cases.py"
+      ],
+      "references": [
+        "docs/ORIGINS-CHOICES.md",
+        "docs/ORIGINS-SOURCE-INSPECTION.md"
+      ],
+      "tests": [
+        "tests/origins-choice-cases.py"
+      ],
+      "oracle": "Match independent intent, package, source, recipe and ordered patch bytes before reporting flags.",
+      "gap": "Read-only host inspection. No package execution, authority, dependency or SDK closure."
+    },
+    {
       "id": "base-install",
       "sources": ["base_install.py", "tests/base_install_test.py"],
       "references": ["docs/BASE-INSTALL.md", "../docs/NATIVE-ROOT-POOL.md", "../sys-init/docs/FIRST-BOOT.md"],
@@ -285,6 +301,22 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-CHOICES",
+      "surface": "origins-choices",
+      "owner": "pkg-mgr maintainer",
+      "family": "package choices",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins-choice-cases.py",
+      "anchor": "def test_manuals_and_ordered_series(",
+      "clauses": [
+        "#306 package choice inspection"
+      ],
+      "oracle": "Default, lean and explicit settings map to the expected stage option. Overlay order survives inspection.",
+      "forbidden": "Unpinned inputs, stale bases, combined series, unsupported flags or package state changes.",
+      "limits": "Synthetic local inputs. No native build or replacement permission."
+    },
     {
       "id": "ORIGINS-MAKE",
       "surface": "origins-make",

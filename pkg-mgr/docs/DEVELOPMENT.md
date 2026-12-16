@@ -280,6 +280,14 @@ See [the interface and limits](ORIGINS-SOURCE-INSPECTION.md). No runtime depende
 source admission or full schema/producer agreement follows from this host result.
 
 
+## Package choices
+
+Run `python3 -B tests/origins-choice-cases.py` for the read-only
+[choice inspector](ORIGINS-CHOICES.md). Synthetic host cases check
+effective flags, ordered patch bytes, stale pins, file types and
+unchanged inputs. The normal gate includes this check. No external
+package repository or build is required.
+
 ## Origins declared closure
 
 The normal gate also runs `python3 tests/origins-closure-cases.py`. The local host-review

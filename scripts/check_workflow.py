@@ -66,9 +66,11 @@ def check(root):
     for entry in approval['files']:
         if review['files'].get(entry['path']) != entry['sha256']:
             raise ValueError('approval and review content mismatch')
-    references = {str(p.relative_to(root))
-                  for p in (root / 'docs').glob('NATIVE-*.md')}
-    if not references or references != set(inventory['interfaces']):
+    markdown = {str(p.relative_to(root))
+                for p in (root / 'docs').glob('NATIVE-*.md')}
+    # This machine-readable interface is required even if its entry is removed.
+    references = markdown | {'docs/native-fs-package-hash-v1.json'}
+    if not markdown or references != set(inventory['interfaces']):
         raise ValueError('native reference coverage drift')
     tools = {str(p.relative_to(root)) for p in (root / 'scripts').glob('*.py')
              if '__main__' in p.read_text()}
