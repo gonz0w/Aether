@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Integer-only private AF09 carriers, shared by the entry and executable owner.
+#[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
+compile_error!("development compiler requires embedded Make");
 #[cfg(all(
     fs_development_make,
     not(all(
@@ -60,9 +62,9 @@ pub(crate) const fn hash_seed_mutations() -> u64 {
         at += 1;
     }
     assert!(if cfg!(fs_package_import) {
-        value <= (if cfg!(fs_development_make) { 96 } else { 80 })
+        value <= (if cfg!(fs_development_cc) { 192 } else if cfg!(fs_development_make) { 96 } else { 80 })
             && matches!(import_phase(), 1..=8)
-            && (!cfg!(fs_development_make) || value == 96 && import_phase() == 4)
+            && (!cfg!(fs_development_make) || value == (if cfg!(fs_development_cc) { 192 } else { 96 }) && import_phase() == 4)
     } else if cfg!(fs_package_mawk) || cfg!(fs_package_query) {
         value >= 13 && value <= 80
     } else {
@@ -85,7 +87,7 @@ pub(crate) const fn import_phase() -> u64 { 0 }
 const fn request_limit() -> u64 {
     if cfg!(fs_package_import) {
         match import_phase() {
-            4 => 8192,
+            4 => if cfg!(fs_development_cc) { 16384 } else { 8192 },
             5 | 6 => 512,
             7 => 2048,
             _ => 256,
@@ -98,7 +100,7 @@ const fn request_limit() -> u64 {
 mod import_request_tests {
     #[test]
     fn selected_import_request_ceiling_is_exact() {
-        let expected = [256, 256, 256, 8192, 512, 512, 2048, 256];
+        let expected = [256, 256, 256, if cfg!(fs_development_cc) { 16384 } else { 8192 }, 512, 512, 2048, 256];
         assert_eq!(super::request_limit(), expected[(super::import_phase() - 1) as usize]);
     }
 }
@@ -567,7 +569,7 @@ mod development_result_tests {
             if count == 0 { value.flags &= !ORDERED; }
             value.mutation_attempts = count;
             value.service.ready = 1;
-            value.service.requests = 120;
+            value.service.requests = mutation_limit() + 24;
             if count > 2 { value.service.txg = 1; value.service.state = 2; }
             assert!(value.valid(), "count {count}");
             if count == 0 {

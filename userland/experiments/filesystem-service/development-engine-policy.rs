@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! Object-bound flat home and package grants for the interactive development image.
+//! Object-bound home projects and package grants for the interactive development image.
 use super::*;
 #[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
 compile_error!("development cc requires embedded development Make");
 
 pub const IMPORT_PHASE: usize = 4;
-pub const HASH_SEED_MUTATIONS: usize = if cfg!(fs_development_make) { 96 } else { 80 };
+pub const HASH_SEED_MUTATIONS: usize = if cfg!(fs_development_cc) { 192 } else if cfg!(fs_development_make) { 96 } else { 80 };
 pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
 pub const QUERY_BYTES: [usize; 19] = [0; 19];
 const BYTECOUNT_BYTES: usize = 48 * 1024;
@@ -15,8 +15,8 @@ const TOYBOX_BYTES: usize = 196 * 1024;
 const TOYBOX_INSTALL_MUTATIONS: usize = 2 + (TOYBOX_BYTES - 64).div_ceil(4096);
 #[cfg(fs_development_make)]
 const MAKE_BYTES: usize = 352 * 1024;
-const LEASES: usize = 20;
-const HOME_BYTES: usize = if cfg!(fs_development_cc) { 32768 } else { 4096 };
+const LEASES: usize = if cfg!(fs_development_cc) { 40 } else { 20 };
+const HOME_BYTES: usize = if cfg!(fs_development_cc) { 65536 } else { 4096 };
 #[cfg(fs_development_cc)]
 #[path = "../../../pkg-mgr/development_name.rs"]
 mod local;
@@ -81,9 +81,18 @@ impl Guard {
             .copied()
             .ok_or(Error::Denied)
     }
+    fn project(&self, node: Node) -> bool {
+        cfg!(fs_development_cc) && self.leases.iter().flatten().any(|lease|
+            lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
+                && Self::same(self.home, lease.parent))
+    }
+    fn home_directory(&self, node: Node) -> bool {
+        Self::same(self.home, node) || self.project(node)
+    }
     fn flat(&self, parent: Node, name: &[u8]) -> bool {
         valid_name(name)
             && (Self::same(self.home, parent)
+                || self.project(parent) && project_name(name)
                 || Self::same(self.package, parent)
                     && (candidate_limit(name).is_some()
                         || matches!(name, b"bytecount" | b"wc" | b"toybox-dev")
@@ -104,7 +113,10 @@ impl Guard {
             } else {
                 self.home = Some(node);
             }
-        } else if node.kind != Kind::File {
+        } else if node.kind != Kind::File
+            && !(cfg!(fs_development_cc) && Self::same(self.home, parent)
+                && project_name(name) && node.kind == Kind::Directory)
+        {
             return Err(Error::Denied);
         }
         if let Some(lease) = self
@@ -142,6 +154,12 @@ impl Guard {
         });
         Ok(())
     }
+}
+fn project_name(name: &[u8]) -> bool {
+    (1..=63).contains(&name.len())
+        && name[0] != b'.' && name[0] != b'-'
+        && name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'.' | b'-'))
+        && !name.windows(2).any(|part| part == b"..")
 }
 fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
@@ -184,6 +202,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || m.uid != 1000
             || m.gid != 1000
             || m.links != 1 && node.kind == Kind::File
+            || cfg!(fs_development_cc) && node.kind == Kind::Directory
+                && Guard::same(self.import_guard.home, parent) && m.node.mode != 0o040700
         {
             return Err(Error::InvalidMetadata);
         }
@@ -217,10 +237,13 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let allowed = match operation {
             Mutation::MakeDirectory(name) => {
                 parent.identity() == self.root.identity() && matches!(*name, b"pkg" | b"home")
+                    || cfg!(fs_development_cc) && Guard::same(self.import_guard.home, parent)
+                        && project_name(name)
             }
             Mutation::Create(name) | Mutation::Remove(name) => {
                 valid_name(name)
-                    && (Guard::same(self.import_guard.home, parent)
+                    && (self.import_guard.home_directory(parent)
+                        && (!self.import_guard.project(parent) || project_name(name))
                         || Guard::same(self.import_guard.package, parent)
                             && candidate_limit(name).is_some())
             }
@@ -264,7 +287,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         bytes: &[u8],
     ) -> Result<(), Error> {
         let lease = self.import_guard.lease(file)?;
-        let maximum = if Guard::same(self.import_guard.home, lease.parent) {
+        let maximum = if self.import_guard.home_directory(lease.parent) {
             HOME_BYTES
         } else if Guard::same(self.import_guard.package, lease.parent) {
             candidate_limit(lease.name()).ok_or(Error::Denied)?
@@ -284,7 +307,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         Ok(())
     }
     pub(super) fn import_directory(&self, node: Node) -> Result<(), Error> {
-        (Guard::same(self.import_guard.home, node) || Guard::same(self.import_guard.package, node))
+        (self.import_guard.home_directory(node) || Guard::same(self.import_guard.package, node))
             .then_some(())
             .ok_or(Error::Denied)
     }
@@ -381,7 +404,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || lease.parent.identity() != source.node.identity()
             || lease.name() != from
             || file.node.kind != Kind::File
-            || !(Guard::same(self.import_guard.home, source.node) || publish)
+            || !(self.import_guard.home_directory(source.node) || publish)
+            || self.import_guard.project(source.node) && (!project_name(from) || !project_name(to))
         {
             return Err(Error::Denied);
         }
@@ -468,6 +492,8 @@ mod development_tests {
         make_published: bool,
         make_occupied: bool,
         renamed: bool,
+        project_renamed: bool,
+        project_exists: bool,
         size: u64,
         publication: Option<Rc<Cell<Publication>>>,
         publication_fault: PublicationFault,
@@ -497,7 +523,7 @@ mod development_tests {
             id,
             1,
             size,
-            if id <= 3 { Kind::Directory } else { Kind::File },
+            if id <= 3 || id == 11 { Kind::Directory } else { Kind::File },
         )
     }
     impl Backend for Storage {
@@ -518,6 +544,9 @@ mod development_tests {
                 (2, b"make-candidate") if !self.make_published => Ok(node(9, 0)),
                 (2, b"make") if self.make_published => Ok(node(9, 0)),
                 (2, b"make") if self.make_occupied => Ok(node(10, 0)),
+                (3, b"src") if self.project_exists => Ok(node(11, 1)),
+                (11, b"unit.c") if !self.project_renamed => Ok(node(12, self.size)),
+                (11, b"saved.c") if self.project_renamed => Ok(node(12, self.size)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
                 (3, b"saved") if self.renamed => Ok(node(5, self.size)),
                 _ => Err(Error::Backend(2)),
@@ -540,7 +569,8 @@ mod development_tests {
                 },
                 parent: match n.object {
                     4 | 6 | 7 | 8 | 9 | 10 => 2,
-                    5 => 3,
+                    5 | 11 => 3,
+                    12 => 11,
                     _ => 1,
                 },
                 links: 1,
@@ -563,7 +593,7 @@ mod development_tests {
             if self.fail {
                 return Err(Lost);
             }
-            if n.object == 5 {
+            if matches!(n.object, 5 | 12) {
                 self.size = self.size.max(offset + bytes.len() as u64);
             }
             Ok(Completion {
@@ -573,8 +603,19 @@ mod development_tests {
                 state: 2,
             })
         }
-        fn mutate(&mut self, _: Node, _: Namespace<'_>, _: Utc) -> Result<Completion, Lost> {
-            unreachable!()
+        fn mutate(&mut self, parent: Node, operation: Namespace<'_>, _: Utc) -> Result<Completion, Lost> {
+            assert_eq!(parent.object, 3);
+            assert!(matches!(operation, Namespace::MakeDirectory { name: b"src", uid: 1000, gid: 1000 }));
+            self.effects += 1;
+            self.project_exists = true;
+            Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 })
+        }
+        fn directory_entries(&mut self, directory: Node, out: &mut [u8; MAX_READ]) -> Result<usize, Error> {
+            assert_eq!(directory.object, 11);
+            out[..8].copy_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
+            out[8..12].copy_from_slice(&[6, 0, 8, 0]);
+            out[12..18].copy_from_slice(b"unit.c");
+            Ok(18)
         }
         fn import_mutation(
             &mut self,
@@ -606,6 +647,8 @@ mod development_tests {
                         self.gc_published = true;
                     } else if child.object == 9 {
                         self.make_published = true;
+                    } else if child.object == 12 {
+                        self.project_renamed = true;
                     } else {
                         self.renamed = true;
                     }
@@ -643,6 +686,8 @@ mod development_tests {
                 make_published: false,
                 make_occupied: false,
                 renamed: false,
+                project_renamed: false,
+                project_exists: true,
                 size: 0,
                 publication: None,
                 publication_fault: PublicationFault::None,
@@ -676,6 +721,61 @@ mod development_tests {
             .unwrap();
         (owner, admin, pkg, home)
     }
+    #[test]
+    fn development_project_directories_require_the_compiler_and_one_observed_level() {
+        let (mut owner, admin, pkg, home) = setup();
+        let home_node = owner.handles[owner.open(1, admin.session, home.handle).unwrap()].unwrap().node;
+        for bad in [b"".as_slice(), b".", b"..", b".hidden", b"-flag", b"a..b", b"a/b", b"a b", &[b'a'; 64]] {
+            assert!(!project_name(bad));
+            assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(bad)), Err(Error::Denied));
+        }
+        assert!(project_name(b"src-build_2.c"));
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"src")).is_ok(), cfg!(fs_development_cc));
+        if cfg!(fs_development_cc) {
+            owner.backend.as_mut().unwrap().project_exists = false;
+            owner.namespace(1, admin.session, home.handle, Mutation::MakeDirectory(b"src")).unwrap();
+        }
+        let project = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL);
+        if !cfg!(fs_development_cc) {
+            assert_eq!(project, Err(Error::Denied));
+            return;
+        }
+        let project = project.unwrap();
+        let directory = owner.handles[owner.open(1, admin.session, project.handle).unwrap()].unwrap().node;
+        assert_eq!(owner.import_directory(directory), Ok(()));
+        let mut listing = [0; MAX_READ];
+        assert_eq!(owner.directory_entries(1, admin.session, project.handle, &mut listing).unwrap(), 18);
+        assert_eq!(&listing[12..18], b"unit.c");
+        assert_eq!(owner.hash_namespace(directory, &Mutation::Create(b"new.c")), Ok(()));
+        assert_eq!(owner.hash_namespace(directory, &Mutation::Remove(b"unit.c")), Ok(()));
+        assert_eq!(owner.hash_namespace(directory, &Mutation::MakeDirectory(b"deep")), Err(Error::Denied));
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::RemoveDirectory(b"src")), Err(Error::Denied));
+        assert_eq!(owner.import_directory(node(99, 0)), Err(Error::Denied));
+        assert_eq!(owner.hash_lookup(Node::new(directory.object, 2, 0, Kind::Directory), b"unit.c"), Err(Error::Denied));
+        assert_eq!(owner.import_guard.observe(directory, b"deep", Node::new(13, 1, 0, Kind::Directory)), Err(Error::Denied));
+        assert_eq!(owner.import_guard.observe(home_node, b"alias", directory), Err(Error::InvalidMetadata));
+        let file = owner.lookup(1, admin.session, project.handle, b"unit.c", Rights::new(22).unwrap()).unwrap();
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"int unit;" ).unwrap().bytes, 9);
+        assert_eq!(owner.import_rename(1, admin.session, (project.handle, home.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Denied));
+        assert_eq!(owner.import_rename(1, admin.session, (project.handle, pkg.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Denied));
+        owner.import_rename(1, admin.session, (project.handle, project.handle), file.handle, b"unit.c", b"saved.c").unwrap();
+        assert_eq!(owner.import_guard.lease(node(12, 9)).unwrap().name(), b"saved.c");
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 3);
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_project_observation_stops_before_the_forty_first_object() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let home_node = owner.handles[owner.open(1, admin.session, home.handle).unwrap()].unwrap().node;
+        assert_eq!(LEASES, 40);
+        for index in 0..38 {
+            let name = [b'f', b'A' + index];
+            owner.import_guard.observe(home_node, &name, node(100 + index as u64, 0)).unwrap();
+        }
+        assert_eq!(owner.import_guard.observe(home_node, b"overflow", node(200, 0)), Err(Error::Full));
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::Create(b"overflow")), Err(Error::Full));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
     #[cfg(not(fs_development_make))]
     #[test]
     fn development_default_denies_make_names_and_retains_eighty_attempts() {
@@ -693,14 +793,14 @@ mod development_tests {
     #[test]
     fn development_make_checks_budget_bounds_held_pair_and_nonreplacement() {
         let (mut owner, admin, pkg, home) = setup();
-        assert_eq!(MUTATION_LIMIT, 96);
+        assert_eq!(MUTATION_LIMIT, if cfg!(fs_development_cc) { 192 } else { 96 });
         for (name, attempts) in [
             (b"candidate".as_slice(), 14),
             (b"wc-candidate", 27),
             (b"toybox-dev-candidate", 51),
             (b"make-candidate", 90),
         ] {
-            owner.writes = 96 - attempts;
+            owner.writes = MUTATION_LIMIT - attempts;
             assert_eq!(
                 owner.hash_namespace(node(2, 0), &Mutation::Create(name)),
                 Ok(())
@@ -785,7 +885,7 @@ mod development_tests {
         assert_eq!(owner.mutation_attempts(), 0);
         assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
         owner.backend.as_mut().unwrap().make_occupied = false;
-        owner.writes = 96;
+        owner.writes = MUTATION_LIMIT;
         assert_eq!(
             owner.import_rename(
                 1,
@@ -797,7 +897,7 @@ mod development_tests {
             ),
             Err(Error::WriteLimit)
         );
-        owner.writes = 95;
+        owner.writes = MUTATION_LIMIT - 1;
         owner
             .import_rename(
                 1,
@@ -808,7 +908,7 @@ mod development_tests {
                 b"make",
             )
             .unwrap();
-        assert_eq!(owner.mutation_attempts(), 96);
+        assert_eq!(owner.mutation_attempts(), MUTATION_LIMIT);
         assert_eq!(owner.import_guard.lease(object).unwrap().name(), b"make");
         assert_eq!(owner.hash_write(object, 0, b"x"), Err(Error::Denied));
         assert_eq!(
@@ -915,7 +1015,7 @@ mod development_tests {
         );
         assert_eq!(
             HOME_BYTES,
-            if cfg!(fs_development_cc) { 32768 } else { 4096 }
+            if cfg!(fs_development_cc) { 65536 } else { 4096 }
         );
         owner.writes = MUTATION_LIMIT;
         assert_eq!(
@@ -926,17 +1026,17 @@ mod development_tests {
     }
     #[cfg(fs_development_cc)]
     #[test]
-    fn development_compiler_home_accepts_eight_chunks_and_refuses_a_ninth() {
+    fn development_compiler_home_accepts_sixteen_chunks_and_refuses_a_seventeenth() {
         let (mut owner, admin, _pkg, home) = setup();
         let file = owner.lookup(1, admin.session, home.handle, b"note",
             Rights::new(22).unwrap()).unwrap();
-        for chunk in 0..8 {
+        for chunk in 0..16 {
             assert_eq!(owner.write(1, admin.session, file.handle,
                 chunk * 4096, &[1; 4096]).unwrap().bytes, 4096);
         }
-        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 32768);
-        assert_eq!(owner.write(1, admin.session, file.handle, 32768, &[1]), Err(Error::Denied));
-        assert_eq!(owner.backend.as_ref().unwrap().effects, 8);
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 65536);
+        assert_eq!(owner.write(1, admin.session, file.handle, 65536, &[1]), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 16);
     }
     #[test]
     fn development_local_package_uses_only_its_own_stage() {
@@ -948,11 +1048,11 @@ mod development_tests {
         }
         let stage = b"stage-freq";
         assert_eq!(owner.hash_lookup(parent, b"local-freq").is_ok(), cfg!(fs_development_cc));
-        assert_eq!(candidate_limit(stage), cfg!(fs_development_cc).then_some(32832));
+        assert_eq!(candidate_limit(stage), cfg!(fs_development_cc).then_some(65600));
         assert_eq!(candidate_limit(b"local-freq"), None);
         assert_eq!(owner.hash_namespace(parent, &Mutation::Create(b"local-freq")), Err(Error::Denied));
         if cfg!(fs_development_cc) {
-            owner.writes = MUTATION_LIMIT - 10;
+            owner.writes = MUTATION_LIMIT - 18;
             assert_eq!(owner.hash_namespace(parent, &Mutation::Create(stage)), Err(Error::WriteLimit));
             owner.writes -= 1;
             assert_eq!(owner.hash_namespace(parent, &Mutation::Create(stage)), Ok(()));

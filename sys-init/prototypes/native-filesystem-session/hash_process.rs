@@ -523,6 +523,32 @@ mod tests {
         assert_eq!(tree.counts(), Ok((0, 0)));
         assert!((1..PEERS).all(|i| tree.at(i).is_none()));
     }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_compiler_reuses_settled_slots_through_generation_96() {
+        assert_eq!(fd_startup::PROCESS_GENERATIONS, 96);
+        let (mut tree, parent) = root();
+        let mut old = None;
+        for sequence in 1..=96 * (PEERS as u64 - 1) {
+            let child = fork(&mut tree, parent, sequence);
+            assert_eq!(child.epoch, (sequence as u32 - 1) / (PEERS as u32 - 1) + 1);
+            if let Some(stale) = old {
+                assert_eq!(tree.peer(stale), Err(-9));
+            }
+            assert_eq!(tree.stage(parent, sequence + 1, sequence + 1000), Err(-11));
+            tree.terminal(child, (1, 1, 1)).unwrap();
+            assert_eq!(tree.reaped(parent, child), Err(-11));
+            for kind in [Settlement::Streams, Settlement::Files,
+                         Settlement::Endpoints, Settlement::NativeReclaim] {
+                tree.settled(child, kind, 0).unwrap();
+            }
+            assert_eq!(tree.reaped(parent, child), Ok(0));
+            old = Some(child);
+        }
+        assert_eq!(tree.counts(), Ok((768, 768)));
+        assert_eq!(tree.stage(parent, 769, 1000), Err(-28));
+        assert_eq!(tree.epochs[1..], [96; 8]);
+    }
     #[test]
     fn staged_and_stale_peers_never_acquire_shell_authority() {
         let (mut t, r) = root();

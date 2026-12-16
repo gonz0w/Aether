@@ -8,6 +8,7 @@ pub struct Identity {
     pub pid: u32,
     pub memory: u64,
 }
+const PROCESS_GENERATIONS: u32 = if cfg!(fs_development_cc) { 96 } else if cfg!(native_package_import) { 48 } else { 15 };
 
 impl Identity {
     /// Caller must already own the kernel-admitted instance and its channel.
@@ -20,7 +21,7 @@ impl Identity {
             4
         })
             .contains(&slot)
-            || !(1..=if cfg!(native_package_import) { 48 } else { 15 }).contains(&epoch)
+            || !(1..=PROCESS_GENERATIONS).contains(&epoch)
         {
             return Err(-22);
         }
@@ -55,7 +56,7 @@ pub fn greeting(identity: Identity, shell: u32, parent: u32) -> Result<[u8; 32],
                 identity.epoch != 1 || parent != 11
             } else {
                 parent != 13
-                    && !((2..=9).contains(&(suffix % 11)) && (1..=48).contains(&(suffix / 11)))
+                    && !((2..=9).contains(&(suffix % 11)) && (1..=PROCESS_GENERATIONS).contains(&(suffix / 11)))
                     || parent == identity.pid
             }
         {
@@ -100,6 +101,25 @@ mod tests {
         )
         .unwrap()
     }
+    #[cfg(native_package_import)]
+    #[test]
+    fn import_identity_generation_limit_preserves_complete_parent_identity() {
+        let maximum = if cfg!(fs_development_cc) { 96 } else { 48 };
+        for epoch in 1..=maximum {
+            for slot in 2..=9 {
+                let child = id(slot, epoch);
+                assert_eq!(child.pid, epoch * 11 + slot + 1);
+                assert!(greeting(child, 1, 13).is_ok());
+                let parent = id(if slot == 9 { 8 } else { 9 }, epoch);
+                assert!(greeting(child, 1, parent.pid).is_ok());
+                assert_eq!(greeting(child, 1, child.pid), Err(-9));
+            }
+        }
+        let next = maximum + 1;
+        assert_eq!(Identity::admitted(2, next, 0xb0000000 | u64::from(next) << 8 | 3), Err(-22));
+        assert_eq!(greeting(id(2, 1), 1, next * 11 + 4), Err(-9));
+    }
+    #[cfg(not(native_package_import))]
     #[test]
     fn actual_boot_parent_and_all_copied_child_identities() {
         for shell in 1..=3 {
@@ -119,6 +139,7 @@ mod tests {
             }
         }
     }
+    #[cfg(not(native_package_import))]
     #[test]
     fn invalid_and_forged_admissions_do_not_produce_startup() {
         for slot in [0, 5, 6, u32::MAX] {

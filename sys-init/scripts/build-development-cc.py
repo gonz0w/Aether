@@ -18,10 +18,10 @@ SOURCE = ROOT / 'userland/experiments/filesystem-service'
 ARCHIVE_BYTES = 708943
 ARCHIVE_SHA256 = 'd63c113bcdd657f51c8ee197a0b0a24203603313e19a52b5f678d40ab7f5df35'
 LICENSE_SHA256 = '512d2d21b6b3384ba64781abb0208a1b87740bc31e2df48e2b206ddb7e4d5779'
-SLOT_BYTES = 32768
-DATA_BYTES = 32768
-# Fit the complete AEDEVCC3 row, including header, notice and three fields.
-COMBINED_BYTES = 416 * 1024 - 64 - 26428 - 72
+SLOT_BYTES = 65536
+DATA_BYTES = 65536
+# Fit the complete AEDEVCC4 row, including header, notice and three fields.
+COMBINED_BYTES = 480 * 1024 - 64 - 26428 - 72
 CONFIG = '''#define TCC_VERSION "0.9.27"
 #define CONFIG_TCC_STATIC 1
 #define CONFIG_TCCBOOT 1
@@ -224,7 +224,7 @@ pub fn main() !void {
     delta = runner_data(runner.read_bytes(), int(slot[0][2], 16), symbols)
     run([*flags, f'-DAETHER_CC_DATA_DELTA={delta}U', '-c', SOURCE / 'development-cc.c', '-o', work / 'cc.o'])
     link('cc')
-    if (not 64 <= cc.stat().st_size <= 320 * 1024 or not SLOT_BYTES <= runner.stat().st_size <= 112 * 1024
+    if (not 64 <= cc.stat().st_size <= 320 * 1024 or not SLOT_BYTES <= runner.stat().st_size <= 160 * 1024
             or cc.stat().st_size + runner.stat().st_size > COMBINED_BYTES):
         raise ValueError('compiler and runner exceed the combined fit')
     (work / 'COPYING').write_bytes((src / 'COPYING').read_bytes())

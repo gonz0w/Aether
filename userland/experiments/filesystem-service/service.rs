@@ -36,7 +36,7 @@ pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 16;
 #[cfg(fs_package_import)]
 pub const REQUESTS: usize = match filesystem_policy::IMPORT_PHASE {
-    4 => 8192,
+    4 => if cfg!(fs_development_cc) { 16384 } else { 8192 },
     5 | 6 => 512,
     7 => 2048,
     _ => 256,
@@ -482,3 +482,9 @@ pub const MAGIC: &[u8; 8] = b"AFSRPC09";
 mod home_service;
 #[cfg(fs_home_wire)]
 pub use home_service::run_home;
+
+#[cfg(all(test, fs_development))]
+#[test]
+fn development_realtime_profile_keeps_its_exact_request_limit() {
+    assert_eq!(REQUESTS, if cfg!(fs_development_cc) { 16384 } else { 8192 });
+}

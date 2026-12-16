@@ -183,10 +183,11 @@ class Transfer:
             return
 
 
-def run_session(transfer, started, deadline, manual, failure, inputs, pending_signal, ready_marker=PROMPT):
+def run_session(transfer, started, deadline, manual, failure, inputs, pending_signal,
+                ready_marker=PROMPT, session_seconds=SESSION_SECONDS):
     record = transfer.record
     prompt_by = started + FIRST_PROMPT_SECONDS
-    active_until = min(deadline, started + SESSION_SECONDS) - STOP_SECONDS
+    active_until = min(deadline, started + session_seconds) - STOP_SECONDS
     prompt_cursor = 0
     stage = 0
     while True:
@@ -273,7 +274,7 @@ def stop(child, transfer, record, owned, deadline):
 
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
-            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=()):
+            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
         raise ValueError('invalid serial stdout limit')
@@ -283,6 +284,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         raise ValueError('expanded serial stdout requires a fixed noninteractive command')
     if (manual and failure) or ((manual or failure) and inputs):
         raise ValueError('select one serial input mode')
+    if type(compiler_manual) is not bool or compiler_manual and not manual:
+        raise ValueError('extended compiler session requires manual input')
     if any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
            and item != INTERRUPT_CHECK)
            for item in inputs):
@@ -290,13 +293,15 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
     if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL:
         raise ValueError('default SIGCHLD required for direct-child ownership')
 
+    session_seconds, total_seconds = (900, 930) if compiler_manual else (SESSION_SECONDS, TOTAL_SECONDS)
     started = time.monotonic()
-    deadline = started + TOTAL_SECONDS
+    deadline = started + total_seconds
     child = transfer = None
     owned = False
     record = dict(status='failed', terminal=None, group_absent=False, host_stop_confirmed=False,
                   stdout_eof=False, stderr_eof=False, stop_signal_sent=False, input_bytes=0,
                   input_stages=[], qemu_process_file_limit=file_limit, stdout_limit_bytes=stdout_limit)
+    record.update(session_seconds=session_seconds, total_seconds=total_seconds)
     try:
         with interrupts() as pending_signal, terminal(manual):
             try:
@@ -315,13 +320,14 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                     raise RuntimeError('emulator did not enter its own group and session')
                 if child.stdin is not None:
                     os.set_blocking(child.stdin.fileno(), False)
-                record['terminal'] = run_session(transfer, started, deadline, manual, failure, inputs, pending_signal, ready_marker)
+                record['terminal'] = run_session(transfer, started, deadline, manual, failure, inputs,
+                                                 pending_signal, ready_marker, session_seconds)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 record['error'] = str(error)
             finally:
                 if child is not None:
                     try:
-                        stop_by = min(deadline, started + SESSION_SECONDS, time.monotonic() + STOP_SECONDS)
+                        stop_by = min(deadline, started + session_seconds, time.monotonic() + STOP_SECONDS)
                         stop(child, transfer, record, owned, stop_by)
                     except (OSError, subprocess.SubprocessError) as error:
                         record['stop_error'] = str(error)
@@ -345,6 +351,6 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
     if (record['terminal'] and record['host_stop_confirmed'] and record['capture_complete']
             and record['stop_signal_sent'] and record.get('display_complete', True)
             and not any(key in record for key in ('error', 'stop_error', 'terminal_error'))
-            and record['elapsed_seconds'] < TOTAL_SECONDS):
+            and record['elapsed_seconds'] < total_seconds):
         record['status'] = 'complete'
     return raw, record

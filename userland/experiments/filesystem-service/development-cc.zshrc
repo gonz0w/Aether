@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 # This read-only startup belongs to the explicit development image.
-zmodload -F zsh/files b:zf_mv b:zf_rm
-alias mv=zf_mv rm=zf_rm
+zmodload -F zsh/files b:zf_mv b:zf_rm b:zf_mkdir
+alias mv=zf_mv rm=zf_rm mkdir=zf_mkdir
 pkg() {
     local result operation package
     if [[ $1 == run ]]; then

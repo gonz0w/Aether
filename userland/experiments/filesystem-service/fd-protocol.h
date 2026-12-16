@@ -19,7 +19,11 @@
 #define AEFD_PEER_COUNT 9U
 #define AEFD_PIPE_GENERATIONS 64U
 #define AEFD_PID_STRIDE 11U
+#if defined(AEFD_DEVELOPMENT_CC) || defined(AEFD_CC_GENERATIONS)
+#define AEFD_PROCESS_GENERATIONS 96U
+#else
 #define AEFD_PROCESS_GENERATIONS 48U
+#endif
 /* Owner namespace nodes are zero-based; metadata publishes node + 1. */
 #define AEFD_METADATA_INODE_MAX 108U
 #elif defined(AEFD_PACKAGE_QUERY)

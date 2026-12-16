@@ -45,8 +45,10 @@ const RUN_COMMAND: u8 = 25;
 const LOCAL_INSTALL: u8 = 26;
 #[cfg(fs_development_cc)]
 const LOCAL_VERIFY: u8 = 27;
+const PROJECT: u8 = 28;
+const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
 const BASE: u8 = if cfg!(fs_development_cc) {
-    28
+    PROJECT + PROJECTS as u8
 } else if cfg!(fs_development_make) {
     24
 } else {
@@ -70,7 +72,7 @@ fn import_package(node: u8) -> Package {
         _ => Package::ToyboxDev,
     }
 }
-const LIMIT: usize = if cfg!(fs_development_cc) { 32768 } else { 4096 };
+const LIMIT: usize = if cfg!(fs_development_cc) { 65536 } else { 4096 };
 #[derive(Clone, Copy)]
 pub struct Open {
     pub node: u8,
@@ -114,6 +116,9 @@ pub struct Source<T: Channel> {
     image: &'static mut [u8],
     workspace: [u8; 4096],
     leaves: [Leaf; 16],
+    // Stable cwd and descriptor identities. Project directories cannot be
+    // removed or renamed. A name is bound only after a physical lookup.
+    projects: [[u8; 64]; PROJECTS],
     listing: [u8; LISTING_BYTES],
     listing_len: usize,
     install_next: Option<(Package, usize)>,
@@ -127,15 +132,31 @@ pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     } else {
         return Err(-13);
     };
-    if name.is_empty()
-        || name.len() > 64
-        || matches!(name, b"." | b".." | b".terminfo")
-        || name.contains(&0)
-        || name.contains(&b'/')
-    {
-        return Err(-13);
+    #[cfg(fs_development_cc)]
+    if let Some((parent, child)) = project_parts(name) {
+        return (name.len() <= 64 && cc_name(parent, false) && cc_name(child, false))
+            .then_some(name).ok_or(-13);
     }
-    Ok(name)
+    flat_home(name).then_some(name).ok_or(-13)
+}
+fn flat_home(name: &[u8]) -> bool {
+    (1..=64).contains(&name.len())
+        && !matches!(name, b"." | b".." | b".terminfo")
+        && !name.contains(&0) && !name.contains(&b'/')
+}
+fn project_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    if !cfg!(fs_development_cc) {
+        return None;
+    }
+    let slash = name.iter().position(|&c| c == b'/')?;
+    Some((&name[..slash], &name[slash + 1..]))
+}
+#[cfg(fs_development_cc)]
+pub(super) fn cc_path(name: &[u8], source: bool) -> bool {
+    match project_parts(name) {
+        Some((parent, child)) => name.len() <= 63 && cc_name(parent, false) && cc_name(child, source),
+        None => cc_name(name, source),
+    }
 }
 #[cfg(fs_development_cc)]
 pub(super) fn cc_name(name: &[u8], source: bool) -> bool {
@@ -239,8 +260,15 @@ fn build_artifact(name: &[u8], raw: &[u8]) -> bool {
     raw.starts_with(b"AETC0003") && package::valid_native_code(raw)
 }
 
+fn directory_name(bytes: &[u8; 64]) -> &[u8] {
+    &bytes[..bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len())]
+}
+fn project(node: u8) -> bool {
+    (PROJECT..BASE).contains(&node)
+}
 fn readable_directory(node: u8) -> Result<(), i64> {
     match node {
+        _ if project(node) => Ok(()),
         PM => Ok(()),
         ROOT | PKG | TERM_DIR => Err(-13),
         _ => Err(-20),
@@ -248,9 +276,14 @@ fn readable_directory(node: u8) -> Result<(), i64> {
 }
 
 // Client::query_directory has checked framing, uniqueness and EOF. Validate
-// the entire flat home view before emitting even the first short read.
+// the complete directory before emitting even the first short read.
+#[cfg(test)]
 fn home_entries(snapshot: &[u8], offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
+    directory_entries(snapshot, offset, out, false)
+}
+fn directory_entries(snapshot: &[u8], offset: u64, out: &mut [u8], _home: bool) -> Result<(usize, u64), i64> {
     let mut names = [&[][..]; 2 + 16];
+    let mut kinds = [4u8; 2 + 16];
     names[0] = b".";
     names[1] = b"..";
     let mut count = 2;
@@ -258,10 +291,14 @@ fn home_entries(snapshot: &[u8], offset: u64, out: &mut [u8]) -> Result<(usize, 
     while !entries.is_empty() {
         let len = u16::from_le_bytes([entries[0], entries[1]]) as usize;
         let name = &entries[4..4 + len];
-        if entries[2] != 8 || home_name(PM, name)? != name {
+        let valid = entries[2] == 8 && flat_home(name);
+        #[cfg(fs_development_cc)]
+        let valid = valid || _home && entries[2] == 4 && cc_name(name, false);
+        if !valid {
             return Err(-13);
         }
         names[count] = name;
+        kinds[count] = entries[2];
         count += 1;
         entries = &entries[4 + len..];
     }
@@ -288,7 +325,7 @@ fn home_entries(snapshot: &[u8], offset: u64, out: &mut [u8]) -> Result<(usize, 
         record[..8].copy_from_slice(&(u64::from(id) + 1).to_le_bytes());
         record[8..16].copy_from_slice(&next.to_le_bytes());
         record[16..18].copy_from_slice(&(len as u16).to_le_bytes());
-        record[18] = if index < 2 { 4 } else { 8 };
+        record[18] = kinds[index];
         record[19..19 + name.len()].copy_from_slice(name);
         used += len;
     }
@@ -334,6 +371,7 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).payload).write(payload);
             core::ptr::addr_of_mut!((*p).image).write(&mut []);
             core::ptr::addr_of_mut!((*p).workspace).write_bytes(0, 1);
+            core::ptr::addr_of_mut!((*p).projects).write_bytes(0, 1);
             core::ptr::addr_of_mut!((*p).leaves).write([Leaf::EMPTY; 16]);
             core::ptr::addr_of_mut!((*p).listing).write([0; LISTING_BYTES]);
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
@@ -351,18 +389,32 @@ impl<T: Channel> Source<T> {
         Ok(())
     }
     pub fn is_directory(&self, node: u8) -> bool {
-        node <= PKG || node == TERM_DIR
+        node <= PKG || node == TERM_DIR || project(node)
     }
     pub fn getdents(&mut self, dir: u8, offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
         readable_directory(dir)?;
         let home = self.client.home().map_err(error)?;
-        let size = self
-            .client
-            .query_directory(home, &mut self.workspace)
-            .map_err(error)?;
-        home_entries(&self.workspace[..size], offset, out)
+        let handle = if dir == PM {
+            home
+        } else {
+            let name = self.projects[usize::from(dir - PROJECT)];
+            // A listing requires LOOKUP | READ on the directory itself.
+            self.client.lookup(home, directory_name(&name), 3).map_err(error)?.handle
+        };
+        let size = self.client.query_directory(handle, &mut self.workspace);
+        if dir != PM {
+            self.client.close(handle).map_err(error)?;
+        }
+        directory_entries(&self.workspace[..size.map_err(error)?], offset, out, dir == PM)
     }
     pub fn path(&self, node: u8, out: &mut [u8]) -> Result<usize, i64> {
+        if project(node) {
+            let name = directory_name(&self.projects[usize::from(node - PROJECT)]);
+            out[..6].copy_from_slice(b"/home/");
+            out[6..6 + name.len()].copy_from_slice(name);
+            out[6 + name.len()] = 0;
+            return Ok(7 + name.len());
+        }
         let path: &[u8] = match node {
             ROOT => b"/\0",
             PM => b"/home\0",
@@ -372,6 +424,74 @@ impl<T: Channel> Source<T> {
         };
         out[..path.len()].copy_from_slice(path);
         Ok(path.len())
+    }
+    fn scoped_name<'a>(&self, dir: u8, path: &'a [u8], buf: &'a mut [u8; 64]) -> Result<&'a [u8], i64> {
+        if !project(dir) || path.starts_with(b"/") {
+            return home_name(dir, path);
+        }
+        let parent = directory_name(&self.projects[usize::from(dir - PROJECT)]);
+        let child = path.strip_prefix(b"./").unwrap_or(path);
+        let n = parent.len() + 1 + child.len();
+        if !flat_home(child) || n > buf.len() {
+            return Err(-13);
+        }
+        buf[..parent.len()].copy_from_slice(parent);
+        buf[parent.len()] = b'/';
+        buf[parent.len() + 1..n].copy_from_slice(child);
+        home_name(PM, &buf[..n])
+    }
+
+    // Walk only from held home. Acquire and close the parent within the
+    // operation, including when a child lookup or mutation fails.
+    fn in_parent<R>(&mut self, name: &[u8], f: impl FnOnce(&mut Client<T>, Handle, &[u8]) -> Result<R, Error>) -> Result<R, Error> {
+        let home = self.client.home()?;
+        let Some((parent, child)) = project_parts(name) else {
+            return f(&mut self.client, home, name);
+        };
+        let entry = self.client.lookup(home, parent, 31)?;
+        let result = if entry.kind == Kind::Directory {
+            f(&mut self.client, entry.handle, child)
+        } else {
+            Err(Error::Remote(-20))
+        };
+        self.client.close(entry.handle).and(result)
+    }
+    fn lookup_home(&mut self, name: &[u8], rights: u8) -> Result<filesystem_client::Entry, Error> {
+        self.in_parent(name, |client, parent, child| client.lookup(parent, child, rights))
+    }
+    fn mutate_home(&mut self, name: &[u8], create: bool) -> Result<(), i64> {
+        self.in_parent(name, |client, parent, child| {
+            let op = if create { NamespaceMutation::Create(child) } else { NamespaceMutation::Remove(child) };
+            client.namespace(parent, op).map(|_| ()).map_err(|failure| failure.error)
+        }).map_err(error)
+    }
+    #[cfg(fs_development_cc)]
+    pub fn mkdir(&mut self, dir: u8, path: &[u8]) -> Result<(), i64> {
+        let name = home_name(dir, path)?;
+        if !cc_name(name, false) {
+            return Err(-13);
+        }
+        let home = self.client.home().map_err(error)?;
+        match self.client.lookup(home, name, 18) {
+            Ok(entry) => {
+                self.client.close(entry.handle).map_err(error)?;
+                return Err(-17);
+            }
+            Err(Error::Remote(-2)) => (),
+            Err(e) => return Err(error(e)),
+        }
+        self.client.namespace(home, NamespaceMutation::MakeDirectory(name))
+            .map(|_| ()).map_err(|failure| error(failure.error))
+    }
+    #[cfg(fs_development_cc)]
+    fn bind_directory(&mut self, name: &[u8]) -> Result<u8, i64> {
+        if !cc_name(name, false) {
+            return Err(-13);
+        }
+        let i = self.projects.iter().position(|p| directory_name(p) == name)
+            .or_else(|| self.projects.iter().position(|p| p[0] == 0)).ok_or(-28)?;
+        self.projects[i][..name.len()].copy_from_slice(name);
+        Ok(PROJECT + i as u8)
     }
     fn leaf(&mut self, name: &[u8]) -> Result<u8, i64> {
         let i = self
@@ -390,6 +510,7 @@ impl<T: Channel> Source<T> {
         match path {
             b"/" => Ok(ROOT),
             b"." => Ok(dir),
+            b".." if project(dir) => Ok(PM),
             b"/home" | b"/home/" => Ok(PM),
             b"/pkg" => Ok(PKG),
             b"/home/.terminfo" => Ok(TERM_DIR),
@@ -456,10 +577,19 @@ impl<T: Channel> Source<T> {
                 if path.starts_with(b"/") && !path.starts_with(b"/home/") {
                     return Err(-2);
                 }
-                let name = home_name(dir, path)?;
-                let home = self.client.home().map_err(error)?;
-                let e = self.client.lookup(home, name, 18).map_err(error)?;
+                let mut buf = [0; 64];
+                let directory = cfg!(fs_development_cc) && path.ends_with(b"/");
+                let target = if directory { &path[..path.len() - 1] } else { path };
+                let name = self.scoped_name(dir, target, &mut buf)?;
+                let e = self.lookup_home(name, 18).map_err(error)?;
                 self.client.close(e.handle).map_err(error)?;
+                #[cfg(fs_development_cc)]
+                if e.kind == Kind::Directory {
+                    return self.bind_directory(name);
+                }
+                if directory {
+                    return Err(-20);
+                }
                 if e.kind != Kind::File || e.size > LIMIT as u64 {
                     return Err(-5);
                 }
@@ -478,6 +608,7 @@ impl<T: Channel> Source<T> {
         let (mode, size) = match node {
             ROOT | PKG | TERM_DIR => (0o40500, 0),
             PM => (0o40700, 0),
+            _ if project(node) => (0o40700, 0),
             COMMAND => (0o100500, self.payload.image.len() as u64),
             WC_COMMAND => (0o100500, self.payload.wc_image.len() as u64),
             GREP_COMMAND | CUT_COMMAND => (0o100500, self.payload.tools_image.len() as u64),
@@ -503,8 +634,7 @@ impl<T: Channel> Source<T> {
             let (handle, temporary) = match _held {
                 Some(handle) => (handle, None),
                 None => {
-                    let home = self.client.home().map_err(error)?;
-                    let entry = self.client.lookup(home, leaf.bytes(), 18).map_err(error)?;
+                    let entry = self.lookup_home(leaf.bytes(), 18).map_err(error)?;
                     (entry.handle, Some(entry))
                 }
             };
@@ -539,8 +669,7 @@ impl<T: Channel> Source<T> {
     #[cfg(fs_development_cc)]
     pub fn compiler_output(&mut self, dir: u8, path: &[u8]) -> Result<(), i64> {
         let name = home_name(dir, path)?;
-        let home = self.client.home().map_err(error)?;
-        let entry = match self.client.lookup(home, name, 18) {
+        let entry = match self.lookup_home(name, 18) {
             Ok(entry) => entry,
             Err(Error::Remote(-2)) => return Ok(()),
             Err(e) => return Err(error(e)),
@@ -589,16 +718,14 @@ impl<T: Channel> Source<T> {
         if !read && !write || flags & 60 != 0 && !write || flags & 8 != 0 && flags & 4 == 0 {
             return Err(-22);
         }
-        let home = self.client.home().map_err(error)?;
+        let mut buf = [0; 64];
         let node = match self.resolve(dir, path) {
             Ok(_) if flags & 12 == 12 => return Err(-17),
             Ok(id) => id,
             Err(-2) if flags & 4 != 0 && flags & 128 == 0 => {
-                let name = home_name(dir, path)?;
+                let name = self.scoped_name(dir, path, &mut buf)?;
                 let id = self.leaf(name)?;
-                self.client
-                    .namespace(home, NamespaceMutation::Create(name))
-                    .map_err(|f| error(f.error))?;
+                self.mutate_home(name, true)?;
                 self.info(id).size = 0;
                 id
             }
@@ -611,24 +738,19 @@ impl<T: Channel> Source<T> {
             return Err(-13);
         }
         let physical = if node >= BASE {
-            let name = home_name(dir, path)?;
+            let name = self.scoped_name(dir, path, &mut buf)?;
             // The wire has no truncate operation. Refuse live aliases, then replace
             // under the same held grant. This is deliberately not crash atomic.
             if flags & 16 != 0 && self.info(node).size != 0 {
                 if self.info(node).opens != 0 {
                     return Err(-16);
                 }
-                self.client
-                    .namespace(home, NamespaceMutation::Remove(name))
-                    .map_err(|f| error(f.error))?;
-                self.client
-                    .namespace(home, NamespaceMutation::Create(name))
-                    .map_err(|f| error(f.error))?;
+                self.mutate_home(name, false)?;
+                self.mutate_home(name, true)?;
                 self.info(node).size = 0;
             }
             let entry = self
-                .client
-                .lookup(home, name, if write { 22 } else { 18 })
+                .lookup_home(name, if write { 22 } else { 18 })
                 .map_err(error)?;
             if entry.kind != Kind::File || entry.size != self.info(node).size {
                 self.client.close(entry.handle).map_err(error)?;
@@ -746,11 +868,9 @@ impl<T: Channel> Source<T> {
         if directory {
             return Err(-13);
         }
-        let name = home_name(dir, path)?;
-        let home = self.client.home().map_err(error)?;
-        self.client
-            .namespace(home, NamespaceMutation::Remove(name))
-            .map_err(|f| error(f.error))?;
+        let mut buf = [0; 64];
+        let name = self.scoped_name(dir, path, &mut buf)?;
+        self.mutate_home(name, false)?;
         self.leaves
             .iter_mut()
             .filter(|l| l.matches(name))
@@ -758,20 +878,29 @@ impl<T: Channel> Source<T> {
         Ok(())
     }
     pub fn rename(&mut self, src: u8, from: &[u8], dst: u8, to: &[u8]) -> Result<(), i64> {
-        let name = home_name(src, from)?;
-        let dest = home_name(dst, to)?;
-        let home = self.client.home().map_err(error)?;
+        let mut a = [0; 64];
+        let mut b = [0; 64];
+        let name = self.scoped_name(src, from, &mut a)?;
+        let dest = self.scoped_name(dst, to, &mut b)?;
+        if project_parts(name).map(|p| p.0) != project_parts(dest).map(|p| p.0) {
+            return Err(-13);
+        }
         let node = self.resolve(src, from)?;
+        if node < BASE {
+            return Err(-13);
+        }
         if name == dest {
             return Ok(());
         }
         if self.info(node).opens != 0 {
             return Err(-16);
         }
-        let e = self.client.lookup(home, name, 18).map_err(error)?;
-        let result = self.client.import_rename(home, name, home, dest, e.handle);
-        self.client.close(e.handle).map_err(error)?;
-        result.map_err(|f| error(f.error))?;
+        self.in_parent(name, |client, parent, child| {
+            let to = project_parts(dest).map_or(dest, |p| p.1);
+            let e = client.lookup(parent, child, 18)?;
+            let result = client.import_rename(parent, child, parent, to, e.handle);
+            client.close(e.handle).and(result.map_err(|f| f.error))
+        }).map_err(error)?;
         self.info(node).set(dest);
         Ok(())
     }
@@ -892,6 +1021,21 @@ mod development_directory_tests {
     }
 
     #[test]
+    fn project_names_and_directory_types_are_profile_scoped() {
+        let mut out = [0; 64];
+        let dirs = b"\x01\0\0\0\0\0\0\0\x03\0\x04\0src";
+        assert_eq!(home_name(PM, b"src/file").is_ok(), cfg!(fs_development_cc));
+        assert_eq!(directory_entries(dirs, 2, &mut out, true).is_ok(), cfg!(fs_development_cc));
+        if cfg!(fs_development_cc) {
+            assert_eq!(out[18], 4);
+        }
+        assert_eq!(directory_entries(dirs, 2, &mut out, false), Err(-13));
+        for path in [b"src//x".as_slice(), b"src/a/b", b"../x", b"src/..", b"src/.", b".terminfo/x", b"/pkg/x"] {
+            assert_eq!(home_name(PM, path), Err(-13));
+        }
+    }
+
+    #[test]
     fn reject_ineligible_leaves_before_returning_any_names() {
         let mut out = [0xff; 88];
         for raw in [
@@ -991,7 +1135,11 @@ mod development_metadata_tests {
             match op {
                 1 => {
                     assert_eq!(word(request, 3), 2);
-                    assert!(matches!(word(request, 4), 18 | 22));
+                    if disk.expected_name == b"src" {
+                        assert_eq!(word(request, 4), 3);
+                    } else {
+                        assert!(matches!(word(request, 4), 18 | 22));
+                    }
                     disk.lookup = true;
                     return Ok(());
                 }
@@ -1013,6 +1161,16 @@ mod development_metadata_tests {
                         }
                         return Ok(());
                     }
+                }
+                #[cfg(fs_development_cc)]
+                15 => {
+                    let listing = b"\x01\0\0\0\0\0\0\0\x06\0\x08\0main.c";
+                    put(&mut raw, 5, listing.len() as u64);
+                    disk.replies.push_back(raw);
+                    let mut frame = [0; 64];
+                    frame[..listing.len()].copy_from_slice(listing);
+                    disk.replies.push_back(frame);
+                    return Ok(());
                 }
                 3 => put(&mut raw, 1, disk.close_error as u64),
                 7 | 9 => {
@@ -1104,6 +1262,7 @@ mod development_metadata_tests {
             image: &mut [],
             workspace: [0; 4096],
             leaves: [Leaf::EMPTY; 16],
+            projects: [[0; 64]; PROJECTS],
             listing: [0; LISTING_BYTES],
             listing_len: 0,
             install_next: None,
@@ -1112,6 +1271,22 @@ mod development_metadata_tests {
         source.leaves[0].set(b"a.c");
         source.leaves[0].size = 3;
         (source, disk)
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn project_listing_borrows_lookup_and_read_then_closes_the_directory() {
+        let (mut source, disk) = source();
+        {
+            let mut disk = disk.borrow_mut();
+            disk.expected_name = b"src";
+            disk.kind = 1;
+            disk.size = 0;
+        }
+        let node = source.bind_directory(b"src").unwrap();
+        let mut out = [0; 32];
+        assert_eq!(source.getdents(node, 2, &mut out), Ok((32, 3)));
+        assert_eq!(&out[19..25], b"main.c");
+        assert!(disk.borrow().operations.ends_with(&[(1, 2), (15, 3), (3, 3)]));
     }
     #[cfg(fs_development_cc)]
     fn runner_source() -> (Source<Wire>, Rc<RefCell<Disk>>, Open) {
@@ -1131,11 +1306,11 @@ mod development_metadata_tests {
         source.leaves[0].size = bytes.len() as u64;
         disk.borrow_mut().size = bytes.len() as u64;
         disk.borrow_mut().code = bytes;
-        let mut runner = vec![0; 32832];
+        let mut runner = vec![0; 65600];
         runner[..64].fill(0xa5);
         source.payload.runner_image = Box::leak(runner.into_boxed_slice());
         source.payload.runner_slot = 64;
-        source.image = Box::leak(vec![0xfe; 65536].into_boxed_slice());
+        source.image = Box::leak(vec![0xfe; 131072].into_boxed_slice());
         let entry = source
             .client
             .lookup(source.client.home().unwrap(), b"a.c", 18)
@@ -1156,25 +1331,25 @@ mod development_metadata_tests {
         let code = disk.borrow().code.clone();
         let image = source.runner_for(input).unwrap();
         assert_eq!(&image[..64], &[0xa5; 64]);
-        assert!(image[64..28736].iter().all(|b| *b == 0));
-        assert_eq!(&image[28736..28753], code);
-        assert!(image[28753..].iter().all(|b| *b == 0));
+        assert!(image[64..61504].iter().all(|b| *b == 0));
+        assert_eq!(&image[61504..61521], code);
+        assert!(image[61521..].iter().all(|b| *b == 0));
         disk.borrow_mut().code.fill(0);
-        assert_eq!(&source.image[28736..28753], code);
+        assert_eq!(&source.image[61504..61521], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert!(source.workspace.iter().all(|b| *b == 0));
-        assert!(source.image[32832..].iter().all(|b| *b == 0));
+        assert!(source.image[65600..].iter().all(|b| *b == 0));
         source.client.close(input.physical.unwrap()).unwrap();
     }
     #[cfg(fs_development_cc)]
     #[test]
     fn runner_streams_the_complete_large_record_and_clears_previous_snapshot() {
         let (mut source, disk, input) = runner_source();
-        let mut code = vec![0; 32768];
+        let mut code = vec![0; 65536];
         code[..8].copy_from_slice(b"AETC0003");
-        code[8..10].copy_from_slice(&32752u16.to_le_bytes());
+        code[8..10].copy_from_slice(&65520u16.to_le_bytes());
         code[16..18].copy_from_slice(&12000u16.to_le_bytes());
-        code[18..20].copy_from_slice(&20744u16.to_le_bytes());
+        code[18..20].copy_from_slice(&53512u16.to_le_bytes());
         code[20..22].copy_from_slice(&12024u16.to_le_bytes());
         code[22..24].copy_from_slice(&4096u16.to_le_bytes());
         code[12024..].fill(0x71);
@@ -1188,10 +1363,10 @@ mod development_metadata_tests {
         disk.borrow_mut().code = code.clone();
         disk.borrow_mut().size = code.len() as u64;
         source.leaves[0].size = code.len() as u64;
-        assert_eq!(&source.runner_for(input).unwrap()[64..32832], &code);
-        assert_eq!(disk.borrow().offsets, [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672]);
+        assert_eq!(&source.runner_for(input).unwrap()[64..65600], &code);
+        assert_eq!(disk.borrow().offsets, (0..65536).step_by(4096).collect::<Vec<_>>());
         assert!(source.workspace.iter().all(|b| *b == 0));
-        disk.borrow_mut().code[32000] ^= 1;
+        disk.borrow_mut().code[65000] ^= 1;
         assert!(source.runner_for(input).is_err());
         assert!(source.image.iter().all(|b| *b == 0));
         assert!(source.workspace.iter().all(|b| *b == 0));
@@ -1297,9 +1472,9 @@ mod development_metadata_tests {
         let exec = files
             .validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd))
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 32832, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 65600, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[28736..28753], code);
+        assert_eq!(&files.descriptions.source.image[61504..61521], code);
         assert_eq!(disk.borrow().offsets, [0]);
         files.exec_refused(b).unwrap();
         assert!(files.descriptions.source.image.iter().all(|b| *b == 0));
@@ -1349,9 +1524,9 @@ mod development_metadata_tests {
                 None,
             )
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 32832, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 65600, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[28736..28753], code);
+        assert_eq!(&files.descriptions.source.image[61504..61521], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
         assert!(files.descriptions.source.workspace.iter().all(|b| *b == 0));
@@ -1363,7 +1538,7 @@ mod development_metadata_tests {
             let (mut source, disk, _) = runner_source();
             match mode {
                 0 => disk.borrow_mut().kind = 1,
-                1 => disk.borrow_mut().size = 32769,
+                1 => disk.borrow_mut().size = 65537,
                 2 => disk.borrow_mut().code[16] ^= 1,
                 3 => disk.borrow_mut().short = true,
                 4 => disk.borrow_mut().close_error = -5,

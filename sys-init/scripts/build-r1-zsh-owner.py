@@ -30,7 +30,7 @@ CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
 DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
 CODE_LIMITS.update(dict.fromkeys(DEVELOPMENT, package_import.OWNER_CODE_CAP))
-CODE_LIMITS['development-cc'] = 148 * 1024
+CODE_LIMITS['development-cc'] = 168 * 1024
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
@@ -157,6 +157,8 @@ def owner_rows(role, *, installed=False):
                 cfg.append('native_package_bytecount_cold')
         if development:
             cfg.append('native_development')
+            if role == 'development-cc' and name in ('abi29_dispatch_core', 'fd_startup'):
+                cfg.append('fs_development_cc')
             if installed and name == 'native_app_runtime':
                 cfg.append('native_installed')
             if role in ('development-make', 'development-disk', 'development-cc') and name in (

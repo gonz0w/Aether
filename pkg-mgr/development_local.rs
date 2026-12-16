@@ -3,7 +3,7 @@
 use super::*;
 
 const HEADER: usize = 64;
-const PROGRAM: usize = 32768;
+const PROGRAM: usize = 65536;
 const LOCAL_COUNT: usize = 8;
 
 fn physical_name(name: &[u8], stage: bool, out: &mut [u8; 30]) -> Result<usize, Error> {

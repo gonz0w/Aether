@@ -16,12 +16,12 @@ builder = importlib.import_module('build-development-cc')
 
 
 def image():
-    raw = bytearray(40960)
+    raw = bytearray(73728)
     raw[:8] = b'\x7fELF\x02\x01\x01\0'
     struct.pack_into('<HHI', raw, 16, 2, 62, 1)
     struct.pack_into('<Q', raw, 32, 64)
     struct.pack_into('<HH', raw, 54, 56, 1)
-    struct.pack_into('<IIQQQQQQ', raw, 64, 1, 5, 4096, 0x202000, 0x202000, 36864, 36864, 4096)
+    struct.pack_into('<IIQQQQQQ', raw, 64, 1, 5, 4096, 0x202000, 0x202000, 69632, 69632, 4096)
     return raw
 
 
@@ -30,8 +30,8 @@ def record(raw):
         raise ValueError('missing compiler record')
     length, main, expected = struct.unpack_from('<HHI', raw, 8)
     text, data, bss, delta = struct.unpack_from('<HHHH', raw, 16)
-    if (length != 8 + text + data or not delta or data + bss > 32768 or main >= text
-            or len(raw) != 16 + length or len(raw) > 32768):
+    if (length != 8 + text + data or not delta or data + bss > 65536 or main >= text
+            or len(raw) != 16 + length or len(raw) > 65536):
         raise ValueError('invalid compiler extent')
     value = 2166136261
     for byte in raw[8:12] + raw[16:]:
@@ -45,15 +45,15 @@ class DevelopmentCCBuilder(unittest.TestCase):
     def test_runner_data_requires_non_executable_zero_fill(self):
         raw = image()
         struct.pack_into('<H', raw, 56, 2)
-        symbols = ['aether_cc_data B 212000 8000']
-        struct.pack_into('<IIQQQQQQ', raw, 120, 1, 6, 0, 0x212000, 0, 0, 32768, 4096)
-        self.assertEqual(builder.runner_data(raw, 0x202000, symbols), 65536)
-        for offset, value in [(124, 7), (124, 4), (152, 1), (160, 32767)]:
+        symbols = ['aether_cc_data B 222000 10000']
+        struct.pack_into('<IIQQQQQQ', raw, 120, 1, 6, 0, 0x222000, 0, 0, 65536, 4096)
+        self.assertEqual(builder.runner_data(raw, 0x202000, symbols), 131072)
+        for offset, value in [(124, 7), (124, 4), (152, 1), (160, 65535)]:
             bad = raw.copy()
             struct.pack_into('<I', bad, offset, value)
             with self.assertRaises(ValueError):
                 builder.runner_data(bad, 0x202000, symbols)
-        for rows in ([], symbols * 2, ['aether_cc_data B 212001 8000'], ['aether_cc_data B 212000 1000']):
+        for rows in ([], symbols * 2, ['aether_cc_data B 222001 10000'], ['aether_cc_data B 222000 1000']):
             with self.assertRaises(ValueError):
                 builder.runner_data(raw, 0x202000, rows)
 
@@ -66,13 +66,13 @@ class DevelopmentCCBuilder(unittest.TestCase):
                  'ferror feof fflush fgetc fputc fgets fputs '
                  '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf').split()
         raw = image()
-        symbols = [f'aether_cc_enter T {0x20a000 + len(names) * 8:x}']
+        symbols = [f'aether_cc_enter T {0x212000 + len(names) * 8:x}']
         for index, name in enumerate(names):
             target = 0x201000 + 16 * index
             symbols.append(f'{name} T {target:x}')
-            struct.pack_into('<Bi', raw, 36864 + 8 * index, 0xe9, target - (0x20a005 + 8 * index))
+            struct.pack_into('<Bi', raw, 69632 + 8 * index, 0xe9, target - (0x212005 + 8 * index))
         self.assertEqual(builder.check_exports(raw, 4096, 0x202000, symbols), names)
-        for at in (36864, 36865, 36864 + 8 * (len(names) - 1) + 4):
+        for at in (69632, 69633, 69632 + 8 * (len(names) - 1) + 4):
             bad = raw.copy()
             bad[at] ^= 1
             with self.assertRaises(ValueError):
@@ -83,8 +83,8 @@ class DevelopmentCCBuilder(unittest.TestCase):
 
     def test_runner_slot_requires_one_complete_zero_rx_extent(self):
         raw = image()
-        self.assertEqual(builder.runner_slot(raw, 0x202100, 32768), 4352)
-        for address, size in [(0x201fff, 32768), (0x203001, 32768), (0x202100, 4096)]:
+        self.assertEqual(builder.runner_slot(raw, 0x202100, 65536), 4352)
+        for address, size in [(0x201fff, 65536), (0x203001, 65536), (0x202100, 4096)]:
             with self.assertRaises(ValueError):
                 builder.runner_slot(raw, address, size)
         for mutation in ('rw', 'partial', 'nonzero', 'duplicate'):
@@ -94,26 +94,26 @@ class DevelopmentCCBuilder(unittest.TestCase):
             elif mutation == 'partial':
                 struct.pack_into('<Q', bad, 96, 4096)
             elif mutation == 'nonzero':
-                bad[4352 + 32767] = 1
+                bad[4352 + 65535] = 1
             else:
                 struct.pack_into('<H', bad, 56, 2)
                 bad[120:176] = bad[64:120]
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
-                builder.runner_slot(bad, 0x202100, 32768)
+                builder.runner_slot(bad, 0x202100, 65536)
 
     def test_runner_slot_rejects_malformed_elf_headers(self):
         for size in (0, 7, 63):
             with self.assertRaises(ValueError):
-                builder.runner_slot(bytes(size), 0x202100, 32768)
+                builder.runner_slot(bytes(size), 0x202100, 65536)
         for position, value in [(4, 1), (5, 2), (16, 3), (18, 3), (54, 55), (56, 0)]:
             raw = image()
             raw[position] = value
             with self.subTest(position=position), self.assertRaises(ValueError):
-                builder.runner_slot(raw, 0x202100, 32768)
+                builder.runner_slot(raw, 0x202100, 65536)
         raw = image()
         struct.pack_into('<Q', raw, 32, len(raw) - 16)
         with self.assertRaises(ValueError):
-            builder.runner_slot(raw, 0x202100, 32768)
+            builder.runner_slot(raw, 0x202100, 65536)
 
     def test_source_pin_rejects_missing_changed_or_linked_archives_first(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -158,27 +158,51 @@ int main(void){
     def test_large_object_archive_and_program(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            (root / 'table.c').write_text('unsigned char table[20000]={1}; '
-                                        'int value(void){return table[19999]+table[0];}')
+            (root / 'table.c').write_text('unsigned char table[48000]={1}; '
+                                        'int value(void){return table[47999]+table[0];}')
             (root / 'main.c').write_text('extern int value(void); int main(void){return value();}')
             for name in ('main', 'table'):
                 result = self.compile(b'', '-c', name + '.c', '-o', name + '.o', cwd=root)
                 self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
-            self.assertGreater((root / 'table.o').stat().st_size, 16384)
+            self.assertGreater((root / 'table.o').stat().st_size, 32768)
             result = self.compile(b'', '-ar', 'table.o', '-o', 'libtable.a', cwd=root)
             self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
-            self.assertGreater((root / 'libtable.a').stat().st_size, 16384)
+            self.assertGreater((root / 'libtable.a').stat().st_size, 32768)
             result = self.compile(b'', 'main.o', 'libtable.a', '-o', 'app', cwd=root)
             self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
             raw = (root / 'app').read_bytes()
             record(raw)
-            self.assertTrue(16384 < len(raw) <= 32768)
-            result = self.compile(b'char data[32768]; int main(void){return ++data[32767];}')
+            self.assertTrue(32768 < len(raw) <= 65536)
+            result = self.compile(b'char data[65535]; int main(void){return ++data[65534];}')
             self.assertEqual(result.returncode, 0, result.stderr)
             record(result.stdout)
-            self.assertEqual(struct.unpack_from('<H', result.stdout, 20)[0], 32768)
-            result = self.compile(b'char data[32769]={1}; int main(void){return data[0];}')
+            self.assertEqual(struct.unpack_from('<H', result.stdout, 20)[0], 65535)
+            result = self.compile(b'char data[65537]={1}; int main(void){return data[0];}')
             self.assertEqual((result.returncode, result.stdout), (2, b''))
+
+    def test_scoped_project_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for directory in ('src', 'include', 'build'):
+                (root / directory).mkdir()
+            (root / 'src/main.c').write_text('#include "include/api.h"\nint main(void){return value();}')
+            (root / 'include/api.h').write_text('int value(void);')
+            (root / 'src/value.c').write_text('int value(void){return 7;}')
+            for args in [('-c', 'src/main.c', 'include/api.h', '-o', 'build/main.o'),
+                         ('-c', 'src/value.c', '-o', 'build/value.o'),
+                         ('-ar', 'build/value.o', '-o', 'build/lib.a'),
+                         ('build/main.o', 'build/lib.a', '-o', 'build/app')]:
+                result = self.compile(b'', *args, cwd=root)
+                self.assertEqual((result.returncode, result.stdout), (0, b''), (args, result.stderr))
+            self.assertTrue((root / 'build/lib.a').read_bytes().startswith(b'!<arch>\nvalue.o/'))
+            record((root / 'build/app').read_bytes())
+            for args in [('src/main.c',), ('src//value.c',), ('./src/value.c',),
+                         ('src/../src/value.c',), ('src/value.c', '-o', 'build/Makefile'),
+                         ('src/value.c', '-o', 'build/../app')]:
+                result = self.compile(b'', *args, cwd=root)
+                self.assertEqual((result.returncode, result.stdout), (2, b''), args)
+            self.assertFalse((root / 'app').exists())
+            self.assertFalse((root / 'build/Makefile').exists())
 
     def test_named_outputs_and_lazy_archive(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -260,7 +284,7 @@ int main(void){
                 result = self.compile(b'', *args, cwd=root)
                 self.assertEqual((result.returncode, result.stdout), (2, b''), args)
             for bad in [copy[:-1], copy + b'x', copy[:30] + b'\0\0' + copy[32:],
-                        linked.stdout, b'x' * 32769]:
+                        linked.stdout, b'x' * 65537]:
                 (root / 'scan.o').write_bytes(bad)
                 result = self.compile(b'', 'main.o', 'scan.o', cwd=root)
                 self.assertEqual((result.returncode, result.stdout), (2, b''))
@@ -305,13 +329,13 @@ int main(void){
         self.assertGreater(second_main, 0)
         self.assertNotEqual(first_code, second_code)
         self.assertNotEqual(hashlib.sha256(first.stdout).digest(), hashlib.sha256(second.stdout).digest())
-        maximum = self.compile(b'int main(void) { return 42; }'.ljust(32768))
+        maximum = self.compile(b'int main(void) { return 42; }'.ljust(65536))
         self.assertEqual((maximum.returncode, maximum.stdout), (0, first.stdout))
 
     def test_rejected_source_never_publishes_a_record(self):
-        for source in [b'', b'\0', b'int main(void){return 42;}\0x', b' ' * 32769,
+        for source in [b'', b'\0', b'int main(void){return 42;}\0x', b' ' * 65537,
                        b'int main( {', b'int f(void) {return 1;}',
-                       b'int main;', b'int main(void);', b'char a[32769]; int main(void){return a[0];}',
+                       b'int main;', b'int main(void);', b'char a[65536]; int main(void){return a[0];}', b'char a[65537]; int main(void){return a[0];}',
                        b'extern int external(void); int main(void){return external();}',
                        b'#include "-"\nint main(void){return 0;}',
                        b'#include "../stdint.h"\nint main(void){return 0;}',
