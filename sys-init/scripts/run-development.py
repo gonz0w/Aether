@@ -25,6 +25,9 @@ CHECK_PACKAGES = (
     b'pkg list; print "LIST $?"\r',
     b'pkg verify; print "VERIFY $?"\r',
     b'pkg verify wc; print "WCVERIFY $?"\r',
+    b'print -r -- FILES *.c\r',
+    b'print BEGIN; cat sources; print "END $?"\r',
+    b'/pkg/wc -l < /home/sources; print "SOURCES $?"\r',
     RUN,
     b'/pkg/wc -l < /home/lines; print "LINES $?"\r',
     b'/pkg/wc -l < /home/empty; print "EMPTY $?"\r',
@@ -51,6 +54,8 @@ FIRST = (
     b'/pkg/wc -c < /home/lines; print "BADFLAG $?"\r',
     b'/pkg/wc -l; print "NOSTDIN $?"\r',
     b'/pkg/wc -l < /home/absent; print "NOFILE $?"\r',
+    b'print "int z;" > z.c; print "int a;" > a.c\r',
+    b'print -rl -- *.c > sources; print "MANIFEST $?"\r',
     *CHECK_PACKAGES,
 )
 GREP = b'/pkg/grep \'GENERATE_STDIO_H_FALSE"]=""\''
@@ -150,11 +155,13 @@ def check(raw, mode, transport):
         check_make(text, mode)
         return
     first = mode == 'first'
-    require(int(receipt[0][1]) >= 4, 'missing child reclamation')
+    require(int(receipt[0][1]) >= 5, 'missing child reclamation')
     expected = ([b'EDITED', b'longer CREATE 0', b'abcdef APPEND 0', b'MOVE 0',
                  b'REMOVE 0', b'installed bytecount 0.1', b'IMPORT 0',
-                 b'installed wc 0.8.14', b'WCIMPORT 0']
+                 b'installed wc 0.8.14', b'WCIMPORT 0', b'MANIFEST 0']
                 if first else [b'abcdef SAVED 0'])
+    for line in (b'FILES a.c z.c', b'BEGIN\na.c\nz.c\nEND 0'):
+        require(text.count(b'\n' + line + b'\n') == 1, f'wrong source list {line!r}')
     listing = b'bytecount 0.1\nwc 0.8.14\n' + (b'' if first else b'toybox-dev 0.8.14\n')
     for line in expected + [b'verified bytecount 0.1', b'VERIFY 0',
                             b'verified wc 0.8.14', b'WCVERIFY 0',
@@ -163,7 +170,7 @@ def check(raw, mode, transport):
     # Kernel child exit and reclamation records share the UART with Zsh.
     runs = re.findall(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', text)
     require(len(runs) == 2, 'bytecount result mismatch')
-    for count, label in [(b'2', b'LINES'), (b'0', b'EMPTY')]:
+    for count, label in [(b'2', b'LINES'), (b'0', b'EMPTY'), (b'2', b'SOURCES')]:
         pattern = rb'(?m)^' + count + rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n'
         require(len(re.findall(pattern, text)) == 1, 'wc result mismatch ' + str(label))
     if not first:

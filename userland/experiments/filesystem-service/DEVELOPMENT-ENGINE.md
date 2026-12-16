@@ -15,6 +15,14 @@ implements truncation by closing all references, unlinking and creating a new
 file. The extended rename operation requires the actual held child and both
 directory handles and refuses an occupied destination.
 
+The development shell lists only the held home through the existing
+complete directory query. The FILE owner accepts up to 16 regular files
+matching its 1–64 byte home name policy. It omits the synthetic terminal
+tree and refuses an incompatible disk listing in full. Each read takes a
+new observation. Offsets are entry positions including `.` and `..`, and
+inode fields are local to the stream. Reopen after a namespace change.
+Installed programs cannot enumerate directories through inherited handles.
+
 The package grant admits these exact candidate and installed names.
 
 | Candidate | Installed name | Staging limit |

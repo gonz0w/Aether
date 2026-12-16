@@ -76,8 +76,10 @@ checks the installed bytes on disk before each execution.
 ### Current limits
 
 The development image runs on **one virtual CPU with 256 MiB of RAM**.
-It supports files up to **4 KiB** in a single home directory and one
-external command, `/pkg/bytecount --decimal`. See the
+It supports files up to **4 KiB** in a single home directory. Use Zsh
+patterns such as `*.c` to [list source files and count them](sys-init/docs/DEVELOPMENT-IMAGE.md#list-source-files).
+The default bundles provide restricted forms of `bytecount`, `wc`, `grep`
+and `cut`. See the
 [full limits](sys-init/docs/DEVELOPMENT-IMAGE.md#boundaries) before experimenting.
 
 The image has no networking, graphical desktop, package removal or background
