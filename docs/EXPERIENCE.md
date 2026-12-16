@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#318 compiler image](../sys-init/docs/DEVELOPMENT-IMAGE.md#install-a-local-program)
+uses plain ASCII package results on stdout and diagnostics on stderr.
+The word-count example writes its data to stdout and usage to stderr.
+The local check labels are internal serial assertions. Existing boot and
+emergency output stays unchanged. This does not qualify a release renderer.
+
 Issue137 uses the selected fixed ASCII `AETHER-ZSH> ` prompt as an experiment
 label and exact oracle. Upstream Zsh presentation stays upstream; no cosmetic
 fork, palette migration or renderer-conformance claim follows. Its checked

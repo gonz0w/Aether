@@ -2454,7 +2454,7 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
                 require(byte(s, installed_base - 4096, false) == null and byte(s, installed_base + installed_pages * 4096, false) == null);
                 if (make_development) {
                     require(installed_pages <= FsQuery.make_cache_limit / 4096 and data.pages() <= (if (cc_development) FsQuery.cc_development_maximum_bytes / 4096 else 192));
-                    require(byte(s, if (cc_development) 0xad0000 else 0xac0000, false) == null and byte(s, 0xb50000, false) == null);
+                    require(byte(s, if (cc_development) FsQuery.reference_base + FsQuery.cc_development_maximum_bytes else 0xac0000, false) == null and byte(s, 0xb50000, false) == null);
                     for (0..64) |i| require(byte(s, 0x9c0000 + i * 4096, false) == null);
                 }
                 for (0..installed_pages) |i| {

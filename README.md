@@ -12,6 +12,7 @@ reboot and use both again.
 
 [Build and boot Aether](sys-init/docs/DEVELOPMENT-IMAGE.md) ·
 [Explore the architecture](docs/ARCHITECTURE.md) ·
+[Compare Aether with Linux and FreeBSD](docs/FAQ.md) ·
 [See the QEMU results](https://github.com/gonz0w/Aether/issues/189#issuecomment-7676925678)
 
 ## What makes Aether different?

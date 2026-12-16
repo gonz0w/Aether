@@ -7,6 +7,20 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Local package builds and installation (2026-12-16)
+
+For [#318](https://github.com/gonz0w/Aether/issues/318) Cam approved
+`pkg install NAME`, `pkg list`, `pkg verify NAME` and `pkg run NAME` on
+the compiler image. Copy a checked, single-program home build into separate
+persistent package storage. Refuse replacement and built-in name collisions.
+Use the existing sealed runner with inherited streams. Keep activation,
+PATH search and additional program file rights out of scope.
+
+Only this image may use 32 KiB per home build file and executable, 32 KiB
+of private non-executable writable data, a 112 KiB runner, 416 KiB compiler
+row, 896 KiB reference, 148 KiB Owner code and up to 24 additional Owner
+pages (360 total). Keep other profiles, process and offline boot limits.
+
 ## Native libraries and build outputs (2026-12-16)
 
 For [#315](https://github.com/gonz0w/Aether/issues/315) Cam approved

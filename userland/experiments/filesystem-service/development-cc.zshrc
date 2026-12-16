@@ -4,12 +4,26 @@ zmodload -F zsh/files b:zf_mv b:zf_rm
 alias mv=zf_mv rm=zf_rm
 pkg() {
     local result operation package
+    if [[ $1 == run ]]; then
+        (( $# >= 2 && $# <= 9 )) || return 64
+        package=$2
+        shift 2
+        /bin/run "@$package" "$@"
+        return $?
+    fi
     if (( $# < 1 || $# > 2 )); then
-        print -u2 -r -- 'usage: pkg import|list|verify [bytecount|wc|make]'
+        print -u2 -r -- 'usage: pkg import|list|verify [name], pkg install name, pkg run name [args]'
         return 64
     fi
     operation=$1
     package=${2-bytecount}
+    if [[ $operation == install || ( $operation == verify && $package != bytecount && $package != wc && $package != make ) ]]; then
+        (( $# == 2 )) || return 64
+        [[ -n $package && $package != *[^a-z0-9-]* ]] || return 64
+        IFS= read -r result < "/dev/pkg/$operation/$package" || return $?
+        print -r -- "$result $package local"
+        return 0
+    fi
     case $operation in
         import|list|verify) ;;
         *) return 64 ;;

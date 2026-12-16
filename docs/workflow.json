@@ -2852,6 +2852,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-LOCAL-PACKAGES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2880,
+      "command": "Build --with-cc. Run compiler, package, FILE, engine and launcher controls. Review local-seed, local-source, local-words, local-first, local-last, local-build, local-install and local-cold separately before each offline boot. Stop on failure. Each boot allows 360 seconds including cleanup.",
+      "invariants": "Only development-cc has 32 KiB builds and private data, local packages, a 416 KiB compiler row, 896 KiB reference and 360 Owner pages. Preserve the stopped export chain. No replacement, PATH execution or activation.",
+      "oracle": "Use Make to build freq above 16 KiB plus bytecount. Check formatted results, install both, reject duplicate, malformed and reserved inputs and remove home outputs. After restart list, verify, run, filter and measure their results. Require clean halt.",
+      "gaps": "Up to eight single-program local packages, no signatures, general distribution, updates, interruption recovery or release qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-LIBRARIES",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

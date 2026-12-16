@@ -12,7 +12,7 @@
 #define AECC_OBJECT_HEADER 32U
 #define AECC_OBJECT_ROW 16U
 #define AECC_SYMBOLS 1024U
-#define AECC_DATA_BYTES 16384U
+#define AECC_DATA_BYTES 32768U
 
 static unsigned aecc_word(const unsigned char *p)
 {
