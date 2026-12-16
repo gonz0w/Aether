@@ -12,6 +12,7 @@ SPEC = importlib.util.spec_from_file_location(
     'workflow', ROOT / 'scripts/check_workflow.py')
 workflow = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(workflow)
+PACKAGE_HASH = 'docs/native-fs-package-hash-v1.json'
 
 
 class Workflow(unittest.TestCase):
@@ -28,9 +29,11 @@ class Workflow(unittest.TestCase):
         # Integration references can live in component directories or a machine
         # contract. Copy only inventoried local files; do not weaken validation.
         inventory = json.loads((ROOT / 'docs/workflow.json').read_text())
-        for group in inventory['test_groups']:
-            source = workflow.local(ROOT, group['reference'])
-            destination = self.root / group['reference']
+        references = {group['reference'] for group in inventory['test_groups']}
+        references.update(inventory['interfaces'])
+        for name in references:
+            source = workflow.local(ROOT, name)
+            destination = self.root / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
         (self.root / 'scripts').mkdir()
@@ -53,6 +56,37 @@ class Workflow(unittest.TestCase):
 
     def test_new_native_reference_requires_disposition(self):
         (self.root / 'docs/NATIVE-UNREVIEWED.md').write_text('# New ABI')
+        self.reject('reference coverage drift')
+
+    def test_package_hash_contract_requires_inventory_entry(self):
+        self.change(lambda r: r['interfaces'].pop(PACKAGE_HASH))
+        self.reject('reference coverage drift')
+
+    def test_package_hash_contract_cannot_disappear_with_its_entry(self):
+        (self.root / PACKAGE_HASH).unlink()
+        self.change(lambda r: r['interfaces'].pop(PACKAGE_HASH))
+        self.reject('reference coverage drift')
+
+    def test_package_hash_requires_validation(self):
+        self.change(lambda r: r['interfaces'][PACKAGE_HASH].update(validation=''))
+        self.reject('missing reference disposition')
+
+    def test_missing_package_hash_contract_rejected(self):
+        (self.root / PACKAGE_HASH).unlink()
+        self.reject('missing inventory file')
+
+    def test_linked_package_hash_contract_rejected(self):
+        path = self.root / PACKAGE_HASH
+        target = self.root / 'copy.json'
+        path.rename(target)
+        path.symlink_to(target)
+        self.reject('symlink in inventory path')
+
+    def test_unexpected_json_interface_rejected(self):
+        extra = 'docs/native-extra.json'
+        (self.root / extra).write_text('{}')
+        self.change(lambda r: r['interfaces'].update(
+            {extra: r['interfaces'][PACKAGE_HASH]}))
         self.reject('reference coverage drift')
 
     def test_new_entrypoint_requires_disposition(self):
