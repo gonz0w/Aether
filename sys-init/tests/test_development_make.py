@@ -22,14 +22,16 @@ def frame(tag, size):
 class DevelopmentMake(unittest.TestCase):
     def test_recipe_checks_require_embedded_make_and_observe_real_results(self):
         seed = (b'\ninstalled wc 0.8.14\nWCADD 0\na.c\nz.c\nFILES 0\n'
-                b'.PHONY: count bad\ncount:\n\t@/pkg/wc -l\nbad:\n\t@/pkg/wc -c\nRULES 0\n')
+                b'.PHONY: all bad\nall:\n\t@/pkg/wc -l\ncount: sources\n\t@/pkg/wc -l\n'
+                b'bad:\n\t@/pkg/wc -c\nRULES 0\n')
         verify = b'\nverified make 4.4.1\nMV 0\nverified wc 0.8.14\nWV 0\n'
         build = (verify + b'installed make 4.4.1\nMADD 0\n' + runner.MAKE_VERSION
                  + b'MVERSION 0\nBUILD 0\n2\nRESULT 0\n')
-        cold = (verify + b'2\nSAVED 0\nBUILD 0\n3\nRESULT 0\n'
+        cold = (verify + b"2\nSAVED 0\nNEWER 0\nmake: 'count' is up to date.\nSKIP 0\n"
+                b'STALE 0\nBUILD 0\n3\nRESULT 0\n'
                 b'make: /pkg/wc: Permission denied\nBAD 2\n3\nAFTER 0\n')
         for mode, text, children in [('recipe-seed', seed, 0), ('recipe-build', build, 3),
-                                     ('recipe-rebuild', cold, 4)]:
+                                     ('recipe-rebuild', cold, 5)]:
             args = SimpleNamespace(with_make=False, with_package_disk=True)
             with self.assertRaisesRegex(ValueError, 'require --with-make'):
                 runner.selection(args, mode)
@@ -40,10 +42,22 @@ class DevelopmentMake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_recipe(text, mode, children + 1)
         for bad in [cold.replace(b'BAD 2', b'BAD 0'), cold.replace(b'3\nRESULT', b'2\nRESULT'),
+                    cold.replace(b'SKIP 0', b'SKIP 1'), cold.replace(b'STALE 0', b'STALE 1'),
                     cold.replace(b'Permission denied', b'Argument list too long'),
+                    cold + b'make: Current time: Timestamp out of range\n',
+                    cold + b'make: warning: Clock skew detected.\n',
                     cold.replace(b'SAVED 0', b'SAVED 1'), cold + b'BUILD 0\n']:
             with self.assertRaises(ValueError):
-                runner.check_recipe(bad, 'recipe-rebuild', 4)
+                runner.check_recipe(bad, 'recipe-rebuild', 5)
+
+    def test_guest_time_must_advance_within_launch_window(self):
+        sample = b'\nUTC 1800000001\n'
+        self.assertEqual(runner.check_time(sample, 1800000000, 1800000020, 1799999999), 1800000001)
+        for bad in (b'', sample * 2, b'\nUTC 0\n', b'\nUTC 1791290040\n', b'\nUTC 1800000040\n'):
+            with self.assertRaises(ValueError):
+                runner.check_time(bad, 1800000000, 1800000020, None)
+        with self.assertRaises(ValueError):
+            runner.check_time(sample, 1800000000, 1800000020, 1800000001)
 
     def test_explicit_envelope(self):
         three = frame(b'AEDEV001', 1286) + frame(b'AEDEVWC1', 666) + frame(b'AEDEVGC1', 18652)

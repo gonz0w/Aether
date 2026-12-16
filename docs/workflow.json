@@ -2786,10 +2786,10 @@
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",
       "budget_seconds": 1080,
-      "command": "Use the embedded --with-make image and one fresh guarded fixture. After separate review, run --check recipe-seed, recipe-build and recipe-rebuild in order. Stop on failure. Each guest has 360 seconds including cleanup.",
+      "command": "Run check-development-engine.py separately with --development-make and --development-disk. Use the embedded --with-make image and one fresh guarded fixture. After separate review, run --check recipe-seed, recipe-build and recipe-rebuild in order. Stop on failure. Each guest has 360 seconds including cleanup.",
       "invariants": "One verified Make parent, one foreground recipe command at a time, inherited I/O, fixed read-only Makefile and unchanged process and storage budgets.",
-      "oracle": "Verify installed wc and Make, version, exact source count, cold readback, changed count after editing sources, rejected command returning Make status 2, clean child reaping and halt.",
-      "gaps": "No arbitrary shell, recursive Make, compiler, incremental timestamp or installed-system qualification."
+      "oracle": "Check advancing Zsh UTC against the launch window, installed wc and Make, version, cold timestamp order, an up-to-date target with no recipe child, a rebuild after editing sources, permission refusal with status 2, clean child reaping and halt.",
+      "gaps": "No clock adjustment, host rollback protection, arbitrary shell, recursive Make, compiler or installed-system qualification."
     },
     {
       "id": "AT-DEVELOPMENT-IMAGE",

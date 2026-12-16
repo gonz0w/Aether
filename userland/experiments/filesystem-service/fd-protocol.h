@@ -5,6 +5,11 @@
 #include <stdint.h>
 #include <string.h>
 
+#if defined(AEFD_DEVELOPMENT_TIME) && \
+    (!defined(AEFD_DEVELOPMENT) || !defined(AEFD_PACKAGE_IMPORT))
+#error "development time requires its closed development import provider"
+#endif
+
 #ifdef AEFD_PACKAGE_IMPORT
 #ifndef AEFD_PACKAGE_QUERY
 #error "package import requires the package query transport"
@@ -421,6 +426,12 @@ static inline int aefd_decode(const unsigned char *frame, size_t length,
             return 0;
     } else {
         switch (opcode) {
+#ifdef AEFD_DEVELOPMENT_TIME
+        case 27:
+            if (result || body != 16)
+                return 0;
+            break;
+#endif
 #ifdef AEFD_PACKAGE_QUERY
         case 16:
             if (!aefd_file_selector(result) || body)

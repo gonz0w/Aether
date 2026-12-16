@@ -52,9 +52,9 @@ def drain_selection(drain_case):
     return 0 if drain_case == 'none' else DRAIN_CASES.index(drain_case) + 1
 
 
-def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False):
+def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False, development_disk=False):
     if development:
-        return (*HASH_SEED_PROFILE, 'fs_package_query', 'fs_package_import', 'fs_package_import_later', 'fs_development') + (('fs_development_make',) if development_make else ())
+        return (*HASH_SEED_PROFILE, 'fs_package_query', 'fs_package_import', 'fs_package_import_later', 'fs_development') + (('fs_development_make',) if development_make else ()) + (('fs_development_disk',) if development_disk else ())
     if import_role is not None:
         phase = IMPORT_ROLES.index(import_role) + 1
         return (HASH_COLD_PROFILE if phase in (5, 6, 7) else HASH_SEED_PROFILE) + ('fs_package_query', 'fs_package_import') + (('fs_package_import_later',) if phase != 1 else ())
@@ -69,8 +69,10 @@ def select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, termin
             else TERMINFO_PROFILE if terminfo_six else DRAIN_PROFILE if case_id else PROFILE)
 
 
-def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False):
+def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, package=None, hash_leaf=None, mawk=False, query_role=None, import_role=None, development=False, development_make=False, development_disk=False):
     case_id = drain_selection(drain_case)
+    if type(development_disk) is not bool or development_disk and not development_make:
+        raise ValueError('development-disk requires development-make')
     if type(development_make) is not bool or development_make and not development:
         raise ValueError('development-make requires its explicit development profile')
     if type(development) is not bool or development and (import_role or query_role or hash_leaf or package or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
@@ -99,7 +101,7 @@ def validate_profile(profile, *, drain_case='none', terminfo_six=False, terminfo
         raise ValueError('queries require one dedicated role')
     if import_role is not None and (import_role not in IMPORT_ROLES or query_role is not None or hash_leaf is not None or package is not None or mawk or cold_note or cold_reopen or terminfo_nine or terminfo_seven or terminfo_six or case_id):
         raise ValueError('native import requires one dedicated role')
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make, development_disk)
     if tuple(profile) != selected:
         raise ValueError('AF09 profile must match every explicit selected flag')
     return selected
@@ -174,7 +176,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, development=False, development_make=False, installed=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, development=False, development_make=False, installed=False, development_disk=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -184,10 +186,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     """
     case_id = drain_selection(drain_case)
     mawk = mawk_inputs is not None
-    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make)
+    selected = select_profile(cold_note, cold_reopen, terminfo_nine, terminfo_seven, terminfo_six, case_id, package, hash_leaf, mawk, query_role, import_role, development, development_make, development_disk)
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
-                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development, development_make=development_make)
+                               cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development, development_make=development_make, development_disk=development_disk)
     if type(installed) is not bool or (installed and not development):
         raise ValueError('installed root requires the development service')
     if installed and development_make:

@@ -665,12 +665,15 @@ impl<K: Control> Channel for Namespace<K> {
             let op = q(8);
             let query_directory =
                 op == 15 && cfg!(all(native_package_query, native_package_hash_cold));
+            let realtime = op == 18
+                && cfg!(all(native_development, fs_development_make, not(fs_development_disk)))
+                && frame[24..].iter().all(|&byte| byte == 0);
             let import_mutation = matches!(op, 16 | 17)
                 && cfg!(all(native_package_import, native_package_hash_cold))
                 && (self.import_phase == 4
                     || cfg!(native_development) && self.import_phase == 8 && op == 17);
             if &frame[..8] != b"AFSRPC09"
-                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation)
+                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime)
             {
                 return Err(-22);
             }

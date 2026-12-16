@@ -223,7 +223,8 @@ def build(args):
                  query_role=query_role, query_inputs=query_files,
                  import_role=import_role, import_inputs=import_files,
                  import_pins=import_pins if import_role is not None else None,
-                 development=development, development_make=development_make, installed=installed)
+                 development=development, development_make=development_make, installed=installed,
+                 development_disk=args.role == 'development-disk')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),

@@ -278,7 +278,8 @@ a tab before each command. `printf` supplies it through `\t`.
 print "int z;" > z.c
 print "int a;" > a.c
 print -rl -- *.c > sources
-printf '.PHONY: count bad\ncount:\n\t@/pkg/wc -l\n' > Makefile
+printf '.PHONY: all bad\nall:\n\t@/pkg/wc -l\n' > Makefile
+printf 'count: sources\n\t@/pkg/wc -l\n' >> Makefile
 printf 'bad:\n\t@/pkg/wc -c\n' >> Makefile
 exit 0
 ```
@@ -294,14 +295,21 @@ pkg verify wc
 cat count
 ```
 
-Expect `2`. After another clean restart, check `cat count` before
-changing the inputs. Select a target explicitly on the next invocation.
+Expect `2`. After another clean restart, check the saved result. The
+first named invocation should report that `count` is up to date. It
+must leave the saved output alone. Rebuild to a separate file after
+changing the source list.
 
 ```sh
+print -P 'UTC %D{%s}'
+cat count
+[[ count -nt sources ]] && print fresh
+/pkg/make -f/home/Makefile count < sources
 print "int b;" > b.c
 print -rl -- *.c > sources
-/pkg/make -f/home/Makefile count < sources > count
-cat count
+[[ sources -nt count ]] && print stale
+/pkg/make -f/home/Makefile count < sources > next
+cat next
 /pkg/make -f/home/Makefile bad < sources
 print $?
 ```
@@ -316,23 +324,46 @@ unsupported spawn and vfork calls during GNU configure and final link.
 The image builder checks the generated fork selection. The separately
 pinned read-only disk retains its version-only binary.
 
-This profile has no realtime clock. Its checked `time()` wrapper returns
-an error if the clock read fails. GNU Make can then print
-`Current time: Timestamp out of range` and substitute its own upper
-bound in 2514. This is not the file date. Use phony targets and check
-the exit status and output instead of relying on modification times.
+### Time and file metadata
+
+The embedded launcher uses `-rtc base=utc,clock=vm` so a cold boot
+starts from host UTC. The filesystem service establishes its existing
+unauthenticated q35 RTC anchor and advances it with the monotonic clock.
+The QEMU clock can pause with the VM. This is a local development clock
+without network synchronization, authenticated time or protection against
+host clock rollback. No application receives an RTC handle or permission
+to set time.
+
+In the embedded profile only, an authenticated Zsh or recipe Make session
+can request realtime with FILE operation 27. Its four arguments are zero
+and it has no input body. A successful reply has result zero and a 16-byte
+body containing little-endian 64-bit UTC seconds and nanoseconds. The
+Owner forwards the request over the existing AF09 channel using operation
+18 with zero fields after the epoch. The engine checks the live session
+and returns seconds and nanoseconds in reply words 3 and 4. Values outside
+nonnegative signed 64-bit seconds or 0–999,999,999 nanoseconds fail.
+Both requests count against the existing budgets.
+
+For regular home files, path stat obtains a temporary metadata lease.
+Descriptor stat borrows its open handle. The development view keeps
+its own permissions and local inode labels and copies the checked
+OpenZFS access, modification, change and birth timestamps. The C stat
+adapter exposes the first three. Synthetic package and control records
+remain virtual.
 
 The FILE owner allows the recipe invocation to read `/home/Makefile`,
-observe cwd and check metadata for home and that file. Only an optional
+observe cwd and stat ordinary non-hidden files directly in `/home`.
+This grants no additional file content reads. Only an optional
 single target of 1–64 ASCII letters, digits, underscores or hyphens is
 accepted. It cannot start with a hyphen. The kernel checks Make against
 the fourth immutable package member before granting the existing one-level
 process role. Its copied child can execute a verified ordinary tool with
 the existing exact arguments and inherited descriptors. Only one command
 can run at a time. The child cannot start a shell, fork or invoke Make.
-Use direct commands and phony targets. General shell syntax, timestamp
-rebuilds, recursive Make, arbitrary flags and a compiler are outside this
-profile.
+Use direct commands. Zsh prepares redirections before Make checks
+dependencies, so redirecting a named target onto itself can truncate
+it and make it appear current. General shell syntax, recursive Make,
+arbitrary flags and a compiler are outside this profile.
 
 For the scripted check, use a new private session. Review the inputs and
 stopped export before each step. Stop if any step fails.
@@ -371,7 +402,7 @@ zig test --dep contract --dep media --dep baseline \
   -Mroot=tests/native_development_disk.zig -Mcontract=kernel/native_fs_package_import.zig \
   -Mmedia="$media" -Mbaseline="$image/owner/boot-data.bin"
 python3 -B userland/experiments/filesystem-service/check-development-engine.py \
-  --development-make --work "$image/controls" --toolchain "$work/tools.json"
+  --development-disk --work "$image/controls" --toolchain "$work/tools.json"
 ```
 
 Test the actual package logic against bounded storage responses and the
