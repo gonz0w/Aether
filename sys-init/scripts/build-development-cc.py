@@ -57,6 +57,27 @@ def runner_slot(raw, address, size):
     return matches[0]
 
 
+def check_exports(raw, offset, address, symbols):
+    """Verify the final x86-64 rel32 jumps against the linked libc symbols."""
+    names = {}
+    for line in symbols:
+        fields = line.split()
+        if len(fields) >= 3 and fields[1] in ('T', 'W'):
+            names[fields[0]] = int(fields[2], 16)
+    exports = (SOURCE / 'development-cc-exports.def').read_text()
+    rows = re.findall(r'^X\((\d+), (\w+)\)$', exports, re.M)
+    if not rows or names.get('aether_cc_enter') != address + SLOT_BYTES + len(rows) * 8:
+        raise ValueError('incorrect runner export table size')
+    for n, (index, name) in enumerate(rows):
+        at = offset + SLOT_BYTES + 8 * n
+        if int(index) != n or at + 8 > len(raw) or raw[at] != 0xe9:
+            raise ValueError('invalid runner jump slot')
+        target = address + SLOT_BYTES + 8 * n + 5 + struct.unpack_from('<i', raw, at + 1)[0]
+        if names.get(name) != target:
+            raise ValueError('incorrect runner export ' + name)
+    return [name for _, name in rows]
+
+
 def inputs(sdk, archive, lock):
     if (not archive.is_file() or archive.is_symlink() or archive.stat().st_size != ARCHIVE_BYTES
             or sha(archive) != ARCHIVE_SHA256):
@@ -175,6 +196,7 @@ pub fn main() !void {
     if len(slot) != 1 or len(slot[0]) != 4:
         raise ValueError('missing unique runner slot')
     offset = runner_slot(runner.read_bytes(), int(slot[0][2], 16), int(slot[0][3], 16))
+    exports = check_exports(runner.read_bytes(), offset, int(slot[0][2], 16), symbols)
     (work / 'COPYING').write_bytes((src / 'COPYING').read_bytes())
     receipt = dict(profile='development-cc', version='0.9.27-62c30a4a', source_sha256=ARCHIVE_SHA256,
                    license_sha256=LICENSE_SHA256, tools_sha256=sha(lock),
@@ -183,7 +205,8 @@ pub fn main() !void {
                    compiler_bytes=cc.stat().st_size, runner_bytes=runner.stat().st_size, geometry=geometry,
                    config_sha256=sha(src / 'config.h'), recipe_sha256=sha(Path(__file__)),
                    provider_sha256=sha(SOURCE / 'r1-zsh-source.py'), patches=[],
-                   sources={name: sha(SOURCE / name) for name in ('development-cc.c',
+                   exports=exports, sources={name: sha(SOURCE / name) for name in ('development-cc.c',
+                            'development-cc-headers.h', 'development-cc-link.h', 'development-cc-exports.def',
                             'development-cc-runner.c', 'development-cc-slot.S', 'development-cc-format.h')})
     (work / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt))

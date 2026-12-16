@@ -26,7 +26,7 @@ def image():
 
 
 def record(raw):
-    if raw[:8] != b'AETC0001' or len(raw) < 17:
+    if raw[:8] != b'AETC0002' or len(raw) < 17:
         raise ValueError('missing compiler record')
     length, main, expected = struct.unpack_from('<HHI', raw, 8)
     if not 1 <= length <= 4080 or main >= length or len(raw) != 16 + length:
@@ -40,6 +40,25 @@ def record(raw):
 
 
 class DevelopmentCCBuilder(unittest.TestCase):
+    def test_libc_jump_targets_and_order(self):
+        names = ('read write close __errno_location strcmp strncmp strlen memcpy memmove '
+                 'memset memcmp strchr getenv puts putchar').split()
+        raw = image()
+        symbols = [f'aether_cc_enter T {0x203000 + len(names) * 8:x}']
+        for index, name in enumerate(names):
+            target = 0x201000 + 16 * index
+            symbols.append(f'{name} T {target:x}')
+            struct.pack_into('<Bi', raw, 8192 + 8 * index, 0xe9, target - (0x203005 + 8 * index))
+        self.assertEqual(builder.check_exports(raw, 4096, 0x202000, symbols), names)
+        for at in (8192, 8193, 8192 + 8 * (len(names) - 1) + 4):
+            bad = raw.copy()
+            bad[at] ^= 1
+            with self.assertRaises(ValueError):
+                builder.check_exports(bad, 4096, 0x202000, symbols)
+        for missing in (symbols[1:], symbols[:-1]):
+            with self.assertRaises(ValueError):
+                builder.check_exports(raw, 4096, 0x202000, missing)
+
     def test_runner_slot_requires_one_complete_zero_rx_extent(self):
         raw = image()
         self.assertEqual(builder.runner_slot(raw, 0x202100, 4096), 4352)
@@ -91,9 +110,40 @@ class DevelopmentCCBuilder(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get('AETHER_CC_HOST_COMPILER'), 'requires the separately built host compiler control')
 class DevelopmentCompiler(unittest.TestCase):
-    def compile(self, source, *args):
-        return subprocess.run([os.environ['AETHER_CC_HOST_COMPILER'], *args], input=source,
+    def compile(self, source, *args, cwd=None):
+        binary = Path(os.environ['AETHER_CC_HOST_COMPILER']).absolute()
+        return subprocess.run([binary, *args], input=source, cwd=cwd,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)
+
+    def test_link_separate_units_with_only_declared_headers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            args = ('main.c', 'plus.c', 'api.h')
+            (root / 'main.c').write_text('#include "api.h"\n#include <string.h>\n'
+                                         'static int local(void){return strlen("aether");}\n'
+                                         'int main(void){return plus(local());}')
+            (root / 'plus.c').write_text('#include "api.h"\nstatic int local(void){return STEP;}\n'
+                                         'int plus(int n){return n*7+local();}')
+            records = []
+            for step in (0, 1):
+                (root / 'api.h').write_text(f'#define STEP {step}\nint plus(int);\n')
+                result = self.compile(b'', *args, cwd=root)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                records.append(record(result.stdout))
+            self.assertNotEqual(*records)
+            (root / 'other.c').write_text('int plus(int n){return 0;}')
+            for names in (args[:2], args + ('other.c',), args + ('main.c',),
+                          args + ('../other.c',), ('main.c', 'api.h'), ('api.h',)):
+                with self.subTest(names=names):
+                    result = self.compile(b'', *names, cwd=root)
+                    self.assertEqual((result.returncode, result.stdout), (2, b''))
+
+    def test_unchanged_package_links_from_named_source(self):
+        package = ROOT / 'pkg-mgr/recipes/bytecount'
+        result = self.compile(b'', 'bytecount.c', cwd=package)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        record(result.stdout)
+        self.assertEqual(result.stdout, self.compile((package / 'bytecount.c').read_bytes()).stdout)
 
     def test_real_compiler_emits_source_dependent_text_and_main_offset(self):
         first = self.compile(b'int main(void) { return 42; }')
@@ -114,6 +164,8 @@ class DevelopmentCompiler(unittest.TestCase):
                        b'int main;', b'int main(void);', b'int datum=1; int main(void){return 2;}',
                        b'int datum; int main(void){return 2;}',
                        b'extern int external(void); int main(void){return external();}',
+                       b'#include "-"\nint main(void){return 0;}',
+                       b'#include "../stdint.h"\nint main(void){return 0;}',
                        b'#include <missing-aether-header.h>\nint main(void){return 0;}']:
             with self.subTest(source=source[:60]):
                 result = self.compile(source)

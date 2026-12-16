@@ -28,7 +28,9 @@ static inline uint32_t aether_cc_checksum(const unsigned char *header,
  * validating its header, bounded code, checksum and entire zero-filled tail. */
 static inline int aether_cc_entry(const unsigned char *slot, unsigned *entry)
 {
-    static const unsigned char magic[8] = {'A', 'E', 'T', 'C', '0', '0', '0', '1'};
+    static const unsigned char magic[7] = {'A', 'E', 'T', 'C', '0', '0', '0'};
+    if (slot[7] != '1' && slot[7] != '2')
+        return 0;
     for (unsigned i = 0; i < sizeof magic; ++i)
         if (slot[i] != magic[i])
             return 0;

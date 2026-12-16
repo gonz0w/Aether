@@ -312,7 +312,7 @@ fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
 
 #[cfg(fs_development_cc)]
 pub(super) fn valid_native_code(raw: &[u8]) -> bool {
-    if !(17..=4096).contains(&raw.len()) || &raw[..8] != b"AETC0001" {
+    if !(17..=4096).contains(&raw.len()) || !matches!(&raw[..8], b"AETC0001" | b"AETC0002") {
         return false;
     }
     let length = u16::from_le_bytes([raw[8], raw[9]]) as usize;
@@ -433,19 +433,45 @@ impl<T: Channel> Source<T> {
             }
             let handle = input.physical.ok_or(Error::Remote(-13))?;
             let size = self.info(input.node).size as usize;
-            if !(17..=4096).contains(&size) {
-                return Err(Error::Remote(-8));
-            }
-            let n = self.client.read(handle, 0, size, &mut self.workspace)?;
-            if n != size || !valid_native_code(&self.workspace[..n]) {
-                return Err(Error::Remote(-8));
-            }
-            let bytes = self.payload.runner_image;
-            let at = self.payload.runner_slot;
-            self.image[..bytes.len()].copy_from_slice(bytes);
-            self.image[at..at + n].copy_from_slice(&self.workspace[..n]);
-            Ok(bytes.len())
+            self.runner_snapshot(handle, size)
         })();
+        self.runner_result(result)
+    }
+    #[cfg(fs_development_cc)]
+    pub fn runner_named(&mut self, name: &[u8]) -> Result<&[u8], Error> {
+        self.image.fill(0);
+        let result = (|| {
+            if !cc_name(name, false) {
+                return Err(Error::Remote(-13));
+            }
+            let home = self.client.home()?;
+            let entry = self.client.lookup(home, name, 18)?;
+            let result = if entry.kind != Kind::File || entry.size > 4096 {
+                Err(Error::Remote(-8))
+            } else {
+                self.runner_snapshot(entry.handle, entry.size as usize)
+            };
+            self.client.close(entry.handle).and(result)
+        })();
+        self.runner_result(result)
+    }
+    #[cfg(fs_development_cc)]
+    fn runner_snapshot(&mut self, handle: Handle, size: usize) -> Result<usize, Error> {
+        if !(17..=4096).contains(&size) {
+            return Err(Error::Remote(-8));
+        }
+        let n = self.client.read(handle, 0, size, &mut self.workspace)?;
+        if n != size || !valid_native_code(&self.workspace[..n]) {
+            return Err(Error::Remote(-8));
+        }
+        let bytes = self.payload.runner_image;
+        let at = self.payload.runner_slot;
+        self.image[..bytes.len()].copy_from_slice(bytes);
+        self.image[at..at + n].copy_from_slice(&self.workspace[..n]);
+        Ok(bytes.len())
+    }
+    #[cfg(fs_development_cc)]
+    fn runner_result(&mut self, result: Result<usize, Error>) -> Result<&[u8], Error> {
         self.workspace.fill(0);
         match result {
             Ok(n) => Ok(&self.image[..n]),
@@ -688,6 +714,11 @@ mod cc_tests {
     fn native_code_requires_exact_length_main_and_checksum() {
         let bytes = code();
         assert!(valid_native_code(&bytes));
+        let mut linked = bytes;
+        linked[7] = b'2';
+        assert!(valid_native_code(&linked));
+        linked[7] = b'3';
+        assert!(!valid_native_code(&linked));
         for at in 0..bytes.len() {
             let mut changed = bytes;
             changed[at] ^= 1;

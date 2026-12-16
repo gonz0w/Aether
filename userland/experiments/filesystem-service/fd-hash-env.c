@@ -40,15 +40,40 @@ int aefd_query_arguments_valid(const unsigned char raw[AEFD_TOOL_ARG_BYTES])
     for (; at < AEFD_TOOL_STRING_BYTES; ++at) if (raw[128 + at]) return 0;
     return 1;
 }
+#ifdef AEFD_DEVELOPMENT_CC
+static int cc_arguments(const char *path, char *const argv[], int compiler)
+{
+    if (strcmp(argv[0], path)) return 0;
+    if (!argv[1]) return 1; /* original stdin-only form */
+    int source = 0;
+    for (unsigned i = 1; argv[i]; ++i) {
+        const char *name = argv[i];
+        if (i > 8 || !*name) return 0;
+        if (!compiler && i > 1) continue; /* program arguments are opaque */
+        size_t n = strnlen(name, 64);
+        if (n > 63 || *name == '.' || *name == '-' || strstr(name, "..") ||
+            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") != n)
+            return 0;
+        if (compiler) {
+            if (n < 3 || name[n - 2] != '.' || (name[n - 1] != 'c' && name[n - 1] != 'h'))
+                return 0;
+            source |= name[n - 1] == 'c';
+            for (unsigned j = 1; j < i; ++j)
+                if (!strcmp(name, argv[j])) return 0;
+        }
+    }
+    return !compiler || source;
+}
+#endif
 static int query_path(const char *path, char *const argv[])
 {
 #ifdef AEFD_DEVELOPMENT
 #ifdef AEFD_DEVELOPMENT_CC
     if (!strcmp(path, "/bin/cc"))
-        return !argv[1] && !strcmp(argv[0], path);
+        return cc_arguments(path, argv, 1);
 #ifndef AEFD_MAKE_RECIPES
     if (!strcmp(path, "/bin/run"))
-        return !argv[1] && !strcmp(argv[0], path);
+        return cc_arguments(path, argv, 0);
 #endif
     if (!strcmp(path, "/pkg/cut") || !strcmp(path, "/pkg/grep"))
         return 0;

@@ -1,0 +1,17 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+/* AETC0002. Stable indices into the sealed runner's libc jump table. */
+X(0, read)
+X(1, write)
+X(2, close)
+X(3, __errno_location)
+X(4, strcmp)
+X(5, strncmp)
+X(6, strlen)
+X(7, memcpy)
+X(8, memmove)
+X(9, memset)
+X(10, memcmp)
+X(11, strchr)
+X(12, getenv)
+X(13, puts)
+X(14, putchar)

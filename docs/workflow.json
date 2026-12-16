@@ -2802,6 +2802,16 @@
       "gaps": "One freestanding translation unit, no hosted C, general PATH execution, distribution or installed-system qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-C-LINK",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1440,
+      "command": "Use the --with-cc build, compiler and linker controls and a fresh session for link-seed, link-build, link-rebuild and link-package. Review each stopped export before the next stage. Stop on failure. Allow 360 seconds per guest including cleanup.",
+      "invariants": "AENFS018 only. Read-only compiler inputs are named flat home C files and headers. Resolve fixed libc exports. Shell-only named execution snapshots the checked immutable image independently of inherited stdin.",
+      "oracle": "Require a two-unit Make build, cold 42, skipped build, header edit yielding 43, missing header and malformed executable refusals, unchanged original and six bytes counted by the rebuilt bytecount source. Require advancing UTC and clean halt.",
+      "gaps": "No general object linker, mutable global storage, package publication, installed OS or full SDK qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",
