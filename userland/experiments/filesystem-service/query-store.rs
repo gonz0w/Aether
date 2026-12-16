@@ -567,6 +567,30 @@ impl<T: Channel> Source<T> {
     }
 
     #[cfg(fs_package_import)]
+    fn check_package_guard(&mut self, work: &mut [u8; 4096]) -> Result<(), Error> {
+        let root = self.dir(PKG)?;
+        let expected = self.namespace.metadata(PKG).map_err(Error::Remote)?;
+        // Direct lookup of .removal is denied. Only a complete, validated
+        // listing on the held package directory can establish its absence.
+        let n = self.client.query_directory(root, work)?;
+        let mut entries = &work[8..n];
+        while !entries.is_empty() {
+            let len = usize::from(u16::from_le_bytes([entries[0], entries[1]]));
+            let (name, rest) = entries[4..].split_at(len);
+            if matches!(name, b".removal" | b".replacement") {
+                return Err(Error::Invalid);
+            }
+            entries = rest;
+        }
+        let (meta, object, generation) = self.client.import_metadata(root)?;
+        self.validate_metadata(usize::from(PKG), &meta, 0)?;
+        if (object, generation) != (expected.object, expected.generation) {
+            return Err(Error::Protocol);
+        }
+        Ok(())
+    }
+
+    #[cfg(fs_package_import)]
     pub fn cold(&mut self, work: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
         let phase = self.payload.phase();
         if self.ready || !(4..=8).contains(&phase) {
@@ -617,6 +641,7 @@ impl<T: Channel> Source<T> {
                 }
             }
         }
+        self.check_package_guard(work)?;
         if phase == 8 {
             let parent = self
                 .import_resolve(ROOT, b"/pkg/stage/bytecount/usr/local/bin")
@@ -2296,6 +2321,9 @@ mod import_tests {
         tokens: std::vec::Vec<u8>,
         lookup: Option<u8>,
         operations: std::vec::Vec<(u64, u8)>,
+        listing: std::vec::Vec<u8>,
+        listing_error: i64,
+        package_object: u64,
         size: u64,
         mode: u64,
         uid: u64,
@@ -2329,6 +2357,12 @@ mod import_tests {
             if let Some(parent) = self.lookup.take() {
                 let end = request.iter().position(|b| *b == 0).unwrap();
                 let name = &request[..end];
+                if parent == PKG && name == b".replacement" {
+                    let mut reply = metadata_reply();
+                    put(&mut reply, 1, (-2i64) as u64);
+                    self.replies.push_back(reply);
+                    return;
+                }
                 let child = DIRS
                     .iter()
                     .enumerate()
@@ -2386,6 +2420,8 @@ mod import_tests {
                         6,
                         if node == 7 {
                             self.object
+                        } else if node == PKG {
+                            self.package_object
                         } else {
                             100 + u64::from(node)
                         },
@@ -2398,6 +2434,22 @@ mod import_tests {
                         if self.bad_padding && chunk.len() < 64 {
                             frame[63] = 1;
                         }
+                        self.replies.push_back(frame);
+                    }
+                }
+                15 => {
+                    assert_eq!(node, PKG);
+                    let mut reply = metadata_reply();
+                    if self.listing_error != 0 {
+                        put(&mut reply, 1, self.listing_error as u64);
+                        self.replies.push_back(reply);
+                        return;
+                    }
+                    put(&mut reply, 5, self.listing.len() as u64);
+                    self.replies.push_back(reply);
+                    for chunk in self.listing.chunks(64) {
+                        let mut frame = [0; 64];
+                        frame[..chunk.len()].copy_from_slice(chunk);
                         self.replies.push_back(frame);
                     }
                 }
@@ -2424,22 +2476,24 @@ mod import_tests {
             [0; 2]
         }
     }
-    fn metadata_source() -> (
+    fn metadata_boot(
+        phase: u8,
+    ) -> (
         Box<Source<MetadataWire>>,
         std::rc::Rc<std::cell::RefCell<MetadataDisk>>,
-        u8,
     ) {
         let disk = std::rc::Rc::new(std::cell::RefCell::new(MetadataDisk {
             size: 3,
             mode: 0o100600,
             uid: 1000,
             object: 107,
+            package_object: 101,
             generation: 3,
             ..Default::default()
         }));
         disk.borrow_mut().entry(ROOT);
         disk.borrow_mut().entry(PKG);
-        let mut raw = test_payload_bytes(4);
+        let mut raw = test_payload_bytes(phase);
         let record = INSTALLED_RECORD * 64;
         raw[record + 8..record + 12].copy_from_slice(&3u32.to_le_bytes());
         let mut digest = [0; 32];
@@ -2448,7 +2502,7 @@ mod import_tests {
             aether_query_sha256(b"abc".as_ptr(), 3, &mut digest);
         }
         raw[record + 16..record + 48].copy_from_slice(&digest);
-        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), 4).unwrap();
+        let payload = Payload::parse(Box::leak(raw.into_boxed_slice()), phase).unwrap();
         let mut slot = Box::<Source<MetadataWire>>::new_uninit();
         // SAFETY: initialize Source and the actual Client in their final slot.
         unsafe {
@@ -2457,7 +2511,14 @@ mod import_tests {
                 .write(Client::connect_home(MetadataWire(disk.clone()), 1).unwrap());
         }
         // SAFETY: every field was initialized before publication.
-        let mut source = unsafe { slot.assume_init() };
+        (unsafe { slot.assume_init() }, disk)
+    }
+    fn metadata_source() -> (
+        Box<Source<MetadataWire>>,
+        std::rc::Rc<std::cell::RefCell<MetadataDisk>>,
+        u8,
+    ) {
+        let (mut source, disk) = metadata_boot(4);
         source.directories(false, 31).unwrap();
         source
             .namespace
@@ -2508,6 +2569,79 @@ mod import_tests {
         source.ready = true;
         disk.borrow_mut().operations.clear();
         (source, disk, node)
+    }
+    #[test]
+    fn import_cold_blocks_pending_removal_before_payload_access() {
+        for phase in 4..=8 {
+            let (mut source, disk) = metadata_boot(phase);
+            disk.borrow_mut().listing = package_listing(b".removal", 4);
+            assert_eq!(
+                source.cold(&mut [0; 4096], Caches::empty()),
+                Err(Error::Invalid)
+            );
+            assert!(!source.ready);
+            assert_eq!(source.import_mutations, 0);
+            assert_eq!(disk.borrow().operations.last(), Some(&(15, PKG)));
+        }
+    }
+    fn package_listing(name: &[u8], kind: u8) -> std::vec::Vec<u8> {
+        let mut raw = vec![2, 0, 0, 0, 0, 0, 0, 0, 5, 0, 4, 0];
+        raw.extend_from_slice(b"state");
+        raw.extend_from_slice(&[name.len() as u8, 0, kind, 0]);
+        raw.extend_from_slice(name);
+        raw
+    }
+    #[test]
+    fn import_guard_checks_exact_names_and_reobserves_the_held_root() {
+        let (mut source, disk, _) = metadata_source();
+        let mut work = [0; 4096];
+        disk.borrow_mut().listing = package_listing(b".removal-old", 4);
+        assert_eq!(source.check_package_guard(&mut work), Ok(()));
+        assert_eq!(disk.borrow().operations, [(15, PKG), (12, PKG)]);
+        for (name, kind) in [
+            (b".removal".as_slice(), 8),
+            (b".removal", 10),
+            (b".replacement", 4),
+        ] {
+            disk.borrow_mut().operations.clear();
+            disk.borrow_mut().listing = package_listing(name, kind);
+            assert_eq!(source.check_package_guard(&mut work), Err(Error::Invalid));
+            assert_eq!(disk.borrow().operations, [(15, PKG)]);
+        }
+    }
+    #[test]
+    fn import_guard_denied_incomplete_or_stale_is_never_absent() {
+        for code in [-2, -13, -28, -5] {
+            let (mut source, disk, _) = metadata_source();
+            disk.borrow_mut().listing_error = code;
+            assert_eq!(
+                source.check_package_guard(&mut [0; 4096]),
+                Err(Error::Remote(code))
+            );
+            assert_eq!(disk.borrow().operations, [(15, PKG)]);
+        }
+        let (mut source, disk, _) = metadata_source();
+        disk.borrow_mut().listing = package_listing(b".removal", 4);
+        disk.borrow_mut().listing.pop();
+        assert_eq!(
+            source.check_package_guard(&mut [0; 4096]),
+            Err(Error::Protocol)
+        );
+        assert_eq!(disk.borrow().closed, 1);
+
+        for case in 0..5 {
+            let (mut source, disk, _) = metadata_source();
+            disk.borrow_mut().listing = package_listing(b"stage", 4);
+            match case {
+                0 => disk.borrow_mut().generation += 1,
+                1 => disk.borrow_mut().uid += 1,
+                2 => disk.borrow_mut().fail_metadata = true,
+                3 => disk.borrow_mut().bad_padding = true,
+                _ => disk.borrow_mut().package_object += 100,
+            }
+            assert!(source.check_package_guard(&mut [0; 4096]).is_err());
+            assert_eq!(disk.borrow().operations, [(15, PKG), (12, PKG)]);
+        }
     }
     #[test]
     fn import_metadata_path_reuses_one_same_lease_receipt_and_closes_once() {

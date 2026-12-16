@@ -144,8 +144,11 @@ unrelated sentinels. The model does not establish filesystem durability, hostile
 race protection or native Aether behavior.
 
 The [native storage assessment](https://github.com/gonz0w/Aether/blob/main/userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md#package-removal-support)
-compares the two layouts. Both profiles refuse the pending transaction and
-receipt paths. Keep removal disabled while these checks cannot be performed.
+compares the two layouts. The scripted bytecount client now checks for a
+pending removal by listing its held package root and confirming the same
+object and generation. A failed listing blocks the command. This check
+covers one session. Neither profile can open the removal marker or publish
+a receipt. Keep removal disabled.
 
 The next bounded implementation should first establish the root identity,
 no-follow and exclusive publication capabilities required above. Then implement

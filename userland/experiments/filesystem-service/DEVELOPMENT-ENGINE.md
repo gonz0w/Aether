@@ -60,10 +60,10 @@ bounded by its Owner and the kernel. The combined profile selects those limits.
 ## Package removal support
 
 Neither current profile can implement the [private-root removal contract](../../../pkg-mgr/docs/REMOVAL.md).
-Both reject lookup and creation of `.removal` and `removals` under
-`/pkg`. A caller cannot establish a pending transaction, check for one
-left by another boot or publish a receipt. A denied lookup must stop the
-operation. It cannot establish that a transaction is absent.
+Both reject direct lookup and creation of `.removal` and `removals` under
+`/pkg`. The scripted client can still detect a pending transaction by
+listing the directory it already holds. Neither profile can publish an
+intent or a receipt.
 
 | Requirement | [Scripted import](import-engine-policy.rs) | [Interactive image](development-engine-policy.rs) |
 | --- | --- | --- |
@@ -92,13 +92,27 @@ provider result retires the mutating session. Neither a successful
 transaction group number nor an absent file supplies durable proof of an
 ordered cleanup step bound to a particular removal request.
 
-### Smallest next step
+### Scripted command admission
 
-Start with a read-only preflight for the scripted v2 bytecount layout.
-Use an explicit record digest, verify the entire owned stage and dependency
-state, and report missing authority separately from an absent entry. Keep
-the result blocked if the pending guard cannot be inspected. Do not turn
-a successful byte comparison in the interactive image into deletion rights.
+Before import, list, files, verify or run, the [scripted client](query-store.rs)
+checks the complete listing of the held package directory. A name equal to
+`.removal` or `.replacement` blocks startup regardless of entry type.
+The existing direct replacement check remains. Only a successful listing
+through end of directory can establish absence. Denial, a missing directory,
+overflow, malformed entries and incomplete replies stop admission.
+No marker is opened. The client rechecks the directory object, generation,
+mode and ownership on the same handle before reading the package payload.
+
+This observation assumes the existing exclusive session. It gives no
+identity across boots, protection against concurrent writers or removal
+authority. Seed phases and the interactive profile stay separate. The
+[host preflight](../../../pkg-mgr/docs/REMOVAL.md#read-only-host-preflight)
+checks the pinned record, stage and dependencies on a private fixture.
+Run the [import client controls](../../../sys-init/docs/PACKAGE-IMPORT-FIT.md)
+with `import-fit --host-tests` and the [engine controls](README.md#native-import-backend-controls)
+to check the separate reader and storage paths with controlled replies.
+
+### Remaining work
 
 Before allowing mutation, scope the exact transaction names and operations,
 measure the required space and request counts, and establish how a restarted
