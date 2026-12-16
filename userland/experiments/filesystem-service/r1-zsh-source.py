@@ -249,6 +249,10 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
             "-ffile-prefix-map=" + str(ROOT) + "=/src/aether", "-ffile-prefix-map=" + str(BUILD) + "=/build/aether",
             "-fstack-usage", "-nostdinc", "-isystem", str(sdk_inc), "-DAEFD_TERMINAL_CANONICAL_BINDINGS", "-I" + str(F)]
     common = provider_flags(base, profile)
+    realtime = (profile.get("development_make") and
+                os.environ.get("AETHER_MAKE_RECIPES") == "1")
+    if realtime:
+        common.append("-DAEFD_DEVELOPMENT_TIME")
     entries = []
     selected_providers = (*UNITS, "fd-zsh-external", "fd-tinfo-directory", *PROCESS_UNITS)
     if profile.get("hash_leaf"):
@@ -258,6 +262,12 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
         out = provider / (name + ".o")
         compile_provider(name, src, out, common)
         entries.append(out)
+    if realtime:
+        for name, source in (("fd-development-time", F / "fd-development-time.c"),
+                             ("checked-time", F.parent / "native-utc/wrappers.c")):
+            out = provider / (name + ".o")
+            compile_provider(name, source, out, [*common, "-D_POSIX_C_SOURCE=200809L"])
+            entries.append(out)
     memory = provider / "memory.o"
     compile_provider("memory", ROOT / "user/native-memory/adapter.c", memory,
                      [*common, "-D__aether_io=aether_zsh_unused_memory_io"])
@@ -306,6 +316,7 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
     if jobs_derived is not None:
         jobs_override = ("  elif [ \"$arg\" = " + str(roots["zsh"] / "Src/jobs.c") +
                          " ]; then\n    selected+=(" + str(jobs_derived) + ")\n")
+    clock_wraps = "--wrap=clock_gettime,--wrap=__clock_gettime,--wrap=gettimeofday," if realtime else ""
     zsh_cc.write_text("""#!/bin/sh
 link=yes
 source=no
@@ -327,7 +338,7 @@ common=(--no-default-config --target=x86_64-linux-musl --sysroot=""" + str(SDK /
         """=/build/aether -nostdinc -isystem """ + str(sdk_inc) + """ )
 if [ "$link" = yes ]; then
   exec """ + str(LLVM / "clang") + """ "${common[@]}" -fuse-ld=""" + str(LLD) +
-        """ -nostdlib -static -Wl,--no-undefined,-z,noexecstack,--wrap=main,--wrap=_exit,--wrap=_Exit -L""" + str(sdk_lib) + " " +
+        """ -nostdlib -static -Wl,""" + clock_wraps + """--no-undefined,-z,noexecstack,--wrap=main,--wrap=_exit,--wrap=_Exit -L""" + str(sdk_lib) + " " +
         str(sdk_lib / "crt1.o") + " " + str(sdk_lib / "crti.o") + " \"${selected[@]}\" " +
         str(sdk_lib / "libc.a") + " " +
         str(sdk_lib / "crtn.o") + "\nelse\n  exec " + str(LLVM / "clang") +
@@ -361,6 +372,8 @@ if [ "$link" = yes ]; then
     tail = [path for path in entries if path not in core]
     wraps = ["--wrap=getuid", "--wrap=geteuid", "--wrap=getgid", "--wrap=getegid", "--wrap=access",
              "--wrap=getcwd"]
+    if realtime:
+        wraps.extend(("--wrap=clock_gettime", "--wrap=__clock_gettime", "--wrap=gettimeofday"))
     if profile["home_cwd"] or profile.get("hash_leaf"):
         wraps.append("--wrap=chdir")
     if not profile.get("hash_leaf"):
@@ -419,7 +432,7 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     common = provider_flags(base, profile, helper=tool)
     recipes = make_entry and os.environ.get("AETHER_MAKE_RECIPES") == "1"
     if recipes:
-        common.append("-DAEFD_MAKE_RECIPES")
+        common.extend(("-DAEFD_MAKE_RECIPES", "-DAEFD_DEVELOPMENT_TIME"))
     objects = []
     names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
     if tool:
@@ -460,13 +473,12 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
         # Neither entry has an Aether implementation. Keep musl's stubs out
         # of configure probes and fail the final link if either is required.
         wraps.extend(("--wrap=posix_spawn", "--wrap=vfork"))
-        # Make falls back to time() after a failed realtime read. The SDK's
-        # upstream fallback ignores that failure and reads unwritten storage.
-        # Use only the checked libc wrappers, without establishing a clock.
-        clock = provider / "checked-time.o"
-        compile_provider("checked-time", F.parent / "native-utc/wrappers.c", clock,
-                         [*base, "-D_POSIX_C_SOURCE=200809L"])
-        objects.append(clock)
+        wraps.extend(("--wrap=clock_gettime", "--wrap=__clock_gettime", "--wrap=gettimeofday"))
+        for name, source in (("fd-development-time", F / "fd-development-time.c"),
+                             ("checked-time", F.parent / "native-utc/wrappers.c")):
+            clock = provider / (name + ".o")
+            compile_provider(name, source, clock, [*common, "-D_POSIX_C_SOURCE=200809L"])
+            objects.append(clock)
     return dict(directory=directory, objects=objects, wraps=wraps, flags=common)
 
 

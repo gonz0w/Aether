@@ -11,6 +11,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK
 
@@ -119,18 +120,22 @@ RECIPE_VERIFY = (
     b'pkg verify make; print "MV $?"\r',
     b'pkg verify wc; print "WV $?"\r',
 )
+READ_CLOCK = b"print -P 'UTC %D{%s}'\r"
 RECIPE_INPUTS = {
     'recipe-seed': (
         b'pkg import wc; print "WCADD $?"\r',
         b'print "int z;" > z.c; print "int a;" > a.c\r',
         b'print -rl -- *.c > sources; cat sources; print "FILES $?"\r',
-        b"printf '.PHONY: count bad\\ncount:\\n\\t@/pkg/wc -l\\n' > Makefile\r",
+        b"printf '.PHONY: all bad\\nall:\\n\\t@/pkg/wc -l\\n' > Makefile\r",
+        b"printf 'count: sources\\n\\t@/pkg/wc -l\\n' >> Makefile\r",
         b"printf 'bad:\\n\\t@/pkg/wc -c\\n' >> Makefile\r",
         b'cat Makefile; print "RULES $?"\r',
+        READ_CLOCK,
         b'exit 0\r',
     ),
     'recipe-build': (
         b'pkg import make; print "MADD $?"\r',
+        READ_CLOCK,
         *RECIPE_VERIFY,
         b'/pkg/make --version; print "MVERSION $?"\r',
         b'/pkg/make -f/home/Makefile < sources > count; print "BUILD $?"\r',
@@ -138,33 +143,51 @@ RECIPE_INPUTS = {
         b'exit 0\r',
     ),
     'recipe-rebuild': (
+        READ_CLOCK,
         *RECIPE_VERIFY,
         b'cat count; print "SAVED $?"\r',
+        b'[[ count -nt sources ]]; print "NEWER $?"\r',
+        b'/pkg/make -f/home/Makefile count < sources; print "SKIP $?"\r',
         b'print "int b;" > b.c; print -rl -- *.c > sources\r',
-        b'/pkg/make -f/home/Makefile count < sources > count; print "BUILD $?"\r',
-        b'cat count; print "RESULT $?"\r',
+        b'[[ sources -nt count ]]; print "STALE $?"\r',
+        b'/pkg/make -f/home/Makefile count < sources > next; print "BUILD $?"\r',
+        b'cat next; print "RESULT $?"\r',
         b'/pkg/make -f/home/Makefile bad < sources; print "BAD $?"\r',
-        b'cat count; print "AFTER $?"\r',
+        b'cat next; print "AFTER $?"\r',
         b'exit 0\r',
     ),
 }
 
 
+def check_time(text, start, end, previous):
+    samples = re.findall(rb'(?m)^UTC ([0-9]{1,12})$', text)
+    require(len(samples) == 1, 'expected one Zsh UTC observation')
+    sample = int(samples[0])
+    # The guest anchors to an integral RTC second before launching Zsh.
+    require(start - 1 <= sample <= end + 1, 'guest UTC outside the boot window')
+    require(previous is None or sample > previous, 'guest UTC did not advance')
+    return sample
+
+
 def check_recipe(text, mode, descendants):
+    require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
+            and b'in the future' not in text, 'invalid Make clock or file time')
     expected = [b'verified make 4.4.1\nMV 0', b'verified wc 0.8.14\nWV 0', b'BUILD 0']
     if mode == 'recipe-seed':
         require(descendants == 0, 'unexpected external command during recipe setup')
         expected = [b'installed wc 0.8.14\nWCADD 0', b'a.c\nz.c\nFILES 0',
-                    b'.PHONY: count bad\ncount:\n\t@/pkg/wc -l\nbad:\n\t@/pkg/wc -c\nRULES 0']
+                    b'.PHONY: all bad\nall:\n\t@/pkg/wc -l\ncount: sources\n\t@/pkg/wc -l\n'
+                    b'bad:\n\t@/pkg/wc -c\nRULES 0']
     elif mode == 'recipe-build':
         expected.extend([b'installed make 4.4.1\nMADD 0', b'2\nRESULT 0'])
         require(text.count(MAKE_VERSION) == 1 and b'\nMVERSION 0\n' in text,
                 'missing Make version or exit')
         require(descendants == 3, 'expected version, Make and one recipe child')
     else:
-        expected.extend([b'2\nSAVED 0', b'3\nRESULT 0', b'make: /pkg/wc: Permission denied',
+        expected.extend([b'2\nSAVED 0', b'NEWER 0', b"make: 'count' is up to date.",
+                         b'SKIP 0', b'STALE 0', b'3\nRESULT 0', b'make: /pkg/wc: Permission denied',
                          b'BAD 2', b'3\nAFTER 0'])
-        require(descendants == 4, 'expected two Make and two recipe children')
+        require(descendants == 5, 'expected three Make and only two recipe children')
     require(text.count(b'\ninstalled ') == (0 if mode == 'recipe-rebuild' else 1),
             'wrong number of package installations')
     for line in expected:
@@ -378,6 +401,9 @@ def run(args):
         shutil.copyfile(template, variables)
         argv = (command(qemu, iso, code, variables, disk, package) if role == 'development-disk'
                 else boot.command(qemu, iso, code, variables, disk))
+        if role == 'development-make':
+            require(argv.count('-rtc') == 1, 'expected one QEMU RTC source')
+            argv[argv.index('-rtc') + 1] = 'base=utc,clock=vm'
         result = dict(mode=mode, iso=report['iso_sha256'], disk=identity, before=before['sha256'],
                       qemu=boot.digest(qemu), command=argv)
         if role == 'development-disk':
@@ -385,6 +411,7 @@ def run(args):
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
+        start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  failure=mode == 'failure', ready_marker=PROMPT,
                                  inputs={**RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
@@ -392,11 +419,16 @@ def run(args):
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
+        if mode in RECIPE_INPUTS:
+            result['utc_window'] = [start, int(time.time())]
         boot.write_json(stage / 'result.json', result)
         if package is not None:
             require(package_identity(package, disk, iso) == package_before,
                     'package media changed during the session')
         check(raw, mode, transport)
+        if mode in RECIPE_INPUTS:
+            prior = None if mode == 'recipe-seed' else previous['guest_utc']
+            result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
         require(boot.identity(disk) == identity, 'disk replaced')
         if mode == 'failure':
             require(boot.digest(disk) == result['before'], 'failed import changed media')

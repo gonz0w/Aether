@@ -43,6 +43,24 @@ class NativeBuildContract(unittest.TestCase):
             with self.assertRaises(ValueError):
                 builder['validate_profile'](selected, development=True, development_make=True, **extra)
 
+    def test_disk_profile_selects_its_own_utc_exclusion(self):
+        args = (False, False, False, False, False, 0)
+        make = builder['select_profile'](*args, development=True, development_make=True)
+        disk = builder['select_profile'](*args, development=True, development_make=True,
+                                         development_disk=True)
+        self.assertEqual(disk, (*make, 'fs_development_disk'))
+        self.assertEqual(builder['validate_profile'](disk, development=True,
+                         development_make=True, development_disk=True), disk)
+        for profile, options in [(disk, dict(development=True, development_make=True)),
+                                 (make, dict(development=True, development_make=True, development_disk=True)),
+                                 (disk, dict(development=True, development_disk=True))]:
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](profile, **options)
+        for invalid in (1, None, 'disk'):
+            with self.assertRaises(ValueError):
+                builder['validate_profile'](disk, development=True, development_make=True,
+                                            development_disk=invalid)
+
     def test_import_request_limits_are_exact_and_keep_seed_and_run_unchanged(self):
         self.assertEqual(builder['IMPORT_REQUEST_LIMITS'], (256, 256, 256, 8192, 512, 512, 2048, 256))
         root = Path(__file__).resolve().parents[3]

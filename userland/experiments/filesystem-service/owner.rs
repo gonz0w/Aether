@@ -520,6 +520,17 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         Ok(index)
     }
 
+    /// Read the established engine UTC through an authenticated live session.
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    pub fn realtime(&mut self, peer: u64, session: Session) -> Result<Utc, Error> {
+        self.connection(peer, session)?;
+        let value = self.clock.utc()?;
+        if value.seconds > i64::MAX as u64 || value.nanoseconds >= 1_000_000_000 {
+            return Err(Error::Clock);
+        }
+        Ok(value)
+    }
+
     fn open(&self, peer: u64, session: Session, handle: Handle) -> Result<usize, Error> {
         self.connection(peer, session)?;
         if handle.epoch != self.epoch {

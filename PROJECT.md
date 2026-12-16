@@ -7,6 +7,21 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native build time and compiler bootstrap (2026-12-15)
+
+For [#303](https://github.com/gonz0w/Aether/issues/303) Cam approved
+read-only UTC from the existing filesystem service for the embedded
+development shell and Make, advancing QEMU UTC across boots, and Make
+observing metadata of ordinary home files. Content access remains limited
+to the Makefile and inherited streams. No RTC handle or clock adjustment
+is granted to an application.
+
+For the subsequent freestanding C bootstrap Cam selected pinned TinyCC
+with inherited source and output streams, Make and an explicit run command
+for a checked immutable snapshot of a home output. Clang remains the
+longer-term goal. Measure fit before changing any limits. This does not
+authorize general PATH execution or new device rights.
+
 ## Native Make recipes (2026-12-15)
 
 For [#301](https://github.com/gonz0w/Aether/issues/301) Cam approved

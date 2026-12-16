@@ -255,10 +255,14 @@ fn make_target(name: &[u8]) -> bool {
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
 fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
     match op {
-        9 => true, // getcwd
+        9 | 27 => true, // getcwd and realtime
         1 => path == b"/home/Makefile",
         16 => path == b"/home/Makefile" && flags & !64 == 1,
-        8 | 10 | 21 | 22 => matches!(path, b"/home" | b"/home/Makefile"),
+        8 | 22 => matches!(path, b"/home" | b"/home/Makefile"),
+        10 | 21 => {
+            path == b"/home"
+                || source::home_name(source::PM, path).is_ok_and(|name| !name.starts_with(b"."))
+        }
         _ => false,
     }
 }
@@ -479,7 +483,9 @@ impl<T: Channel> Files<T> {
                 return Err(Error::Invalid);
             }
             Ok((n as usize).div_ceil(64) * 64)
-        } else if matches!(op, 2..=7 | 9 | 14 | 18 | 23 | 24) {
+        } else if matches!(op, 2..=7 | 9 | 14 | 18 | 23 | 24)
+            || op == 27 && cfg!(all(fs_development_make, not(fs_development_disk)))
+        {
             Ok(0)
         } else {
             Err(Error::Invalid)
@@ -1275,6 +1281,8 @@ impl<T: Channel> Files<T> {
             7 => a <= 15 && b <= 15 && c == 0,
             8 => a <= 7 && (1..=255).contains(&b) && c == 0,
             9 => a == 0 && b == 0 && c == 0,
+            #[cfg(all(fs_development_make, not(fs_development_disk)))]
+            27 => a == 0 && b == 0 && c == 0,
             10 | 13 => a == 0 && (1..=255).contains(&b) && c == 0,
             16 => a <= 16 && (1..=255).contains(&b) && c & !(255 | (0o777 << 16)) == 0,
             19 => a <= 16 && (1..=255).contains(&b) && c & !0o777 == 0,
@@ -1300,8 +1308,8 @@ impl<T: Channel> Files<T> {
         #[cfg(all(fs_package_import, not(fs_development)))]
         let mut enumeration = [0; 2];
         let result = (|| -> Result<u64, i64> {
-            // Installed programs receive inherited descriptors only. The
-            // interactive root alone may ask the package manager to install.
+            // Ordinary tools get inherited descriptors. Only the root shell
+            // can install a package. Make has a separate observation grant.
             #[cfg(fs_development)]
             let allowed = self.shell[i] || matches!(op, 2..=7 | 14 | 17 | 24);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -1430,6 +1438,16 @@ impl<T: Channel> Files<T> {
                         body = 112;
                         Ok(u64::from(node) + 1)
                     }
+                }
+                #[cfg(all(fs_development_make, not(fs_development_disk)))]
+                27 => {
+                    let (seconds, nanos) =
+                        self.descriptions.source.client.realtime().map_err(error)?;
+                    workspace.fill(0);
+                    put(workspace, 0, seconds);
+                    put(workspace, 1, nanos);
+                    body = 16;
+                    Ok(0)
                 }
                 9 => {
                     #[cfg(all(fs_package_import, not(fs_development)))]
@@ -1771,6 +1789,7 @@ mod development_command_tests {
     #[test]
     fn make_may_only_open_the_makefile_for_reading() {
         assert!(make_observation(9, 0, b""));
+        assert!(make_observation(27, 0, b""));
         assert!(make_observation(21, 0, b"/home"));
         assert!(make_observation(10, 0, b"/home/Makefile"));
         for flags in 0..256 {
@@ -1782,7 +1801,10 @@ mod development_command_tests {
         for path in [
             b"/pkg/wc".as_slice(),
             b"/dev/pkg/import",
-            b"/home/other",
+            b"/home/.terminfo",
+            b"/home/.hidden",
+            b"../sources",
+            b"/home/nested/input",
             b"/home/../Makefile",
         ] {
             for op in [1, 8, 10, 16, 21, 22] {
@@ -1791,6 +1813,14 @@ mod development_command_tests {
         }
         for op in [13, 18, 19, 20, 23, 25, 26] {
             assert!(!make_observation(op, 0, b"/home/Makefile"));
+        }
+        for path in [b"sources".as_slice(), b"./count", b"/home/main.c"] {
+            for op in [10, 21] {
+                assert!(make_observation(op, 0, path));
+            }
+            for op in [1, 8, 16, 22] {
+                assert!(!make_observation(op, 1, path));
+            }
         }
     }
     #[test]

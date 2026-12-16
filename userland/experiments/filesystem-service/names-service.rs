@@ -49,6 +49,27 @@ fn import_request<B: Backend, C: Clock>(binding: &Binding, owner: &mut Owner<B,C
     put(&mut reply,4,completion.txg);put(&mut reply,6,completion.state);Ok(reply)
 }
 
+#[cfg(all(fs_development_make, not(fs_development_disk)))]
+fn realtime_request<B: Backend, C: Clock>(
+    binding: &Binding,
+    owner: &mut Owner<B, C>,
+    raw: &Message,
+) -> Result<Message, Error> {
+    if raw[..8] != MAGIC[..] || word(raw, 1) != 18
+        || raw[24..].iter().any(|byte| *byte != 0)
+    {
+        return Err(Error::Invalid);
+    }
+    if word(raw, 2) != binding.epoch {
+        return Err(Error::Stale);
+    }
+    let value = owner.realtime(binding.peer, binding.attachment.session)?;
+    let mut reply = message(binding.epoch, 0);
+    put(&mut reply, 3, value.seconds);
+    put(&mut reply, 4, value.nanoseconds);
+    Ok(reply)
+}
+
 pub(super) fn lengths(binding: &Binding, raw: &Message) -> Result<(usize, usize), Error> {
     if raw[..8] != MAGIC[..] || raw[48..].iter().any(|byte| *byte != 0) {
         return Err(Error::Invalid);
@@ -211,6 +232,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
                 || (cfg!(fs_package_query) && opcode == 15)
                 || (cfg!(fs_package_import) && matches!(opcode,16|17))
+                || (cfg!(all(fs_development_make, not(fs_development_disk))) && opcode == 18)
             {
                 0
             } else {
@@ -271,6 +293,16 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 { import_request(&binding,owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
                 #[cfg(not(fs_package_import))]
                 { failure(epoch,Error::Invalid) }
+            } else if cfg!(all(fs_development_make, not(fs_development_disk))) && opcode == 18 {
+                #[cfg(all(fs_development_make, not(fs_development_disk)))]
+                {
+                    realtime_request(&binding, owner, &raw)
+                        .unwrap_or_else(|error| failure(epoch, error))
+                }
+                #[cfg(not(all(fs_development_make, not(fs_development_disk))))]
+                {
+                    failure(epoch, Error::Invalid)
+                }
             } else if cfg!(fs_package_query) && opcode == 15 {
                 #[cfg(fs_package_query)]
                 {
@@ -538,6 +570,78 @@ mod import_wire_tests {
                 assert_eq!(i64::from_le_bytes(record[8..16].try_into().unwrap()),-9);
             }
         }
+    }
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    #[test]
+    fn development_realtime_authenticates_before_clock_and_checks_result() {
+        use std::{cell::Cell, rc::Rc};
+        struct ReadClock { value: Result<filesystem_policy::Utc, Error>, calls: Rc<Cell<usize>> }
+        impl Clock for ReadClock {
+            fn utc(&mut self) -> Result<filesystem_policy::Utc, Error> {
+                self.calls.set(self.calls.get() + 1);
+                self.value
+            }
+        }
+        let calls = Rc::new(Cell::new(0));
+        let clock = ReadClock { value: Ok(filesystem_policy::Utc { seconds: 42, nanoseconds: 999_999_999 }), calls: calls.clone() };
+        let mut owner = Owner::new(Storage, clock, 1).unwrap();
+        let binding = Binding::new(&mut owner, 7, Rights::ALL, 9).unwrap();
+        let raw = message(9, 18);
+        for at in 24..64 {
+            let mut bad = raw;
+            bad[at] = 1;
+            assert_eq!(realtime_request(&binding, &mut owner, &bad), Err(Error::Invalid));
+        }
+        let mut bad = raw;
+        bad[0] ^= 1;
+        assert_eq!(realtime_request(&binding, &mut owner, &bad), Err(Error::Invalid));
+        put(&mut bad, 0, word(&raw, 0));
+        put(&mut bad, 2, 8);
+        assert_eq!(realtime_request(&binding, &mut owner, &bad), Err(Error::Stale));
+        assert_eq!(owner.realtime(8, binding.attachment.session), Err(Error::Denied));
+        assert_eq!(calls.get(), 0);
+        let reply = realtime_request(&binding, &mut owner, &raw).unwrap();
+        let mut wanted = message(9, 0);
+        put(&mut wanted, 3, 42);
+        put(&mut wanted, 4, 999_999_999);
+        assert_eq!(reply, wanted);
+        assert_eq!(calls.get(), 1);
+        owner.disconnect(binding.peer, binding.attachment.session).unwrap();
+        assert_eq!(realtime_request(&binding, &mut owner, &raw), Err(Error::Stale));
+        assert_eq!(calls.get(), 1);
+        for value in [Err(Error::Clock),
+            Ok(filesystem_policy::Utc { seconds: i64::MAX as u64 + 1, nanoseconds: 0 }),
+            Ok(filesystem_policy::Utc { seconds: 1, nanoseconds: 1_000_000_000 })] {
+            let mut owner = Owner::new(Storage, ReadClock { value, calls: calls.clone() }, 1).unwrap();
+            let binding = Binding::new(&mut owner, 7, Rights::ALL, 9).unwrap();
+            assert_eq!(realtime_request(&binding, &mut owner, &raw), Err(Error::Clock));
+        }
+    }
+    #[test]
+    fn development_realtime_server_admits_only_the_embedded_make_profile() {
+        struct ReadClock;
+        impl Clock for ReadClock {
+            fn utc(&mut self) -> Result<filesystem_policy::Utc, Error> {
+                assert!(cfg!(all(fs_development_make, not(fs_development_disk))));
+                Ok(filesystem_policy::Utc { seconds: 42, nanoseconds: 123 })
+            }
+        }
+        let capture = std::rc::Rc::new(std::cell::RefCell::new(std::vec::Vec::new()));
+        struct ClockFrames { input: std::collections::VecDeque<Message>, capture: std::rc::Rc<std::cell::RefCell<std::vec::Vec<Message>>> }
+        impl Channel for ClockFrames {
+            fn receive(&mut self, out: &mut Message) -> Result<(), i64> { *out = self.input.pop_front().ok_or(-32)?; Ok(()) }
+            fn send(&mut self, raw: &Message) -> Result<(), i64> { self.capture.borrow_mut().push(*raw); Ok(()) }
+            fn close(&mut self) -> [i64; 2] { [0; 2] }
+        }
+        let mut owner = Owner::new(Storage, ReadClock, 1).unwrap();
+        let frames = ClockFrames { input: [message(9, 18), message(9, 4)].into_iter().collect(), capture: capture.clone() };
+        let report = run_bound(&mut owner, frames, 9, |owner| Binding::new(owner, 7, Rights::ALL, 9).map(|binding| (binding, None)));
+        let selected = cfg!(all(fs_development_make, not(fs_development_disk)));
+        assert_eq!(report.stop, if selected { Stop::Disconnected } else { Stop::Receive(-22) });
+        let mut wanted = message(9, if selected { 0 } else { (-22i64) as u64 });
+        if selected { put(&mut wanted, 3, 42); put(&mut wanted, 4, 123); }
+        assert_eq!(capture.borrow()[1], wanted);
+        assert_eq!(report.cleanup, [0; 2]);
     }
     #[test]
     fn import_wire_header_and_padded_body_are_fail_closed(){

@@ -159,7 +159,7 @@ def owner_rows(role, *, installed=False):
             if installed and name == 'native_app_runtime':
                 cfg.append('native_installed')
             if role in ('development-make', 'development-disk') and name in (
-                    'filesystem_readonly', 'native_app_runtime', 'owner_control', None):
+                    'filesystem_client', 'filesystem_readonly', 'native_app_runtime', 'owner_control', None):
                 cfg.append('fs_development_make')
                 if role == 'development-disk':
                     cfg.append('fs_development_disk')

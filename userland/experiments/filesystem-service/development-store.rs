@@ -94,7 +94,7 @@ pub struct Source<T: Channel> {
     install_next: Option<(Package, usize)>,
     install_published: bool,
 }
-fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
+pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     let name = if let Some(n) = path.strip_prefix(b"/home/") {
         n
     } else if dir == PM {
@@ -341,7 +341,44 @@ impl<T: Channel> Source<T> {
         }
         raw
     }
-    pub fn raw_metadata(&self, node: u8, _: Option<Handle>) -> Result<[u8; 112], i64> {
+    pub fn raw_metadata(&mut self, node: u8, _held: Option<Handle>) -> Result<[u8; 112], i64> {
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        if node >= BASE {
+            let leaf = self.leaves[(node - BASE) as usize];
+            let (handle, temporary) = match _held {
+                Some(handle) => (handle, None),
+                None => {
+                    let home = self.client.home().map_err(error)?;
+                    let entry = self.client.lookup(home, leaf.bytes(), 18).map_err(error)?;
+                    (entry.handle, Some(entry))
+                }
+            };
+            let observed = self.client.import_metadata(handle);
+            // A borrowed description retains its handle. Every transient lease
+            // closes even after a known refusal; fatal errors close the channel.
+            if temporary.is_some() && self.client.cleanup().is_none() {
+                self.client.close(handle).map_err(error)?;
+            }
+            let (observed, _, _) = observed.map_err(error)?;
+            if temporary.is_some_and(|entry| entry.kind != Kind::File || entry.size != leaf.size)
+                || word(&observed, 0) != leaf.size
+                || word(&observed, 1) & 0o170000 != 0o100000
+                || word(&observed, 2) == 0
+                || word(&observed, 3) != 1000
+                || word(&observed, 4) != 1000
+                || word(&observed, 5) & 1 != 0
+                || [7, 9, 11, 13]
+                    .into_iter()
+                    .any(|index| word(&observed, index) >= 1_000_000_000)
+            {
+                return Err(-5);
+            }
+            // Preserve the development view's mode and local identity. Only
+            // the actual held file's four timestamps replace synthetic fields.
+            let mut raw = self.metadata(node);
+            raw[48..].copy_from_slice(&observed[48..]);
+            return Ok(raw);
+        }
         Ok(self.metadata(node))
     }
     pub fn open(&mut self, dir: u8, path: &[u8], flags: u64, _: u64) -> Result<Open, i64> {
@@ -651,5 +688,210 @@ mod development_directory_tests {
         raw[8] = 64;
         assert_eq!(home_entries(&raw[..76], 2, &mut out), Ok((88, 3)));
         assert_eq!(&out[19..83], &[b'x'; 64]);
+    }
+}
+
+#[cfg(all(test, fs_development_make, not(fs_development_disk)))]
+mod development_metadata_tests {
+    extern crate std;
+    use super::*;
+    use filesystem_service::Message;
+    use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec, vec::Vec};
+
+    struct Disk {
+        raw: [u8; 112],
+        replies: VecDeque<Message>,
+        operations: Vec<(u64, u64)>,
+        lookup: bool,
+        kind: u64,
+        size: u64,
+        metadata_error: i64,
+        close_error: i64,
+        closed: usize,
+        next: u64,
+    }
+    #[derive(Clone)]
+    struct Wire(Rc<RefCell<Disk>>);
+    fn reply() -> Message {
+        let mut raw = [0; 64];
+        raw[..8].copy_from_slice(filesystem_service::MAGIC);
+        put(&mut raw, 2, 1);
+        raw
+    }
+    fn entry(token: u64, kind: u64, size: u64) -> Message {
+        let mut raw = reply();
+        put(&mut raw, 3, token);
+        put(&mut raw, 4, kind);
+        put(&mut raw, 5, size);
+        raw
+    }
+    impl Channel for Wire {
+        fn send(&mut self, request: &Message) -> Result<(), i64> {
+            let mut disk = self.0.borrow_mut();
+            if disk.lookup {
+                assert_eq!(&request[..4], b"a.c\0");
+                let raw = entry(disk.next, disk.kind, disk.size);
+                disk.next += 1;
+                disk.replies.push_back(raw);
+                disk.lookup = false;
+                return Ok(());
+            }
+            let op = word(request, 1);
+            disk.operations.push((op, word(request, 3)));
+            let mut raw = reply();
+            match op {
+                1 => {
+                    assert_eq!(word(request, 3), 2);
+                    assert_eq!(word(request, 4), 18);
+                    disk.lookup = true;
+                    return Ok(());
+                }
+                3 => put(&mut raw, 1, disk.close_error as u64),
+                12 => {
+                    put(&mut raw, 1, disk.metadata_error as u64);
+                    if disk.metadata_error == 0 {
+                        put(&mut raw, 5, 112);
+                        put(&mut raw, 6, 700);
+                        put(&mut raw, 7, 5);
+                        disk.replies.push_back(raw);
+                        for chunk in disk.raw.chunks(64).map(|c| c.to_vec()).collect::<Vec<_>>() {
+                            let mut frame = [0; 64];
+                            frame[..chunk.len()].copy_from_slice(&chunk);
+                            disk.replies.push_back(frame);
+                        }
+                        return Ok(());
+                    }
+                }
+                _ => panic!("unexpected metadata operation {op}"),
+            }
+            disk.replies.push_back(raw);
+            Ok(())
+        }
+        fn receive(&mut self, raw: &mut Message) -> Result<(), i64> {
+            *raw = self.0.borrow_mut().replies.pop_front().unwrap();
+            Ok(())
+        }
+        fn close(&mut self) -> [i64; 2] {
+            self.0.borrow_mut().closed += 1;
+            [0; 2]
+        }
+    }
+    fn source() -> (Source<Wire>, Rc<RefCell<Disk>>) {
+        let mut raw = [0; 112];
+        for (index, value) in [
+            3, 0o100600, 1, 1000, 1000, 0, 100, 1, 200, 2, 300, 3, 400, 4,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(&mut raw, index, value);
+        }
+        let disk = Rc::new(RefCell::new(Disk {
+            raw,
+            replies: [entry(1, 1, 0), entry(2, 1, 0)].into(),
+            operations: vec![],
+            lookup: false,
+            kind: 2,
+            size: 3,
+            metadata_error: 0,
+            close_error: 0,
+            closed: 0,
+            next: 3,
+        }));
+        let mut source = Source {
+            client: Client::connect_home(Wire(disk.clone()), 1).ok().unwrap(),
+            ready: true,
+            payload: Payload {
+                image: &[],
+                installed: &[],
+                wc_image: &[],
+                tools_image: &[],
+                tools_installed: &[],
+                make_image: &[],
+                make_installed: &[],
+                wc_installed: &[],
+            },
+            image: &mut [],
+            workspace: [0; 4096],
+            leaves: [Leaf::EMPTY; 16],
+            listing: [0; LISTING_BYTES],
+            listing_len: 0,
+            install_next: None,
+            install_published: false,
+        };
+        source.leaves[0].set(b"a.c");
+        source.leaves[0].size = 3;
+        (source, disk)
+    }
+    #[test]
+    fn home_metadata_observes_real_times_and_closes_only_temporary_leases() {
+        let (mut source, disk) = source();
+        let expected = source.metadata(BASE);
+        let raw = source.raw_metadata(BASE, None).unwrap();
+        assert_eq!(&raw[..48], &expected[..48]);
+        assert_eq!(&raw[48..], &disk.borrow().raw[48..]);
+        assert_eq!(disk.borrow().operations, [(1, 2), (12, 3), (3, 3)]);
+
+        let held = source
+            .client
+            .lookup(source.client.home().unwrap(), b"a.c", 18)
+            .unwrap();
+        disk.borrow_mut().operations.clear();
+        put(&mut disk.borrow_mut().raw, 8, 201);
+        assert_eq!(
+            word(&source.raw_metadata(BASE, Some(held.handle)).unwrap(), 8),
+            201
+        );
+        assert_eq!(disk.borrow().operations, [(12, 4)]);
+        disk.borrow_mut().operations.clear();
+        disk.borrow_mut().metadata_error = -13;
+        assert_eq!(source.raw_metadata(BASE, Some(held.handle)), Err(-13));
+        assert_eq!(disk.borrow().operations, [(12, 4)]);
+        source.client.close(held.handle).unwrap();
+    }
+    #[test]
+    fn home_metadata_rejects_invalid_observations_and_retains_close_failures() {
+        for (index, value) in [
+            (0, 4),
+            (1, 0o40700),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 1),
+            (7, 1_000_000_000),
+            (9, 1_000_000_000),
+            (11, 1_000_000_000),
+            (13, 1_000_000_000),
+        ] {
+            let (mut source, disk) = source();
+            put(&mut disk.borrow_mut().raw, index, value);
+            assert_eq!(source.raw_metadata(BASE, None), Err(-5));
+            assert_eq!(disk.borrow().operations.last(), Some(&(3, 3)));
+        }
+        for code in [-13, -5] {
+            let (mut source, disk) = source();
+            disk.borrow_mut().metadata_error = code;
+            assert_eq!(source.raw_metadata(BASE, None), Err(code));
+            assert!(disk.borrow().operations.last() == Some(&(3, 3)) || disk.borrow().closed == 1);
+        }
+        for (kind, size) in [(1, 3), (2, 4)] {
+            let (mut source, disk) = source();
+            disk.borrow_mut().kind = kind;
+            disk.borrow_mut().size = size;
+            assert_eq!(source.raw_metadata(BASE, None), Err(-5));
+            assert_eq!(disk.borrow().operations.last(), Some(&(3, 3)));
+        }
+        let (mut source, disk) = source();
+        disk.borrow_mut().close_error = -13;
+        assert_eq!(source.raw_metadata(BASE, None), Err(-13));
+        assert_eq!(disk.borrow().closed, 1);
+    }
+    #[test]
+    fn virtual_metadata_never_opens_a_physical_lease() {
+        let (mut source, disk) = source();
+        for node in [ROOT, PM, PKG, TERM, RC, WC_COMMAND, MAKE_COMMAND] {
+            assert_eq!(source.raw_metadata(node, None), Ok(source.metadata(node)));
+        }
+        assert!(disk.borrow().operations.is_empty());
     }
 }

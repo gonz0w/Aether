@@ -63,7 +63,7 @@ def main():
     def run(script, *argv):
         env = dict(os.environ)
         env.pop('AETHER_MAKE_RECIPES', None)
-        if args.with_make and script == HERE / 'build-development-make.py':
+        if args.with_make and script.name in ('build-development-make.py', 'r1-zsh-source.py'):
             env['AETHER_MAKE_RECIPES'] = '1'
         subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, env=env, check=True)
 

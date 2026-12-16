@@ -21,7 +21,9 @@ def main():
     parser.add_argument('--work', required=True, type=Path)
     parser.add_argument('--toolchain', required=True, type=Path)
     parser.add_argument('--development-make', action='store_true', help='select the closed Make engine profile')
+    parser.add_argument('--development-disk', action='store_true', help='select the read-only Make disk engine without realtime forwarding')
     args = parser.parse_args()
+    args.development_make |= args.development_disk
     work = args.work.resolve()
     if not work.is_relative_to(ROOT / 'userland/build'):
         parser.error('work must be inside userland/build')
@@ -32,7 +34,7 @@ def main():
             if hashlib.file_digest(stream, 'sha256').hexdigest() != tools[name]['sha256']:
                 raise ValueError('changed compiler ' + name)
     profile = runpy.run_path(str(SOURCE / 'home_engine_build.py'))['select_profile'](
-        False, False, False, False, False, 0, development=True, development_make=args.development_make)
+        False, False, False, False, False, 0, development=True, development_make=args.development_make, development_disk=args.development_disk)
     flags = ['--edition=2021', *[v for name in profile for v in ('--cfg', name)]]
     mutations = 96 if args.development_make else 80
     env = dict(os.environ, AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations),
@@ -52,6 +54,22 @@ def main():
     print(run('policy', [work / 'policy-tests', 'development_']).decode(), end='')
     run('result-build', [rustc, *flags, '--test', SOURCE / 'home-native-result.rs', '-o', work / 'result-tests'])
     print(run('result', [work / 'result-tests']).decode(), end='')
+    run('policy-lib', [rustc, *flags, '--crate-name=filesystem_policy', '--crate-type=lib',
+                       '--extern=filesystem_metadata=' + str(work / 'libfilesystem_metadata.rlib'),
+                       SOURCE / 'owner.rs', '-o', work / 'libfilesystem_policy.rlib'])
+    run('service-build', [rustc, *flags, '-Ldependency=' + str(work),
+                         '--extern=filesystem_policy=' + str(work / 'libfilesystem_policy.rlib'),
+                         '--test', SOURCE / 'service.rs', '-o', work / 'service-tests'])
+    print(run('service', [work / 'service-tests', 'development_realtime']).decode(), end='')
+    run('service-lib', [rustc, *flags, '-Ldependency=' + str(work),
+                       '--crate-name=filesystem_service', '--crate-type=lib',
+                       '--extern=filesystem_policy=' + str(work / 'libfilesystem_policy.rlib'),
+                       SOURCE / 'service.rs', '-o', work / 'libfilesystem_service.rlib'])
+    if args.development_make and not args.development_disk:
+        run('client-build', [rustc, *flags, '-Ldependency=' + str(work),
+                            '--extern=filesystem_service=' + str(work / 'libfilesystem_service.rlib'),
+                            '--test', SOURCE / 'client.rs', '-o', work / 'client-tests'])
+        print(run('client', [work / 'client-tests', 'development_realtime']).decode(), end='')
     defines = ['AETHER_FS_DEVELOPMENT=1', 'AETHER_FS_PACKAGE_HASH=1', 'AETHER_FS_PACKAGE_QUERY=1',
                'AETHER_FS_PACKAGE_IMPORT=1', 'AETHER_PACKAGE_IMPORT_PHASE=4', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(mutations)]
     if args.development_make:
@@ -67,6 +85,14 @@ def main():
                        SOURCE / 'fd-hash-env.c', SOURCE / 'fd-development-env-tests.c',
                        '-o', work / 'argv-tests'])
     run('argv', [work / 'argv-tests'])
+    time_flags = ['-DAEFD_DEVELOPMENT', '-DAEFD_PACKAGE_HASH', '-DAEFD_PACKAGE_QUERY',
+                  '-DAEFD_PACKAGE_IMPORT', '-DAEFD_EXTERNAL_STARTUP']
+    if args.development_make and not args.development_disk:
+        time_flags.extend(('-DAEFD_DEVELOPMENT_TIME', '-DAEFD_TIME_PROVIDER_TEST'))
+    run('time-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                       *time_flags, SOURCE / 'fd-client.c', SOURCE / 'fd-development-time-tests.c',
+                       '-o', work / 'time-tests'])
+    print(run('time', [work / 'time-tests']).decode(), end='')
     if args.development_make:
         run('entry-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
                             '-DAEFD_ZSH_PROCESS_BINDINGS', '-DAEFD_ZSH_HELPER_ENTRY',

@@ -63,6 +63,13 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
 {
     if (args[3])
         return 0;
+    if (opcode == 27) {
+#ifdef AEFD_DEVELOPMENT_TIME
+        return !args[0] && !args[1] && !args[2] && !name_length;
+#else
+        return 0;
+#endif
+    }
 #ifdef AEFD_PACKAGE_HASH
     switch (opcode) {
 #ifdef AEFD_PACKAGE_IMPORT
@@ -296,6 +303,12 @@ int aefd_client_exchange(struct aefd_client *client, uint64_t opcode,
     if (!transfer(client, client->workspace, incoming, 0, &budget) ||
         !aefd_body(client->workspace, client->workspace, incoming, reply.body))
         goto retired;
+#ifdef AEFD_DEVELOPMENT_TIME
+    if (opcode == 27 && !reply.status &&
+        (aefd_word(client->workspace, 0) > INT64_MAX ||
+         aefd_word(client->workspace, 1) >= UINT64_C(1000000000)))
+        goto retired;
+#endif
 #ifdef AEFD_CWD_WIRE
     if (opcode == 9 && !reply.status) {
         size_t length = reply.body;

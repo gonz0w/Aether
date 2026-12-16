@@ -355,6 +355,21 @@ impl<T: Channel> Client<T> {
         self.next = next;
         Ok(entry)
     }
+    /// Read established engine UTC. The live session confers observation only.
+    #[cfg(all(fs_development_make, not(fs_development_disk)))]
+    pub fn realtime(&mut self) -> Result<(u64, u64)> {
+        self.active()?;
+        let reply = self.exchange(&self.request(18, 0))?;
+        let seconds = word(&reply, 3);
+        let nanoseconds = word(&reply, 4);
+        if seconds > i64::MAX as u64 || nanoseconds >= 1_000_000_000
+            || reply[40..].iter().any(|byte| *byte != 0)
+        {
+            return self.fatal(Error::Protocol);
+        }
+        Ok((seconds, nanoseconds))
+    }
+
     /// Closed hash profile: actual AF09 metadata protected by the held grant.
     /// No bytes publish before the complete112-byte body and padding validate.
     #[cfg(fs_package_hash)]
@@ -629,5 +644,99 @@ mod lookup_preflight_tests {
             client.preflight_lookup(handle, b"note", 4),
             Err(Error::Closed)
         );
+    }
+}
+
+#[cfg(all(test, fs_development_make, not(fs_development_disk)))]
+mod development_realtime_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+    struct Frames {
+        reply: core::result::Result<Message, i64>,
+        sent: usize,
+        closed: Rc<Cell<usize>>,
+        send_error: bool,
+    }
+    impl Channel for Frames {
+        fn send(&mut self, raw: &Message) -> core::result::Result<(), i64> {
+            let mut expected = [0; FRAME];
+            expected[..8].copy_from_slice(MAGIC);
+            put(&mut expected, 1, 18);
+            put(&mut expected, 2, 91);
+            assert_eq!(*raw, expected);
+            self.sent += 1;
+            if self.send_error { Err(-32) } else { Ok(()) }
+        }
+        fn receive(&mut self, out: &mut Message) -> core::result::Result<(), i64> {
+            *out = self.reply?;
+            Ok(())
+        }
+        fn close(&mut self) -> [i64; 2] {
+            self.closed.set(self.closed.get() + 1);
+            [0; 2]
+        }
+    }
+    fn response() -> Message {
+        let mut reply = [0; FRAME];
+        reply[..8].copy_from_slice(MAGIC);
+        put(&mut reply, 2, 91);
+        put(&mut reply, 3, i64::MAX as u64);
+        put(&mut reply, 4, 999_999_999);
+        reply
+    }
+    fn client(reply: core::result::Result<Message, i64>, send_error: bool) -> Client<Frames> {
+        Client {
+            channel: Frames { reply, sent: 0, closed: Rc::new(Cell::new(0)), send_error },
+            epoch: 91,
+            bindings: [None; SLOTS],
+            next: 3,
+            cleanup: None,
+        }
+    }
+    #[test]
+    fn development_realtime_client_checks_complete_response_before_publication() {
+        let good = response();
+        let mut c = client(Ok(good), false);
+        assert_eq!(c.realtime(), Ok((i64::MAX as u64, 999_999_999)));
+        assert_eq!(c.channel.sent, 1);
+        assert_eq!(c.cleanup(), None);
+        for at in 40..64 {
+            let mut bad = good;
+            bad[at] = 1;
+            let mut c = client(Ok(bad), false);
+            assert_eq!(c.realtime(), Err(Error::Protocol));
+            assert_eq!(c.channel.closed.get(), 1);
+            assert_eq!(c.realtime(), Err(Error::Closed));
+            assert_eq!(c.channel.sent, 1);
+        }
+        for (at, value) in [(0, 0), (2, 90), (3, i64::MAX as u64 + 1), (4, 1_000_000_000)] {
+            let mut bad = good;
+            put(&mut bad, at, value);
+            let mut c = client(Ok(bad), false);
+            assert_eq!(c.realtime(), Err(Error::Protocol));
+            assert_eq!(c.channel.closed.get(), 1);
+        }
+    }
+    #[test]
+    fn development_realtime_client_preserves_known_errors_and_closes_uncertain_transport() {
+        let mut error = response();
+        error[24..].fill(0);
+        put(&mut error, 1, (-38i64) as u64);
+        let mut c = client(Ok(error), false);
+        assert_eq!(c.realtime(), Err(Error::Remote(-38)));
+        assert_eq!(c.cleanup(), None);
+        for (reply, failed_send) in [(Ok(response()), true), (Err(-32), false)] {
+            let mut c = client(reply, failed_send);
+            let closed = c.channel.closed.clone();
+            assert_eq!(c.realtime(), Err(Error::Transport(-32)));
+            assert_eq!(c.realtime(), Err(Error::Closed));
+            assert_eq!(c.channel.sent, 1);
+            drop(c);
+            assert_eq!(closed.get(), 1);
+        }
+        put(&mut error, 3, 1);
+        let mut c = client(Ok(error), false);
+        assert_eq!(c.realtime(), Err(Error::Protocol));
+        assert_eq!(c.channel.closed.get(), 1);
     }
 }
