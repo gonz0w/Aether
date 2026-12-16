@@ -152,3 +152,64 @@ receipt separate from the payload under stage/usr. A nonzero exit means
 stop. Retain the diagnostics, recheck inputs and retry in fresh scratch.
 Never adopt pending output. This command does not register a package,
 change a disk or image, or establish guest execution or release approval.
+
+## Install the selected Make stage
+
+From pkg-mgr, keep the build's package tree, preview and three choice
+pins. Obtain `receipt_sha256` from a separately retained, reviewed
+build result. A hash computed from the offered stage alone cannot
+establish which build you approved. Keep the original receipt for later
+comparison. The installation command executes no package code.
+
+Use an initialized [private root](PACKAGE-STATE.md) with one writer.
+The example creates a fresh root in a caller-owned sandbox directory
+outside the build stage. Supply absolute physical paths. Keep the
+inputs stable, use a trusted host and confine writes to disposable
+scratch. The command does not establish a sandbox.
+
+```sh
+set -eu
+umask 077
+root=$(mktemp -d "$scratch/pkg-root.XXXXXXXX")
+make -s -f mk/pkg.mk ROOT="$root" init-root
+sh mk/state.sh init "$root"
+python3 -B origins_make_install.py \
+    --root "$root" --stage "$private_parent/out/stage" \
+    --packages "$packages" --preview "$preview" \
+    --preview-sha256 "$preview_sha256" --base-sha256 "$base_sha256" \
+    --selection-sha256 "$selection_sha256" --receipt-sha256 "$receipt_sha256"
+sh bin/pkg-mgr --root "$root" --format tsv list
+sh bin/pkg-mgr --root "$root" --format tsv owners
+sh bin/pkg-mgr --root "$root" --format tsv files make
+sh bin/pkg-mgr --root "$root" --format tsv verify
+```
+
+The helper repeats inspection and checks the pinned `make-choice-stage-v1`
+receipt (up to 16 KiB) against the selection, source record, checked-out
+builder and provider, SDK and tool pins, fixed configure arguments and
+expected bootstrap hash. Generated-file hashes are evidence from that
+build. The helper does not rerun configure. It reads only the exact
+payload layout above and checks regular files, modes, lengths and
+digests. The COPYING and manual limits are 35,151 and 65,536 bytes.
+Unlisted entries, links, changed inputs, user series and unsupported
+receipts fail. A fresh root is required for another Make selection.
+
+The command publishes the files under `stage/make/usr` and verifies
+the v2 record at `state/packages/make.tsv`. The advisory `materials_ref`
+is `sha256:` followed by the receipt hash. The `command_label` is
+`selection-sha256:` followed by the effective selection hash. This
+distinguishes builds even when the executables match. No dependency rows
+are added for this static development package. General dependency closure
+remains unresolved. Registration leaves `state/world` untouched, so a new
+root lists Make as a dependency. The receipt itself stays outside the
+installed payload. Keep the record digest printed on success.
+
+Use `--help` or `--version` without a root. Exit zero means success.
+On failure or interruption inspect both paths and run `verify` before
+retrying. An interruption between the stage and record renames can
+leave an unregistered stage. Verification alone cannot detect that case.
+An interruption after the second rename can leave a complete installation.
+Preserve the affected root for diagnosis and use fresh scratch if unsure.
+The command refuses to overwrite or adopt either path. This is single-writer
+host registration, with no power-loss guarantee, live prefix, service,
+guest activation or change to the [pinned disk intake](BINARY-PACKAGE.md).

@@ -82,9 +82,13 @@ def install(root, parts):
                    for key, value in [(b'record', record), (b'target', target),
                                       (b'modes', modes), (b'dependencies', b'')])):
         raise ValueError('unreviewed native directory metadata')
+    publish(root, (binary, notice), record)
+
+
+def publish(root, payload, record):
+    """Publish only a locally constructed or independently pinned Make record."""
     rows = [row.split(b'\t') for row in record.splitlines()]
     files = [row[1:] for row in rows if row[0] == b'file']
-    payload = (binary, notice)
     if any(sha(data).encode() != row[0] for data, row in zip(payload, files, strict=True)):
         raise ValueError('payload changed')
     preflight(root)
@@ -109,14 +113,18 @@ def install(root, parts):
         # As with binary.sh, one cooperating writer. An interruption can leave
         # an unregistered stage. Never adopt or replace one on a later run.
         destination = root / 'stage/make'
-        destination.parent.mkdir(mode=0o700, exist_ok=True)
-        stage.rename(destination)
+        created = not destination.parent.exists()
+        if created:
+            destination.parent.mkdir(mode=0o700)
         try:
+            stage.rename(destination)
             command(STATE, 'check-register', root, manifest, build, deps)
             pending.rename(root / 'state/packages/make.tsv')
         except BaseException:
-            if not (root / 'state/packages/make.tsv').exists():
+            if not stage.exists() and not os.path.lexists(root / 'state/packages/make.tsv'):
                 destination.rename(stage)
+            if created and not os.path.lexists(destination):
+                destination.parent.rmdir()
             raise
     command(STATE, 'verify', root)
 

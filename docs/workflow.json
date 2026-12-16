@@ -649,6 +649,16 @@
       "gaps": "Host fixtures. Real persistence requires two separately reviewed offline boots."
     },
     {
+      "id": "AT-ORIGINS-MAKE-INSTALL",
+      "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 60,
+      "command": "python3 -B pkg-mgr/tests/origins_make_install_test.py",
+      "invariants": "Install the independently pinned Make selection in a private root. Preserve world and other packages.",
+      "oracle": "Reopen the v2 registration and verify identity, ownership, modes and selected files. Reject drift and conflicts.",
+      "gaps": "Synthetic host stages, single writer. No power-loss recovery or guest activation."
+    },
+    {
       "id": "AT-ORIGINS-MAKE-BUILD",
       "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
       "owner": "pkg-mgr",
