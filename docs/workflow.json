@@ -2862,6 +2862,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-XXD",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2160,
+      "command": "Build --with-cc. Verify the pinned Toybox port and transfer controls. Review xxd-seed, xxd-first, xxd-next, xxd-last, xxd-build and xxd-cold separately before each offline launch. Stop on failure.",
+      "invariants": "Keep existing named reads and exclusive creation, file limits and immutable snapshots. Bind each restart to the preceding stopped export. Transfer source only.",
+      "oracle": "Build and install on Aether. Check a gap, backward writes, an input offset, cold readback, an installed round trip, missing grants, malformed data and preservation of an existing output.",
+      "gaps": "Regular addressed rows only. A failed conversion can leave partial output."
+    },
+    {
       "id": "AT-DEVELOPMENT-COMM",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

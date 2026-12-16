@@ -414,7 +414,7 @@ step exists for either tool. Select `--with-cc` on every boot.
 
 Start a fresh session and rebuild programs from earlier compiler images.
 The new libc calls changed the pinned runner data displacement from
-153328 to 154240 bytes. Local packages cannot be replaced in place.
+154240 to 154624 bytes. Local packages cannot be replaced in place.
 
 For a manual session use a new private session path with the reviewed
 fixture. After a clean exit, omit `--fixture` to reopen the same disk.
@@ -685,6 +685,94 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --with-cc --qemu "$qemu" --check comm-cold
 ```
 
+### Build and install xxd
+
+Use the [Toybox xxd port](../../pkg-mgr/recipes/xxd/xxd.c) to inspect binary
+files or reconstruct them from addressed hex rows. Use a fresh compiler
+session with the [Makefile](../../pkg-mgr/recipes/xxd/Makefile), `xxd.c`
+and [license](../../pkg-mgr/recipes/xxd/LICENSE) in `/home`. Keep the tab
+before the recipe command. Skip the import if Make is already installed.
+Check the exit status after each step.
+
+```sh
+pkg import make
+/pkg/make -f/home/Makefile xxd
+print Aether > a
+/bin/run --read=a xxd -s 2 a
+pkg install xxd
+pkg verify xxd
+pkg run --read=a --create=hex xxd a hex
+pkg run --read=hex --create=copy xxd -r hex copy
+cat copy
+```
+
+The first dump starts at offset `00000002` with `7468 6572 0a` and
+`ther.`. The installed program writes a full dump to `hex` and converts
+it back to `copy`. Expect `Aether` followed by a newline. Both outputs
+must be new. The [file grants](#grant-file-access-for-one-launch) apply
+for one launch each.
+
+To change bytes out of order while creating a file, give each row a
+hexadecimal address. This example writes `cat` and a newline, then seeks
+back to change the first byte to `b`.
+
+```sh
+print -rl -- '00000000: 6361 740a' '00000000: 62' > rows
+pkg run --read=rows --create=word xxd -r rows word
+cat word
+```
+
+- `xxd [-s N] INPUT [OUTPUT]` reads from decimal byte offset N (0 through
+  65536). Rows show up to 16 bytes grouped in pairs and printable ASCII.
+  Omit OUTPUT for stdout. A named dump can exceed the 64 KiB file limit
+  even when the input fits.
+- `xxd -r INPUT OUTPUT` requires a **new** file. Use eight hex digits,
+  a colon, a space and 1 to 16 hex byte pairs per line. Separate groups
+  with one space. Two spaces start an ignored ASCII column. Use LF line
+  endings and at most 127 bytes per row before the newline. Later rows
+  can change earlier bytes in this same open output. The program writes
+  zeros to fill gaps. The maximum reconstructed size is 65536 bytes.
+- Status 0 means success, 1 indicates bad data or an I/O error and 2
+  indicates incorrect usage. A failed write or parse can leave a partial
+  file. Inspect it before choosing a fresh output name. The filesystem
+  and session limits still apply to all reads, writes and seeks.
+
+#### Reproduce the xxd check
+
+The port adapts the regular dump and hex decoder from the Android Open
+Source Project's `toys/other/xxd.c` in Toybox 0.8.14. The
+[provenance test](../../pkg-mgr/tests/xxd_test.py) checks the
+[archive pin](../../pkg-mgr/development_bundle.py), upstream member,
+notice, decoder and license. The standalone entry point replaces the
+multicall setup and uses a bounded row parser, checked buffered stdio
+and exclusive output creation.
+
+Use a fresh session. Review the image and fixture first, then run one
+command at a time. Check the stopped export before each subsequent boot
+and stop on any failure. The first four stages transfer the pinned recipe,
+license and source. The build checks a second unchanged Make invocation,
+writes across the stream buffer boundary, patches earlier bytes, reads
+from offset 1024, installs the program and removes the home executable.
+After restart the check verifies the package, round-trips text, refuses
+ungranted access, malformed input and replacement, then reads the saved
+binary again.
+
+```sh
+AETHER_TOYBOX_ARCHIVE="$sources/toybox-0.8.14.tar.gz" python3 -B pkg-mgr/tests/xxd_test.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-first
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-next
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-last
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check xxd-cold
+```
+
 ### Build and install puff
 
 Use this port of Mark Adler's `pufftest.c` and `puff.c` to inspect or
@@ -947,8 +1035,10 @@ I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
 opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
 I/O. The runner supports `setjmp`, `longjmp`, `fclose` and `fopen` with
 read and exclusive-create modes for [explicit names](#grant-file-access-for-one-launch).
-Use `getline` to read variable-length lines. The image builder
-checks each eight-byte
+Use `getline` to read variable-length lines. Use `fseek` with `SEEK_SET`,
+`SEEK_CUR` or `SEEK_END` and `ftell` on seekable streams. Seeking past
+the end does not extend a file. Fill gaps explicitly before writing data.
+The image builder checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
 The 64 KiB RX slot ends immediately before the libc jump table. The compiler

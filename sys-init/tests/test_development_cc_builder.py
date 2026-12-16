@@ -64,7 +64,7 @@ class DevelopmentCCBuilder(unittest.TestCase):
                  'isalnum isalpha isblank iscntrl isdigit isgraph islower isprint '
                  'ispunct isspace isupper isxdigit tolower toupper getchar fread fwrite '
                  'ferror feof fflush fgetc fputc fgets fputs '
-                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol fopen fclose setjmp longjmp getline').split()
+                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol fopen fclose setjmp longjmp getline fseek ftell').split()
         raw = image()
         symbols = [f'aether_cc_enter T {0x212000 + len(names) * 8:x}']
         for index, name in enumerate(names):
@@ -266,6 +266,24 @@ int main(void) {
         result = self.compile(source)
         self.assertEqual((result.returncode, result.stderr), (0, b''))
         record(result.stdout)
+
+    def test_xxd_seek_declarations_and_exports(self):
+        source = b"""#include <stdio.h>
+typedef char check_long[sizeof(ftell(stdin)) == sizeof(long) ? 1 : -1];
+typedef char check_origin[SEEK_SET == 0 && SEEK_CUR == 1 && SEEK_END == 2 ? 1 : -1];
+int main(void) {
+ FILE *input = fopen("input", "rb");
+ if (!input) return 1;
+ if (fseek(input, -2L, SEEK_END) || ftell(input) < 0) return 2;
+ if (fseek(input, 0L, SEEK_CUR) || fseek(input, 0L, SEEK_SET)) return 3;
+ return fclose(input);
+}"""
+        result = self.compile(source)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        record(result.stdout)
+        for symbol in (b'fseek', b'ftell'):
+            missing = self.compile(source.replace(symbol, b'unavailable_' + symbol))
+            self.assertEqual((missing.returncode, missing.stdout), (2, b''))
 
     def compile(self, source, *args, cwd=None):
         binary = Path(os.environ['AETHER_CC_HOST_COMPILER']).absolute()
