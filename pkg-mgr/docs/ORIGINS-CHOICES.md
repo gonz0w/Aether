@@ -95,3 +95,60 @@ incorrect usage, 2 indicates a rejected input or selection, and 1
 indicates I/O failure. Inspect stderr, verify the local inputs against
 the reviewed choices and discard any partial output on failure.
 Signals follow host Python behavior. No package state is written.
+
+## Build a private GNU Make stage
+
+From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate
+host build command. It repeats inspection for base/make 4.4.1. Supply the
+same three independent pins and a separate reviewed SHA-256 for source.kv.
+A previous inspection report cannot replace the preview or any pin.
+
+| Selected preview | Bootstrap script | Staged manual |
+| --- | --- | --- |
+| Default | Upstream | Yes |
+| Lean or explicit `-docs` | Upstream | No |
+| Lean with `+docs` | Upstream | Yes |
+| Default with `+grep-status` | Corrected | Yes |
+
+The two options are independent. Only an explicit grep-status selection
+allows a change. The command verifies the selected patch digest and
+license label, the upstream script, one exact hunk and the complete result.
+It edits the extracted copy without running a patch utility. A grep miss
+still creates a needed header. Other grep errors stop that bootstrap
+before header generation. User overlay series remain inspection-only.
+Package templates are data. The pinned upstream configure and bootstrap
+scripts execute as trusted code.
+
+Use the [guarded development SDK and tools](BINARY-PACKAGE.md) on the
+reviewed Apple Silicon host. Keep the full musl 1.2.6 provider tree with
+the installed SDK. Supply stable physical absolute paths. Use a fresh
+mode 0700 parent under this checkout's ignored userland/build directory,
+one writer and an absent output directory. Use simple SDK and work paths
+with letters, digits, dots, underscores, hyphens and slashes only.
+Run the entire command in an external offline sandbox that denies writes
+outside the private parent. Bound elapsed time and logs there too. The
+command does not establish isolation, enroll signers or fetch inputs.
+
+```sh
+python3 -B origins_make_build.py \
+    --packages "$packages" --preview "$preview" \
+    --preview-sha256 "$preview_sha256" --base-sha256 "$base_sha256" \
+    --selection-sha256 "$selection_sha256" --record-sha256 "$record_sha256" \
+    --archive "$archive" --sdk "$sdk" --tools-lock "$tools_lock" \
+    --work "$private_parent/out"
+```
+
+The build uses the existing [development recipe provider](../../sys-init/docs/DEVELOPMENT-IMAGE.md)
+and checks the generated fork selection. NLS, Guile, dynamic loading and
+dependency tracking stay disabled. Ambient compiler and option variables
+do not select features. The command checks the stripped x86-64 ELF within
+320 KiB and stages usr/bin/make (0755), usr/share/licenses/make/copying.txt
+(0644) and, when selected, usr/share/man/man1/make.1 (0644).
+
+Exit zero reports a completed private stage, help or version. Inspect
+`$private_parent/out/stage/receipt.json` for the selection, provider,
+generated configuration and payload hashes, sizes and modes. Keep the
+receipt separate from the payload under stage/usr. A nonzero exit means
+stop. Retain the diagnostics, recheck inputs and retry in fresh scratch.
+Never adopt pending output. This command does not register a package,
+change a disk or image, or establish guest execution or release approval.

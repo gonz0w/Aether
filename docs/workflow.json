@@ -649,6 +649,16 @@
       "gaps": "Host fixtures. Real persistence requires two separately reviewed offline boots."
     },
     {
+      "id": "AT-ORIGINS-MAKE-BUILD",
+      "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 60,
+      "command": "python3 -B pkg-mgr/tests/origins_make_build_test.py",
+      "invariants": "Keep GNU Make vanilla by default. Require explicit correction selection and a fresh private stage.",
+      "oracle": "Verify exact payloads, manual selection and correction bounds. Reject drift and failed builds before publishing a stage.",
+      "gaps": "Synthetic host checks. Actual cross-builds require the offline SDK. No registration or target execution."
+    },
+    {
       "id": "AT-ORIGINS-CHOICES",
       "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
       "owner": "pkg-mgr",
