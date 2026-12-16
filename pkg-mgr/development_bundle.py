@@ -274,20 +274,22 @@ CC_LICENSE = '512d2d21b6b3384ba64781abb0208a1b87740bc31e2df48e2b206ddb7e4d5779'
 def cc_frame(compiler, notice, runner, tools_sha256, fit, sdk_fit):
     """Two sealed tools for the compiler image, separate from installable packages."""
     _validate(compiler, tools_sha256, 320 * 1024)
-    _validate(runner, tools_sha256, 64 * 1024)
+    _validate(runner, tools_sha256, 112 * 1024)
     sdk = sdk_fit['sdk_receipt_sha256']
     expected = dict(profile='development-cc', source_sha256=CC_SOURCE,
                     sdk_receipt_sha256=sdk, sdk_stage_sha256=sdk_fit['sdk_stage_sha256'],
                     tools_sha256=tools_sha256, compiler_sha256=_digest(compiler),
                     runner_sha256=_digest(runner))
     slot = fit.get('slot_offset')
+    delta = fit.get('data_delta')
     if (_digest(notice) != CC_LICENSE or not re.fullmatch('[0-9a-f]{64}', sdk)
             or any(fit.get(k) != v for k, v in expected.items())
-            or type(slot) is not int or not 64 <= slot <= len(runner) - 16384):
+            or type(slot) is not int or not 64 <= slot <= len(runner) - 32768
+            or type(delta) is not int or not 32768 <= delta <= 65535 * 16 or delta % 16):
         raise ValueError('unmatched compiler or runner fit')
-    members = (compiler, notice, runner, struct.pack('<I', slot),
+    members = (compiler, notice, runner, struct.pack('<II', slot, delta),
                bytes.fromhex(CC_SOURCE), bytes.fromhex(sdk))
-    return HEADER.pack(b'AEDEVCC2', *map(len, members)) + b''.join(members)
+    return HEADER.pack(b'AEDEVCC3', *map(len, members)) + b''.join(members)
 
 
 def pack_make(prefix, binary, notice, tools_sha256, fit, sdk_fit, *, cc=False):
@@ -304,10 +306,10 @@ def development_rows(raw, make, *, cc=False):
     if cc:
         if not make:
             raise ValueError('compiler requires Make')
-        selection[2] = (b'AEDEVCC2', 26428, 352)
+        selection[2] = (b'AEDEVCC3', 26428, 416)
     if make:
         selection.append((b'AEDEVMA1', 35151, 352))
-    if len(raw) > (832 if cc else 768 if make else 344) * 1024:
+    if len(raw) > (896 if cc else 768 if make else 344) * 1024:
         raise ValueError('development reference overflow')
     rows = []
     at = 0
@@ -319,17 +321,18 @@ def development_rows(raw, make, *, cc=False):
         if (fields[0] != tag or fields[2] != notice or not all(fields[1:])
                 or any(raw[at + 32:at + HEADER.size]) or end > len(raw)
                 or end - at > limit * 1024
-                or not 64 <= fields[1] <= (320 if tag in (b'AEDEVMA1', b'AEDEVCC2') else 176) * 1024):
+                or not 64 <= fields[1] <= (320 if tag in (b'AEDEVMA1', b'AEDEVCC3') else 176) * 1024):
             raise ValueError('invalid development frame')
-        if tag == b'AEDEVCC2':
-            if fields[4:] != (4, 32, 32) or not 16384 <= fields[3] <= 65536:
+        if tag == b'AEDEVCC3':
+            if fields[4:] != (8, 32, 32) or not 32768 <= fields[3] <= 112 * 1024:
                 raise ValueError('invalid compiler frame')
             start = at + HEADER.size + fields[1]
             runner = start + notice
-            slot, = struct.unpack_from('<I', raw, end - 68)
+            slot, delta = struct.unpack_from('<II', raw, end - 72)
             if (_digest(raw[start:runner]) != CC_LICENSE or raw[end - 64:end - 32].hex() != CC_SOURCE
-                    or not 64 <= slot <= fields[3] - 16384
-                    or any(raw[runner + slot:runner + slot + 16384])):
+                    or not 64 <= slot <= fields[3] - 32768
+                    or not 32768 <= delta <= 65535 * 16 or delta % 16
+                    or any(raw[runner + slot:runner + slot + 32768])):
                 raise ValueError('invalid compiler source, license or runner slot')
         rows.append(fields)
         at = end

@@ -38,9 +38,9 @@ int main(void)
     assert(!aether_cc_layout(slot, 0, &layout));
     old[16] = 0xc3;
     seal(old, 1, 0);
-    assert(aether_cc_layout(slot, 0, &layout) && layout.entry == 12288 + 16);
+    assert(aether_cc_layout(slot, 0, &layout) && layout.entry == 28672 + 16);
     old[7] = '2';
-    assert(aether_cc_layout(slot, 0, &layout) && layout.entry == 12288 + 16);
+    assert(aether_cc_layout(slot, 0, &layout) && layout.entry == 28672 + 16);
     for (unsigned i = 0; i < sizeof slot; ++i) {
         slot[i] ^= 1;
         assert(!aether_cc_layout(slot, 0, &layout));
@@ -51,7 +51,7 @@ int main(void)
     memset(slot, 0, sizeof slot);
     word(slot + 16, 5000);
     word(slot + 18, 4);
-    word(slot + 20, 16380);
+    word(slot + 20, 32764);
     word(slot + 22, AETHER_CC_DATA_DELTA / 16);
     slot[24 + 5000] = 7;
     checked(slot, 5012, 4999, 1);
@@ -65,7 +65,7 @@ int main(void)
     }
     checked(slot, 5012, 5000, 0);
     checked(slot, 5013, 0, 0);
-    word(slot + 20, 16381);
+    word(slot + 20, 32765);
     checked(slot, 5012, 0, 0);
     word(slot + 18, 0);
     word(slot + 16, AETHER_CC_CODE_BYTES - 8);

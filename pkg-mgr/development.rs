@@ -33,6 +33,8 @@ pub struct Payload<'a> {
     pub runner_image: &'a [u8],
     #[cfg(fs_development_cc)]
     pub runner_slot: usize,
+    #[cfg(fs_development_cc)]
+    pub runner_delta: usize,
     #[cfg(fs_development_make)]
     pub make_image: &'a [u8],
     #[cfg(fs_development_make)]
@@ -73,9 +75,9 @@ unsafe extern "C" {
     fn aether_query_sha256_update(state: *mut DigestState, input: *const u8, n: usize);
     fn aether_query_sha256_final(state: *mut DigestState, out: *mut [u8; 32]);
 }
-#[cfg(fs_development_disk)]
+#[cfg(any(fs_development_disk, fs_development_cc))]
 struct Sha256(DigestState);
-#[cfg(fs_development_disk)]
+#[cfg(any(fs_development_disk, fs_development_cc))]
 impl Sha256 {
     fn new() -> Self {
         let mut state = DigestState([0; 16]);
@@ -111,7 +113,7 @@ impl<'a> Payload<'a> {
         if phase != 8
             || raw.len()
                 > if cfg!(fs_development_cc) {
-                    832 * 1024
+                    896 * 1024
                 } else if cfg!(all(fs_development_make, not(fs_development_disk))) {
                     768 * 1024
                 } else {
@@ -126,7 +128,7 @@ impl<'a> Payload<'a> {
         #[cfg(not(fs_development_cc))]
         let (third, tools_n) = envelope(&raw[at..], b"AEDEVGC1", 196 * 1024, 18652)?;
         #[cfg(fs_development_cc)]
-        let (third, tools_n, runner_image, runner_slot) = cc_envelope(&raw[at..])?;
+        let (third, tools_n, runner_image, runner_slot, runner_delta) = cc_envelope(&raw[at..])?;
         if tools_n
             > if cfg!(fs_development_cc) {
                 320 * 1024
@@ -174,6 +176,8 @@ impl<'a> Payload<'a> {
             runner_image,
             #[cfg(fs_development_cc)]
             runner_slot,
+            #[cfg(fs_development_cc)]
+            runner_delta,
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             make_image: &raw[tools_end + 64..tools_end + 64 + make_n],
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -283,14 +287,14 @@ fn make_envelope(raw: &[u8]) -> Result<(usize, usize), Error> {
     Ok(result)
 }
 #[cfg(fs_development_cc)]
-fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
-    let (end, compiler) = envelope(raw, b"AEDEVCC2", 352 * 1024, 26428)?;
+fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize, usize), Error> {
+    let (end, compiler) = envelope(raw, b"AEDEVCC3", 416 * 1024, 26428)?;
     let field =
         |i: usize| u32::from_le_bytes(raw[8 + i * 4..12 + i * 4].try_into().unwrap()) as usize;
     let runner_len = field(2);
     if !(64..=320 * 1024).contains(&compiler)
-        || !(16384..=64 * 1024).contains(&runner_len)
-        || field(3) != 4
+        || !(32768..=112 * 1024).contains(&runner_len)
+        || field(3) != 8
         || field(4) != 32
         || field(5) != 32
     {
@@ -303,18 +307,20 @@ fn cc_envelope(raw: &[u8]) -> Result<(usize, usize, &[u8], usize), Error> {
             .try_into()
             .unwrap(),
     ) as usize;
+    let delta = u32::from_le_bytes(raw[start + runner_len + 4..start + runner_len + 8].try_into().unwrap()) as usize;
     if slot < 64
-        || slot.checked_add(16384).is_none_or(|n| n > runner.len())
-        || runner[slot..slot + 16384].iter().any(|b| *b != 0)
+        || slot.checked_add(32768).is_none_or(|n| n > runner.len())
+        || runner[slot..slot + 32768].iter().any(|b| *b != 0)
+        || !(32768..=65535 * 16).contains(&delta) || delta % 16 != 0
     {
         return Err(Error::Invalid);
     }
-    Ok((end, compiler, runner, slot))
+    Ok((end, compiler, runner, slot, delta))
 }
 
 #[cfg(fs_development_cc)]
 pub(super) fn valid_native_code(raw: &[u8]) -> bool {
-    if !(17..=16384).contains(&raw.len()) {
+    if !(17..=32768).contains(&raw.len()) {
         return false;
     }
     let legacy = matches!(&raw[..8], b"AETC0001" | b"AETC0002");
@@ -341,7 +347,7 @@ pub(super) fn valid_native_code(raw: &[u8]) -> bool {
         if text == 0
             || main >= text
             || length != 8 + text + data
-            || data + bss > 16384
+            || data + bss > 32768
             || field(22) == 0
         {
             return false;
@@ -473,7 +479,7 @@ impl<T: Channel> Source<T> {
             }
             let home = self.client.home()?;
             let entry = self.client.lookup(home, name, 18)?;
-            let result = if entry.kind != Kind::File || entry.size > 16384 {
+            let result = if entry.kind != Kind::File || entry.size > 32768 {
                 Err(Error::Remote(-8))
             } else {
                 self.runner_snapshot(entry.handle, entry.size as usize)
@@ -484,7 +490,7 @@ impl<T: Channel> Source<T> {
     }
     #[cfg(fs_development_cc)]
     fn runner_snapshot(&mut self, handle: Handle, size: usize) -> Result<usize, Error> {
-        if !(17..=16384).contains(&size) {
+        if !(17..=32768).contains(&size) {
             return Err(Error::Remote(-8));
         }
         let bytes = self.payload.runner_image;
@@ -500,12 +506,14 @@ impl<T: Channel> Source<T> {
             }
             self.image[at + offset..at + offset + count].copy_from_slice(&self.workspace[..count]);
         }
-        if !valid_native_code(&self.image[at..at + size]) {
+        if !valid_native_code(&self.image[at..at + size])
+            || self.image[at + 7] == b'3' && u16::from_le_bytes([self.image[at + 22], self.image[at + 23]]) as usize * 16 != self.payload.runner_delta
+        {
             return Err(Error::Remote(-8));
         }
         if self.image[at + 7] != b'3' {
-            self.image.copy_within(at..at + size, at + 12288);
-            self.image[at..at + 12288].fill(0);
+            self.image.copy_within(at..at + size, at + 28672);
+            self.image[at..at + 28672].fill(0);
         }
         Ok(bytes.len())
     }
@@ -637,6 +645,8 @@ mod tests {
             runner_image: &[],
             #[cfg(fs_development_cc)]
             runner_slot: 0,
+            #[cfg(fs_development_cc)]
+            runner_delta: 65536,
             #[cfg(fs_development_make)]
             make_image: &[10, 11, 12],
             #[cfg(fs_development_make)]
@@ -792,21 +802,21 @@ mod cc_tests {
     }
     #[test]
     fn linked_data_record_checks_all_extents_and_full_payload() {
-        let mut bytes = vec![0; 16384];
+        let mut bytes = vec![0; 32768];
         bytes[..8].copy_from_slice(b"AETC0003");
-        bytes[8..10].copy_from_slice(&16368u16.to_le_bytes());
-        bytes[16..18].copy_from_slice(&12000u16.to_le_bytes());
-        bytes[18..20].copy_from_slice(&4360u16.to_le_bytes());
-        bytes[20..22].copy_from_slice(&12024u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&32752u16.to_le_bytes());
+        bytes[16..18].copy_from_slice(&28000u16.to_le_bytes());
+        bytes[18..20].copy_from_slice(&4744u16.to_le_bytes());
+        bytes[20..22].copy_from_slice(&28024u16.to_le_bytes());
         bytes[22..24].copy_from_slice(&4096u16.to_le_bytes());
         checksum(&mut bytes);
         assert!(valid_native_code(&bytes));
         for (at, value) in [
-            (8, 16367u16),
-            (10, 12000),
+            (8, 32751u16),
+            (10, 28000),
             (16, 0),
-            (18, 4361),
-            (20, 12025),
+            (18, 4745),
+            (20, 28025),
             (22, 0),
         ] {
             let mut bad = bytes.clone();
@@ -821,23 +831,24 @@ mod cc_tests {
         assert!(!valid_native_code(&bytes));
     }
     fn envelope_bytes() -> Vec<u8> {
-        let lengths = [64, 26428, 16448, 4, 32, 32];
+        let lengths = [64, 26428, 32832, 8, 32, 32];
         let mut bytes = vec![0; 64 + lengths.iter().sum::<usize>()];
-        bytes[..8].copy_from_slice(b"AEDEVCC2");
+        bytes[..8].copy_from_slice(b"AEDEVCC3");
         for (i, length) in lengths.into_iter().enumerate() {
             bytes[8 + i * 4..12 + i * 4].copy_from_slice(&(length as u32).to_le_bytes());
         }
-        let at = 64 + 64 + 26428 + 16448;
+        let at = 64 + 64 + 26428 + 32832;
         bytes[at..at + 4].copy_from_slice(&64u32.to_le_bytes());
+        bytes[at + 4..at + 8].copy_from_slice(&65536u32.to_le_bytes());
         bytes
     }
     #[test]
     fn compiler_frame_validates_slot_and_complete_member_shapes() {
         let bytes = envelope_bytes();
-        let (end, compiler, runner, slot) = cc_envelope(&bytes).unwrap();
+        let (end, compiler, runner, slot, delta) = cc_envelope(&bytes).unwrap();
         assert_eq!(
-            (end, compiler, runner.len(), slot),
-            (bytes.len(), 64, 16448, 64)
+            (end, compiler, runner.len(), slot, delta),
+            (bytes.len(), 64, 32832, 64, 65536)
         );
         for at in [0, 12, 20, 24, 28, 32, 64 + 64 + 26428 + 64] {
             let mut changed = bytes.clone();
@@ -848,8 +859,12 @@ mod cc_tests {
             assert!(cc_envelope(&bytes[..length]).is_err());
         }
         let mut changed = bytes;
-        let at = 64 + 64 + 26428 + 16448;
+        let at = 64 + 64 + 26428 + 32832;
         changed[at..at + 4].copy_from_slice(&65u32.to_le_bytes());
         assert!(cc_envelope(&changed).is_err());
     }
 }
+
+#[cfg(fs_development_cc)]
+#[path = "development_local.rs"]
+mod local;

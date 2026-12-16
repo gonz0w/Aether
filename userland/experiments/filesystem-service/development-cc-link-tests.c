@@ -105,9 +105,9 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "large"))
         source = "char data[6000]={1}; int main(void){return ++data[5999]+data[0];}";
     else if (!strcmp(name, "bss-limit"))
-        source = "char data[16384]; int main(void){return ++data[16383];}";
+        source = "char data[32768]; int main(void){return ++data[32767];}";
     else if (!strcmp(name, "bss-overflow"))
-        source = "char data[16385]; int main(void){return ++data[16384];}";
+        source = "char data[32769]; int main(void){return ++data[32768];}";
     else if (!strcmp(name, "absolute"))
         source = "int datum; int *pointer=&datum; int main(void){return *pointer;}";
     else if (!strcmp(name, "overaligned"))

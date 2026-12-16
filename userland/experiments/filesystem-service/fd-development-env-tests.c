@@ -138,6 +138,12 @@ int main(void)
 #endif
 #if defined(AEFD_DEVELOPMENT_CC) && !defined(AEFD_MAKE_RECIPES)
     assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+    named[1] = "@freq-1";
+    assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+    named[1] = "@../freq";
+    assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
+    named[1] = "@";
+    assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
 #else
     assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
 #endif

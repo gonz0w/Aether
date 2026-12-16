@@ -22,7 +22,11 @@ def main():
     parser.add_argument('--toolchain', required=True, type=Path)
     parser.add_argument('--development-make', action='store_true', help='select the closed Make engine profile')
     parser.add_argument('--development-disk', action='store_true', help='select the read-only Make disk engine without realtime forwarding')
+    parser.add_argument('--development-cc', action='store_true', help='select the local compiler and package profile')
     args = parser.parse_args()
+    if args.development_cc and args.development_disk:
+        parser.error('compiler requires embedded Make')
+    args.development_make |= args.development_cc
     args.development_make |= args.development_disk
     work = args.work.resolve()
     if not work.is_relative_to(ROOT / 'userland/build'):
@@ -34,7 +38,7 @@ def main():
             if hashlib.file_digest(stream, 'sha256').hexdigest() != tools[name]['sha256']:
                 raise ValueError('changed compiler ' + name)
     profile = runpy.run_path(str(SOURCE / 'home_engine_build.py'))['select_profile'](
-        False, False, False, False, False, 0, development=True, development_make=args.development_make, development_disk=args.development_disk)
+        False, False, False, False, False, 0, development=True, development_make=args.development_make, development_disk=args.development_disk, development_cc=args.development_cc)
     flags = ['--edition=2021', *[v for name in profile for v in ('--cfg', name)]]
     mutations = 96 if args.development_make else 80
     env = dict(os.environ, AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations),

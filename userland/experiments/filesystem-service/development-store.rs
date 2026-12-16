@@ -4,6 +4,11 @@ use super::*;
 #[path = "../../../pkg-mgr/development.rs"]
 mod package;
 pub use package::{Caches, Package, Payload};
+#[cfg(fs_development_cc)]
+#[path = "../../../pkg-mgr/development_name.rs"]
+mod local;
+#[cfg(fs_development_cc)]
+pub(super) use local::local_name;
 pub const PM: u8 = 1; // initial /home cwd
 const ROOT: u8 = 0;
 const PKG: u8 = 2;
@@ -36,14 +41,24 @@ const MAKE_COMMAND: u8 = 23;
 const CC_COMMAND: u8 = 24;
 #[cfg(fs_development_cc)]
 const RUN_COMMAND: u8 = 25;
+#[cfg(fs_development_cc)]
+const LOCAL_INSTALL: u8 = 26;
+#[cfg(fs_development_cc)]
+const LOCAL_VERIFY: u8 = 27;
 const BASE: u8 = if cfg!(fs_development_cc) {
-    26
+    28
 } else if cfg!(fs_development_make) {
     24
 } else {
     20
 };
-const LISTING_BYTES: usize = if cfg!(fs_development_make) { 128 } else { 46 };
+const LISTING_BYTES: usize = if cfg!(fs_development_cc) {
+    512
+} else if cfg!(fs_development_make) {
+    128
+} else {
+    46
+};
 pub(super) fn import_node(node: u8) -> bool {
     matches!(node, WC_IMPORT | TOOLS_IMPORT) || cfg!(fs_development_make) && node == 20
 }
@@ -55,7 +70,7 @@ fn import_package(node: u8) -> Package {
         _ => Package::ToyboxDev,
     }
 }
-const LIMIT: usize = if cfg!(fs_development_cc) { 16384 } else { 4096 };
+const LIMIT: usize = if cfg!(fs_development_cc) { 32768 } else { 4096 };
 #[derive(Clone, Copy)]
 pub struct Open {
     pub node: u8,
@@ -289,6 +304,10 @@ fn contents(node: u8) -> &'static [u8] {
         RC => include_bytes!("development-make.zshrc"),
         #[cfg(fs_development_cc)]
         RC => include_bytes!("development-cc.zshrc"),
+        #[cfg(fs_development_cc)]
+        LOCAL_INSTALL => b"installed\n",
+        #[cfg(fs_development_cc)]
+        LOCAL_VERIFY => b"verified\n",
         IMPORT => b"installed bytecount 0.1\n",
         LIST => b"bytecount 0.1\n",
         VERIFY => b"verified bytecount 0.1\n",
@@ -376,6 +395,10 @@ impl<T: Channel> Source<T> {
             b"/home/.terminfo" => Ok(TERM_DIR),
             b"/home/.terminfo/v/vt100" | b"/home/.terminfo/76/vt100" => Ok(TERM),
             b"/dev/.zshrc" => Ok(RC),
+            #[cfg(fs_development_cc)]
+            _ if path.strip_prefix(b"/dev/pkg/install/").is_some_and(local_name) => Ok(LOCAL_INSTALL),
+            #[cfg(fs_development_cc)]
+            _ if path.strip_prefix(b"/dev/pkg/verify/").is_some_and(local_name) => Ok(LOCAL_VERIFY),
             b"/dev/pkg/import" => Ok(IMPORT),
             b"/dev/pkg/list" => Ok(ALL_LIST),
             b"/dev/pkg/bytecount/list" => Ok(LIST),
@@ -615,6 +638,18 @@ impl<T: Channel> Source<T> {
             Some(entry.handle)
         } else {
             match node {
+                #[cfg(fs_development_cc)]
+                LOCAL_INSTALL | LOCAL_VERIFY => {
+                    if flags & !64 != 1 || self.install_next.is_some() {
+                        return Err(-13);
+                    }
+                    let name = path.rsplit(|&b| b == b'/').next().ok_or(-13i64)?;
+                    if node == LOCAL_INSTALL {
+                        self.install_local(name).map_err(error)?;
+                    } else {
+                        self.verify_local(name).map_err(error)?;
+                    }
+                }
                 IMPORT => self.install_bytecount().map_err(error)?,
                 node if import_node(node) => {
                     if self.install_next.is_some() {
@@ -662,6 +697,8 @@ impl<T: Channel> Source<T> {
                             Err(e) => return Err(error(e)),
                         }
                     }
+                    #[cfg(fs_development_cc)]
+                    self.list_local().map_err(error)?;
                 }
                 #[cfg(fs_development_make)]
                 MAKE_COMMAND => return Err(-13),
@@ -1058,6 +1095,8 @@ mod development_metadata_tests {
                 runner_image: &[],
                 #[cfg(fs_development_cc)]
                 runner_slot: 0,
+                #[cfg(fs_development_cc)]
+                runner_delta: 65536,
                 make_image: &[],
                 make_installed: &[],
                 wc_installed: &[],
@@ -1092,11 +1131,11 @@ mod development_metadata_tests {
         source.leaves[0].size = bytes.len() as u64;
         disk.borrow_mut().size = bytes.len() as u64;
         disk.borrow_mut().code = bytes;
-        let mut runner = vec![0; 16448];
+        let mut runner = vec![0; 32832];
         runner[..64].fill(0xa5);
         source.payload.runner_image = Box::leak(runner.into_boxed_slice());
         source.payload.runner_slot = 64;
-        source.image = Box::leak(vec![0xfe; 32768].into_boxed_slice());
+        source.image = Box::leak(vec![0xfe; 65536].into_boxed_slice());
         let entry = source
             .client
             .lookup(source.client.home().unwrap(), b"a.c", 18)
@@ -1117,25 +1156,25 @@ mod development_metadata_tests {
         let code = disk.borrow().code.clone();
         let image = source.runner_for(input).unwrap();
         assert_eq!(&image[..64], &[0xa5; 64]);
-        assert!(image[64..12352].iter().all(|b| *b == 0));
-        assert_eq!(&image[12352..12369], code);
-        assert!(image[12369..].iter().all(|b| *b == 0));
+        assert!(image[64..28736].iter().all(|b| *b == 0));
+        assert_eq!(&image[28736..28753], code);
+        assert!(image[28753..].iter().all(|b| *b == 0));
         disk.borrow_mut().code.fill(0);
-        assert_eq!(&source.image[12352..12369], code);
+        assert_eq!(&source.image[28736..28753], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert!(source.workspace.iter().all(|b| *b == 0));
-        assert!(source.image[16448..].iter().all(|b| *b == 0));
+        assert!(source.image[32832..].iter().all(|b| *b == 0));
         source.client.close(input.physical.unwrap()).unwrap();
     }
     #[cfg(fs_development_cc)]
     #[test]
     fn runner_streams_the_complete_large_record_and_clears_previous_snapshot() {
         let (mut source, disk, input) = runner_source();
-        let mut code = vec![0; 16384];
+        let mut code = vec![0; 32768];
         code[..8].copy_from_slice(b"AETC0003");
-        code[8..10].copy_from_slice(&16368u16.to_le_bytes());
+        code[8..10].copy_from_slice(&32752u16.to_le_bytes());
         code[16..18].copy_from_slice(&12000u16.to_le_bytes());
-        code[18..20].copy_from_slice(&4360u16.to_le_bytes());
+        code[18..20].copy_from_slice(&20744u16.to_le_bytes());
         code[20..22].copy_from_slice(&12024u16.to_le_bytes());
         code[22..24].copy_from_slice(&4096u16.to_le_bytes());
         code[12024..].fill(0x71);
@@ -1149,10 +1188,10 @@ mod development_metadata_tests {
         disk.borrow_mut().code = code.clone();
         disk.borrow_mut().size = code.len() as u64;
         source.leaves[0].size = code.len() as u64;
-        assert_eq!(&source.runner_for(input).unwrap()[64..16448], &code);
-        assert_eq!(disk.borrow().offsets, [0, 4096, 8192, 12288]);
+        assert_eq!(&source.runner_for(input).unwrap()[64..32832], &code);
+        assert_eq!(disk.borrow().offsets, [0, 4096, 8192, 12288, 16384, 20480, 24576, 28672]);
         assert!(source.workspace.iter().all(|b| *b == 0));
-        disk.borrow_mut().code[16000] ^= 1;
+        disk.borrow_mut().code[32000] ^= 1;
         assert!(source.runner_for(input).is_err());
         assert!(source.image.iter().all(|b| *b == 0));
         assert!(source.workspace.iter().all(|b| *b == 0));
@@ -1258,9 +1297,9 @@ mod development_metadata_tests {
         let exec = files
             .validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd))
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 16448, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 32832, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[12352..12369], code);
+        assert_eq!(&files.descriptions.source.image[28736..28753], code);
         assert_eq!(disk.borrow().offsets, [0]);
         files.exec_refused(b).unwrap();
         assert!(files.descriptions.source.image.iter().all(|b| *b == 0));
@@ -1310,9 +1349,9 @@ mod development_metadata_tests {
                 None,
             )
             .unwrap();
-        assert!(matches!(exec, Exec::Tool { length: 16448, .. }));
+        assert!(matches!(exec, Exec::Tool { length: 32832, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
-        assert_eq!(&files.descriptions.source.image[12352..12369], code);
+        assert_eq!(&files.descriptions.source.image[28736..28753], code);
         assert_eq!(disk.borrow().offsets, [0]);
         assert_eq!(disk.borrow().operations.last(), Some(&(3, 4)));
         assert!(files.descriptions.source.workspace.iter().all(|b| *b == 0));
@@ -1324,7 +1363,7 @@ mod development_metadata_tests {
             let (mut source, disk, _) = runner_source();
             match mode {
                 0 => disk.borrow_mut().kind = 1,
-                1 => disk.borrow_mut().size = 16385,
+                1 => disk.borrow_mut().size = 32769,
                 2 => disk.borrow_mut().code[16] ^= 1,
                 3 => disk.borrow_mut().short = true,
                 4 => disk.borrow_mut().close_error = -5,

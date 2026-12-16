@@ -30,6 +30,7 @@ CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
 DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
 CODE_LIMITS.update(dict.fromkeys(DEVELOPMENT, package_import.OWNER_CODE_CAP))
+CODE_LIMITS['development-cc'] = 148 * 1024
 IMPORT_HOST_ROLE = 'import-fit'
 BYTECOUNT = (42904, '9be898e042f8770aaf58fd93ce6e1d04acf9b4721e8acf31651634017f6870f7')
 LINKER = """ENTRY(_start)
@@ -432,6 +433,11 @@ def check_hash_runtime(args):
         argv.extend((str(ROOT / source), '-o', str(output)))
         run(name, argv)
         libraries[name] = output
+    if args.role == 'development-cc':
+        run('digest', [str(args.zig.resolve(strict=True)), 'build-obj',
+                       str(ROOT / 'sys-init/prototypes/native-filesystem-session/query_digest.zig'),
+                       '-O', 'ReleaseSmall', '--cache-dir', str(work / 'cache'),
+                       '--global-cache-dir', str(work / 'global'), '-femit-bin=' + str(work / 'digest.o')])
     selections = ('native_app_runtime', 'owner_control')
     if args.role not in (*query.ROLES, IMPORT_HOST_ROLE):
         selections += ('owner_region',)
@@ -448,6 +454,8 @@ def check_hash_runtime(args):
             argv.extend(('--cfg', option))
         for dep in dependencies:
             argv.extend(('--extern', dep + '=' + str(libraries[dep])))
+        if name == 'filesystem_readonly' and args.role == 'development-cc':
+            argv.append('-Clink-arg=' + str(work / 'digest.o'))
         if name == 'native_app_runtime' and args.role == IMPORT_HOST_ROLE:
             # Exercise the real Client retirement against the armed Namespace.
             argv.extend(('--extern', 'filesystem_client=' + str(libraries['filesystem_client'])))
@@ -574,6 +582,8 @@ def main():
         if args.installed_settings and (args.role != 'development' or not args.runtime_host_tests):
             parser.error('--installed-settings is only for development --runtime-host-tests')
         if args.runtime_host_tests:
+            if args.role == 'development-cc' and args.zig is None:
+                parser.error('--zig is required for the local package digest')
             if args.host_tests or not (args.role in (*query.ROLES, IMPORT_HOST_ROLE, *DEVELOPMENT) or args.role.startswith(('hash-', 'mawk-'))):
                 parser.error('--runtime-host-tests selects one hash, mawk or query Runtime check')
             check_hash_runtime(args)

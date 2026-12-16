@@ -50,7 +50,13 @@ static int cc_arguments(const char *path, char *const argv[], int compiler)
         return aecc_parse(argv, &cmd);
     }
     if (!argv[1]) return 1;
-    if (!aecc_flat(argv[1], strnlen(argv[1], 64))) return 0;
+    if (argv[1][0] == '@') {
+        const char *local = argv[1] + 1;
+        size_t length = strnlen(local, 25);
+        if (!length || length > 24 || *local < 'a' || *local > 'z' ||
+            strspn(local, "abcdefghijklmnopqrstuvwxyz0123456789-") != length) return 0;
+        /* FILE also excludes reserved names and verifies the published record. */
+    } else if (!aecc_flat(argv[1], strnlen(argv[1], 64))) return 0;
     for (unsigned i = 2; argv[i]; ++i)
         if (i >= 9 || !*argv[i]) return 0;
     return 1;
