@@ -851,9 +851,13 @@ def check_recipe(text, mode, descendants):
         require(text.count(b'\n' + line + b'\n') == 1, f'missing or duplicate recipe result {line!r}')
 
 
-def check_make(text, mode):
+def check_make(text, mode, make_choice=None):
+    require(make_choice is None or make_choice in MAKE_CHOICES, 'unknown Make choice')
+    verified = b'verified make 4.4.1' + (b' ' + make_choice.encode() if make_choice else b'')
+    if make_choice is not None:
+        require(text.count(b'\nverified make 4.4.1') == 1, 'ambiguous Make choice verification')
     expected = [b'bytecount 0.1\nwc 0.8.14\ntoybox-dev 0.8.14\nmake 4.4.1\nLIST 0',
-                b'verified make 4.4.1\nMVERIFY 0']
+                verified + b'\nMVERIFY 0']
     denied = [b'MFLAG']
     if mode == 'make-install':
         expected.append(b'installed make 4.4.1\nMADD 0')
@@ -873,7 +877,7 @@ def check_make(text, mode):
     require(text.count(b'\nGNU Make ') == 1 and re.search(pattern, text), 'wrong Make version or exit')
 
 
-def check(raw, mode, transport):
+def check(raw, mode, transport, make_choice=None):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
@@ -893,7 +897,7 @@ def check(raw, mode, transport):
         return
     if mode in ('make-install', 'make-cold'):
         require(int(receipt[0][1]) >= 1, 'missing Make collection')
-        check_make(text, mode)
+        check_make(text, mode, make_choice)
         return
     first = mode == 'first'
     require(int(receipt[0][1]) >= 5, 'missing child reclamation')
@@ -938,15 +942,31 @@ def check(raw, mode, transport):
 sys.path.insert(0, str(ROOT / 'pkg-mgr'))
 import development_disk as package_disk_format
 PACKAGE_BYTES = 333312
+CHOICE_PACKAGE_BYTES = 688 * 512
+MAKE_CHOICES = ('vanilla', 'lean', 'docs', 'corrected')
 
 
 def selection(args, mode):
     disk_profile = getattr(args, 'with_package_disk', False)
     package = getattr(args, 'package_disk', None)
     compiler = getattr(args, 'with_cc', False)
-    require(sum((disk_profile, args.with_make, compiler)) <= 1, 'choose one development profile')
+    choices_profile = getattr(args, 'with_make_choices', False)
+    choice = getattr(args, 'make_choice', None)
+    require(sum((disk_profile, args.with_make, compiler, choices_profile)) <= 1,
+            'choose one development profile')
     require((getattr(args, 'zlib_archive', None) is not None) == (mode == 'writer-source'),
             'supply --zlib-archive only for writer-source')
+    require(choices_profile or choice is None, '--make-choice requires --with-make-choices')
+    if choices_profile:
+        require(mode in ('first', 'install', 'make-install', 'make-cold'),
+                'expected an isolated Make choice check')
+        if mode == 'make-install':
+            require(package is not None and choice in MAKE_CHOICES,
+                    'Make choice import requires its read-only disk and --make-choice')
+        else:
+            require(package is None and choice is None,
+                    'select and attach Make choice media only for import')
+        return 'development-choices'
     require(mode not in CC_INPUTS or compiler, 'compiler checks require --with-cc')
     require(not compiler or mode in (*CC_INPUTS, 'manual'), 'expected a compiler check')
     require(mode not in RECIPE_INPUTS or args.with_make, 'recipe checks require --with-make')
@@ -960,6 +980,39 @@ def selection(args, mode):
     return 'development-disk' if disk_profile else 'development-make' if args.with_make else 'development'
 
 
+def choice_pins(image, report):
+    pins = report.get('make_choices')
+    require(isinstance(pins, dict) and set(pins) == set(MAKE_CHOICES),
+            'expected exactly four Make choice pins')
+    require(all(isinstance(pin, str) and re.fullmatch('[0-9a-f]{64}', pin)
+                and pin != '0' * 64 for pin in pins.values())
+            and len(set(pins.values())) == len(MAKE_CHOICES),
+            'expected distinct nonzero Make choice pins')
+    envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
+    with envelope.open('rb') as stream:
+        require(stream.read(8) == b'AENFS019', 'expected an AENFS019 Make choice image')
+    return pins
+
+
+def choice_continuity(pins, mode, previous, selected):
+    if mode == 'first':
+        require(previous is None and selected is None, 'unexpected initial Make choice')
+        return None
+    require(previous is not None and previous.get('role') == 'development-choices',
+            'Make choice session role mismatch')
+    if mode == 'make-cold':
+        choice = previous.get('make_choice')
+        medium = previous.get('package_disk')
+        require(choice in MAKE_CHOICES and isinstance(medium, dict)
+                and medium.get('sha256') == pins[choice], 'Make choice export mismatch')
+        require(selected is None, 'cold Make choice must come from the clean export')
+        return choice
+    require(previous.get('make_choice') is None, 'Make choice was already selected')
+    require(selected in MAKE_CHOICES if mode == 'make-install' else selected is None,
+            'invalid Make choice selection')
+    return selected
+
+
 def check_embedded_make(image, report):
     # Older four-row images used the tag now reserved for installed boots.
     envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
@@ -967,32 +1020,42 @@ def check_embedded_make(image, report):
         require(stream.read(8) == b'AENFS017', 'rebuild the embedded Make image for AENFS017')
 
 
-def package_identity(path, pool, iso):
+def package_identity(path, pool, iso, *, choice_pin=None):
     """Check a stopped, owner-held file without accepting identity from its contents."""
     path = boot.regular(path)
     before = path.stat()
+    size = CHOICE_PACKAGE_BYTES if choice_pin is not None else PACKAGE_BYTES
+    require(choice_pin is None or isinstance(choice_pin, str)
+            and re.fullmatch('[0-9a-f]{64}', choice_pin) and choice_pin != '0' * 64,
+            'invalid Make choice pin')
     require(before.st_uid == os.getuid() and before.st_nlink == 1
-            and before.st_mode & 0o222 == 0 and before.st_size == PACKAGE_BYTES,
-            'package file must be owned, singly linked, read-only and exactly 651 sectors')
+            and before.st_mode & 0o222 == 0 and before.st_size == size,
+            'package file must be owned, singly linked, read-only and exactly '
+            + ('688 sectors' if choice_pin is not None else '651 sectors'))
     for other in (pool, iso):
         require(path != other.resolve(), 'package file aliases another role')
         if other.exists():
             require(boot.identity(path) != boot.identity(other), 'package backing aliases another role')
     with path.open('rb') as stream:
-        package_disk_format.validate(stream.read(PACKAGE_BYTES + 1))
+        raw = stream.read(size + 1)
+    if choice_pin is None:
+        package_disk_format.validate(raw)
+    else:
+        require(len(raw) == size and hashlib.sha256(raw).hexdigest() == choice_pin,
+                'Make choice media does not match its image pin')
     after = path.stat()
     fields = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns', 'st_ctime_ns', 'st_mode', 'st_nlink')
     require(all(getattr(before, name) == getattr(after, name) for name in fields),
             'package file changed during verification')
-    return dict(identity=[before.st_dev, before.st_ino], bytes=before.st_size, sha256=package_disk_format.DISK_SHA256,
+    return dict(identity=[before.st_dev, before.st_ino], bytes=before.st_size, sha256=choice_pin or package_disk_format.DISK_SHA256,
                 mode=before.st_mode & 0o777, stamp=[getattr(before, name) for name in fields])
 
 
-def hold_package(handles, package, pool, iso):
+def hold_package(handles, package, pool, iso, *, choice_pin=None):
     # Keep the inode open. QEMU owns the image lock during use. A separate
     # flock on this descriptor conflicts with its consistent-read lock.
     handle = handles.enter_context(boot.regular(package).open('rb'))
-    before = package_identity(package, pool, iso)
+    before = package_identity(package, pool, iso, choice_pin=choice_pin)
     opened = os.fstat(handle.fileno())
     require([opened.st_dev, opened.st_ino] == before['identity'],
             'package changed while opening')
@@ -1042,6 +1105,9 @@ def run(args):
         report = boot.read_json(image / 'image.json')
         require(report['role'] == role and report['status'] == 'prepared',
                 'expected a prepared development image')
+        make_pins = choice_pins(image, report) if role == 'development-choices' else None
+        choice = getattr(args, 'make_choice', None)
+        choice_pin = make_pins[choice] if make_pins is not None and choice is not None else None
         if role == 'development-make':
             check_embedded_make(image, report)
         if role == 'development-cc':
@@ -1067,7 +1133,7 @@ def run(args):
         package_before = None
         if package is not None:
             package = boot.regular(package)
-            package_before = hold_package(handles, package, disk, iso)
+            package_before = hold_package(handles, package, disk, iso, choice_pin=choice_pin)
         if args.fixture:
             before = boot.prepare_native_fixture(session, archive=boot.regular(args.fixture))
         elif mode == 'failure':
@@ -1103,20 +1169,24 @@ def run(args):
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
             before = boot.written_native_media_snapshot(disk, previous['after'])
+        if make_pins is not None:
+            choice = choice_continuity(make_pins, mode, None if args.fixture else previous, choice)
         identity = boot.identity(disk)
         stage = session / f'boot-{len(list(session.glob("boot-*"))) + 1}'
         stage.mkdir(mode=0o700)
         variables = stage / 'vars.fd'
         shutil.copyfile(template, variables)
-        argv = (command(qemu, iso, code, variables, disk, package) if role == 'development-disk'
+        argv = (command(qemu, iso, code, variables, disk, package) if role in ('development-disk', 'development-choices')
                 else boot.command(qemu, iso, code, variables, disk))
         if role in ('development-make', 'development-cc'):
             require(argv.count('-rtc') == 1, 'expected one QEMU RTC source')
             argv[argv.index('-rtc') + 1] = 'base=utc,clock=vm'
         result = dict(mode=mode, iso=report['iso_sha256'], disk=identity, before=before['sha256'],
                       qemu=boot.digest(qemu), command=argv)
-        if role == 'development-disk':
+        if role in ('development-disk', 'development-choices'):
             result.update(role=role, package_disk=package_before)
+        if make_pins is not None:
+            result['make_choice'] = choice
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
@@ -1132,9 +1202,9 @@ def run(args):
             result['utc_window'] = [start, int(time.time())]
         boot.write_json(stage / 'result.json', result)
         if package is not None:
-            require(package_identity(package, disk, iso) == package_before,
+            require(package_identity(package, disk, iso, choice_pin=choice_pin) == package_before,
                     'package media changed during the session')
-        check(raw, mode, transport)
+        check(raw, mode, transport, choice)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
@@ -1157,13 +1227,15 @@ if __name__ == '__main__':
     selected.add_argument('--with-cc', action='store_true', help='require an AENFS018 development image')
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
+    selected.add_argument('--with-make-choices', action='store_true', help='require an AENFS019 four-choice Make image')
+    parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
     parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
-    if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk):
-        parser.error('Make checks require --with-make or --with-package-disk')
+    if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
+        parser.error('Make checks require a Make development profile')
     if options.check and (options.check in ('first', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
         parser.error('only first and seed checks require --fixture')
     try:

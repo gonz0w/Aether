@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import origins_make_build_test as fixture
 import origins_make_install as installer
+import development_choices as media
 from origins_make_install import build, intake, sha
 
 
@@ -96,6 +97,52 @@ class MakeInstall(unittest.TestCase):
                 self.assertEqual((self.root / 'state/world').read_bytes(), b'')
                 self.reject(args)
         self.assertEqual(len(records), 4)
+
+    def test_choice_media_require_exact_registered_variant(self):
+        binary = fixture.executable().ljust(302960, b'\0')
+        with patch.object(fixture, 'executable', return_value=binary), patch.object(media, 'ELF', sha(binary)):
+            for name, flags in [('vanilla', {}), ('lean', dict(profile='lean')),
+                                ('docs', dict(profile='lean', explicit='yes')),
+                                ('corrected', dict(correction=True))]:
+                with self.subTest(name=name):
+                    self.root = self.base / ('registered-' + name)
+                    self.init(self.root)
+                    args = self.selection('stage-' + name, **flags)
+                    args.record_sha256 = installer.install(args)
+                    raw = media.pack(name, args)
+                    self.assertEqual(len(raw), 688 * 512)
+                    tag, *sizes = media.HEADER.unpack(raw[:64])
+                    self.assertEqual(tag, b'AEDEVMC1')
+                    self.assertEqual(sizes[:3], [302960, 6, 0 if name == 'lean' else 6])
+                    self.assertEqual(raw[64:64+len(binary)], binary)
+                    self.assertFalse(any(raw[64+sum(sizes):]))
+                    self.assertIn((self.root / 'state/packages/make.tsv').read_bytes(), raw)
+                    with self.assertRaises(ValueError):
+                        media.pack('lean' if name != 'lean' else 'vanilla', args)
+                    with patch.object(args, 'record_sha256', '0'*64), self.assertRaises(ValueError):
+                        media.pack(name, args)
+                    (self.root / 'stage/make/usr/bin/make').chmod(0o644)
+                    with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                        media.pack(name, args)
+
+    def test_implicit_and_explicit_defaults_stay_distinct(self):
+        args = self.selection(explicit='yes')
+        args.record_sha256 = installer.install(args)
+        with self.assertRaisesRegex(ValueError, 'option source'):
+            media.pack('vanilla', args)
+
+    def test_pin_table_requires_exact_independent_input(self):
+        path = self.base / 'pins'
+        raw = bytes(range(256))
+        media.write(path, raw)
+        self.assertEqual(media.pins(path, sha(raw)), raw)
+        with self.assertRaises(ValueError):
+            media.pins(path, '0'*64)
+        with self.assertRaises(FileExistsError):
+            media.write(path, raw)
+        for bad in (raw[:-1], raw + b'x', raw[:32] + raw[:224], bytes(32) + raw[32:]):
+            with self.assertRaises(ValueError):
+                media.validate_pins(bad, sha(bad))
 
     def test_wrong_pins_and_changed_receipt(self):
         args = self.selection()

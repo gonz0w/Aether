@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Configurable GNU Make in a development guest (2026-12-16)
+
+Cam selected [one opt-in ISO for four independent builds](https://github.com/gonz0w/Aether/issues/341#issuecomment-7780172409).
+Use a fresh disposable pool per selection. Only AENFS019 accepts the
+688-sector read-only disk on slot 6, during import only. Keep the existing
+four kernel transfer pages, 320 Owner pages, 64 MiB pool, filesystem limits
+and version-only execution. Preserve the installer, compiler and fixed
+disk profiles. Require linked fits and separate review before the
+[bounded trial](https://github.com/gonz0w/Aether/issues/341#issuecomment-7780595734).
+This grants no release, network, arbitrary patches or replacement.
 ## Native puff port and explicit input (2026-12-16)
 
 For [#345](https://github.com/gonz0w/Aether/issues/345#issuecomment-7782799993)

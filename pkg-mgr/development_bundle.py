@@ -235,15 +235,20 @@ def _members(name, version, binary, license_bytes, evidence, tools_sha256):
               + ''.join(f'evidence\t{key}\t{value}\n' for key, value in evidence)
               + ''.join(f'file\t{_digest(raw)}\t{len(raw)}\t{path}\t{mode}\n'
                         for raw, path, mode in files)).encode('ascii')
-    target = (f'format=aether-native-target-v1\ntarget=x86_64-aether\n'
-              f'runtime=aether-native-v1\nsource_sha256={dict(evidence)["source_hash"]}\n'
-              f'tools_sha256={tools_sha256}\nmodes=recorded-0000-0777\n').encode('ascii')
     modes = ''.join(f'{mode}\t{path}\n' for _, path, mode in files).encode('ascii')
+    descriptor, target = native_metadata(record, modes, dict(evidence)['source_hash'], tools_sha256)
+    return binary, license_bytes, descriptor, record, target, modes
+
+
+def native_metadata(record, modes, source_hash, tools_sha256):
+    target = (f'format=aether-native-target-v1\ntarget=x86_64-aether\n'
+              f'runtime=aether-native-v1\nsource_sha256={source_hash}\n'
+              f'tools_sha256={tools_sha256}\nmodes=recorded-0000-0777\n').encode('ascii')
     descriptor = (f'format=local-native-directory-v1\nrecord_sha256={_digest(record)}\n'
                   f'target_sha256={_digest(target)}\nmodes_sha256={_digest(modes)}\n'
                   f'dependencies_sha256={_digest(b"")}\n'
                   f'authenticity=not-proven\nservice_activation=unsupported\n').encode('ascii')
-    return binary, license_bytes, descriptor, record, target, modes
+    return descriptor, target
 
 
 def make_fit_members(binary, notice, tools_sha256, fit, sdk_fit):

@@ -127,6 +127,8 @@ pub struct Source<T: Channel> {
     listing_len: usize,
     install_next: Option<(Package, usize)>,
     install_published: bool,
+    #[cfg(fs_development_choices)]
+    make_verified: Option<u8>,
 }
 pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     let name = if let Some(n) = path.strip_prefix(b"/home/") {
@@ -381,6 +383,8 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
             core::ptr::addr_of_mut!((*p).install_next).write(None);
             core::ptr::addr_of_mut!((*p).install_published).write(false);
+            #[cfg(fs_development_choices)]
+            core::ptr::addr_of_mut!((*p).make_verified).write(None);
         }
     }
     pub fn cold(&mut self, _: &mut [u8; 4096], c: Caches<'static>) -> Result<(), Error> {
@@ -510,9 +514,13 @@ impl<T: Channel> Source<T> {
     fn info(&mut self, node: u8) -> &mut Leaf {
         &mut self.leaves[(node - BASE) as usize]
     }
-    // These three virtual files are slices of the verified, immutable
-    // reference. They never have physical home handles or executable roles.
     fn file_bytes(&self, node: u8) -> &[u8] {
+        #[cfg(fs_development_choices)]
+        if node == MAKE_VERIFY {
+            return self.make_verification();
+        }
+        // These three virtual files are slices of the verified, immutable
+        // reference. They never have physical home handles or executable roles.
         #[cfg(fs_development_cc)]
         if (PUFF..PROJECT).contains(&node) {
             let i = usize::from(node - PUFF);
@@ -1280,6 +1288,8 @@ mod development_metadata_tests {
                 make_image: &[],
                 make_installed: &[],
                 wc_installed: &[],
+                #[cfg(fs_development_choices)]
+                make_choice: None,
             },
             image: &mut [],
             workspace: [0; 4096],
@@ -1289,6 +1299,8 @@ mod development_metadata_tests {
             listing_len: 0,
             install_next: None,
             install_published: false,
+            #[cfg(fs_development_choices)]
+            make_verified: None,
         };
         source.leaves[0].set(b"a.c");
         source.leaves[0].size = 3;

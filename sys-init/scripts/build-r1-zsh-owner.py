@@ -28,7 +28,7 @@ CODE_LIMITS = {'seed': 81920, 'note': 90112, 'package-seed': 124 * 1024, 'packag
                'mawk-seed': 124 * 1024, 'mawk-cold': 124 * 1024}
 CODE_LIMITS.update(dict.fromkeys(query.ROLES, 124 * 1024))
 CODE_LIMITS.update(dict.fromkeys(package_import.ROLES, package_import.OWNER_CODE_CAP))
-DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-cc')
+DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-choices', 'development-cc')
 CODE_LIMITS.update(dict.fromkeys(DEVELOPMENT, package_import.OWNER_CODE_CAP))
 CODE_LIMITS['development-cc'] = 168 * 1024
 IMPORT_HOST_ROLE = 'import-fit'
@@ -161,11 +161,13 @@ def owner_rows(role, *, installed=False):
                 cfg.append('fs_development_cc')
             if installed and name == 'native_app_runtime':
                 cfg.append('native_installed')
-            if role in ('development-make', 'development-disk', 'development-cc') and name in (
+            if role in ('development-make', 'development-disk', 'development-choices', 'development-cc') and name in (
                     'filesystem_client', 'filesystem_readonly', 'native_app_runtime', 'owner_control', None):
                 cfg.append('fs_development_make')
-                if role == 'development-disk':
+                if role in ('development-disk', 'development-choices'):
                     cfg.append('fs_development_disk')
+                if role == 'development-choices':
+                    cfg.append('fs_development_choices')
                 if role == 'development-cc':
                     cfg.append('fs_development_cc')
             if name in ('filesystem_readonly', 'filesystem_client'):
@@ -244,6 +246,7 @@ def build(args, *, installed=None):
             pin = work / 'development.sha256'
             pin.write_bytes(hashlib.sha256(reference).digest())
             environment['AETHER_DEVELOPMENT_PIN'] = str(pin)
+            freeze_choices(args, work, environment)
             phase = 8
         elif args.role in package_import.ROLES:
             reference, _ = package_import.pack(
@@ -335,12 +338,15 @@ pub static LAYOUT: [u64; 2] =
         result.pop('snapshot_bytes')
         result.pop('snapshot_address')
         result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
-                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk', 'development-cc') else
+                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc') else
                                        [0x9c0000] if args.role in ('import-run', *DEVELOPMENT) else
                                        [0x910000, 0x954000, 0x9a0000]
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
     if args.role == 'development-disk':
         result.update(package_disk_address=0xa58000, package_disk_pages=82, package_disk_bytes=333312)
+    if args.role == 'development-choices':
+        result.update(package_disk_address=0xa58000, package_disk_pages=86, package_disk_bytes=352256,
+                      make_choices_sha256=args.make_choices_sha256)
     if args.role in package_import.ROLES:
         result['package_import'] = package_import.describe(reference)
         result['owner_stack_mapping_bytes'] = stack_bytes
@@ -404,6 +410,16 @@ def check_query_files(args):
     print(output.decode())
 
 
+def freeze_choices(args, work, environment):
+    if args.role == 'development-choices':
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        import development_choices
+        data = development_choices.pins(args.make_choices, args.make_choices_sha256)
+        path = work / 'make-choices.bin'
+        development_choices.write(path, data)
+        environment['AETHER_MAKE_CHOICES'] = str(path)
+
+
 def check_hash_runtime(args):
     """Actual host Runtime/ABI/control bodies; no target or storage qualification."""
     work = args.work.resolve()
@@ -419,6 +435,7 @@ def check_hash_runtime(args):
     if args.role in DEVELOPMENT:
         environment.update(AETHER_ZSH_TERMINFO=str(args.terminfo.resolve(strict=True)),
                            AETHER_DEVELOPMENT_PIN=str(args.probe.resolve(strict=True)))
+        freeze_choices(args, work, environment)
     if args.installed_settings:
         environment['AETHER_FIRST_BOOT_FILE'] = str(args.installed_settings.resolve(strict=True))
         environment['AETHER_INSTALLED_LAUNCH'] = str(work / 'launch.bin')
@@ -571,6 +588,8 @@ def main():
     tools.add_argument('--pair-fit', type=Path)
     tools.add_argument('--cc-fit', type=Path)
     parser.add_argument('--make-fit', type=Path)
+    parser.add_argument('--make-choices', type=Path)
+    parser.add_argument('--make-choices-sha256')
     parser.add_argument('--puff-archive', type=Path,
                         help='pinned zlib 1.3.2 source archive; compiler image only')
     parser.add_argument('--tools-lock', type=Path)
@@ -578,6 +597,9 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if any((arg is not None) != (args.role == 'development-choices')
+               for arg in (args.make_choices, args.make_choices_sha256)):
+            parser.error('provide both Make pin inputs only for development-choices')
         if args.puff_archive and (args.role != 'development-cc' or args.runtime_host_tests or args.host_tests):
             parser.error('--puff-archive is only for a compiler image build')
         if not args.runtime_host_tests:

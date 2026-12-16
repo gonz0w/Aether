@@ -327,7 +327,7 @@ const service_memory=true;const external_backing=true;const pipeline_capacity=tr
 const mktemp_reader=false;
 const loopback=false;const virtio_net=false;const socket_link=false;const firewall=false;const firewall_restart=false;
 const installed_profile=false;const partition_profile=false;const development=false;
-const disk_development=false;const make_development=false;
+const choice_development=false;const cc_development=false;const disk_development=false;const make_development=false;
 const Partition=@compileError("UNEXPECTED_PARTITION");const partition_owner=@compileError("UNEXPECTED_PARTITION");
 const FsRoles=@compileError("UNEXPECTED_PARTITION");const supervisorSlot=@compileError("UNEXPECTED_PARTITION");
 fn importEnabled()bool{return false;}fn queryEnabled()bool{return false;}

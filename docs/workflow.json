@@ -2792,6 +2792,16 @@
       "gaps": "Host arithmetic only. No guest parsing, resource change, native authority or persistence."
     },
     {
+      "id": "AT-DEVELOPMENT-CHOICES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 5760,
+      "command": "Run sys-init/tests/test_development_choices.py and the documented host and linked checks. After review, use --with-make-choices for first, install, make-install and make-cold per selection. Stop on failure. Allow 360 seconds per boot including cleanup.",
+      "invariants": "One AENFS019 ISO, four independently pinned pairs, fresh pool per selection, read-only media at import only. Retain existing rights and memory bounds.",
+      "oracle": "Refuse changed bytes, wrong variant, partial writes and replacement. Verify saved data, prior packages, exact variant, version-only execution, cold persistence and stopped exports.",
+      "gaps": "Development fixture only. No upgrade, crash recovery, general recipe execution or release trust."
+    },
+    {
       "id": "AT-DEVELOPMENT-DISK",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

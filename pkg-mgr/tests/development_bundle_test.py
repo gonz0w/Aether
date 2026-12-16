@@ -388,7 +388,8 @@ class PuffSourceTests(unittest.TestCase):
 
     def test_opt_in_flags_reject_excluded_profiles_before_building(self):
         script = ROOT.parent / 'sys-init/scripts/build-development.py'
-        for flag in ([], ['--with-make'], ['--with-package-disk']):
+        for flag in ([], ['--with-make'], ['--with-package-disk'],
+                     ['--with-make-choices', 'missing', '--make-choices-sha256', '0' * 64]):
             result = subprocess.run([sys.executable, '-B', str(script), 'unused',
                                      '--tools-lock', 'missing', '--sources', 'missing',
                                      '--base', 'missing', '--with-puff', *flag],
