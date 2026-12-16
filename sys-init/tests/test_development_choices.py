@@ -112,6 +112,15 @@ class MakeChoices(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.selection(self.args(**values), 'first')
 
+    def test_writer_archive_is_rejected_by_all_make_choice_stages(self):
+        for mode in ('first', 'install', 'make-install', 'make-cold'):
+            args = self.args(zlib_archive=Path('/media/writer.tar.gz'))
+            if mode == 'make-install':
+                args.package_disk = Path('/media/vanilla.raw')
+                args.make_choice = 'vanilla'
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, 'zlib-archive'):
+                runner.selection(args, mode)
+
     def test_image_requires_closed_unique_pins_and_new_envelope(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve()

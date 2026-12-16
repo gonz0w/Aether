@@ -4,13 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define AETHER_CC_SLOT_BYTES 32768U
+#define AETHER_CC_SLOT_BYTES 65536U
 #define AETHER_CC_LEGACY_BYTES 4096U
-#define AETHER_CC_DATA_BYTES 32768U
+#define AETHER_CC_DATA_BYTES 65536U
 #ifndef AETHER_CC_DATA_DELTA
 /* Only host controls use this synthetic distance. The target compiler
  * receives the measured displacement of the sealed runner's RW array. */
-#define AETHER_CC_DATA_DELTA 65536U
+#define AETHER_CC_DATA_DELTA 131072U
 #endif
 #define AETHER_CC_HEADER_BYTES 16U
 #define AETHER_CC_CODE_BYTES (AETHER_CC_SLOT_BYTES - AETHER_CC_HEADER_BYTES)

@@ -869,7 +869,7 @@ test "compiler Owner code ceiling preserves the import ceiling" {
     for ([_]usize{ 8, 12, 16 }) |offset| std.mem.writeInt(u32, raw[offset..][0..4], 1, .little);
     std.mem.writeInt(u32, raw[20..24], limit, .little);
     const exact = raw[0 .. raw.len - 1];
-    try std.testing.expectEqual(@as(usize, 148 * 1024), (try ccApplicationBundle(exact)).supervisor.len);
+    try std.testing.expectEqual(@as(usize, 168 * 1024), (try ccApplicationBundle(exact)).supervisor.len);
     try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(exact));
     std.mem.writeInt(u32, raw[20..24], limit + 1, .little);
     try std.testing.expectError(error.InvalidLaunch, ccApplicationBundle(raw));

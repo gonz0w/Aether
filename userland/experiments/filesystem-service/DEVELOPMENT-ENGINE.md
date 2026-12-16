@@ -23,6 +23,17 @@ new observation. Offsets are entry positions including `.` and `..`, and
 inode fields are local to the stream. Reopen after a namespace change.
 Installed programs cannot enumerate directories through inherited handles.
 
+The compiler image additionally admits one directory level beneath the held
+home. Directory components contain 1 to 63 ASCII letters, digits, underscores,
+dots or hyphens, with no leading dot or hyphen or consecutive dots. The engine
+binds each observed directory to its actual home parent, object and generation
+before it can be used for lookup, listing or mutation. Project files use the
+same component rules. A project directory can contain regular files, with
+writes, removal and non-replacing held rename inside that same directory.
+Nested directories, directory removal and cross-directory rename are refused.
+Each listing still permits at most 16 entries. The package root is a distinct
+grant and cannot be reached through a project directory.
+
 The package grant admits these exact candidate and installed names.
 
 | Candidate | Installed name | Staging limit |
@@ -52,7 +63,11 @@ supported.
 
 The per-boot ledger permits at most 80 mutation attempts, including first-boot
 root creation, and 8192 namespace requests. The engine retains provenance for at
-most 20 observed objects. Removed objects release their provenance entries.
+most 20 observed objects. The Make image permits 96 mutations. The compiler
+image permits 192 mutations, 16,384 requests and 40 observed objects, with
+65,536 bytes per build file and 65,600 bytes per local package stage including
+its header. Local staging checks the complete create, write and publish cost
+before effects. Removed files release their provenance entries.
 Monotonic capability serials and mutation counts persist for the engine lifetime.
 Successful operations release their temporary handles through the existing
 client close protocol. Resource refusal occurs before the provider effect.
@@ -149,6 +164,9 @@ python3 -B scripts/r1_openzfs_engine.py development \
   --sdk "$work"/sdk/stage/usr \
   --runtime "$work"/runtime \
   --toolchain "$work/tools.json"
+python3 -B userland/experiments/filesystem-service/check-development-engine.py \
+  --development-cc --work "$work"/compiler-engine-controls \
+  --toolchain "$work/tools.json"
 ```
 
 The focused host controls exercise grant confinement, escape rejection, append
@@ -161,6 +179,12 @@ python3 -B userland/experiments/filesystem-service/check-development-engine.py \
   --work "$work"/engine-controls \
   --toolchain "$work/tools.json"
 ```
+
+Select `--development-cc` and a separate fresh work path to check the compiler
+profile, including directory creation/listing, held file writes and rename,
+depth and cross-directory denials, object and file limits and the actual
+16,384-request server fence. Select `--development-make` or
+`--development-disk`, or omit these flags, for the excluded profiles.
 
 These controls use a typed backend substitute. Actual disk persistence, export,
 reboot and combined-session acceptance require the selected QEMU integration

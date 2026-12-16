@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "native-bin-writer",
+      "sources": ["recipes/bin-writer/Makefile", "recipes/zlib/source.kv"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
+      "oracle": "Build unchanged upstream bin-writer on Aether and verify text, binary and empty output from the cold installed package.",
+      "gap": "Compiler image and local single-program storage only. The archive stays external."
+    },
+    {
       "id": "development-image",
       "sources": ["development_bundle.py", "development.rs", "recipes/wc/LICENSE", "recipes/toybox-dev/gpl-2.0.txt", "tests/development_bundle_test.py"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],

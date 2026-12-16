@@ -662,7 +662,7 @@ mod import_wire_tests {
     #[test]
     fn import_wire_actual_server_enforces_selected_complete_request_fence(){
         let expected=match filesystem_policy::IMPORT_PHASE {
-            4 => 8192,
+            4 => if cfg!(fs_development_cc) { 16384 } else { 8192 },
             5 | 6 => 512,
             7 => 2048,
             _ => 256,

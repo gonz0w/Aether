@@ -32,6 +32,9 @@
 #error "Development Make requires its complete closed development selection"
 #endif
 #endif
+#if defined(AETHER_FS_DEVELOPMENT_CC) && (!defined(AETHER_FS_DEVELOPMENT_MAKE) || defined(AETHER_FS_DEVELOPMENT_DISK))
+#error "Development compiler requires embedded Make"
+#endif
 #ifdef AETHER_FS_PACKAGE_IMPORT
 #if !defined(AETHER_PACKAGE_IMPORT_PHASE) || AETHER_PACKAGE_IMPORT_PHASE < 1 || AETHER_PACKAGE_IMPORT_PHASE > 8 || !defined(AETHER_FS_PACKAGE_QUERY)
 #error "Native import requires one explicit matched phase"
@@ -42,7 +45,11 @@
 #endif
 #ifdef AETHER_FS_PACKAGE_HASH
 #if defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 4
+#ifdef AETHER_FS_DEVELOPMENT_CC
+#define AETHER_FS_HOME_REQUEST_LIMIT 16384
+#else
 #define AETHER_FS_HOME_REQUEST_LIMIT 8192
+#endif
 #elif defined(AETHER_FS_PACKAGE_IMPORT) && (AETHER_PACKAGE_IMPORT_PHASE == 5 || AETHER_PACKAGE_IMPORT_PHASE == 6)
 #define AETHER_FS_HOME_REQUEST_LIMIT 512
 #elif defined(AETHER_FS_PACKAGE_IMPORT) && AETHER_PACKAGE_IMPORT_PHASE == 7
@@ -54,7 +61,11 @@
 #error "Hash leaf requires its frozen exact seed mutation count"
 #endif
 #if defined(AETHER_FS_PACKAGE_IMPORT)
-#ifdef AETHER_FS_DEVELOPMENT_MAKE
+#ifdef AETHER_FS_DEVELOPMENT_CC
+#if AETHER_PACKAGE_HASH_SEED_MUTATIONS != 192
+#error "Development compiler requires its exact mutation bound"
+#endif
+#elif defined(AETHER_FS_DEVELOPMENT_MAKE)
 #if AETHER_PACKAGE_HASH_SEED_MUTATIONS != 96
 #error "Development Make requires its exact mutation bound"
 #endif

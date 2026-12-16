@@ -9,6 +9,14 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#343 bin-writer port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-bin-writer)
+preserves upstream binary stdout. The checks redirect bytes into files
+and print ASCII results on the serial console. Existing boot markers stay intact.
+
+The [#340 project example](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-a-project)
+uses plain ASCII data on stdout and existing Zsh diagnostics on stderr.
+The new serial checks retain the existing machine records and prompt.
+
 The [#318 compiler image](../sys-init/docs/DEVELOPMENT-IMAGE.md#install-a-local-program)
 uses plain ASCII package results on stdout and diagnostics on stderr.
 The word-count example writes its data to stdout and usage to stderr.

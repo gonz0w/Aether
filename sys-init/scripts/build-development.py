@@ -84,8 +84,8 @@ def main():
         env.pop('AETHER_DEVELOPMENT_CC', None)
         if embedded and script.name in ('build-development-make.py', 'r1-zsh-source.py'):
             env['AETHER_MAKE_RECIPES'] = '1'
-            if args.with_cc:
-                env['AETHER_DEVELOPMENT_CC'] = '1'
+        if args.with_cc and script.name in ('build-development-make.py', 'r1-zsh-source.py', 'build.py'):
+            env['AETHER_DEVELOPMENT_CC'] = '1'
         subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, env=env, check=True)
 
     sdk = base / 'sdk'

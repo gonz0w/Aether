@@ -57,6 +57,11 @@ int main(void)
     const long parent = AEFD_PID_STRIDE + 2;
     struct aefd_zsh_snapshot decoded;
     assert(aefd_zsh_snapshot_decode(raw,sizeof raw,observed,pid,parent,&decoded));
+    put32(raw,36,AEFD_PROCESS_GENERATIONS+1);
+    struct aefd_startup_auxv future=observed;
+    future.memory=UINT64_C(0x40000000) | (uint64_t)(AEFD_PROCESS_GENERATIONS+1) << 8 | (AEFD_PEER_COUNT+1);
+    assert(!aefd_zsh_snapshot_decode(raw,sizeof raw,future,pid+AEFD_PID_STRIDE,parent,&decoded));
+    put32(raw,36,AEFD_PROCESS_GENERATIONS);
     assert(!aefd_zsh_snapshot_decode(raw,336,observed,pid,parent,&decoded));
     unsigned char request[AEFD_ZSH_EXEC_BYTES];uint64_t sequence=0;
     assert(aefd_zsh_exec_encode(request,sizeof request,raw,observed,pid,parent,41,"/pm/bin/awk",arguments));

@@ -99,7 +99,7 @@ and restart, run `print -r -- *.c` to discover the names again and repeat
 the last two commands to check the saved list. Regenerate it after changes.
 This counts lines, so use filenames without embedded newlines.
 
-Directory reads cover up to 16 regular files in the flat home. A larger
+Directory reads cover up to 16 entries per directory. A larger
 listing fails as a whole. Zsh can still open eligible files by name.
 Neither the package directory nor the system root is browsable.
 
@@ -132,20 +132,24 @@ The vanilla fit remains available for comparison.
 ## Boundaries
 
 - One q35 TCG CPU, 256 MiB guest RAM, 64 MiB native pool, serial console,
-  no network. The launcher bounds the session to 330 seconds of guest time on the host
-  clock, with a 60-second first prompt deadline and 360 seconds total.
+  no network. The launcher normally allows 330 seconds on the host clock,
+  with a 60-second first prompt deadline and 360 seconds total. Only manual
+  `--with-cc` allows 900 seconds and 930 seconds total. The first prompt
+  limit and nine-second stop reserve still apply.
   Use a dedicated foreground terminal. Exit well before the deadline. Each new boot creates fresh process identities.
 - Use flat names of 1–64 bytes in `/home`. Files hold up to 4 KiB each
-  (32 KiB on the compiler image).
+  (64 KiB and one level of project directories on the compiler image).
   `cat` is a Zsh helper for text. Rename requires a free destination and a
   closed source. Overwrite of a nonempty file requires closed aliases and
   uses unlink then create. An intervening failure can lose the old contents.
 - The [engine limits](../../userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md)
-  include 80 mutations, 8192 filesystem requests and 20 observed objects.
+  include 80 mutations (96 with Make), 8192 filesystem requests and 20 observed objects.
+  The compiler image allows 192 mutations, 16384 requests and 40 observed objects.
   Cleanup and startup consume some of these budgets. Closing files releases
   handles. Deletion frees provenance slots. Generation and mutation counters
   never rewind in a live session. The shell admits one foreground child at
-  a time. The eight child slots have 48 generations each and the seven
+  a time. The eight reusable child slots have 48 generations each (96 on
+  the compiler image) and the seven
   synchronization pipes have 64 generations each. The session also ends
   at 4 million scan and transfer credits or 64 KiB of UART output. Other
   deadlines and limits may stop it sooner. Kernel lifecycle messages appear
@@ -558,8 +562,9 @@ and no initial option for a final link. Supply at least one direct object
 when linking archives. The compiler accepts up to eight inputs and ten
 arguments total including `/bin/cc`, options and the output. Omit `-o`
 to use stdout. The archive is a deterministic short-name Unix ar container
-with one to eight Aether objects and a 32 KiB total limit. Member names
-include the `.o` suffix and fit 15 bytes. The reader checks every member
+with one to eight Aether objects and a 64 KiB total limit. Member basenames
+include the `.o` suffix and fit 15 bytes. Directories are stripped from
+member names. Duplicate basenames are rejected. The reader checks every member
 and rejects indexes, long names and other header encodings. It takes
 direct objects first and rescans archives in input order for unresolved
 references, including `main`, until no more members are needed. At most
@@ -574,12 +579,106 @@ uses remove and create, so a storage failure can leave an absent or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
 
+### Build and install bin-writer
+
+The upstream `bin-writer` utility converts hexadecimal byte pairs on
+standard input to binary on standard output. Supply two digits per byte
+and exactly one separator between pairs. The final separator is optional.
+Upstream does not validate malformed input or check each write. Use
+known-good input and check the resulting file. Redirect binary data to
+a file to avoid sending control bytes to the console.
+
+Use a fresh compiler session. Adding `strtol` changed the runner data
+displacement from 145008 to 145152 bytes in the pinned build. Rebuild
+programs from the earlier image. Existing local packages cannot be
+replaced in place.
+
+The source is the unchanged 748-byte
+`contrib/puff/bin-writer.c` in the [pinned zlib 1.3.2 archive](../../pkg-mgr/recipes/zlib/source.kv).
+Its SHA-256 is
+`3e425db304213f97b268a5372b606224e3ea72f3728d277e640bdc1ec5315cd8`.
+Keep the original zlib and puff notices with the archive. Only the
+[Aether Makefile](../../pkg-mgr/recipes/bin-writer/Makefile) is local.
+The archive stays on the host. The launcher verifies both hashes, reads
+one member in memory and sends source and Makefile as quoted data to Zsh.
+Aether compiles, links and installs the executable.
+
+From `/home`, with Make imported and these files saved as
+`src/bin-writer.c` and `Makefile`, run the following commands.
+
+```sh
+/pkg/make -f/home/Makefile bin-writer
+print '41 65 74 68 65 72 0a' > hex
+/bin/run bin-writer < hex > text
+cat text
+pkg install bin-writer
+pkg verify bin-writer
+pkg run bin-writer < hex > copy
+cat copy
+```
+
+Both files should contain `Aether` followed by a newline. Installation
+requires a fresh package name. Use `pkg run bin-writer` on later boots.
+
+For the automated check, use a new disposable session. Review the ISO,
+fixture and first command before starting. Review each stopped export
+before the next command and stop on failure. Only the second stage needs
+the zlib archive. The third stage checks an unchanged rebuild and removes
+the home executable after installation. The last stage verifies and runs
+the installed copy. It checks text, empty input and the four output bytes
+`41 00 7a 21` from `41,00,7A,21`.
+
+```sh
+AETHER_ZLIB_ARCHIVE="$sources/zlib-1.3.2.tar.gz" \
+  python3 -B sys-init/tests/test_development_cc.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-source --zlib-archive "$sources/zlib-1.3.2.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-cold
+```
+
+### Build a project
+
+Use the compiler image and import Make once. From `/home`, run
+`mkdir src inc build`. Place the [lines example](../examples/lines)
+in those directories with its Makefile directly in `/home`. Run the
+following commands from `/home`.
+
+```sh
+print -rl -- src/*.c
+/pkg/make -f/home/Makefile all
+printf 'one\ntwo\n\nfour' > input
+/bin/run lines < input
+/bin/run lines -c < build/liblines.a
+pkg install lines
+pkg run lines < input
+```
+
+The program prints line lengths and frequencies in ascending order.
+Expect `0 1`, `3 2` and `4 1` on separate lines. It counts the final
+unterminated line and rejects lines longer than 12287 bytes. The `-c`
+option counts bytes instead. The archive is larger than 32 KiB.
+
+Use a single directory level, such as `src/main.c`, `inc/lines.h`
+and `build/main.o`. Name each header explicitly on the command line
+and include it by that same path. Make can inspect project timestamps
+and read the top-level Makefile. Only the compiler can open its declared
+build inputs and one output during a recipe. The shell supports listing,
+reading, writing, removing files and renaming within a directory. Directory
+deletion, deeper directories, parent traversal in build paths and moves
+between directories are denied. Installation still takes a top-level
+program. Rebuild existing V3 programs against the new runner before use.
+
 ### Install a local program
 
 On the compiler image, use the [freq Makefile and sources](../examples/freq)
 and the unchanged [bytecount.c](../../pkg-mgr/recipes/bytecount/bytecount.c).
 Place these files directly in `/home`. Import Make once, then start a fresh
-boot for the build. The example uses all eight foreground process slots.
+boot for the build. The example uses eight sequential foreground launches.
 It counts up to 1024 distinct words of up to 19 ASCII letters in first-seen
 order, folding uppercase to lowercase.
 
@@ -636,10 +735,11 @@ and automatic recovery are outside this profile.
 ### Compiler and runner contract
 
 [#308](https://github.com/gonz0w/Aether/issues/308) adds up to eight
-distinct regular files directly under `/home`, each 1–32768 bytes.
+distinct regular files under `/home`, each 1–65536 bytes.
 C source and header files must contain no NUL. Pass at least one `.c` file and name each project `.h` explicitly.
-Use 1–63 ASCII letters, digits, underscores, dots or hyphens per filename.
-No leading dot or hyphen, consecutive dots or path components. Only the
+Use 1–63 bytes per compiler path, including at most one slash.
+Each component uses ASCII letters, digits, underscores, dots or hyphens.
+No leading dot or hyphen, consecutive dots or absolute paths. Only the
 options documented above are supported. The input grant follows the committed compiler process and
 expires with it. The preprocessor reads from memory only. A user header
 cannot replace a built-in header. With no operands the compiler reads
@@ -656,19 +756,19 @@ can invoke the compiler. Neither command adds a PATH search.
 The [built-in header subset](../../userland/experiments/filesystem-service/development-cc-headers.h)
 covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
 `stdlib.h`, `string.h`, `ctype.h` and `stdio.h`. The [runner export table](../../userland/experiments/filesystem-service/development-cc-exports.def)
-lists the supported calls, including heap allocation, `atoi`, string and
+lists the supported calls, including heap allocation, `atoi`, `strtol`, string and
 memory operations, character classification and conversion, and buffered
 I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
 opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
-I/O. File opening and `strtol` remain outside this subset. The image builder
+I/O. File opening remains outside this subset. The image builder
 checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
-The 32 KiB RX slot ends immediately before the libc jump table. The compiler
-image allows a 112 KiB runner and a 416 KiB `AEDEVCC3` row within the
-896 KiB reference. The row encodes the slot offset and data displacement
+The 64 KiB RX slot ends immediately before the libc jump table. The compiler
+image allows a 160 KiB runner and a 480 KiB `AEDEVCC4` row within the
+960 KiB reference. The row encodes the slot offset and data displacement
 as two little-endian 32-bit byte counts in its eight-byte geometry field.
-The Owner limits are 148 KiB of code and 360 pages. The per-process budget
+The Owner limits are 168 KiB of code and 392 pages. The per-process budget
 is unchanged.
 
 `AETO0001` is a [compiler-specific relocatable object](../../userland/experiments/filesystem-service/development-cc-object.h)
@@ -684,8 +784,9 @@ entry offset relative to text and a 32-bit FNV-1a checksum of the encoded
 size, offset and payload. Four 16-bit values precede text and initial data
 in the payload. They give text length, initialized length, BSS length
 including padding, and the runner data displacement in units of 16 bytes.
-The complete file must fit 32 KiB. Initial data and BSS together can use
-up to 32 KiB. Every run starts with a cleared private array and copies
+The complete file must fit 64 KiB. Initial data and BSS together can use
+up to 64 KiB. Each individual 16-bit length is limited to 65535 bytes.
+Every run starts with a cleared private array and copies
 its checked initial bytes. Rebuild if a new runner changes the displacement.
 The runner also accepts `AETC0001` and `AETC0002` records of up to 4096 bytes
 at the end of the expanded slot to preserve existing jump displacements.
@@ -755,6 +856,37 @@ The linker control accepts `valid`, `named`, `static`, `bss`, `common`,
 `undefined`, `missing`, `offset`, `symbol`, `type`, `addend`, `relocation-size`,
 `table-size`, `string`, `length` and `literal` cases must return 2 with
 empty stdout.
+
+### Offline project check
+
+Run the compiler and engine checks above and the following launcher controls.
+
+```sh
+python3 -B sys-init/tests/test_development_sessions.py
+python3 -B sys-init/tests/test_development_cc.py
+```
+
+For the native check use a new session and the command below once for
+each stage in order. Append `--fixture "$sources/testpool_zstd.tar.gz"`
+only to the first command. Review the exact image and input first, then
+the preceding stopped export before every subsequent stage. Stop on failure.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check "$stage"
+```
+
+1. `project-seed` imports Make and creates src, inc and build.
+2. `project-source` writes the pinned Makefile, header and main and verifies Make.
+3. `project-data` writes the other source, lists both files and checks the depth limit.
+4. `project-build` runs ten descendants, measures the large object, archive and
+   program, checks output and skips an unchanged target.
+5. `project-rebuild` edits one source, checks the three affected recipes,
+   installs the result and removes the home program.
+6. `project-cold` verifies and runs the installed package after restart.
+
+Each automated stage retains its 360-second total limit. The longer manual
+deadline and generation exhaustion are tested separately on the host.
 
 ### Offline local package check
 

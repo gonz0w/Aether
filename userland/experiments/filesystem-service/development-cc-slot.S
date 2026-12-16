@@ -4,13 +4,13 @@
 .global aether_cc_slot
 .type aether_cc_slot,@object
 aether_cc_slot:
-.zero 32768
-.size aether_cc_slot,32768
+.zero 65536
+.size aether_cc_slot,65536
 
 /* AETC0002 and AETC0003 calls use PC-relative offsets from the slot. Each entry is
  * one rel32 jump followed by padding. The final ELF link resolves the
  * actual Aether libc provider. No pointers come from the input file. */
-#define X(index, symbol) .org aether_cc_slot + 32768 + index * 8 ; jmp symbol ; .balign 8, 0x90
+#define X(index, symbol) .org aether_cc_slot + 65536 + index * 8 ; jmp symbol ; .balign 8, 0x90
 #include "development-cc-exports.def"
 #undef X
 

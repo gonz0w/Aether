@@ -695,7 +695,9 @@ var clock_scan_max_contexts: usize = 0;
 var clock_scan_max_ns: u64 = 0;
 var clock_scan_valid = true;
 const installing_base = @hasDecl(@import("build_options"), "native_storage_install") and @import("build_options").native_storage_install;
-const native_tick_limit: usize = if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+// 100 Hz. Cover the compiler launcher's 900-second manual session and
+// cleanup. Automated boots still have their independent 330/360 s guard.
+const native_tick_limit: usize = if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
@@ -834,7 +836,7 @@ var pipeline_session = false;
 var session_observations: u8 = 0;
 var session_report_reclaimed: usize = 0;
 fn lifetimeLimit() u64 {
-    return if (firewall_restart) 2 else if (firewall) 1 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
+    return if (firewall_restart) 2 else if (firewall) 1 else if (cc_development) 96 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
 }
 var console_profile = false;
 var console_closed = false;
@@ -4422,7 +4424,7 @@ fn channelOperation(f: *const Frame) *const Frame {
                 busy = true;
                 continue;
             }
-            if (c.generation < (if (combined_profile and range.first == FsRoles.process_channels) @as(u64, 3) else if (importEnabled()) @as(u64, 96) else lifetimeLimit())) {
+            if (c.generation < (if (combined_profile and range.first == FsRoles.process_channels) @as(u64, 3) else if (cc_development) @as(u64, 192) else if (importEnabled()) @as(u64, 96) else lifetimeLimit())) {
                 free = c;
                 break;
             }
@@ -4431,7 +4433,7 @@ fn channelOperation(f: *const Frame) *const Frame {
             result(s, if (busy) -16 else -28);
             return select();
         };
-        const r = if (importEnabled() and range.first == 0) selected.createImport(active) else if (sustained) selected.createSustained(active) else if (pipeline_session and (!combined_profile or range.first == 0)) selected.createSession(active) else selected.create(active);
+        const r = if (cc_development and range.first == 0) selected.createDevelopmentCc(active) else if (importEnabled() and range.first == 0) selected.createImport(active) else if (sustained) selected.createSustained(active) else if (pipeline_session and (!combined_profile or range.first == 0)) selected.createSession(active) else selected.create(active);
         result(s, r);
         if (r >= 0) {
             s.context().frame.rdx = selected.cap(1);

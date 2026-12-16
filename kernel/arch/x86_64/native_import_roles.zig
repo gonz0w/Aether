@@ -15,7 +15,7 @@ pub const owner_data_bytes = 8192;
 pub const bytecount_snapshot_base = 0x904000;
 pub const bytecount_snapshot_bytes = 48 * 1024;
 pub const owner_code_limit = 132 * 1024;
-pub const cc_owner_code_limit = 148 * 1024;
+pub const cc_owner_code_limit = 168 * 1024;
 pub const owner_stack_pages = 4;
 pub const owner_stack_base = 0x7fe000;
 pub const owner_stack_top = 0x802000;
@@ -50,7 +50,7 @@ pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
 pub const owner_pages = 208;
 pub const make_owner_pages = 320;
-pub const cc_owner_pages = 360;
+pub const cc_owner_pages = 392;
 pub const cc_backing_pages = 8192 + process_count * application_pages + cc_owner_pages;
 pub const make_backing_pages = 8192 + process_count * application_pages + make_owner_pages;
 pub const mawk_owner_pages = owner_pages;
@@ -109,11 +109,11 @@ test "Make development capacity keeps 318 mappings and two slack pages in the sa
     try std.testing.expectEqual(@as(usize, 2112), 16384 - make_backing_pages);
 }
 
-test "compiler development capacity adds twenty-four pages only to its Owner" {
-    const mapped = cc_owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 224 + 80;
-    try std.testing.expectEqual(@as(usize, 354), mapped);
-    try std.testing.expectEqual(@as(usize, 24), cc_owner_pages - 336);
-    try std.testing.expectEqual(@as(usize, 6), cc_owner_pages - mapped);
-    try std.testing.expectEqual(@as(usize, 14312), cc_backing_pages);
-    try std.testing.expectEqual(@as(usize, 2072), 16384 - cc_backing_pages);
+test "compiler development capacity fits its expanded reference in the same pool" {
+    const mapped = cc_owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 240 + 80;
+    try std.testing.expectEqual(@as(usize, 375), mapped);
+    try std.testing.expectEqual(@as(usize, 32), cc_owner_pages - 360);
+    try std.testing.expectEqual(@as(usize, 17), cc_owner_pages - mapped);
+    try std.testing.expectEqual(@as(usize, 14344), cc_backing_pages);
+    try std.testing.expectEqual(@as(usize, 2040), 16384 - cc_backing_pages);
 }

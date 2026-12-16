@@ -11,7 +11,7 @@
 #undef free
 #include "development-cc-format.h"
 #ifndef AETHER_CC_DATA_DELTA
-#define AETHER_CC_DATA_DELTA 65536U
+#define AETHER_CC_DATA_DELTA 131072U
 #endif
 #include "development-cc-link.h"
 #include "development-cc-archive.h"
@@ -105,9 +105,9 @@ int main(int argc, char **argv)
     else if (!strcmp(name, "large"))
         source = "char data[6000]={1}; int main(void){return ++data[5999]+data[0];}";
     else if (!strcmp(name, "bss-limit"))
-        source = "char data[32768]; int main(void){return ++data[32767];}";
+        source = "char data[65535]; int main(void){return ++data[65534];}";
     else if (!strcmp(name, "bss-overflow"))
-        source = "char data[32769]; int main(void){return ++data[32768];}";
+        source = "char data[65536]; int main(void){return ++data[65535];}";
     else if (!strcmp(name, "absolute"))
         source = "int datum; int *pointer=&datum; int main(void){return *pointer;}";
     else if (!strcmp(name, "overaligned"))

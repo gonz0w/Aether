@@ -45,7 +45,7 @@ PROFILES = {
 DEVELOPMENT = ('development', 'development-make', 'development-disk', 'development-choices', 'development-cc')
 PROFILES['development-choices'] = dict(magic=b'AENFS019', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development-disk'] = dict(magic=b'AENFS016', owner_limit=package_import_payload.OWNER_CODE_CAP)
-PROFILES['development-cc'] = dict(magic=b'AENFS018', owner_limit=148 * 1024)
+PROFILES['development-cc'] = dict(magic=b'AENFS018', owner_limit=168 * 1024)
 PROFILES['development-make'] = dict(magic=b'AENFS017', owner_limit=package_import_payload.OWNER_CODE_CAP)
 PROFILES['development'] = dict(magic=b'AENFS014', owner_limit=package_import_payload.OWNER_CODE_CAP)
 for package_role in ("package-seed", "package-cold"):
@@ -272,7 +272,7 @@ def pack_envelope(role, engine, app, expected):
             from development_bundle import development_rows
             embedded = role in ('development-make', 'development-cc')
             development_rows(data, embedded, cc=role == 'development-cc')
-            header, maximum = 192, (896 if role == 'development-cc' else 768 if embedded else 344) * 1024
+            header, maximum = 192, (960 if role == 'development-cc' else 768 if embedded else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role in DEVELOPMENT and data[:8] != b'AEDEV001'

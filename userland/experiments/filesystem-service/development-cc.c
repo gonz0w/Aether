@@ -18,7 +18,6 @@
 #undef bss_section
 #undef symtab_section
 #include "development-cc-format.h"
-#include "development-cc-arguments.h"
 #include "development-cc-link.h"
 #include "development-cc-archive.h"
 
@@ -36,7 +35,7 @@ static int aether_cc_load(const struct aecc_command *cmd, char **argv)
     for (unsigned i = cmd->first; i < cmd->first + cmd->count; ++i) {
         size_t size = strlen(argv[i]);
         for (unsigned j = 0; j < sizeof aether_cc_headers / sizeof *aether_cc_headers; ++j)
-            if (!strcmp(argv[i], aether_cc_headers[j].name)) return 0;
+            if (!strcmp(aecc_leaf(argv[i], size), aether_cc_headers[j].name)) return 0;
         struct aether_cc_source *source = &aether_cc_sources[aether_cc_source_count];
         memcpy(source->name, argv[i], size + 1);
         char *bytes = malloc(AETHER_CC_SLOT_BYTES + 1);
@@ -83,7 +82,8 @@ int main(int argc, char **argv)
         const unsigned char *bytes[AETHER_CC_SOURCES];
         size_t sizes[AETHER_CC_SOURCES];
         for (unsigned i = 0; i < aether_cc_source_count; ++i) {
-            names[i] = aether_cc_sources[i].name;
+            const char *path = aether_cc_sources[i].name;
+            names[i] = cmd.archive ? aecc_leaf(path, strlen(path)) : path;
             bytes[i] = (const unsigned char *)aether_cc_sources[i].bytes;
             sizes[i] = aether_cc_sources[i].size;
         }
