@@ -259,7 +259,7 @@ def pack_envelope(role, engine, app, expected):
             from development_bundle import development_rows
             embedded = role in ('development-make', 'development-cc')
             development_rows(data, embedded, cc=role == 'development-cc')
-            header, maximum = 192, (768 if embedded else 344) * 1024
+            header, maximum = 192, (832 if role == 'development-cc' else 768 if embedded else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role in DEVELOPMENT and data[:8] != b'AEDEV001'
@@ -425,6 +425,7 @@ pub fn main() !void {
                     .replace('index == 18', 'index == 18 or index == 19')
                     .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
             if role == 'development-cc':
+                code = code.replace('kernel.import_roles.make_owner_pages', 'kernel.import_roles.cc_owner_pages')
                 code = code.replace('    var cached_pages:', '''    const runner = reference.runner;
     const tool_image = try kernel.elf.parseApplication(reference.raw[runner.offset..][0..runner.length]);
     try kernel.launch.layout(&tool_image);

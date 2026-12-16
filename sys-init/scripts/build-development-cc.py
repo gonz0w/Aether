@@ -18,8 +18,10 @@ SOURCE = ROOT / 'userland/experiments/filesystem-service'
 ARCHIVE_BYTES = 708943
 ARCHIVE_SHA256 = 'd63c113bcdd657f51c8ee197a0b0a24203603313e19a52b5f678d40ab7f5df35'
 LICENSE_SHA256 = '512d2d21b6b3384ba64781abb0208a1b87740bc31e2df48e2b206ddb7e4d5779'
-SLOT_BYTES = 4096
-COMBINED_BYTES = 279000
+SLOT_BYTES = 16384
+DATA_BYTES = 16384
+# Fit the complete AEDEVCC2 row, including header, notice and three fields.
+COMBINED_BYTES = 352 * 1024 - 64 - 26428 - 68
 CONFIG = '''#define TCC_VERSION "0.9.27"
 #define CONFIG_TCC_STATIC 1
 #define CONFIG_TCCBOOT 1
@@ -76,6 +78,29 @@ def check_exports(raw, offset, address, symbols):
         if names.get(name) != target:
             raise ValueError('incorrect runner export ' + name)
     return [name for _, name in rows]
+
+
+def runner_data(raw, address, symbols):
+    """Bind PC-relative data references to private aligned RW, non-executable BSS."""
+    rows = [line.split() for line in symbols if line.split()[:1] == ['aether_cc_data']]
+    if len(rows) != 1 or len(rows[0]) != 4 or rows[0][1] != 'B' or int(rows[0][3], 16) != DATA_BYTES:
+        raise ValueError('missing unique runner data array')
+    data = int(rows[0][2], 16)
+    delta = data - address
+    if data % 16 or delta % 16 or not SLOT_BYTES <= delta <= 65535 * 16:
+        raise ValueError('invalid runner data displacement')
+    phoff = struct.unpack_from('<Q', raw, 32)[0]
+    count = struct.unpack_from('<H', raw, 56)[0]
+    matches = 0
+    for i in range(count):
+        kind, flags, _, virtual, _, filesz, memsz, _ = struct.unpack_from('<IIQQQQQQ', raw, phoff + i * 56)
+        if kind == 1 and virtual < data + DATA_BYTES and data < virtual + memsz:
+            if flags != 6 or virtual + filesz > data or data + DATA_BYTES > virtual + memsz:
+                raise ValueError('runner data must occupy private RW BSS')
+            matches += 1
+    if matches != 1:
+        raise ValueError('runner data must have one writable mapping')
+    return delta
 
 
 def inputs(sdk, archive, lock):
@@ -152,7 +177,7 @@ def build(work, sdk, archive, lock):
              '-ffunction-sections', '-fdata-sections', '-fstack-usage',
              '-ffile-prefix-map=' + str(work) + '=/build/aether',
              '-ffile-prefix-map=' + str(ROOT) + '=/src/aether']
-    for name, source in (('cc', 'development-cc.c'), ('runner', 'development-cc-runner.c'),
+    for name, source in (('runner', 'development-cc-runner.c'),
                          ('slot', 'development-cc-slot.S')):
         run([*flags, '-c', SOURCE / source, '-o', work / (name + '.o')])
     view = work / 'kernel-view'
@@ -162,7 +187,8 @@ def build(work, sdk, archive, lock):
     (view / 'facade.zig').write_text('pub const elf=@import("native_elf.zig");\n'
                                    'pub const launch=@import("native_launch.zig");\n')
     geometry = {}
-    for name in ('cc', 'runner'):
+
+    def link(name):
         full, stripped = work / (name + '.elf'), work / (name + '.stripped.elf')
         objects = [work / (name + '.o')] + ([work / 'slot.o'] if name == 'runner' else [])
         run([tools['lld'], '-static', '--no-undefined', '--gc-sections', '-z', 'noexecstack',
@@ -187,26 +213,30 @@ pub fn main() !void {
                                        '--cache-dir', work / 'cache', '--global-cache-dir', work / 'global',
                                        '--dep', 'kernel', '-Mroot=' + str(check),
                                        '-Mkernel=' + str(view / 'facade.zig')]))
+    link('runner')
     cc, runner = work / 'cc.stripped.elf', work / 'runner.stripped.elf'
-    if (not 64 <= cc.stat().st_size <= 320 * 1024 or not SLOT_BYTES <= runner.stat().st_size <= 64 * 1024
-            or cc.stat().st_size + runner.stat().st_size > COMBINED_BYTES):
-        raise ValueError('compiler and runner exceed the combined fit')
     symbols = run([tools['nm'], '--defined-only', '--format=posix', work / 'runner.elf']).decode().splitlines()
     slot = [row.split() for row in symbols if row.split()[0] == 'aether_cc_slot']
     if len(slot) != 1 or len(slot[0]) != 4:
         raise ValueError('missing unique runner slot')
     offset = runner_slot(runner.read_bytes(), int(slot[0][2], 16), int(slot[0][3], 16))
     exports = check_exports(runner.read_bytes(), offset, int(slot[0][2], 16), symbols)
+    delta = runner_data(runner.read_bytes(), int(slot[0][2], 16), symbols)
+    run([*flags, f'-DAETHER_CC_DATA_DELTA={delta}U', '-c', SOURCE / 'development-cc.c', '-o', work / 'cc.o'])
+    link('cc')
+    if (not 64 <= cc.stat().st_size <= 320 * 1024 or not SLOT_BYTES <= runner.stat().st_size <= 64 * 1024
+            or cc.stat().st_size + runner.stat().st_size > COMBINED_BYTES):
+        raise ValueError('compiler and runner exceed the combined fit')
     (work / 'COPYING').write_bytes((src / 'COPYING').read_bytes())
     receipt = dict(profile='development-cc', version='0.9.27-62c30a4a', source_sha256=ARCHIVE_SHA256,
                    license_sha256=LICENSE_SHA256, tools_sha256=sha(lock),
                    sdk_receipt_sha256=sha(sdk / 'sdk.json'), sdk_stage_sha256=sdk_record['sdk_stage_sha256'],
-                   compiler_sha256=sha(cc), runner_sha256=sha(runner), slot_offset=offset,
+                   compiler_sha256=sha(cc), runner_sha256=sha(runner), slot_offset=offset, data_delta=delta,
                    compiler_bytes=cc.stat().st_size, runner_bytes=runner.stat().st_size, geometry=geometry,
                    config_sha256=sha(src / 'config.h'), recipe_sha256=sha(Path(__file__)),
                    provider_sha256=sha(SOURCE / 'r1-zsh-source.py'), patches=[],
                    exports=exports, sources={name: sha(SOURCE / name) for name in ('development-cc.c',
-                            'development-cc-headers.h', 'development-cc-link.h', 'development-cc-exports.def',
+                            'development-cc-headers.h', 'development-cc-link.h', 'development-cc-object.h', 'development-cc-exports.def',
                             'development-cc-runner.c', 'development-cc-slot.S', 'development-cc-format.h')})
     (work / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt))

@@ -29,7 +29,7 @@ class Compiler(unittest.TestCase):
         make = frame(b'AEDEVMA1', 35151)
         members = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': b'o'}
         elf = b'\x7fELF\x02\x01\x01' + bytes(9) + struct.pack('<HHI', 2, 62, 1) + bytes(40)
-        app = elf + bytes(4096)
+        app = elf + bytes(16384)
         sdk = dict(sdk_receipt_sha256='ab' * 32, sdk_stage_sha256='cd' * 32)
         fit = dict(sdk, profile='development-cc', source_sha256=bundle.CC_SOURCE,
                    compiler_sha256=bundle._digest(elf), runner_sha256=bundle._digest(app),
@@ -71,8 +71,51 @@ class Compiler(unittest.TestCase):
         with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
             runner.package_inputs()
 
+    def test_stats_transfer_and_file_sizes(self):
+        received = {}
+        for mode, parts in runner.STATS_PARTS.items():
+            lines = runner.stats_inputs(mode)
+            self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
+            for line in lines:
+                self.assertTrue(line.endswith(b'\r') and len(line) <= 71)
+                self.assertTrue(all(32 <= byte < 127 for byte in line[:-1]))
+            for name, part in parts:
+                self.assertEqual(lines[0], b"src=''\r")
+                lines = lines[1:]
+                body = bytearray()
+                while lines[0].startswith(b"src+=$'"):
+                    body.extend(codecs.escape_decode(lines[0][7:-2])[0])
+                    lines = lines[1:]
+                operator = b' >> ' if name in received else b' > '
+                self.assertIn(operator + name.encode() + b';', lines[0])
+                received.setdefault(name, bytearray()).extend(body)
+                lines = lines[1:]
+            self.assertFalse(lines)
+        self.assertEqual(set(received), set(runner.STATS))
+        for name, body in received.items():
+            self.assertEqual(body, (ROOT / 'sys-init/examples/stats' / name).read_bytes())
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+            runner.stats_inputs('object-main')
+        text = (b'\nLINK 0\nSAVE 0\nRUN 0\n1 4 11 9\nOUTPUT 0\nMEASURE 0\n4386\nOBJECT 0\n'
+                b'PROGRAM 0\n4200\nBYTES 0\nREFUSED 126\nINVALID 2\nEMPTY 0\n')
+        runner.check_cc(text, 'object-link', 7)
+        for field in (b'4386', b'4200'):
+            for bad in (b'4096', b'16385', b''):
+                with self.assertRaises(ValueError):
+                    runner.check_cc(text.replace(field, bad), 'object-link', 7)
+
     def test_selection_and_evidence(self):
         checks = [
+            ('object-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
+            ('object-prepare', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 201\nFILE main.c 0 682\n'
+             b'FILE stats.h 0 165\nFILE tabs.h 0 64\n'),
+            ('object-main', 2, b'\nFILE main.c 0 1201\nMAIN 0\nFIRST 0\n'),
+            ('object-build', 2, b'\nFILE scan.c 0 1025\nSCAN 0\nSECOND 0\n'),
+            ('object-link', 7, b'\nLINK 0\nSAVE 0\nRUN 0\n1 4 11 9\nOUTPUT 0\nMEASURE 0\n4386\nOBJECT 0\n'
+             b'PROGRAM 0\n4200\nBYTES 0\nREFUSED 126\nINVALID 2\nEMPTY 0\n'),
+            ('object-rebuild', 8, b"\nCOLD 0\n1 4 11 9\nRESET 0\nmake: 'stats' is up to date.\nSKIP 0\n"
+             b'STALE 0\nREBUILD 0\nREPLACE 0\nRELINK 0\nCHANGED 0\n1 4 11 7\nUPDATED 0\n'
+             b'SAVED 0\n1 4 11 9\nORIGINAL 0\n'),
             ('link-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\napp: main.c plus.c api.h\n'
              b'\t@/bin/cc main.c plus.c api.h\nbc: bc.c\n\t@/bin/cc bc.c\nRULES 0\n'),
             ('link-build', 3, b'\nverified make 4.4.1\nMV 0\nBUILD 0\nSAVE 0\nRUN 42\n'),

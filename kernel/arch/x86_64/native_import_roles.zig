@@ -49,6 +49,8 @@ pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
 pub const owner_pages = 208;
 pub const make_owner_pages = 320;
+pub const cc_owner_pages = 336;
+pub const cc_backing_pages = 8192 + process_count * application_pages + cc_owner_pages;
 pub const make_backing_pages = 8192 + process_count * application_pages + make_owner_pages;
 pub const mawk_owner_pages = owner_pages;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
@@ -104,4 +106,13 @@ test "Make development capacity keeps 318 mappings and two slack pages in the sa
     try std.testing.expectEqual(@as(usize, 2), make_owner_pages - mapped);
     try std.testing.expectEqual(@as(usize, 14272), make_backing_pages);
     try std.testing.expectEqual(@as(usize, 2112), 16384 - make_backing_pages);
+}
+
+test "compiler development capacity adds sixteen pages only to its Owner" {
+    const mapped = owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 208 + 80;
+    try std.testing.expectEqual(@as(usize, 334), mapped);
+    try std.testing.expectEqual(@as(usize, 16), cc_owner_pages - make_owner_pages);
+    try std.testing.expectEqual(@as(usize, 2), cc_owner_pages - mapped);
+    try std.testing.expectEqual(@as(usize, 14288), cc_backing_pages);
+    try std.testing.expectEqual(@as(usize, 2096), 16384 - cc_backing_pages);
 }

@@ -135,7 +135,8 @@ The vanilla fit remains available for comparison.
   no network. The launcher bounds the session to 330 seconds of guest time on the host
   clock, with a 60-second first prompt deadline and 360 seconds total.
   Use a dedicated foreground terminal. Exit well before the deadline. Each new boot creates fresh process identities.
-- Use flat names of 1–64 bytes in `/home`. Files hold up to 4 KiB each.
+- Use flat names of 1–64 bytes in `/home`. Files hold up to 4 KiB each
+  (16 KiB on the compiler image).
   `cat` is a Zsh helper for text. Rename requires a free destination and a
   closed source. Overwrite of a nonempty file requires closed aliases and
   uses unlink then create. An intervening failure can lose the old contents.
@@ -476,14 +477,56 @@ compiler or Make status before running or promoting an output. A skipped
 recipe writes Make's diagnostic to stdout. Check that a dependency is
 newer before redirecting a rebuild.
 
+### Compile and link separate object files
+
+[#311](https://github.com/gonz0w/Aether/issues/311) adds `-c` to the
+compiler image. Each invocation writes **one** file to stdout. Compile one
+C source with its named headers, or link one to eight previously compiled
+`.o` files. Mixing objects with source in a single invocation is unsupported.
+
+For example, put the [stats sources and Makefile](../examples/stats) in a
+fresh `/home` with Make installed. This small ASCII utility counts lines,
+words, bytes and maximum display width with configurable tab stops.
+Build it directly with the following commands.
+
+```sh
+/bin/cc -c main.c stats.h > main.o
+/bin/cc -c scan.c stats.h tabs.h > scan.o
+/bin/cc main.o scan.o > stats
+printf 'a\tb\none two' > input
+/bin/run stats < input
+```
+
+Expect `1 4 11 9`. Use `/bin/run stats -c < input` for just the byte count.
+Check each return status before continuing. To use Make instead, start
+with no existing outputs and issue these commands individually.
+
+```sh
+/pkg/make -f/home/Makefile main.o > tmp
+mv tmp main.o
+/pkg/make -f/home/Makefile scan.o > tmp
+mv tmp scan.o
+/pkg/make -f/home/Makefile stats > tmp
+mv tmp stats
+```
+
+Use a separate invocation per changed object, then link. All recipes in
+one invocation share stdout. Redirecting several builds to one file would
+concatenate their output. To rebuild after editing `tabs.h`, check that
+it is newer than `scan.o`. Build `scan.o` into `tmp`, keep the previous
+object under a fresh name and move the successful output into place.
+Run the final Make rule into `next`. The existing `main.o` is reused.
+The [offline object check](#offline-object-check) transfers and runs this
+example automatically on a fresh disk.
+
 ### Compiler and runner contract
 
 [#308](https://github.com/gonz0w/Aether/issues/308) adds up to eight
-distinct regular files directly under `/home`, each 1–4096 bytes without
-NUL. Pass at least one `.c` file and name each project `.h` explicitly.
+distinct regular files directly under `/home`, each 1–16384 bytes.
+C source and header files must contain no NUL. Pass at least one `.c` file and name each project `.h` explicitly.
 Use 1–63 ASCII letters, digits, underscores, dots or hyphens per filename.
-No leading dot or hyphen, consecutive dots, path components or compiler
-flags. The read-only grant follows the committed compiler process and
+No leading dot or hyphen, consecutive dots, path components or flags
+other than the initial compile-only option. The read-only grant follows the committed compiler process and
 expires with it. The preprocessor reads from memory only. A user header
 cannot replace a built-in header. With no operands the compiler reads
 one source from stdin.
@@ -502,20 +545,33 @@ covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
 libc providers for `read`, `write`, `close`, `__errno_location`, `getenv`,
 `strcmp`, `strncmp`, `strlen`, `memcpy`, `memmove`, `memset`, `memcmp`,
 `strchr`, `puts` and `putchar`. The image builder checks each eight-byte
-jump slot against its linked provider. The compiler resolves x86-64
-PC32 and PLT32 relocations to internal text, anonymous literals and these
-fixed entries immediately after the 4096-byte slot. Unsupported references,
-writable globals, BSS and calendar macros fail. There is no object-file
-interface, dynamic loading, full SDK or package publication.
+jump slot against its linked provider and measures the displacement to a
+private, 16-byte-aligned writable array in the runner's non-executable BSS.
+The 16 KiB RX slot ends immediately before the libc jump table. The compiler
+image uses a 352 KiB `AEDEVCC2` row within the 832 KiB reference and a
+336-page Owner limit. The per-process budget is unchanged.
 
-The home file consists of `AETC0002`, a little-endian 16-bit payload size
-(1–4080), a 16-bit entry offset, a 32-bit FNV-1a checksum of the two
-encoded fields followed by the payload, and the exact payload. Text,
-alignment padding and immutable literals share the payload budget.
-The runner still accepts the original `AETC0001` text-only records.
+`AETO0001` is a [compiler-specific relocatable object](../../userland/experiments/filesystem-service/development-cc-object.h)
+with text, initialized data, zero-fill size, symbols, relocations and names.
+The linker handles x86-64 PC32 and PLT32 and relaxes a checked GOTPCREL
+load into a direct address calculation. It resolves local and external
+definitions, COMMON and the fixed exports. The limit is 1024 symbols across
+inputs. Host ELF objects, dynamic linking, absolute pointer initializers,
+alignments above 16 and calendar macros are unsupported.
+
+The `AETC0003` executable has a little-endian 16-bit payload size, a 16-bit
+entry offset relative to text and a 32-bit FNV-1a checksum of the encoded
+size, offset and payload. Four 16-bit values precede text and initial data
+in the payload. They give text length, initialized length, BSS length
+including padding, and the runner data displacement in units of 16 bytes.
+The complete file must fit 16 KiB. Initial data and BSS together can use
+up to 16 KiB. Every run starts with a cleared private array and copies
+its checked initial bytes. Rebuild if a new runner changes the displacement.
+The runner also accepts `AETC0001` and `AETC0002` records of up to 4096 bytes
+at the end of the expanded slot to preserve existing jump displacements.
 The checksum detects damage. It provides no authenticity or code safety.
 Treat every input program as untrusted native code. The FILE owner reads
-the whole held file at offset zero into private staging. The kernel checks
+the held file from offset zero in chunks of up to 4096 bytes into private staging. The kernel checks
 the command, immutable runner bytes, complete record and zero padding
 before loading the snapshot in the runner's read-only executable slot.
 The application receives no writable executable mapping or extra device,
@@ -540,6 +596,77 @@ Require the original result across restart, a skipped build, a changed
 result of `43`, refusal of invalid C and malformed executable input,
 and the original result after both failures. Full hosted C, self-hosting
 and the installed OS remain outside this check.
+
+For the multi-file and package check use a **different fresh session**
+and the same separate review, export and stop rules. Use the preceding
+launcher commands with `link-seed`, `link-build`, `link-rebuild` in place of
+the three `cc-*` checks. Finally run the following command on that export.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check link-package
+```
+
+Require the header-only change from 42 to 43, refusal of an undeclared
+header with empty output, refusal of malformed input, and a preserved
+original. The package stage transfers the pinned, unchanged 2288-byte
+`pkg-mgr/recipes/bytecount/bytecount.c` through Zsh, builds it using Make,
+then expects six input bytes to produce `6` followed by LF.
+
+For host controls, use the verified compiler build's extracted TinyCC
+source and generated config with the pinned host Clang. Build in private
+scratch. The checks inspect output bytes without executing generated code.
+
+```sh
+fs="$PWD/userland/experiments/filesystem-service"
+"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
+  "$fs/development-cc.c" -o "$image/host-cc"
+AETHER_CC_HOST_COMPILER="$image/host-cc" \
+  python3 -B sys-init/tests/test_development_cc_builder.py
+"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
+  "$fs/development-cc-link-tests.c" -o "$image/link-controls"
+"$image/link-controls" units > "$image/units.record"
+```
+
+The linker control accepts `valid`, `named`, `static`, `bss`, `common`,
+`large` and `bss-limit` for successful links. Use `object-main` and
+`object-helper` to produce two object files, then pass their paths to
+`link`. The `absolute`, `overaligned`, `bss-overflow`, `text-object`,
+`undefined`, `missing`, `offset`, `symbol`, `type`, `addend`, `relocation-size`,
+`table-size`, `string`, `length` and `literal` cases must return 2 with
+empty stdout.
+
+### Offline object check
+
+Use a **new** private session for the six stages below. Review the image
+before the first stage and the exact stopped export before each subsequent
+stage. Stop on failure. Each stage has the same 360-second total limit.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-prepare
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-main
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-link
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check object-rebuild
+```
+
+The launcher checks the pinned example files before sending quoted data
+through Zsh. The three transfer stages each send fewer than 1900 bytes
+including commands to stay within the serial session budget. The first
+ends just before the main function and the second appends it. The guest
+compiles both objects across boots, restarts, links the saved
+objects, counts the bytes in its own program and one object, and rejects
+a damaged object and an attempted object execution. After another restart
+it checks the saved program, skips an up-to-date target, changes only
+the tab width, rebuilds the scanner and relinks. Require the original
+result again after the changed one.
 
 ## Read-only Make disk
 
@@ -607,39 +734,3 @@ executable with `--version`, preserve the earlier packages and saved file,
 and export cleanly. No hot-plug, general builds, network fetch, installer
 changes or release trust are implied. See the
 [layout and limits](../../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md#read-only-make-disk-proposal).
-
-For the multi-file and package check use a **different fresh session**
-and the same separate review, export and stop rules. Use the preceding
-launcher commands with `link-seed`, `link-build`, `link-rebuild` in place of
-the three `cc-*` checks. Finally run the following command on that export.
-
-```sh
-python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
-  --with-cc --qemu "$qemu" --check link-package
-```
-
-Require the header-only change from 42 to 43, refusal of an undeclared
-header with empty output, refusal of malformed input, and a preserved
-original. The package stage transfers the pinned, unchanged 2288-byte
-`pkg-mgr/recipes/bytecount/bytecount.c` through Zsh, builds it using Make,
-then expects six input bytes to produce `6` followed by LF.
-
-For host controls, use the verified compiler build's extracted TinyCC
-source and generated config with the pinned host Clang. Build in private
-scratch. The checks inspect output bytes without executing generated code.
-
-```sh
-fs="$PWD/userland/experiments/filesystem-service"
-"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
-  "$fs/development-cc.c" -o "$image/host-cc"
-AETHER_CC_HOST_COMPILER="$image/host-cc" \
-  python3 -B sys-init/tests/test_development_cc_builder.py
-"$clang" -Oz -fno-builtin -I"$image/cc-fit/upstream" \
-  "$fs/development-cc-link-tests.c" -o "$image/link-controls"
-"$image/link-controls" units > "$image/units.record"
-```
-
-The linker control also accepts `valid` for a successful libc relocation.
-The `named`, `static`, `bss`, `common`, `text-object`, `undefined`, `missing`,
-`offset`, `symbol`, `type`, `addend`, `relocation-size`, `table-size`, `string`,
-`length` and `literal` cases must return 2 with empty stdout.

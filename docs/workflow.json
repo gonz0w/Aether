@@ -2822,6 +2822,16 @@
       "gaps": "No general object linker, mutable global storage, package publication, installed OS or full SDK qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-OBJECTS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2160,
+      "command": "Build --with-cc using the development-cc engine. Run the compiler, object and FILE controls and the six separately reviewed object-seed, object-prepare, object-main, object-build, object-link and object-rebuild stages. Stop on failure. Each boot allows 360 seconds including cleanup.",
+      "invariants": "Only the compiler image has 16 KiB files and executable slots, private 16 KiB writable non-executable data, 832 KiB reference and 336 Owner pages. The compiler reads only declared object or source inputs.",
+      "oracle": "Make produces two independent objects. After restart link and run stats, measure both program and main.o above 4096 bytes, refuse malformed objects and direct object execution, reset globals, skip an unchanged target and rebuild only scan.o before relinking. Preserve original output and clean halt.",
+      "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

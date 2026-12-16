@@ -569,7 +569,7 @@ var states: [if (combined_profile) FsRoles.domain_count else if (firewall) Firew
 var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
-var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (make_development) FsRoles.make_owner_pages else if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
+var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (cc_development) FsRoles.cc_owner_pages else if (make_development) FsRoles.make_owner_pages else if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
 var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
 var small_children: if (service_workers and !combined_profile) [3][2]Child else void = if (service_workers and !combined_profile) @splat(@splat(.{})) else {};
@@ -613,7 +613,7 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
         physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
         (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
     for (&states, 0..) |*state, owner| {
-        backing_partitions[owner] = (if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
+        backing_partitions[owner] = (if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
         bindChildren(state);
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
@@ -2453,8 +2453,8 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
             if (installed_pages != 0) {
                 require(byte(s, installed_base - 4096, false) == null and byte(s, installed_base + installed_pages * 4096, false) == null);
                 if (make_development) {
-                    require(installed_pages <= FsQuery.make_cache_limit / 4096 and data.pages() <= 192);
-                    require(byte(s, 0xac0000, false) == null and byte(s, 0xb50000, false) == null);
+                    require(installed_pages <= FsQuery.make_cache_limit / 4096 and data.pages() <= (if (cc_development) FsQuery.cc_development_maximum_bytes / 4096 else 192));
+                    require(byte(s, if (cc_development) 0xad0000 else 0xac0000, false) == null and byte(s, 0xb50000, false) == null);
                     for (0..64) |i| require(byte(s, 0x9c0000 + i * 4096, false) == null);
                 }
                 for (0..installed_pages) |i| {
@@ -2477,7 +2477,7 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
     }
     for (states[0..supervisorSlot()]) |*peer| {
         if (make_development) {
-            for (0..192) |i| require(byte(peer, FsQuery.reference_base + i * 4096, false) == null);
+            for (0..(if (cc_development) FsQuery.cc_development_maximum_bytes / 4096 else 192)) |i| require(byte(peer, FsQuery.reference_base + i * 4096, false) == null);
             for (0..80) |i| require(byte(peer, FsQuery.make_cache_base + i * 4096, false) == null);
         }
         for ([_]usize{ FsQuery.runtime_base, FsQuery.workspace_base, FsQuery.reference_base, FsQuery.cache_bases[0], FsQuery.cache_bases[1], 0x9a0000 }) |base|

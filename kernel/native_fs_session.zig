@@ -24,7 +24,7 @@ pub const make_development_magic = "AENFS017";
 pub const cc_development_magic = "AENFS018";
 pub const disk_development_magic = "AENFS016";
 pub const make_development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.make_development_maximum_bytes;
-pub const cc_development_application_envelope_limit = make_development_application_envelope_limit;
+pub const cc_development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.cc_development_maximum_bytes;
 pub const development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.development_maximum_bytes;
 pub const import_magic = "AENFS012";
 pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + import_roles.owner_code_limit + import_reference.maximum_bytes;
@@ -139,7 +139,7 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
     const owner_limit = if (imports) import_roles.owner_code_limit else roles.bytecount_owner_code_limit;
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < nested_header or
         session > nested_header + 3 * elf.application_limits.file_bytes + owner_limit or
-        data > (if (profile == .make_development or profile == .cc_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
+        data > (if (profile == .cc_development) import_reference.cc_development_maximum_bytes else if (profile == .make_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];
     const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;
@@ -412,7 +412,7 @@ const TestApplicationImage = struct {
 };
 
 test "compiler application requires AENFS018 and exact compiler reference" {
-    const rows = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 8192 + 4 + 32 + 32, 64 + 64 + 35151 + 4 };
+    const rows = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 20480 + 4 + 32 + 32, 64 + 64 + 35151 + 4 };
     const reference_length = rows[0] + rows[1] + rows[2] + rows[3];
     const nested_length = 192 + 3 * 4096 + 1;
     const allocator = std.testing.allocator;
@@ -432,19 +432,19 @@ test "compiler application requires AENFS018 and exact compiler reference" {
     for (0..3) |i| @memcpy(nested[192 + i * 4096 ..][0..4096], &image);
     const reference = raw[64 + 4096 + nested_length ..];
     var end: usize = 0;
-    for ([_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC1", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, rows, 0..) |tag, notice, length, index| {
+    for ([_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC2", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, rows, 0..) |tag, notice, length, index| {
         @memcpy(reference[end..][0..8], tag);
         for (0..6) |i| std.mem.writeInt(u32, reference[end + 8 + i * 4 ..][0..4], 1, .little);
         std.mem.writeInt(u32, reference[end + 8 ..][0..4], 64, .little);
         std.mem.writeInt(u32, reference[end + 12 ..][0..4], notice, .little);
         if (index == 2) {
-            for ([_]u32{ 8192, 4, 32, 32 }, 0..) |n, i|
+            for ([_]u32{ 20480, 4, 32, 32 }, 0..) |n, i|
                 std.mem.writeInt(u32, reference[end + 16 + i * 4 ..][0..4], n, .little);
-            const runner = reference[end + 64 + 64 + 26428 ..][0..8192];
+            const runner = reference[end + 64 + 64 + 26428 ..][0..20480];
             @memcpy(runner[0..4096], &image);
-            std.mem.writeInt(u64, runner[64 + 56 + 32 ..][0..8], 8192, .little);
-            std.mem.writeInt(u64, runner[64 + 56 + 40 ..][0..8], 8192, .little);
-            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 8192 ..][0..4], 4096, .little);
+            std.mem.writeInt(u64, runner[64 + 56 + 32 ..][0..8], 20480, .little);
+            std.mem.writeInt(u64, runner[64 + 56 + 40 ..][0..8], 20480, .little);
+            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 20480 ..][0..4], 4096, .little);
         }
         end += length;
     }
