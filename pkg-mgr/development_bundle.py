@@ -5,10 +5,12 @@ The envelope carries existing native-directory metadata. Its complete digest is
 admitted separately by the image owner. These bytes confer no service authority.
 """
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import struct
+import tarfile
 
 ROOT = Path(__file__).resolve().parent
 HEADER = struct.Struct('<8s6I32x')
@@ -292,6 +294,50 @@ def cc_frame(compiler, notice, runner, tools_sha256, fit, sdk_fit):
     return HEADER.pack(b'AEDEVCC4', *map(len, members)) + b''.join(members)
 
 
+# Existing recipes/zlib/source.kv pin; #345 reuses its unmodified puff sources.
+PUFF_ARCHIVE_SHA256 = 'bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16'
+PUFF_ARCHIVE_BYTES = 1502830
+PUFF_MEMBERS = (('puff.c', 37891), ('puff.h', 1415), ('pufftest.c', 4994))
+PUFF_BYTES = 44300
+PUFF_SHA256 = 'c88ebc77d60094f6a1bf0f2a80dfb4e87cc12afa86a3b0822331524e6c92a550'
+
+
+def validate_puff_sources(raw):
+    if len(raw) != PUFF_BYTES or _digest(raw) != PUFF_SHA256:
+        raise ValueError('puff sources differ from the pinned unmodified bytes')
+
+
+def puff_sources(path):
+    """Read only the three exact regular members, without extracting or fetching."""
+    with path.open('rb') as source_archive:
+        raw = source_archive.read(PUFF_ARCHIVE_BYTES + 1)
+    if len(raw) != PUFF_ARCHIVE_BYTES or _digest(raw) != PUFF_ARCHIVE_SHA256:
+        raise ValueError('puff requires the pinned zlib 1.3.2 archive')
+    sources = []
+    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
+        members = archive.getmembers()
+        for name, size in PUFF_MEMBERS:
+            selected = [member for member in members
+                        if member.name == 'zlib-1.3.2/contrib/puff/' + name]
+            if len(selected) != 1 or not selected[0].isreg() or selected[0].size != size:
+                raise ValueError('puff requires exact regular source members')
+            with archive.extractfile(selected[0]) as source:
+                sources.append(source.read(size + 1))
+    result = b''.join(sources)
+    validate_puff_sources(result)
+    return result
+
+
+def pack_puff(prefix, archive):
+    """Append a fixed source suffix after all four unchanged compiler frames."""
+    rows = development_rows(prefix, True, cc=True)
+    if sum(HEADER.size + sum(row[1:]) for row in rows) != len(prefix):
+        raise ValueError('puff source suffix is already present')
+    result = prefix + puff_sources(archive)
+    development_rows(result, True, cc=True)
+    return result
+
+
 def pack_make(prefix, binary, notice, tools_sha256, fit, sdk_fit, *, cc=False):
     """Extend only the opt-in image. The original packer owns the prefix."""
     members = make_fit_members(binary, notice, tools_sha256, fit, sdk_fit)
@@ -337,5 +383,7 @@ def development_rows(raw, make, *, cc=False):
         rows.append(fields)
         at = end
     if at != len(raw):
-        raise ValueError('trailing development data')
+        if not cc:
+            raise ValueError('trailing development data')
+        validate_puff_sources(raw[at:])
     return tuple(rows)

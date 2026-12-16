@@ -3,16 +3,24 @@
 zmodload -F zsh/files b:zf_mv b:zf_rm b:zf_mkdir
 alias mv=zf_mv rm=zf_rm mkdir=zf_mkdir
 pkg() {
-    local result operation package
+    local result operation package input
     if [[ $1 == run ]]; then
         (( $# >= 2 && $# <= 9 )) || return 64
-        package=$2
-        shift 2
-        /bin/run "@$package" "$@"
+        if [[ $2 == --read ]]; then
+            (( $# >= 4 )) || return 64
+            input=$3
+            package=$4
+            shift 4
+            /bin/run --read "$input" "@$package" "$@"
+        else
+            package=$2
+            shift 2
+            /bin/run "@$package" "$@"
+        fi
         return $?
     fi
     if (( $# < 1 || $# > 2 )); then
-        print -u2 -r -- 'usage: pkg import|list|verify [name], pkg install name, pkg run name [args]'
+        print -u2 -r -- 'usage: pkg import|list|verify [name], pkg install name, pkg run [--read file] name [args]'
         return 64
     fi
     operation=$1

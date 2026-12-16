@@ -75,7 +75,7 @@ def check_exports(raw, offset, address, symbols):
         if int(index) != n or at + 8 > len(raw) or raw[at] != 0xe9:
             raise ValueError('invalid runner jump slot')
         target = address + SLOT_BYTES + 8 * n + 5 + struct.unpack_from('<i', raw, at + 1)[0]
-        if names.get(name) != target:
+        if names.get('__wrap_fopen' if name == 'fopen' else name) != target:
             raise ValueError('incorrect runner export ' + name)
     return [name for _, name in rows]
 
@@ -192,7 +192,7 @@ def build(work, sdk, archive, lock):
         full, stripped = work / (name + '.elf'), work / (name + '.stripped.elf')
         objects = [work / (name + '.o')] + ([work / 'slot.o'] if name == 'runner' else [])
         run([tools['lld'], '-static', '--no-undefined', '--gc-sections', '-z', 'noexecstack',
-             *native['wraps'], '-Map=' + str(work / (name + '.map')), lib / 'crt1.o', lib / 'crti.o',
+             *native['wraps'], *(['--wrap=fopen'] if name == 'runner' else []), '-Map=' + str(work / (name + '.map')), lib / 'crt1.o', lib / 'crti.o',
              *objects, *native['objects'], lib / 'libc.a', lib / 'crtn.o', '-o', full])
         run([tools['objcopy'], '--strip-all', full, stripped])
         if (run([tools['nm'], '-u', '--extern-only', full]).strip()

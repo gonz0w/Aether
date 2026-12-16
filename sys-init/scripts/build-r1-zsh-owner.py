@@ -237,6 +237,8 @@ def build(args, *, installed=None):
                     reference, (make / 'make.stripped.elf').read_bytes(), (make / 'COPYING').read_bytes(),
                     digest(args.tools_lock.read_bytes()), json.loads((make / 'receipt.json').read_bytes()), fit,
                     cc=args.role == 'development-cc')
+            if args.puff_archive:
+                reference = development_bundle.pack_puff(reference, args.puff_archive)
         if args.role in DEVELOPMENT:
             (work / 'boot-data.bin').write_bytes(reference)
             pin = work / 'development.sha256'
@@ -569,11 +571,15 @@ def main():
     tools.add_argument('--pair-fit', type=Path)
     tools.add_argument('--cc-fit', type=Path)
     parser.add_argument('--make-fit', type=Path)
+    parser.add_argument('--puff-archive', type=Path,
+                        help='pinned zlib 1.3.2 source archive; compiler image only')
     parser.add_argument('--tools-lock', type=Path)
     for name in ('work', 'rustc', 'linker', 'terminfo', 'probe', 'objcopy', 'objdump', 'dirname', 'sha256sum'):
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.puff_archive and (args.role != 'development-cc' or args.runtime_host_tests or args.host_tests):
+            parser.error('--puff-archive is only for a compiler image build')
         if not args.runtime_host_tests:
             if (args.role in ('development-make', 'development-cc')) != bool(args.make_fit):
                 parser.error('--make-fit is required only for embedded Make and compiler images')

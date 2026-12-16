@@ -412,6 +412,10 @@ The image still supports the bytecount, wc and Make packages. The compiler
 and runner are built into this image only. No installation or activation
 step exists for either tool. Select `--with-cc` on every boot.
 
+Start a fresh session and rebuild programs from earlier compiler images.
+The new libc calls changed the pinned runner data displacement from
+145152 to 153328 bytes. Local packages cannot be replaced in place.
+
 For a manual session use a new private session path with the reviewed
 fixture. After a clean exit, omit `--fixture` to reopen the same disk.
 
@@ -579,6 +583,90 @@ uses remove and create, so a storage failure can leave an absent or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
 
+### Build and install puff
+
+Use this port of Mark Adler's `pufftest.c` and `puff.c` to inspect or
+expand **raw DEFLATE** data. Supply a small trusted stream. The utility
+reads the whole input into memory. With `-w` it allocates the entire
+expanded result, writes binary stdout and leaves write errors unchecked.
+Redirect output and verify the result. Diagnostics go to stderr. This
+example handles neither archive containers nor gzip headers.
+
+Build a fresh image and use a new session. The optional `--with-puff`
+flag requires `--with-cc` at build time. The builder reads only the
+three unchanged members under `contrib/puff/` in the
+[pinned zlib archive](../../pkg-mgr/recipes/zlib/source.kv).
+Keep the notices including the license in `puff.h`. The 44,300-byte
+concatenation has SHA-256
+`c88ebc77d60094f6a1bf0f2a80dfb4e87cc12afa86a3b0822331524e6c92a550`.
+It follows the four executable rows in the checked reference. The shell
+can read three fixed paths without a host mount. No puff binary is supplied.
+
+```sh
+python3 -B sys-init/scripts/build-development.py "$image" --with-cc --with-puff \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+```
+
+For interactive use, follow the compiler boot instructions above. From
+`/home`, run `pkg import make` and `mkdir data`, then exit cleanly.
+On reopening, save the [copy helper](../examples/puff/copy.c) as
+`copy.c` and the [recipe](../../pkg-mgr/recipes/puff/Makefile) as
+`Makefile` with literal recipe tabs. Compile the helper with
+`/bin/cc copy.c -o copy`. Check each command's status before proceeding.
+Use fresh output names. Reopen between groups as in the automated check.
+
+```sh
+/bin/run copy 37891 < /src/puff.c > puff.c
+/bin/run copy 1415 < /src/puff.h > puff.h
+/bin/run copy 4994 < /src/pufftest.c > pufftest.c
+printf '\x73\x4c\x2d\xc9\x48\x2d\x52\x70\x44\xa6\xb8\x00' > data/in
+```
+
+```sh
+/pkg/make -f/home/Makefile puff
+/bin/run --read data/in puff -w data/in > out
+cat out
+pkg install puff
+rm puff
+```
+
+After a clean exit and restart, run the installed copy.
+
+```sh
+pkg verify puff
+pkg run --read data/in puff -w data/in > cold
+cat cold
+```
+
+Both files should contain `Aether Aether Aether` and a newline (21 bytes).
+The first `data/in` grants a read for this launch. The second tells puff
+which file to open. Ordinary arguments grant no access. Use
+`/bin/run --read FILE PROGRAM [args]` or `pkg run --read FILE NAME [args]`
+with at most five nonempty program arguments. Use the exact relative name
+of one regular file in home or a single project directory. Absolute names,
+parent traversal and writable opens are unavailable. Output still uses
+inherited streams.
+
+For the automated check use a separate fresh session. Review the candidate
+and first command before launch, then each stopped export before continuing.
+Stop on failure. The preparation step sends only the helper and Makefile.
+The build checks a second unchanged Make invocation. The cold check expects
+status 3 without a grant, with a different file granted and with a missing
+file. A truncated stream exercises `longjmp` and returns 2.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check puff-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check puff-prepare
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check puff-source
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check puff-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check puff-cold
+```
+
 ### Build and install bin-writer
 
 The upstream `bin-writer` utility converts hexadecimal byte pairs on
@@ -587,11 +675,6 @@ and exactly one separator between pairs. The final separator is optional.
 Upstream does not validate malformed input or check each write. Use
 known-good input and check the resulting file. Redirect binary data to
 a file to avoid sending control bytes to the console.
-
-Use a fresh compiler session. Adding `strtol` changed the runner data
-displacement from 145008 to 145152 bytes in the pinned build. Rebuild
-programs from the earlier image. Existing local packages cannot be
-replaced in place.
 
 The source is the unchanged 748-byte
 `contrib/puff/bin-writer.c` in the [pinned zlib 1.3.2 archive](../../pkg-mgr/recipes/zlib/source.kv).
@@ -755,12 +838,13 @@ can invoke the compiler. Neither command adds a PATH search.
 
 The [built-in header subset](../../userland/experiments/filesystem-service/development-cc-headers.h)
 covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
-`stdlib.h`, `string.h`, `ctype.h` and `stdio.h`. The [runner export table](../../userland/experiments/filesystem-service/development-cc-exports.def)
+`stdlib.h`, `string.h`, `ctype.h`, `setjmp.h` and `stdio.h`. The [runner export table](../../userland/experiments/filesystem-service/development-cc-exports.def)
 lists the supported calls, including heap allocation, `atoi`, `strtol`, string and
 memory operations, character classification and conversion, and buffered
 I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
 opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
-I/O. File opening remains outside this subset. The image builder
+I/O. The runner supports `setjmp`, `longjmp`, `fclose` and `fopen` with
+`r` or `rb` for the [explicit input](#build-and-install-puff). The image builder
 checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.

@@ -7,6 +7,20 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native puff port and explicit input (2026-12-16)
+
+For [#345](https://github.com/gonz0w/Aether/issues/345#issuecomment-7782799993)
+Cam approved one named read-only regular file beneath `/home` per explicit
+`/bin/run --read FILE` or `pkg run --read FILE` launch on the compiler image.
+Preserve the existing directory depth, default stream-only access, immutable
+runner snapshot and resource limits. Add `fopen`, `fclose`, `setjmp` and
+`longjmp` to the compiler and runner subset. Output stays on inherited streams.
+
+An opt-in offline compiler image may also expose the three original puff
+sources from the pinned zlib 1.3.2 archive read-only for explicit copying
+to home. Verify the exact bytes, preserve notices and keep host mounts
+and prebuilt puff binaries out of the image.
+
 ## Native project directories and session limits (2026-12-16)
 
 For [#340](https://github.com/gonz0w/Aether/issues/340#issuecomment-7778743072)

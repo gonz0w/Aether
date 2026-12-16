@@ -229,13 +229,8 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
         }
         if path == b"/bin/cc" {
             compiler_start(&a.args[..a.argc])?;
-        } else if !(1..=9).contains(&a.argc)
-            || a.argc > 1
-                && (!(source::cc_path(a.args[1], false)
-                    || a.args[1].strip_prefix(b"@").is_some_and(source::local_name))
-                    || a.args[2..a.argc].iter().any(|arg| arg.is_empty()))
-        {
-            return Err(Error::Remote(-13));
+        } else {
+            runner_start(&a.args[..a.argc])?;
         }
         return Ok(if path == b"/bin/cc" {
             source::Package::Cc
@@ -301,6 +296,29 @@ fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
         _ => false,
     }
 }
+#[cfg(fs_development_cc)]
+fn runner_start(args: &[&[u8]]) -> Result<usize, Error> {
+    if !(1..=9).contains(&args.len()) {
+        return Err(Error::Remote(-13));
+    }
+    let start = if args.get(1) == Some(&b"--read".as_slice()) {
+        if args.len() < 4 || !source::cc_path(args[2], false) {
+            return Err(Error::Remote(-13));
+        }
+        3
+    } else {
+        1
+    };
+    if args.len() > 1
+        && (!(source::cc_path(args[start], false)
+            || args[start].strip_prefix(b"@").is_some_and(source::local_name))
+            || args[start + 1..].iter().any(|arg| arg.is_empty()))
+    {
+        return Err(Error::Remote(-13));
+    }
+    Ok(start)
+}
+
 #[cfg(fs_development_cc)]
 fn compiler_end(args: &[&[u8]]) -> usize {
     if args.len() >= 3 && args[args.len() - 2] == b"-o" {
@@ -1185,7 +1203,10 @@ impl<T: Channel> Files<T> {
             }
             let package = development_command(path, &a)?;
             #[cfg(fs_development_cc)]
-            if package == source::Package::Cc && a.argc > 1 && self.compiler.is_some() {
+            if self.compiler.is_some()
+                && (package == source::Package::Cc && a.argc > 1
+                    || package == source::Package::Runner && a.args[1] == b"--read")
+            {
                 return Err(Error::Remote(-16));
             }
             #[cfg(fs_development_cc)]
@@ -1223,10 +1244,13 @@ impl<T: Channel> Files<T> {
                     self.descriptions
                         .source
                         .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
-                } else if let Some(name) = a.args[1].strip_prefix(b"@") {
-                    self.descriptions.source.runner_local(name)?
                 } else {
-                    self.descriptions.source.runner_named(a.args[1])?
+                    let program = a.args[runner_start(&a.args[..a.argc])?];
+                    if let Some(name) = program.strip_prefix(b"@") {
+                        self.descriptions.source.runner_local(name)?
+                    } else {
+                        self.descriptions.source.runner_named(program)?
+                    }
                 }
             } else {
                 self.descriptions.source.executable_for(package)?
@@ -1245,7 +1269,11 @@ impl<T: Channel> Files<T> {
             };
             self.ticket = Some((b, exec));
             #[cfg(fs_development_cc)]
-            if package == source::Package::Cc && a.argc > 1 {
+            if package == source::Package::Cc && a.argc > 1
+                || package == source::Package::Runner && a.args[1] == b"--read"
+            {
+                // Reuse the committed process grant for one runner read. A
+                // runner has no output grant; ordinary arguments add no rights.
                 self.compiler = Some(CompilerGrant {
                     binding: b,
                     committed: false,
@@ -1256,16 +1284,17 @@ impl<T: Channel> Files<T> {
                     output_opened: false,
                 });
                 let grant = self.compiler.as_mut().ok_or(Error::Invalid)?;
-                let end = compiler_end(&a.args[..a.argc]);
-                if end != a.argc {
+                let (start, end) = if package == source::Package::Runner {
+                    (2, 3)
+                } else {
+                    (compiler_start(&a.args[..a.argc])?, compiler_end(&a.args[..a.argc]))
+                };
+                if package == source::Package::Cc && end != a.argc {
                     let output = a.args[end + 1];
                     grant.output[..output.len()].copy_from_slice(output);
                     grant.output_length = output.len() as u8;
                 }
-                for (i, name) in a.args[compiler_start(&a.args[..a.argc])?..end]
-                    .iter()
-                    .enumerate()
-                {
+                for (i, name) in a.args[start..end].iter().enumerate() {
                     grant.names[i][..name.len()].copy_from_slice(name);
                     grant.lengths[i] = name.len() as u8;
                 }
@@ -1538,7 +1567,7 @@ impl<T: Channel> Files<T> {
         let mut enumeration = [0; 2];
         let result = (|| -> Result<u64, i64> {
             // Ordinary tools get inherited descriptors. Make observes build
-            // metadata; the selected compiler reads its explicit input names.
+            // metadata; compiler and runner grants read explicit input names.
             #[cfg(fs_development)]
             let allowed = self.shell[i] || matches!(op, 2..=7 | 14 | 17 | 24);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -2174,6 +2203,51 @@ mod development_command_tests {
             a.args[1] = name;
             assert!(development_command(b"/bin/run", &a).is_err());
         }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_read_option_selects_one_relative_input_without_changing_plain_arguments() {
+        let mut a = arguments();
+        for (program, file) in [
+            (b"puff".as_slice(), b"input.deflate".as_slice()),
+            (b"build/puff".as_slice(), b"data/input.deflate".as_slice()),
+            (b"@puff".as_slice(), b"Makefile".as_slice()),
+        ] {
+            a.args[..5].copy_from_slice(&[b"/bin/run", b"--read", file, program, file]);
+            a.argc = 5;
+            assert!(development_command(b"/bin/run", &a).is_ok());
+            assert_eq!(runner_start(&a.args[..a.argc]), Ok(3));
+        }
+        for file in [
+            b"".as_slice(), b"/home/input", b"/dev/pkg/list", b"../input",
+            b"./input", b"a/b/c", b"a//b", b"a/../b", b".hidden", b"-input",
+        ] {
+            a.args[2] = file;
+            assert!(development_command(b"/bin/run", &a).is_err(), "{file:?}");
+        }
+        a.args[2] = b"input";
+        for argc in [2, 3] {
+            a.argc = argc;
+            assert!(development_command(b"/bin/run", &a).is_err());
+        }
+        a.args[3] = b"@../puff";
+        a.argc = 4;
+        assert!(development_command(b"/bin/run", &a).is_err());
+        a.args[..10].copy_from_slice(&[
+            b"/bin/run", b"--read", b"input", b"@puff", b"1", b"2", b"3", b"4", b"5", b"6",
+        ]);
+        a.argc = 9;
+        assert!(development_command(b"/bin/run", &a).is_ok());
+        a.argc = 10;
+        assert!(development_command(b"/bin/run", &a).is_err());
+        a.argc = 5;
+        a.args[4] = b"";
+        assert!(development_command(b"/bin/run", &a).is_err());
+        a.args[..4].copy_from_slice(&[b"/bin/run", b"puff", b"--read", b"input"]);
+        a.argc = 4;
+        assert!(development_command(b"/bin/run", &a).is_ok());
+        assert_eq!(runner_start(&a.args[..a.argc]), Ok(1));
+        assert_eq!(runner_start(&[b"/bin/run"]), Ok(1));
     }
     #[test]
     fn make_command_is_selected_only_in_its_profile() {

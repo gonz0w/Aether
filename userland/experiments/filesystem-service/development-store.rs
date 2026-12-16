@@ -45,7 +45,11 @@ const RUN_COMMAND: u8 = 25;
 const LOCAL_INSTALL: u8 = 26;
 #[cfg(fs_development_cc)]
 const LOCAL_VERIFY: u8 = 27;
-const PROJECT: u8 = 28;
+#[cfg(fs_development_cc)]
+const PUFF_OFFSETS: [usize; 4] = [0, 37891, 39306, 44300];
+#[cfg(fs_development_cc)]
+const PUFF: u8 = 28;
+const PROJECT: u8 = if cfg!(fs_development_cc) { 31 } else { 28 };
 const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
 const BASE: u8 = if cfg!(fs_development_cc) {
     PROJECT + PROJECTS as u8
@@ -506,8 +510,24 @@ impl<T: Channel> Source<T> {
     fn info(&mut self, node: u8) -> &mut Leaf {
         &mut self.leaves[(node - BASE) as usize]
     }
+    // These three virtual files are slices of the verified, immutable
+    // reference. They never have physical home handles or executable roles.
+    fn file_bytes(&self, node: u8) -> &[u8] {
+        #[cfg(fs_development_cc)]
+        if (PUFF..PROJECT).contains(&node) {
+            let i = usize::from(node - PUFF);
+            return &self.payload.puff_sources[PUFF_OFFSETS[i]..PUFF_OFFSETS[i + 1]];
+        }
+        contents(node)
+    }
     pub fn resolve(&mut self, dir: u8, path: &[u8]) -> Result<u8, i64> {
         match path {
+            #[cfg(fs_development_cc)]
+            b"/src/puff.c" if !self.payload.puff_sources.is_empty() => Ok(PUFF),
+            #[cfg(fs_development_cc)]
+            b"/src/puff.h" if !self.payload.puff_sources.is_empty() => Ok(PUFF + 1),
+            #[cfg(fs_development_cc)]
+            b"/src/pufftest.c" if !self.payload.puff_sources.is_empty() => Ok(PUFF + 2),
             b"/" => Ok(ROOT),
             b"." => Ok(dir),
             b".." if project(dir) => Ok(PM),
@@ -620,7 +640,7 @@ impl<T: Channel> Source<T> {
             RUN_COMMAND => (0o100500, self.payload.runner_image.len() as u64),
             ALL_LIST => (0o100400, self.listing_len as u64),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
-            _ => (0o100400, contents(node).len() as u64),
+            _ => (0o100400, self.file_bytes(node).len() as u64),
         };
         for (i, v) in [size, mode, 1, 1000, 1000].into_iter().enumerate() {
             put(&mut raw, i, v);
@@ -947,7 +967,7 @@ impl<T: Channel> Store for Source<T> {
         let bytes = if h.node == ALL_LIST {
             &self.listing[..self.listing_len]
         } else {
-            contents(h.node)
+            self.file_bytes(h.node)
         };
         let at = (off as usize).min(bytes.len());
         let len = n.min(bytes.len() - at);
@@ -1255,6 +1275,8 @@ mod development_metadata_tests {
                 runner_slot: 0,
                 #[cfg(fs_development_cc)]
                 runner_delta: 65536,
+                #[cfg(fs_development_cc)]
+                puff_sources: &[],
                 make_image: &[],
                 make_installed: &[],
                 wc_installed: &[],
@@ -1573,6 +1595,91 @@ mod development_metadata_tests {
         files.delivered(b).unwrap();
         word(&reply, 1) as i64
     }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn pinned_sources_are_virtual_read_only_and_have_separate_extents() {
+        use std::boxed::Box;
+        let (mut src, disk) = source();
+        assert_eq!(src.resolve(PM, b"/src/puff.c"), Err(-2));
+        let mut bytes = vec![0; 44300];
+        bytes[..37891].fill(1);
+        bytes[37891..39306].fill(2);
+        bytes[39306..].fill(3);
+        src.payload.puff_sources = Box::leak(bytes.into_boxed_slice());
+        for (path, length, marker) in [
+            (b"/src/puff.c".as_slice(), 37891, 1),
+            (b"/src/puff.h", 1415, 2),
+            (b"/src/pufftest.c", 4994, 3),
+        ] {
+            let opened = src.open(PM, path, 1, 0).unwrap();
+            assert!(!Source::<Wire>::ordinary_home_input(opened));
+            assert_eq!(src.size(opened), Ok(length));
+            let mut buf = [0; 4096];
+            assert_eq!(src.read(opened, 0, 1, &mut buf), Ok(1));
+            assert_eq!(buf[0], marker);
+            assert_eq!(src.read(opened, length - 1, 4, &mut buf), Ok(1));
+            assert_eq!(buf[0], marker);
+            assert_eq!(src.read(opened, length, 4, &mut buf), Ok(0));
+            assert_eq!(src.write(opened, 0, b"x"), Err(-9));
+            src.close(opened).unwrap();
+            assert!(matches!(src.open(PM, path, 22, 0o600), Err(-13)));
+            assert_eq!(src.unlink(PM, path, false), Err(-13));
+        }
+        for name in [b"/src".as_slice(), b"/src/../puff.c", b"/src/puff", b"/src/puff.c/"] {
+            assert_eq!(src.resolve(PM, name), Err(-2));
+        }
+        assert!(disk.borrow().operations.is_empty());
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_named_read_requires_an_explicit_committed_grant() {
+        let args = command_arguments(&[b"/bin/run", b"--read", b"input", b"a.c", b"-w", b"input"]);
+        let (mut files, disk, b, _) = runner_files();
+        files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let pending = files.compiler.as_ref().unwrap();
+        assert!(!pending.permits(b, PM, 16, 16, 1, b"input"));
+        files.exec_refused(b).unwrap();
+        assert!(files.compiler.is_none());
+
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let grant = files.compiler.as_ref().unwrap();
+        assert!(!grant.permits(b, PM, 16, 16, 1, b"input"));
+        assert!(!grant.permits(next, PKG, 16, 16, 1, b"input"));
+        assert_eq!(grant.lengths, [5, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(grant.output_length, 0);
+        let before = disk.borrow().operations.len();
+        for (op, dir, flags, name) in [
+            (16, 16, 1, b"other".as_slice()),
+            (16, 16, 1, b"a.c"),
+            (16, 16, 1, b"/src/puff.c"),
+            (16, 16, 1, b"/home/input"),
+            (16, 16, 1, b"./input"),
+            (16, 16, 22 | (0o600 << 16), b"input"),
+            (16, 16, 3, b"input"),
+            (16, 0, 1, b"input"),
+            (10, 0, 0, b"input"),
+        ] {
+            assert_eq!(file_request(&mut files, next, op, dir, flags, name), -13);
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+        disk.borrow_mut().expected_name = b"input";
+        disk.borrow_mut().kind = 1;
+        assert_eq!(file_request(&mut files, next, 16, 16, 1, b"input"), -5);
+        disk.borrow_mut().kind = 2;
+        assert!(file_request(&mut files, next, 16, 16, 65, b"input") >= 0);
+        files.settle(next).unwrap();
+        assert!(files.compiler.is_none());
+
+        let (mut files, _, b, _) = runner_files();
+        let plain = command_arguments(&[b"/bin/run", b"a.c", b"input"]);
+        let exec = files.validate_exec(b, b"/bin/run", &plain, None).unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        assert!(files.compiler.is_none());
+        assert_eq!(file_request(&mut files, next, 16, 16, 1, b"input"), -13);
+    }
+
     #[cfg(fs_development_cc)]
     #[test]
     fn compiler_file_grant_requires_committed_identity_and_exact_read_only_names() {

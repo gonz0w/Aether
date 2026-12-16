@@ -3,10 +3,14 @@
 import hashlib
 import copy
 import importlib.util
+import importlib
+import io
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
+import tarfile
 import unittest
 from unittest.mock import patch
 
@@ -315,6 +319,125 @@ class DevelopmentBundleTests(unittest.TestCase):
                                        (raw.replace(b'AEDEVMA1', b'AEDEVGC1'), True)]:
                 with self.assertRaises(ValueError):
                     bundle.development_rows(candidate, enabled)
+
+
+class PuffSourceTests(unittest.TestCase):
+    def sources(self):
+        return b''.join(bytes([i + 1]) * n for i, (_, n) in enumerate(bundle.PUFF_MEMBERS))
+
+    def archive(self, *, changed=None, duplicate=False, link=False, missing=False, short=False):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode='w:gz') as archive:
+            for i, (name, size) in enumerate(bundle.PUFF_MEMBERS):
+                if missing and i == 0:
+                    continue
+                if short and i == 0:
+                    size -= 1
+                member = tarfile.TarInfo('zlib-1.3.2/contrib/puff/' + name)
+                member.size = size
+                if link and i == 0:
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = 'elsewhere'
+                data = bytes([i + 1]) * size
+                if changed == i:
+                    data = b'x' + data[1:]
+                archive.addfile(member, io.BytesIO(data))
+                if duplicate and i == 0:
+                    archive.addfile(member, io.BytesIO(data))
+        return out.getvalue()
+
+    def compiler_reference(self, saturated=False):
+        rows = []
+        for tag, notice in [(b'AEDEV001', 1286), (b'AEDEVWC1', 666),
+                            (b'AEDEVCC4', 26428), (b'AEDEVMA1', 35151)]:
+            members = [executable(), bytes(notice), b'x', b'x', b'x', b'x']
+            if tag == b'AEDEVCC4':
+                members[2:] = [bytes(65536 + 64), struct.pack('<II', 64, 65536),
+                               bytes.fromhex(bundle.CC_SOURCE), bytes(32)]
+            if saturated:
+                capacity = [48, 100, 460, 352][len(rows)] * 1024
+                if tag == b'AEDEVCC4':
+                    members[2] = bytes(131072)
+                    members[0] = executable().ljust(capacity - 64 - sum(map(len, members[1:])), b'x')
+                else:
+                    members[-1] += bytes(capacity - 64 - sum(map(len, members)))
+            rows.append(bundle.HEADER.pack(tag, *map(len, members)) + b''.join(members))
+        return b''.join(rows)
+
+    def test_exact_archive_members_and_source_identity(self):
+        archive = self.archive()
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'zlib-1.3.2.tar.gz'
+            path.write_bytes(archive)
+            with patch.object(bundle, 'PUFF_ARCHIVE_SHA256', bundle._digest(archive)), \
+                    patch.object(bundle, 'PUFF_ARCHIVE_BYTES', len(archive)), \
+                    patch.object(bundle, 'PUFF_SHA256', bundle._digest(self.sources())):
+                self.assertEqual(bundle.puff_sources(path), self.sources())
+                path.write_bytes(archive + b'x')
+                with self.assertRaisesRegex(ValueError, 'archive'):
+                    bundle.puff_sources(path)
+            for options in [dict(changed=0), dict(duplicate=True), dict(link=True),
+                            dict(missing=True), dict(short=True)]:
+                changed = self.archive(**options)
+                path.write_bytes(changed)
+                with patch.object(bundle, 'PUFF_ARCHIVE_SHA256', bundle._digest(changed)), \
+                        patch.object(bundle, 'PUFF_ARCHIVE_BYTES', len(changed)), \
+                        patch.object(bundle, 'PUFF_SHA256', bundle._digest(self.sources())):
+                    with self.subTest(options=options), self.assertRaises(ValueError):
+                        bundle.puff_sources(path)
+
+    def test_opt_in_flags_reject_excluded_profiles_before_building(self):
+        script = ROOT.parent / 'sys-init/scripts/build-development.py'
+        for flag in ([], ['--with-make'], ['--with-package-disk']):
+            result = subprocess.run([sys.executable, '-B', str(script), 'unused',
+                                     '--tools-lock', 'missing', '--sources', 'missing',
+                                     '--base', 'missing', '--with-puff', *flag],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn('--with-puff requires --with-cc', result.stderr)
+
+    def test_outer_image_admits_validated_suffix_only_on_compiler(self):
+        sys.path.insert(0, str(ROOT.parent / 'sys-init/scripts'))
+        image = importlib.import_module('build-persistent-zsh')
+        prefix = self.compiler_reference()
+        sources = self.sources()
+        members = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': b'o',
+                   'boot-data.bin': prefix + sources}
+        with patch.object(bundle, 'CC_LICENSE', bundle._digest(bytes(26428))), \
+                patch.object(bundle, 'PUFF_SHA256', bundle._digest(sources)), \
+                patch.dict(sys.modules, development_bundle=bundle):
+            self.assertEqual(image.pack_envelope('development-cc', b'e', members, None)[:8], b'AENFS018')
+            for role in ('development', 'development-make', 'development-disk'):
+                with self.assertRaises(ValueError):
+                    image.pack_envelope(role, b'e', members, None)
+            members['boot-data.bin'] = prefix + sources[:-1] + b'x'
+            with self.assertRaises(ValueError):
+                image.pack_envelope('development-cc', b'e', members, None)
+
+    def test_tail_is_fixed_compiler_only_and_preserves_rows(self):
+        prefix = self.compiler_reference()
+        sources = self.sources()
+        with patch.object(bundle, 'CC_LICENSE', bundle._digest(bytes(26428))), \
+                patch.object(bundle, 'PUFF_SHA256', bundle._digest(sources)), \
+                patch.object(bundle, 'puff_sources', return_value=sources):
+            rows = bundle.development_rows(prefix, True, cc=True)
+            raw = bundle.pack_puff(prefix, Path('unused'))
+            self.assertEqual(raw, prefix + sources)
+            self.assertEqual(bundle.development_rows(raw, True, cc=True), rows)
+            for candidate in [raw[:-1], raw + b'x', prefix + b'x' + sources[1:],
+                              prefix + sources[::-1]]:
+                with self.assertRaises(ValueError):
+                    bundle.development_rows(candidate, True, cc=True)
+            for make, cc in [(False, False), (True, False), (False, True)]:
+                with self.assertRaises(ValueError):
+                    bundle.development_rows(raw, make, cc=cc)
+            with self.assertRaises(ValueError):
+                bundle.pack_puff(raw, Path('unused'))
+            saturated = self.compiler_reference(saturated=True)
+            self.assertEqual(len(saturated), 960 * 1024)
+            bundle.development_rows(saturated, True, cc=True)
+            with self.assertRaisesRegex(ValueError, 'overflow'):
+                bundle.pack_puff(saturated, Path('unused'))
 
 
 if __name__ == '__main__':

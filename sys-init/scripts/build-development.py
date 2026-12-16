@@ -47,13 +47,24 @@ def main():
     selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
     selection.add_argument('--with-cc', action='store_true', help='include TinyCC and Make in the compiler image')
     selection.add_argument('--with-package-disk', action='store_true', help='prepare the image without the external Make payload')
+    parser.add_argument('--with-puff', action='store_true',
+                        help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
+    if args.with_puff and not args.with_cc:
+        parser.error('--with-puff requires --with-cc')
     embedded = args.with_make or args.with_cc
     role = ('development-cc' if args.with_cc else 'development-disk' if args.with_package_disk
             else 'development-make' if args.with_make else 'development')
     work = args.work.absolute()
     base = args.base.resolve(strict=True)
     sources = args.sources.resolve(strict=True)
+    puff_args = ()
+    if args.with_puff:
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        import development_bundle
+        archive = sources / 'zlib-1.3.2.tar.gz'
+        development_bundle.puff_sources(archive)
+        puff_args = ('--puff-archive', archive)
     lock = args.tools_lock.resolve(strict=True)
     tools = {}
     for name, row in json.loads(lock.read_bytes())['tools'].items():
@@ -110,7 +121,7 @@ def main():
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
         '--wc-fit', work / 'wc-fit', *tools_fit,
-        '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *compiler)
+        '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *puff_args, *compiler)
     assemble(work, tools, engine, shell, owner, role)
 
 

@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#345 puff port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-puff)
+retains upstream diagnostics on stderr and binary output on stdout. The
+example redirects output to a file and prints only known ASCII results.
+The package usage line includes the optional read grant. The prompt and
+boot records are unchanged.
+
 The [#343 bin-writer port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-bin-writer)
 preserves upstream binary stdout. The checks redirect bytes into files
 and print ASCII results on the serial console. Existing boot markers stay intact.
