@@ -267,17 +267,44 @@ def make_fit_members(binary, notice, tools_sha256, fit, sdk_fit):
     return _members('make', '4.4.1', binary, notice, evidence.items(), tools_sha256)
 
 
-def pack_make(prefix, binary, notice, tools_sha256, fit, sdk_fit):
+CC_SOURCE = 'd63c113bcdd657f51c8ee197a0b0a24203603313e19a52b5f678d40ab7f5df35'
+CC_LICENSE = '512d2d21b6b3384ba64781abb0208a1b87740bc31e2df48e2b206ddb7e4d5779'
+
+
+def cc_frame(compiler, notice, runner, tools_sha256, fit, sdk_fit):
+    """Two sealed tools for the compiler image, separate from installable packages."""
+    _validate(compiler, tools_sha256, 320 * 1024)
+    _validate(runner, tools_sha256, 64 * 1024)
+    sdk = sdk_fit['sdk_receipt_sha256']
+    expected = dict(profile='development-cc', source_sha256=CC_SOURCE,
+                    sdk_receipt_sha256=sdk, sdk_stage_sha256=sdk_fit['sdk_stage_sha256'],
+                    tools_sha256=tools_sha256, compiler_sha256=_digest(compiler),
+                    runner_sha256=_digest(runner))
+    slot = fit.get('slot_offset')
+    if (_digest(notice) != CC_LICENSE or not re.fullmatch('[0-9a-f]{64}', sdk)
+            or any(fit.get(k) != v for k, v in expected.items())
+            or type(slot) is not int or not 64 <= slot <= len(runner) - 4096):
+        raise ValueError('unmatched compiler or runner fit')
+    members = (compiler, notice, runner, struct.pack('<I', slot),
+               bytes.fromhex(CC_SOURCE), bytes.fromhex(sdk))
+    return HEADER.pack(b'AEDEVCC1', *map(len, members)) + b''.join(members)
+
+
+def pack_make(prefix, binary, notice, tools_sha256, fit, sdk_fit, *, cc=False):
     """Extend only the opt-in image. The original packer owns the prefix."""
     members = make_fit_members(binary, notice, tools_sha256, fit, sdk_fit)
     result = prefix + HEADER.pack(b'AEDEVMA1', *map(len, members)) + b''.join(members)
-    development_rows(result, True)
+    development_rows(result, True, cc=cc)
     return result
 
 
-def development_rows(raw, make):
+def development_rows(raw, make, *, cc=False):
     """Validate the exact selected row shapes before building the outer image."""
     selection = [(b'AEDEV001', 1286, 48), (b'AEDEVWC1', 666, 100), (b'AEDEVGC1', 18652, 196)]
+    if cc:
+        if not make:
+            raise ValueError('compiler requires Make')
+        selection[2] = (b'AEDEVCC1', 26428, 320)
     if make:
         selection.append((b'AEDEVMA1', 35151, 352))
     if len(raw) > (768 if make else 344) * 1024:
@@ -292,8 +319,18 @@ def development_rows(raw, make):
         if (fields[0] != tag or fields[2] != notice or not all(fields[1:])
                 or any(raw[at + 32:at + HEADER.size]) or end > len(raw)
                 or end - at > limit * 1024
-                or not 64 <= fields[1] <= (320 if tag == b'AEDEVMA1' else 176) * 1024):
+                or not 64 <= fields[1] <= (320 if tag in (b'AEDEVMA1', b'AEDEVCC1') else 176) * 1024):
             raise ValueError('invalid development frame')
+        if tag == b'AEDEVCC1':
+            if fields[4:] != (4, 32, 32) or not 4096 <= fields[3] <= 65536:
+                raise ValueError('invalid compiler frame')
+            start = at + HEADER.size + fields[1]
+            runner = start + notice
+            slot, = struct.unpack_from('<I', raw, end - 68)
+            if (_digest(raw[start:runner]) != CC_LICENSE or raw[end - 64:end - 32].hex() != CC_SOURCE
+                    or not 64 <= slot <= fields[3] - 4096
+                    or any(raw[runner + slot:runner + slot + 4096])):
+                raise ValueError('invalid compiler source, license or runner slot')
         rows.append(fields)
         at = end
     if at != len(raw):

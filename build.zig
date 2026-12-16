@@ -65,6 +65,9 @@ pub fn build(b: *std.Build) void {
     const development_disk = b.option(bool, "native-development-disk", "Separate AENFS016 read-only Make medium") orelse false;
     if (development_disk and !development_make) @panic("disk profile requires Make development capacity");
     options.addOption(bool, "native_development_disk", development_disk);
+    const development_cc = b.option(bool, "native-development-cc", "Separate AENFS018 freestanding compiler development profile") orelse false;
+    if (development_cc and (!development_make or development_disk)) @panic("compiler development requires embedded Make capacity");
+    options.addOption(bool, "native_development_cc", development_cc);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;

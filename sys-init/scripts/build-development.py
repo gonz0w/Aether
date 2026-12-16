@@ -45,9 +45,12 @@ def main():
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
+    selection.add_argument('--with-cc', action='store_true', help='include TinyCC and Make in the compiler image')
     selection.add_argument('--with-package-disk', action='store_true', help='prepare the image without the external Make payload')
     args = parser.parse_args()
-    role = 'development-disk' if args.with_package_disk else 'development-make' if args.with_make else 'development'
+    embedded = args.with_make or args.with_cc
+    role = ('development-cc' if args.with_cc else 'development-disk' if args.with_package_disk
+            else 'development-make' if args.with_make else 'development')
     work = args.work.absolute()
     base = args.base.resolve(strict=True)
     sources = args.sources.resolve(strict=True)
@@ -63,8 +66,11 @@ def main():
     def run(script, *argv):
         env = dict(os.environ)
         env.pop('AETHER_MAKE_RECIPES', None)
-        if args.with_make and script.name in ('build-development-make.py', 'r1-zsh-source.py'):
+        env.pop('AETHER_DEVELOPMENT_CC', None)
+        if embedded and script.name in ('build-development-make.py', 'r1-zsh-source.py'):
             env['AETHER_MAKE_RECIPES'] = '1'
+            if args.with_cc:
+                env['AETHER_DEVELOPMENT_CC'] = '1'
         subprocess.run([sys.executable, '-B', script, *argv], cwd=ROOT, env=env, check=True)
 
     sdk = base / 'sdk'
@@ -74,16 +80,23 @@ def main():
         sources / 'ncurses-6.6.tar.gz', '--tic', tools['tic'], *compiler)
     run(ROOT / 'userland/experiments/filesystem-service/r1-zsh-source.py',
         '--sdk', sdk, '--sources', sources, '--tools-lock', lock, '--out-dir', shell,
-        '--development-make' if args.with_make or args.with_package_disk else '--development-only')
+        '--development-make' if embedded or args.with_package_disk else '--development-only')
     run(ROOT / 'userland/experiments/package-hash-fit/build.py',
         '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
         '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'wc-fit')
     fit = ROOT / 'userland/experiments/package-hash-fit'
-    run(fit / 'build.py', '--profile', 'development-grep-cut',
-        '--line-read-patch', fit / 'line-read.patch', '--sdk', sdk, '--tools-lock', lock,
-        '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
+    if args.with_cc:
+        run(HERE / 'build-development-cc.py', '--work', work / 'cc-fit',
+            '--tools-lock', lock, '--sdk', sdk,
+            '--archive', sources / 'tcc_0.9.27+git20200814.62c30a4a.orig.tar.bz2')
+        tools_fit = ('--cc-fit', work / 'cc-fit')
+    else:
+        run(fit / 'build.py', '--profile', 'development-grep-cut',
+            '--line-read-patch', fit / 'line-read.patch', '--sdk', sdk, '--tools-lock', lock,
+            '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
+        tools_fit = ('--pair-fit', work / 'pair-fit')
     make_args = ()
-    if args.with_make:
+    if embedded:
         run(HERE / 'build-development-make.py', '--work', work / 'make-fit',
             '--tools-lock', lock, '--sdk', sdk, '--archive', sources / 'make-4.4.1.tar.gz')
         config = (work / 'make-fit/unpacked/make-4.4.1/src/config.h').read_text().splitlines()
@@ -91,12 +104,12 @@ def main():
                 or '#define USE_POSIX_SPAWN 1' in config):
             raise ValueError('GNU Make must use the staged fork provider')
         make_args = ('--make-fit', work / 'make-fit')
-    run(ROOT / 'scripts/r1_openzfs_engine.py', role, '--work', engine,
+    run(ROOT / 'scripts/r1_openzfs_engine.py', 'development-make' if args.with_cc else role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock)
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
-        '--wc-fit', work / 'wc-fit', '--pair-fit', work / 'pair-fit',
+        '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *compiler)
     assemble(work, tools, engine, shell, owner, role)
 

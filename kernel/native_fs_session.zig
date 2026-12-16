@@ -21,8 +21,10 @@ pub const mawk_magic = "AENFS010";
 pub const development_magic = "AENFS014";
 pub const installed_magic = "AENFS015";
 pub const make_development_magic = "AENFS017";
+pub const cc_development_magic = "AENFS018";
 pub const disk_development_magic = "AENFS016";
 pub const make_development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.make_development_maximum_bytes;
+pub const cc_development_application_envelope_limit = make_development_application_envelope_limit;
 pub const development_application_envelope_limit = import_application_envelope_limit - import_reference.maximum_bytes + import_reference.development_maximum_bytes;
 pub const import_magic = "AENFS012";
 pub const import_application_envelope_limit: u64 = 64 + elf.large_limits.file_bytes + 192 + 3 * elf.application_limits.file_bytes + import_roles.owner_code_limit + import_reference.maximum_bytes;
@@ -99,10 +101,13 @@ pub fn parseInstalledApplication(raw: []const u8) Error!Bundle {
 pub fn parseMakeApplication(raw: []const u8) Error!Bundle {
     return parseReferenceApplication(raw, .make_development);
 }
+pub fn parseCcApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .cc_development);
+}
 pub fn parseDiskApplication(raw: []const u8) Error!Bundle {
     return parseReferenceApplication(raw, .disk_development);
 }
-const Reference = enum { hash, mawk, query, package_import, development, make_development, disk_development };
+const Reference = enum { hash, mawk, query, package_import, development, make_development, cc_development, disk_development };
 fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error!Bundle {
     return parseWithMagic(raw, profile, switch (profile) {
         .hash => hash_magic,
@@ -111,6 +116,7 @@ fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error
         .package_import => import_magic,
         .development => development_magic,
         .make_development => make_development_magic,
+        .cc_development => cc_development_magic,
         .disk_development => disk_development_magic,
     });
 }
@@ -119,7 +125,7 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
         .hash => hash,
         .mawk => mawk,
         .query => query,
-        .package_import, .development, .make_development, .disk_development => import_reference,
+        .package_import, .development, .make_development, .cc_development, .disk_development => import_reference,
     };
     if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], tag) or
         std.mem.readInt(u32, raw[20..24], .little) != 0 or
@@ -128,12 +134,12 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
     const engine: usize = std.mem.readInt(u32, raw[8..12], .little);
     const session: usize = std.mem.readInt(u32, raw[12..16], .little);
     const data: usize = std.mem.readInt(u32, raw[16..20], .little);
-    const imports = profile == .package_import or profile == .development or profile == .make_development or profile == .disk_development;
+    const imports = profile == .package_import or profile == .development or profile == .make_development or profile == .cc_development or profile == .disk_development;
     const nested_header: usize = if (imports) 192 else 112;
     const owner_limit = if (imports) import_roles.owner_code_limit else roles.bytecount_owner_code_limit;
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < nested_header or
         session > nested_header + 3 * elf.application_limits.file_bytes + owner_limit or
-        data > (if (profile == .make_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
+        data > (if (profile == .make_development or profile == .cc_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];
     const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;
@@ -146,7 +152,7 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
         launch.layout(&image) catch return error.InvalidComposition;
     }
     const reference = raw[64 + engine + session ..];
-    _ = (if (profile == .disk_development) import_reference.parseDiskDevelopment else if (profile == .make_development) import_reference.parseMakeDevelopment else if (profile == .development) import_reference.parseDevelopment else reference_contract.parse)(reference) catch return error.InvalidComposition;
+    _ = (if (profile == .disk_development) import_reference.parseDiskDevelopment else if (profile == .cc_development) import_reference.parseCcDevelopment else if (profile == .make_development) import_reference.parseMakeDevelopment else if (profile == .development) import_reference.parseDevelopment else reference_contract.parse)(reference) catch return error.InvalidComposition;
     return .{ .engine = engine_bytes, .engine_entropy = raw[24..56], .session = bundle, .boot_reference = reference };
 }
 const Profile = enum { conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };
@@ -377,34 +383,90 @@ test "selected outer and nested application admission parses all three image rol
     }
 }
 
-test "Make application envelope uses its own version and exact complete four-row reference" {
-    const Fixture = struct {
-        fn image(address: u64, memsz: u64) [4096]u8 {
-            var bytes = [_]u8{0} ** 4096;
-            @memcpy(bytes[0..8], "\x7fELF\x02\x01\x01\x00");
-            std.mem.writeInt(u16, bytes[16..18], 2, .little);
-            std.mem.writeInt(u16, bytes[18..20], 62, .little);
-            std.mem.writeInt(u32, bytes[20..24], 1, .little);
-            std.mem.writeInt(u64, bytes[24..32], address + 512, .little);
-            std.mem.writeInt(u64, bytes[32..40], 64, .little);
-            std.mem.writeInt(u16, bytes[52..54], 64, .little);
-            std.mem.writeInt(u16, bytes[54..56], 56, .little);
-            std.mem.writeInt(u16, bytes[56..58], 4, .little);
-            const headers = [_][8]u64{
-                .{ 6, 4, 64, address + 64, address + 64, 224, 224, 8 },
-                .{ 1, 5, 0, address, address, 4096, memsz, 4096 },
-                .{ 7, 4, 768, address + 768, address + 768, 4, 4, 4 },
-                .{ 0x6474e551, 6, 0, 0, 0, 0, 0, 16 },
-            };
-            for (headers, 0..) |header, i| {
-                const offset = 64 + i * 56;
-                std.mem.writeInt(u32, bytes[offset..][0..4], @intCast(header[0]), .little);
-                std.mem.writeInt(u32, bytes[offset + 4 ..][0..4], @intCast(header[1]), .little);
-                for (header[2..], 0..) |value, j| std.mem.writeInt(u64, bytes[offset + 8 + j * 8 ..][0..8], value, .little);
-            }
-            return bytes;
+const TestApplicationImage = struct {
+    fn image(address: u64, memsz: u64) [4096]u8 {
+        var bytes = [_]u8{0} ** 4096;
+        @memcpy(bytes[0..8], "\x7fELF\x02\x01\x01\x00");
+        std.mem.writeInt(u16, bytes[16..18], 2, .little);
+        std.mem.writeInt(u16, bytes[18..20], 62, .little);
+        std.mem.writeInt(u32, bytes[20..24], 1, .little);
+        std.mem.writeInt(u64, bytes[24..32], address + 512, .little);
+        std.mem.writeInt(u64, bytes[32..40], 64, .little);
+        std.mem.writeInt(u16, bytes[52..54], 64, .little);
+        std.mem.writeInt(u16, bytes[54..56], 56, .little);
+        std.mem.writeInt(u16, bytes[56..58], 4, .little);
+        const headers = [_][8]u64{
+            .{ 6, 4, 64, address + 64, address + 64, 224, 224, 8 },
+            .{ 1, 5, 0, address, address, 4096, memsz, 4096 },
+            .{ 7, 4, 768, address + 768, address + 768, 4, 4, 4 },
+            .{ 0x6474e551, 6, 0, 0, 0, 0, 0, 16 },
+        };
+        for (headers, 0..) |header, i| {
+            const offset = 64 + i * 56;
+            std.mem.writeInt(u32, bytes[offset..][0..4], @intCast(header[0]), .little);
+            std.mem.writeInt(u32, bytes[offset + 4 ..][0..4], @intCast(header[1]), .little);
+            for (header[2..], 0..) |value, j| std.mem.writeInt(u64, bytes[offset + 8 + j * 8 ..][0..8], value, .little);
         }
-    };
+        return bytes;
+    }
+};
+
+test "compiler application requires AENFS018 and exact compiler reference" {
+    const rows = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 8192 + 4 + 32 + 32, 64 + 64 + 35151 + 4 };
+    const reference_length = rows[0] + rows[1] + rows[2] + rows[3];
+    const nested_length = 192 + 3 * 4096 + 1;
+    const allocator = std.testing.allocator;
+    const raw = try allocator.alloc(u8, 64 + 4096 + nested_length + reference_length);
+    defer allocator.free(raw);
+    @memset(raw, 0);
+    @memcpy(raw[0..8], cc_development_magic);
+    std.mem.writeInt(u32, raw[8..12], 4096, .little);
+    std.mem.writeInt(u32, raw[12..16], nested_length, .little);
+    std.mem.writeInt(u32, raw[16..20], reference_length, .little);
+    const image = TestApplicationImage.image(0x200000, 4096);
+    @memcpy(raw[64..][0..4096], &image);
+    const nested = raw[64 + 4096 ..][0..nested_length];
+    @memcpy(nested[0..8], "AENMX012");
+    for ([_]usize{ 8, 12, 16 }) |at| std.mem.writeInt(u32, nested[at..][0..4], 4096, .little);
+    nested[20] = 1;
+    for (0..3) |i| @memcpy(nested[192 + i * 4096 ..][0..4096], &image);
+    const reference = raw[64 + 4096 + nested_length ..];
+    var end: usize = 0;
+    for ([_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC1", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, rows, 0..) |tag, notice, length, index| {
+        @memcpy(reference[end..][0..8], tag);
+        for (0..6) |i| std.mem.writeInt(u32, reference[end + 8 + i * 4 ..][0..4], 1, .little);
+        std.mem.writeInt(u32, reference[end + 8 ..][0..4], 64, .little);
+        std.mem.writeInt(u32, reference[end + 12 ..][0..4], notice, .little);
+        if (index == 2) {
+            for ([_]u32{ 8192, 4, 32, 32 }, 0..) |n, i|
+                std.mem.writeInt(u32, reference[end + 16 + i * 4 ..][0..4], n, .little);
+            const runner = reference[end + 64 + 64 + 26428 ..][0..8192];
+            @memcpy(runner[0..4096], &image);
+            std.mem.writeInt(u64, runner[64 + 56 + 32 ..][0..8], 8192, .little);
+            std.mem.writeInt(u64, runner[64 + 56 + 40 ..][0..8], 8192, .little);
+            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 8192 ..][0..4], 4096, .little);
+        }
+        end += length;
+    }
+    try std.testing.expectEqualStrings("AENFS018", cc_development_magic);
+    try std.testing.expectEqual(reference_length, (try parseCcApplication(raw)).boot_reference.len);
+    try std.testing.expectError(error.InvalidComposition, parseMakeApplication(raw));
+    try std.testing.expectError(error.InvalidComposition, parseDevelopmentApplication(raw));
+    try std.testing.expectError(error.InvalidComposition, parseInstalledApplication(raw));
+    try std.testing.expectError(error.InvalidComposition, parseDiskApplication(raw));
+    for ([_]*const [8:0]u8{ make_development_magic, development_magic, installed_magic, disk_development_magic }) |tag| {
+        @memcpy(raw[0..8], tag);
+        try std.testing.expectError(error.InvalidComposition, parseCcApplication(raw));
+    }
+    @memcpy(raw[0..8], cc_development_magic);
+    for ([_]usize{ 8, 12, 16, 20, 56, 64 + 4096 + nested_length + rows[0] + rows[1] }) |at| {
+        raw[at] ^= 1;
+        try std.testing.expectError(error.InvalidComposition, parseCcApplication(raw));
+        raw[at] ^= 1;
+    }
+}
+
+test "Make application envelope uses its own version and exact complete four-row reference" {
     const reference_length = 4 * (64 + 64 + 4) + 1286 + 666 + 18652 + 35151;
     const nested_length = 192 + 3 * 4096 + 1;
     var raw: [64 + 4096 + nested_length + reference_length]u8 = @splat(0);
@@ -412,7 +474,7 @@ test "Make application envelope uses its own version and exact complete four-row
     std.mem.writeInt(u32, raw[8..12], 4096, .little);
     std.mem.writeInt(u32, raw[12..16], nested_length, .little);
     std.mem.writeInt(u32, raw[16..20], reference_length, .little);
-    const image = Fixture.image(0x200000, 4096);
+    const image = TestApplicationImage.image(0x200000, 4096);
     @memcpy(raw[64..][0..4096], &image);
     const nested = raw[64 + 4096 ..][0..nested_length];
     @memcpy(nested[0..8], "AENMX012");

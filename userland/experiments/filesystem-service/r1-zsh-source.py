@@ -253,6 +253,8 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
                 os.environ.get("AETHER_MAKE_RECIPES") == "1")
     if realtime:
         common.append("-DAEFD_DEVELOPMENT_TIME")
+        if os.environ.get("AETHER_DEVELOPMENT_CC") == "1":
+            common.append("-DAEFD_DEVELOPMENT_CC")
     entries = []
     selected_providers = (*UNITS, "fd-zsh-external", "fd-tinfo-directory", *PROCESS_UNITS)
     if profile.get("hash_leaf"):
@@ -433,6 +435,8 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     recipes = make_entry and os.environ.get("AETHER_MAKE_RECIPES") == "1"
     if recipes:
         common.extend(("-DAEFD_MAKE_RECIPES", "-DAEFD_DEVELOPMENT_TIME"))
+        if os.environ.get("AETHER_DEVELOPMENT_CC") == "1":
+            common.append("-DAEFD_DEVELOPMENT_CC")
     objects = []
     names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
     if tool:

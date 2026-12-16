@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #![no_std]
 //! One query session owns verified persisted inputs and its volatile scratch.
+#[cfg(all(
+    fs_development_cc,
+    any(not(fs_development_make), not(fs_development), fs_development_disk)
+))]
+compile_error!("development cc requires the embedded development Make profile");
 use core::mem::MaybeUninit;
 use filesystem_client::{Client, Handle, Kind, NamespaceMutation};
 pub use filesystem_client::{ConnectFailure, Error};
@@ -217,13 +222,43 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
     {
         return Ok(source::Package::Make);
     }
+    #[cfg(fs_development_cc)]
+    if matches!(path, b"/bin/cc" | b"/bin/run") {
+        if !(1..=9).contains(&a.argc) || a.args[0] != path {
+            return Err(Error::Remote(-13));
+        }
+        if a.argc > 1 {
+            if path == b"/bin/cc" {
+                let names = &a.args[1..a.argc];
+                if !names.iter().any(|name| name.ends_with(b".c"))
+                    || names
+                        .iter()
+                        .enumerate()
+                        .any(|(i, name)| !source::cc_name(name, true) || names[..i].contains(name))
+                {
+                    return Err(Error::Remote(-13));
+                }
+            } else if !source::cc_name(a.args[1], false)
+                || a.args[2..a.argc].iter().any(|arg| arg.is_empty())
+            {
+                return Err(Error::Remote(-13));
+            }
+        }
+        return Ok(if path == b"/bin/cc" {
+            source::Package::Cc
+        } else {
+            source::Package::Runner
+        });
+    }
     if a.argc != 2 {
         return Err(Error::Remote(-13));
     }
     let (name, argument, package): (&[u8], &[u8], _) = match path {
         b"/pkg/bytecount" => (b"bytecount", b"--decimal", source::Package::Bytecount),
         b"/pkg/wc" => (b"wc", b"-l", source::Package::Wc),
+        #[cfg(not(fs_development_cc))]
         b"/pkg/cut" => (b"cut", b"-f3", source::Package::ToyboxDev),
+        #[cfg(not(fs_development_cc))]
         b"/pkg/grep" => (
             b"grep",
             b"GENERATE_STDIO_H_FALSE\"]=\"\"",
@@ -266,6 +301,37 @@ fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
         _ => false,
     }
 }
+#[cfg(fs_development_cc)]
+struct CompilerGrant {
+    binding: Binding,
+    committed: bool,
+    names: [[u8; 64]; 8],
+    lengths: [u8; 8],
+}
+#[cfg(fs_development_cc)]
+impl CompilerGrant {
+    fn permits(
+        &self,
+        binding: Binding,
+        cwd: u8,
+        op: u64,
+        dir: u64,
+        flags: u64,
+        path: &[u8],
+    ) -> bool {
+        self.committed
+            && self.binding == binding
+            && cwd == source::PM
+            && op == 16
+            && dir == 16
+            && flags & !64 == 1
+            && self
+                .names
+                .iter()
+                .zip(self.lengths)
+                .any(|(name, length)| length != 0 && &name[..usize::from(length)] == path)
+    }
+}
 pub struct Files<T: Channel> {
     descriptions: Descriptions<Source<T>, VIEWS>,
     views: [Option<Binding>; VIEWS],
@@ -280,6 +346,8 @@ pub struct Files<T: Channel> {
     maker: Option<Binding>,
     #[cfg(all(fs_development_make, not(fs_development_disk)))]
     recipe_copy: Option<Binding>,
+    #[cfg(fs_development_cc)]
+    compiler: Option<CompilerGrant>,
     #[cfg(all(fs_package_import, not(fs_development)))]
     scopes: [Scope; VIEWS],
     #[cfg(all(fs_package_import, not(fs_development)))]
@@ -307,6 +375,8 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
+            #[cfg(fs_development_cc)]
+            core::ptr::addr_of_mut!((*pointer).compiler).write(None);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             {
                 core::ptr::addr_of_mut!((*pointer).maker).write(None);
@@ -338,6 +408,10 @@ impl<T: Channel> Files<T> {
     }
     pub fn abort(&mut self) -> [i64; 2] {
         self.retired = true;
+        #[cfg(fs_development_cc)]
+        {
+            self.compiler = None;
+        }
         self.descriptions.source.ready = false;
         self.descriptions.source.client.abort()
     }
@@ -418,6 +492,14 @@ impl<T: Channel> Files<T> {
     }
     pub fn settle(&mut self, b: Binding) -> Result<(), Error> {
         let i = self.view(b)?;
+        #[cfg(fs_development_cc)]
+        if self
+            .compiler
+            .as_ref()
+            .is_some_and(|grant| grant.binding == b)
+        {
+            self.compiler = None;
+        }
         self.descriptions
             .settle_view(i)
             .map_err(|_| Error::Protocol)?;
@@ -1030,7 +1112,21 @@ impl<T: Channel> Files<T> {
                 return Err(Error::Remote(-13));
             }
             let package = development_command(path, &a)?;
-            if development_requires_stdin(path) {
+            #[cfg(fs_development_cc)]
+            if package == source::Package::Cc && a.argc > 1 && self.compiler.is_some() {
+                return Err(Error::Remote(-16));
+            }
+            #[cfg(fs_development_cc)]
+            if package == source::Package::Runner && !self.shell[i] {
+                return Err(Error::Remote(-13));
+            }
+            #[cfg(fs_development_cc)]
+            let mut cc_input = None;
+            if development_requires_stdin(path)
+                && !(cfg!(fs_development_cc)
+                    && matches!(path, b"/bin/cc" | b"/bin/run")
+                    && a.argc > 1)
+            {
                 let selector = stdin.filter(|&v| v < 16).ok_or(Error::Remote(-13))?;
                 let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
                 let (_, cloexec) = self.file_view(b)?;
@@ -1041,7 +1137,27 @@ impl<T: Channel> Files<T> {
                 {
                     return Err(Error::Remote(-13));
                 }
+                #[cfg(fs_development_cc)]
+                if matches!(package, source::Package::Cc | source::Package::Runner) {
+                    if !Source::<T>::ordinary_home_input(input) {
+                        return Err(Error::Remote(-13));
+                    }
+                    cc_input = Some(input);
+                }
             }
+            #[cfg(fs_development_cc)]
+            let image = if package == source::Package::Runner {
+                if a.argc == 1 {
+                    self.descriptions
+                        .source
+                        .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
+                } else {
+                    self.descriptions.source.runner_named(a.args[1])?
+                }
+            } else {
+                self.descriptions.source.executable_for(package)?
+            };
+            #[cfg(not(fs_development_cc))]
             let image = self.descriptions.source.executable_for(package)?;
             let address = image.as_ptr() as usize;
             let length = image.len();
@@ -1054,6 +1170,20 @@ impl<T: Channel> Files<T> {
                 exec
             };
             self.ticket = Some((b, exec));
+            #[cfg(fs_development_cc)]
+            if package == source::Package::Cc && a.argc > 1 {
+                self.compiler = Some(CompilerGrant {
+                    binding: b,
+                    committed: false,
+                    names: [[0; 64]; 8],
+                    lengths: [0; 8],
+                });
+                let grant = self.compiler.as_mut().ok_or(Error::Invalid)?;
+                for (i, name) in a.args[1..a.argc].iter().enumerate() {
+                    grant.names[i][..name.len()].copy_from_slice(name);
+                    grant.lengths[i] = name.len() as u8;
+                }
+            }
             Ok(exec)
         }
         #[cfg(not(fs_package_import))]
@@ -1171,6 +1301,14 @@ impl<T: Channel> Files<T> {
             return Err(Error::Invalid);
         }
         self.ticket = None;
+        #[cfg(fs_development_cc)]
+        if self
+            .compiler
+            .as_ref()
+            .is_some_and(|grant| grant.binding == b)
+        {
+            self.compiler = None;
+        }
         #[cfg(fs_development_make)]
         self.descriptions.source.clear_image();
         #[cfg(all(fs_package_import, not(fs_development)))]
@@ -1210,6 +1348,11 @@ impl<T: Channel> Files<T> {
         };
         self.views[i] = Some(next);
         self.shell[i] = exec == Exec::Shell;
+        #[cfg(fs_development_cc)]
+        if let Some(grant) = self.compiler.as_mut().filter(|grant| grant.binding == b) {
+            grant.binding = next;
+            grant.committed = true;
+        }
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         {
             if matches!(exec, Exec::Find { .. }) {
@@ -1308,13 +1451,18 @@ impl<T: Channel> Files<T> {
         #[cfg(all(fs_package_import, not(fs_development)))]
         let mut enumeration = [0; 2];
         let result = (|| -> Result<u64, i64> {
-            // Ordinary tools get inherited descriptors. Only the root shell
-            // can install a package. Make has a separate observation grant.
+            // Ordinary tools get inherited descriptors. Make observes build
+            // metadata; the selected compiler reads its explicit input names.
             #[cfg(fs_development)]
             let allowed = self.shell[i] || matches!(op, 2..=7 | 14 | 17 | 24);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             let allowed = allowed
                 || self.maker == Some(binding) && make_observation(op, c, &workspace[..b as usize]);
+            #[cfg(fs_development_cc)]
+            let allowed = allowed
+                || self.compiler.as_ref().is_some_and(|grant| {
+                    grant.permits(binding, self.cwd[i], op, a, c, &workspace[..b as usize])
+                });
             #[cfg(fs_development)]
             if !allowed
                 || (i != 0
@@ -1713,6 +1861,83 @@ mod development_command_tests {
         a
     }
     #[test]
+    fn compiler_commands_require_the_profile_and_exact_argument() {
+        let mut a = arguments();
+        a.argc = 1;
+        for path in [b"/bin/cc".as_slice(), b"/bin/run"] {
+            a.args[0] = path;
+            assert_eq!(
+                development_command(path, &a).is_ok(),
+                cfg!(fs_development_cc)
+            );
+            assert!(development_requires_stdin(path));
+            a.argc = 2;
+            assert!(development_command(path, &a).is_err());
+            a.argc = 1;
+            a.args[0] = b"cc";
+            assert!(development_command(path, &a).is_err());
+        }
+        for path in [
+            b"cc".as_slice(),
+            b"/home/cc",
+            b"/pkg/cc",
+            b"/bin/cc/",
+            b"/bin/run/",
+        ] {
+            a.args[0] = path;
+            assert!(development_command(path, &a).is_err());
+        }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn named_compiler_inputs_are_distinct_flat_sources_and_runner_arguments_are_bounded() {
+        let mut a = arguments();
+        a.args[..4].copy_from_slice(&[b"/bin/cc", b"one.c", b"two.c", b"defs.h"]);
+        a.argc = 4;
+        assert!(development_command(b"/bin/cc", &a).is_ok());
+        for name in [
+            b"".as_slice(),
+            b"../a.c",
+            b"a..c",
+            b"/home/a.c",
+            b"./a.c",
+            b"dir/a.c",
+            b"-a.c",
+            b"a.o",
+            b".a.c",
+            b"a.c\0",
+            b"a c.c",
+            b"a:c",
+        ] {
+            a.args[1] = name;
+            assert!(development_command(b"/bin/cc", &a).is_err());
+        }
+        a.args[1] = b"two.c";
+        assert!(development_command(b"/bin/cc", &a).is_err());
+        a.argc = 2;
+        a.args[1] = b"defs.h";
+        assert!(development_command(b"/bin/cc", &a).is_err());
+        a.args[1] = b"one.c";
+        a.argc = 10;
+        assert!(development_command(b"/bin/cc", &a).is_err());
+        a.argc = 3;
+        a.args[..3].copy_from_slice(&[b"/bin/run", b"app", b"--decimal"]);
+        assert!(development_command(b"/bin/run", &a).is_ok());
+        a.args[2] = b"";
+        assert!(development_command(b"/bin/run", &a).is_err());
+        a.argc = 2;
+        for name in [
+            b"../app".as_slice(),
+            b"/home/app",
+            b"./app",
+            b"-app",
+            b".app",
+        ] {
+            a.args[1] = name;
+            assert!(development_command(b"/bin/run", &a).is_err());
+        }
+    }
+    #[test]
     fn make_command_is_selected_only_in_its_profile() {
         let mut a = arguments();
         assert_eq!(
@@ -1843,7 +2068,10 @@ mod development_command_tests {
             ),
         ] {
             a.args[..2].copy_from_slice(&[name, arg]);
-            assert!(development_command(path, &a).is_ok());
+            assert_eq!(
+                development_command(path, &a).is_ok(),
+                !(cfg!(fs_development_cc) && matches!(path, b"/pkg/cut" | b"/pkg/grep"))
+            );
             assert_eq!(development_requires_stdin(path), stdin);
             a.args[1] = b"--version";
             assert!(development_command(path, &a).is_err());
