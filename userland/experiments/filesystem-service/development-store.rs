@@ -130,8 +130,100 @@ pub(super) fn cc_name(name: &[u8], source: bool) -> bool {
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
         && !name.windows(2).any(|bytes| bytes == b"..")
-        && (!source || name.ends_with(b".c") || name.ends_with(b".h") || name.ends_with(b".o"))
+        && (!source
+            || name.ends_with(b".c")
+            || name.ends_with(b".h")
+            || name.ends_with(b".o")
+            || name.ends_with(b".a"))
 }
+#[cfg(fs_development_cc)]
+fn build_object(raw: &[u8]) -> bool {
+    if !(32..=LIMIT).contains(&raw.len()) || &raw[..8] != b"AETO0001" {
+        return false;
+    }
+    let word = |at| u16::from_le_bytes([raw[at], raw[at + 1]]) as usize;
+    let hash = raw[8..28]
+        .iter()
+        .chain(&raw[32..])
+        .fold(2166136261u32, |h, b| {
+            (h ^ u32::from(*b)).wrapping_mul(16777619)
+        });
+    32 + word(8) + word(10) + 16 * (word(14) + word(16)) + word(18) == raw.len()
+        && word(10) + word(12) <= LIMIT
+        && word(14) <= 1024
+        && [20, 22, 24].iter().all(|&at| {
+            let align = word(at);
+            align != 0 && align <= 16 && align.is_power_of_two()
+        })
+        && word(26) == 0
+        && u32::from_le_bytes(raw[28..32].try_into().unwrap()) == hash
+}
+#[cfg(fs_development_cc)]
+fn build_artifact(name: &[u8], raw: &[u8]) -> bool {
+    if name.ends_with(b".o") {
+        return build_object(raw);
+    }
+    if name.ends_with(b".a") {
+        if raw.len() > LIMIT || !raw.starts_with(b"!<arch>\n") {
+            return false;
+        }
+        let mut offset = 8;
+        let mut count = 0;
+        while offset < raw.len() {
+            let Some(header) = raw.get(offset..offset + 60) else {
+                return false;
+            };
+            let Some(end) = header[..16].iter().position(|&b| b == b'/') else {
+                return false;
+            };
+            if end > 15
+                || !cc_name(&header[..end], true)
+                || !header[..end].ends_with(b".o")
+                || header[end + 1..16].iter().any(|&b| b != b' ')
+                || &header[16..48] != b"0           0     0     100644  "
+                || &header[58..] != b"`\n"
+            {
+                return false;
+            }
+            let mut size = 0usize;
+            let mut digits = 0;
+            for &byte in &header[48..58] {
+                if byte == b' ' {
+                    break;
+                }
+                if !byte.is_ascii_digit() {
+                    return false;
+                }
+                size = size * 10 + usize::from(byte - b'0');
+                digits += 1;
+            }
+            if digits == 0 || header[48 + digits..58].iter().any(|&b| b != b' ') {
+                return false;
+            }
+            offset += 60;
+            let Some(member) = raw.get(offset..offset + size) else {
+                return false;
+            };
+            if !build_object(member) {
+                return false;
+            }
+            offset += size;
+            if size & 1 != 0 {
+                if raw.get(offset) != Some(&b'\n') {
+                    return false;
+                }
+                offset += 1;
+            }
+            count += 1;
+            if count > 8 {
+                return false;
+            }
+        }
+        return count > 0;
+    }
+    raw.starts_with(b"AETC0003") && package::valid_native_code(raw)
+}
+
 fn readable_directory(node: u8) -> Result<(), i64> {
     match node {
         PM => Ok(()),
@@ -420,6 +512,53 @@ impl<T: Channel> Source<T> {
             return Ok(raw);
         }
         Ok(self.metadata(node))
+    }
+    #[cfg(fs_development_cc)]
+    pub fn compiler_output(&mut self, dir: u8, path: &[u8]) -> Result<(), i64> {
+        let name = home_name(dir, path)?;
+        let home = self.client.home().map_err(error)?;
+        let entry = match self.client.lookup(home, name, 18) {
+            Ok(entry) => entry,
+            Err(Error::Remote(-2)) => return Ok(()),
+            Err(e) => return Err(error(e)),
+        };
+        let result = (|| {
+            if entry.kind != Kind::File || entry.size == 0 || entry.size > LIMIT as u64 {
+                return Err(-13);
+            }
+            if self
+                .leaves
+                .iter()
+                .any(|leaf| leaf.matches(name) && leaf.opens != 0)
+            {
+                return Err(-16);
+            }
+            let size = entry.size as usize;
+            if self.image.len() < size {
+                return Err(-5);
+            }
+            let mut offset = 0;
+            while offset < size {
+                let wanted = (size - offset).min(self.workspace.len());
+                let count = self
+                    .client
+                    .read(entry.handle, offset as u64, wanted, &mut self.workspace)
+                    .map_err(error)?;
+                if count != wanted {
+                    return Err(-5);
+                }
+                self.image[offset..offset + count].copy_from_slice(&self.workspace[..count]);
+                offset += count;
+            }
+            if build_artifact(name, &self.image[..size]) {
+                Ok(())
+            } else {
+                Err(-13)
+            }
+        })();
+        let clear = LIMIT.min(self.image.len());
+        self.image[..clear].fill(0);
+        self.client.close(entry.handle).map_err(error).and(result)
     }
     pub fn open(&mut self, dir: u8, path: &[u8], flags: u64, _: u64) -> Result<Open, i64> {
         let read = flags & 1 != 0;
@@ -746,6 +885,9 @@ mod development_metadata_tests {
         replies: VecDeque<Message>,
         operations: Vec<(u64, u64)>,
         lookup: bool,
+        expected_name: &'static [u8],
+        exists: bool,
+        mutation: u64,
         kind: u64,
         size: u64,
         metadata_error: i64,
@@ -780,11 +922,30 @@ mod development_metadata_tests {
         fn send(&mut self, request: &Message) -> Result<(), i64> {
             let mut disk = self.0.borrow_mut();
             if disk.lookup {
-                assert_eq!(&request[..4], b"a.c\0");
-                let raw = entry(disk.next, disk.kind, disk.size);
-                disk.next += 1;
+                assert_eq!(&request[..disk.expected_name.len()], disk.expected_name);
+                assert_eq!(request[disk.expected_name.len()], 0);
+                let mut raw = entry(disk.next, disk.kind, disk.size);
+                if !disk.exists {
+                    put(&mut raw, 1, (-2i64) as u64);
+                    raw[24..].fill(0);
+                } else {
+                    disk.next += 1;
+                }
                 disk.replies.push_back(raw);
                 disk.lookup = false;
+                return Ok(());
+            }
+            if disk.mutation != 0 {
+                assert_eq!(&request[..disk.expected_name.len()], disk.expected_name);
+                let mut raw = reply();
+                disk.exists = disk.mutation == 7;
+                disk.size = 0;
+                #[cfg(fs_development_cc)]
+                disk.code.clear();
+                disk.mutation = 0;
+                put(&mut raw, 4, 1);
+                put(&mut raw, 6, 2);
+                disk.replies.push_back(raw);
                 return Ok(());
             }
             let op = word(request, 1);
@@ -793,7 +954,7 @@ mod development_metadata_tests {
             match op {
                 1 => {
                     assert_eq!(word(request, 3), 2);
-                    assert_eq!(word(request, 4), 18);
+                    assert!(matches!(word(request, 4), 18 | 22));
                     disk.lookup = true;
                     return Ok(());
                 }
@@ -817,6 +978,11 @@ mod development_metadata_tests {
                     }
                 }
                 3 => put(&mut raw, 1, disk.close_error as u64),
+                7 | 9 => {
+                    assert_eq!(word(request, 3), 2);
+                    disk.mutation = op;
+                    return Ok(());
+                }
                 12 => {
                     put(&mut raw, 1, disk.metadata_error as u64);
                     if disk.metadata_error == 0 {
@@ -861,6 +1027,9 @@ mod development_metadata_tests {
             replies: [entry(1, 1, 0), entry(2, 1, 0)].into(),
             operations: vec![],
             lookup: false,
+            expected_name: b"a.c",
+            exists: true,
+            mutation: 0,
             kind: 2,
             size: 3,
             metadata_error: 0,
@@ -1254,6 +1423,191 @@ mod development_metadata_tests {
         }
         assert_eq!(disk.borrow().operations.len(), before);
         assert!(file_request(&mut files, next, 16, 16, 1, b"a.c") >= 0);
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_output_grant_is_exact_and_consumed_before_replacement_validation() {
+        let (mut files, disk, b, _) = runner_files();
+        let exec = files
+            .validate_exec(
+                b,
+                b"/bin/cc",
+                &command_arguments(&[b"/bin/cc", b"one.c", b"-o", b"app"]),
+                None,
+            )
+            .unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let grant = files.compiler.as_ref().unwrap();
+        let flags = 22 | (0o600 << 16);
+        assert!(grant.permits(next, PM, 16, 16, flags, b"app"));
+        for (binding, cwd, op, dir, flags, name) in [
+            (b, PM, 16, 16, flags, b"app".as_slice()),
+            (next, PKG, 16, 16, flags, b"app"),
+            (next, PM, 1, 16, flags, b"app"),
+            (next, PM, 16, 0, flags, b"app"),
+            (next, PM, 16, 16, 22, b"app"),
+            (next, PM, 16, 16, flags | 1, b"app"),
+            (next, PM, 16, 16, flags, b"/home/app"),
+            (next, PM, 16, 16, flags, b"./app"),
+            (next, PM, 16, 16, flags, b"other"),
+            (next, PM, 16, 16, 1, b"app"),
+        ] {
+            assert!(!grant.permits(binding, cwd, op, dir, flags, name));
+        }
+        // This fixture's existing bytes are a legacy executable, so a named
+        // output cannot replace them. Consumption precedes the storage read.
+        disk.borrow_mut().expected_name = b"app";
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"app"), -13);
+        assert!(files.compiler.as_ref().unwrap().output_opened);
+        let before = disk.borrow().operations.len();
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"app"), -13);
+        assert_eq!(disk.borrow().operations.len(), before);
+        assert!(
+            !disk
+                .borrow()
+                .operations
+                .iter()
+                .any(|&(op, _)| matches!(op, 7 | 9))
+        );
+    }
+    #[cfg(fs_development_cc)]
+    fn object_bytes() -> Vec<u8> {
+        let mut bytes = vec![0; 33];
+        bytes[..8].copy_from_slice(b"AETO0001");
+        bytes[8] = 1;
+        bytes[20] = 1;
+        bytes[22] = 1;
+        bytes[24] = 1;
+        bytes[32] = 0xc3;
+        let hash = bytes[8..28]
+            .iter()
+            .chain(&bytes[32..])
+            .fold(2166136261u32, |h, b| {
+                (h ^ u32::from(*b)).wrapping_mul(16777619)
+            });
+        bytes[28..32].copy_from_slice(&hash.to_le_bytes());
+        bytes
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_creates_and_replaces_only_its_explicit_build_output() {
+        for existing in [false, true] {
+            let (mut files, disk, b, fd) = runner_files();
+            files.descriptions.close_in(1, i32::from(fd)).unwrap();
+            let code = object_bytes();
+            {
+                let mut disk = disk.borrow_mut();
+                disk.expected_name = b"one.o";
+                disk.exists = existing;
+                disk.code = code.clone();
+                disk.size = code.len() as u64;
+            }
+            let exec = files
+                .validate_exec(
+                    b,
+                    b"/bin/cc",
+                    &command_arguments(&[b"/bin/cc", b"-c", b"a.c", b"-o", b"one.o"]),
+                    None,
+                )
+                .unwrap();
+            let next = files.exec_committed(b, 2, exec).unwrap();
+            let flags = 22 | (0o600 << 16);
+            let fd = file_request(&mut files, next, 16, 16, flags, b"one.o");
+            assert!(fd >= 0, "{fd}");
+            let (_, output, _) = files.handle(1, fd as u64).unwrap();
+            assert!(!output.read && output.write && output.physical.is_some());
+            assert_eq!(files.descriptions.source.info(output.node).size, 0);
+            assert_eq!(
+                disk.borrow()
+                    .operations
+                    .iter()
+                    .filter(|&&(op, _)| op == 7)
+                    .count(),
+                1
+            );
+            assert_eq!(
+                disk.borrow()
+                    .operations
+                    .iter()
+                    .filter(|&&(op, _)| op == 9)
+                    .count(),
+                usize::from(existing)
+            );
+            let before = disk.borrow().operations.len();
+            assert_eq!(file_request(&mut files, next, 16, 16, flags, b"one.o"), -13);
+            assert_eq!(disk.borrow().operations.len(), before);
+            files.settle(next).unwrap();
+            assert!(files.compiler.is_none());
+        }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_replacement_refuses_live_aliases_read_failures_and_uncertain_close() {
+        for failure in 0..3 {
+            let (mut source, disk, _) = runner_source();
+            let code = object_bytes();
+            {
+                let mut disk = disk.borrow_mut();
+                disk.expected_name = b"one.o";
+                disk.code = code.clone();
+                disk.size = code.len() as u64;
+                if failure == 1 {
+                    disk.read_error = -5;
+                }
+                if failure == 2 {
+                    disk.close_error = -5;
+                }
+            }
+            source.leaves[0].set(b"one.o");
+            source.leaves[0].size = code.len() as u64;
+            source.leaves[0].opens = u8::from(failure == 0);
+            assert_eq!(
+                source.compiler_output(PM, b"one.o"),
+                Err(if failure == 0 { -16 } else { -5 })
+            );
+            assert!(
+                !disk
+                    .borrow()
+                    .operations
+                    .iter()
+                    .any(|&(op, _)| matches!(op, 7 | 9))
+            );
+            assert!(source.image[..LIMIT].iter().all(|&byte| byte == 0));
+        }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn replacement_requires_complete_matching_build_artifacts() {
+        let object = object_bytes();
+        assert!(build_artifact(b"one.o", &object));
+        assert!(!build_artifact(b"app", &object));
+        assert!(!build_artifact(b"lib.a", &object));
+        let mut bad = object.clone();
+        bad[32] ^= 1;
+        assert!(!build_artifact(b"one.o", &bad));
+        assert!(!build_artifact(b"one.o", &object[..32]));
+        let mut archive =
+            b"!<arch>\none.o/          0           0     0     100644  33        `\n".to_vec();
+        archive.extend_from_slice(&object);
+        archive.push(b'\n');
+        assert!(build_artifact(b"lib.a", &archive));
+        assert!(!build_artifact(b"one.o", &archive));
+        archive.pop();
+        assert!(!build_artifact(b"lib.a", &archive));
+        archive.push(b'\n');
+        archive[8] = b'/';
+        assert!(!build_artifact(b"lib.a", &archive));
+        for bytes in [
+            b"".as_slice(),
+            b"text data",
+            b"AETO0001",
+            b"AETC0003",
+            b"!<arch>\n",
+        ] {
+            for name in [b"one.o".as_slice(), b"lib.a", b"app"] {
+                assert!(!build_artifact(name, bytes));
+            }
+        }
     }
     #[cfg(fs_development_cc)]
     #[test]

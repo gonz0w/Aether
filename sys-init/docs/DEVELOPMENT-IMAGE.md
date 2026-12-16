@@ -480,7 +480,7 @@ newer before redirecting a rebuild.
 ### Compile and link separate object files
 
 [#311](https://github.com/gonz0w/Aether/issues/311) adds `-c` to the
-compiler image. Each invocation writes **one** file to stdout. Compile one
+compiler image. Each invocation writes one file to stdout by default. Compile one
 C source with its named headers, or link one to eight previously compiled
 `.o` files. Mixing objects with source in a single invocation is unsupported.
 
@@ -510,7 +510,7 @@ mv tmp scan.o
 mv tmp stats
 ```
 
-Use a separate invocation per changed object, then link. All recipes in
+For these stdout recipes, use a separate invocation per changed object, then link. All recipes in
 one invocation share stdout. Redirecting several builds to one file would
 concatenate their output. To rebuild after editing `tabs.h`, check that
 it is newer than `scan.o`. Build `scan.o` into `tmp`, keep the previous
@@ -519,14 +519,69 @@ Run the final Make rule into `next`. The existing `main.o` is reused.
 The [offline object check](#offline-object-check) transfers and runs this
 example automatically on a fresh disk.
 
+### Static libraries and multiple Make outputs
+
+[#315](https://github.com/gonz0w/Aether/issues/315) lets each compiler
+invocation publish one file with a trailing `-o NAME`. Make can now build
+several objects, archives and programs without redirecting its stdout.
+For example, put the [recase files](../examples/recase) and the unchanged
+[bytecount.c](../../pkg-mgr/recipes/bytecount/bytecount.c) directly in a
+fresh `/home` on a compiler image with GNU Make installed. Run each step
+after the preceding one succeeds.
+
+```sh
+/pkg/make -f/home/Makefile all
+print "AeTher 42" > input
+/bin/run recase < input > result
+cat result
+/bin/run bc --decimal < result
+```
+
+Expect `AETHER 42` and `10` including the newline. A second build of
+`recase` should skip all recipes. Change `mode.h` to `#define MAP tolower`
+and run the same `all` build. Only `map.o`, `libcase.a` and `recase`
+should change. Run the new program to get `aether 42`.
+
+The [Makefile](../examples/recase/Makefile) uses GNU Make automatic
+variables. To build the library and its client directly, use the following
+commands.
+
+```sh
+/bin/cc -c main.c -o main.o
+/bin/cc -c map.c mode.h -o map.o
+/bin/cc -ar map.o -o libcase.a
+/bin/cc main.o libcase.a -o recase
+```
+
+Use `-c` for one source plus any declared headers, `-ar` for objects,
+and no initial option for a final link. Supply at least one direct object
+when linking archives. The compiler accepts up to eight inputs and ten
+arguments total including `/bin/cc`, options and the output. Omit `-o`
+to use stdout. The archive is a deterministic short-name Unix ar container
+with one to eight Aether objects and a 16 KiB total limit. Member names
+include the `.o` suffix and fit 15 bytes. The reader checks every member
+and rejects indexes, long names and other header encodings. It takes
+direct objects first and rescans archives in input order for unresolved
+references, including `main`, until no more members are needed. At most
+eight objects can participate in a link.
+
+Named outputs must end in `.o` for compilation or `.a` for archiving.
+Programs use extensionless names other than `Makefile`. The committed
+compiler has one write-only open for that name. The filesystem checks a
+prior file's format and checksum before allowing same-kind replacement.
+Compilation and link failures leave the previous result alone. Truncation
+uses remove and create, so a storage failure can leave an absent or
+partial file. Check the status and move aside damaged output before
+rebuilding. Shell redirection still truncates first and lacks these checks.
+
 ### Compiler and runner contract
 
 [#308](https://github.com/gonz0w/Aether/issues/308) adds up to eight
 distinct regular files directly under `/home`, each 1–16384 bytes.
 C source and header files must contain no NUL. Pass at least one `.c` file and name each project `.h` explicitly.
 Use 1–63 ASCII letters, digits, underscores, dots or hyphens per filename.
-No leading dot or hyphen, consecutive dots, path components or flags
-other than the initial compile-only option. The read-only grant follows the committed compiler process and
+No leading dot or hyphen, consecutive dots or path components. Only the
+options documented above are supported. The input grant follows the committed compiler process and
 expires with it. The preprocessor reads from memory only. A user header
 cannot replace a built-in header. With no operands the compiler reads
 one source from stdin.
@@ -541,10 +596,12 @@ can invoke the compiler. Neither command adds a PATH search.
 
 The [built-in header subset](../../userland/experiments/filesystem-service/development-cc-headers.h)
 covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
-`stdlib.h`, `string.h` and `stdio.h`. The runner links the Aether target
-libc providers for `read`, `write`, `close`, `__errno_location`, `getenv`,
-`strcmp`, `strncmp`, `strlen`, `memcpy`, `memmove`, `memset`, `memcmp`,
-`strchr`, `puts` and `putchar`. The image builder checks each eight-byte
+`stdlib.h`, `string.h`, `ctype.h` and `stdio.h`. The [runner export table](../../userland/experiments/filesystem-service/development-cc-exports.def)
+lists the supported calls, including heap allocation, `atoi`, string and
+memory operations, character classification and conversion, and buffered
+I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
+opaque streams. File opening, `printf`, `snprintf` and `strtol` are outside
+this subset. The image builder checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
 The 16 KiB RX slot ends immediately before the libc jump table. The compiler
@@ -635,6 +692,32 @@ The linker control accepts `valid`, `named`, `static`, `bss`, `common`,
 `undefined`, `missing`, `offset`, `symbol`, `type`, `addend`, `relocation-size`,
 `table-size`, `string`, `length` and `literal` cases must return 2 with
 empty stdout.
+
+### Offline library check
+
+Use a new disposable session and the compiler ISO. Review each command
+before launch and stop on failure. Use the exact stopped export for each
+subsequent stage. The first boot installs Make. The next three transfer
+the pinned example and both halves of the unchanged package source.
+The last two check the recipe order, child counts, output, selective
+rebuild, unrelated file protection and failed link preservation described
+above. The host compiler tests also check lazy extraction, malformed
+unused members and deterministic output without executing guest code.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-source
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-first
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-last
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check library-rebuild
+```
 
 ### Offline object check
 

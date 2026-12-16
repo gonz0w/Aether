@@ -35,6 +35,12 @@ int main(void)
 #else
     assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
 #endif
+    make[2] = "libscan.a";
+#ifdef AEFD_DEVELOPMENT_CC
+    assert(aefd_hash_arguments(output, "/pkg/make", make, environment));
+#else
+    assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
+#endif
     make[2] = "main.c";
     assert(!aefd_hash_arguments(output, "/pkg/make", make, environment));
     make[2] = "../main.o";
@@ -91,6 +97,30 @@ int main(void)
     char *link[] = {"/bin/cc", "main.o", "more.o", NULL};
     assert(aefd_hash_arguments(output, "/bin/cc", compile, environment));
     assert(aefd_hash_arguments(output, "/bin/cc", link, environment));
+    char *archive[] = {"/bin/cc", "-ar", "one.o", "two.o", "-o", "lib.a", NULL};
+    char *app[] = {"/bin/cc", "main.o", "lib.a", "-o", "app", NULL};
+    assert(aefd_hash_arguments(output, "/bin/cc", archive, environment));
+    assert(aefd_hash_arguments(output, "/bin/cc", app, environment));
+    archive[2] = "one.a";
+    assert(!aefd_hash_arguments(output, "/bin/cc", archive, environment));
+    archive[2] = "12345678901234.o";
+    assert(!aefd_hash_arguments(output, "/bin/cc", archive, environment));
+    archive[1] = "-c";
+    archive[2] = "main.c";
+    archive[3] = "api.h";
+    assert(!aefd_hash_arguments(output, "/bin/cc", archive, environment));
+    archive[5] = "main.o";
+    assert(aefd_hash_arguments(output, "/bin/cc", archive, environment));
+    const char *denied_outputs[] = {"Makefile", ".config", "a.c", "a.h", "a.o", "a.a", "-o", "../app", ""};
+    for (unsigned i = 0; i < sizeof denied_outputs / sizeof *denied_outputs; ++i) {
+        app[4] = (char *)denied_outputs[i];
+        assert(!aefd_hash_arguments(output, "/bin/cc", app, environment));
+    }
+    app[4] = "app";
+    app[1] = "one.a";
+    assert(!aefd_hash_arguments(output, "/bin/cc", app, environment));
+    app[1] = "main.c";
+    assert(!aefd_hash_arguments(output, "/bin/cc", app, environment));
     compile[3] = "two.c";
     assert(!aefd_hash_arguments(output, "/bin/cc", compile, environment));
     compile[2] = "a.o";

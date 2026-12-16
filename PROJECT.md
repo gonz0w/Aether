@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native libraries and build outputs (2026-12-16)
+
+For [#315](https://github.com/gonz0w/Aether/issues/315) Cam approved
+the compiler reading explicitly named home `.a` archives and writing a
+single explicit `-o` output per invocation, including from Make.
+Restrict names to flat home `.o`, `.a` and extensionless program names.
+Protect Makefile, sources and unrelated files. Only replace recognizable
+prior artifacts of the same kind after a successful compile or link.
+Keep existing file and process limits, other tools and offline boot rules.
+
 ## Native objects and writable data (2026-12-16)
 
 For [#311](https://github.com/gonz0w/Aether/issues/311) Cam approved

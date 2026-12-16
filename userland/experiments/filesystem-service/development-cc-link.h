@@ -18,9 +18,21 @@ static int aether_cc_export(const char *name, uint32_t *address)
 #undef X
     return 0;
 }
+static const char *aecc_output;
 static int aecc_emit(const unsigned char *bytes, size_t size)
 {
-    return fwrite(bytes, 1, size, stdout) == size && !fflush(stdout) ? 0 : 2;
+    if (!aecc_output)
+        return fwrite(bytes, 1, size, stdout) == size && !fflush(stdout) ? 0 : 2;
+    /* Defer truncation until the complete result has passed validation. */
+    int fd = open(aecc_output, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return 2;
+    while (size) {
+        ssize_t n = write(fd, bytes, size);
+        if (n <= 0 || (size_t)n > size) break;
+        bytes += n;
+        size -= (size_t)n;
+    }
+    return close(fd) || size ? 2 : 0;
 }
 static unsigned char *aecc_from_state(TCCState *state, size_t *size)
 {
