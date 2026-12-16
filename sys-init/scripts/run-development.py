@@ -216,10 +216,22 @@ FREQ = {
 }
 
 
+LINES = {
+    'Makefile': '294c7a494902e3d99ed7d731290dfec34b7b8f5968fafc5a80a0a60a6f7745d1',
+    'inc/lines.h': 'b485ef12966a3f5a9dd729e00543c0bf5d6ef1fa3c365dde5402b436b3c671bf',
+    'src/main.c': '97233517b510c198834ed9dc668d9b8b2d5f86cf28b6e841e948e1db7354499a',
+    'src/lines.c': '6638d1186ab8c9599b5c2d5d82d5ed0c000d14aad535704db0028ac31f853f2b',
+}
+
+
 def example_inputs(mode):
     if mode in ('library-first', 'library-last', 'local-first', 'local-last'):
         return package_inputs(slice(1144) if mode.endswith('-first') else slice(1144, None))
-    if mode in ('local-source', 'local-words'):
+    if mode in ('project-source', 'project-data'):
+        example, pins = 'lines', LINES
+        names = ('Makefile', 'inc/lines.h', 'src/main.c') if mode == 'project-source' else ('src/lines.c',)
+        parts = ((name, slice(None)) for name in names)
+    elif mode in ('local-source', 'local-words'):
         example, pins = 'freq', FREQ
         names = ('Makefile', 'freq.c', 'words.h') if mode == 'local-source' else ('words.c',)
         parts = ((name, slice(None)) for name in names)
@@ -242,8 +254,57 @@ LIBRARY_STAGES = ('library-seed', 'library-source', 'library-first', 'library-la
                   'library-build', 'library-rebuild')
 LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'local-last',
                 'local-build', 'local-install', 'local-cold')
-CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed')
+PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
+                  'project-rebuild', 'project-cold')
+CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 CC_INPUTS = {
+    'project-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        READ_CLOCK,
+        b'mkdir src inc build; print "DIRS $?"\r',
+        b'[[ -d src && -d inc && -d build ]]; print "READY $?"\r',
+        b'exit 0\r',
+    ),
+    'project-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
+    'project-data': (
+        READ_CLOCK,
+        b'print -rl -- src/*.c; print "SOURCES $?"\r',
+        b'mkdir src/sub; print "DEEP $?"\r',
+        b'[[ ! -d src/sub ]]; print "ABSENT $?"\r',
+        b"printf 'one\\ntwo\\n\\nfour' > input; print \"INPUT $?\"\r",
+        b'exit 0\r',
+    ),
+    'project-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile all; print "BUILD $?"\r',
+        b'/bin/run lines -c < build/lines.o > size; print "OBJ $?"\r',
+        b'cat size; print "OBJECT $?"\r',
+        b'/bin/run lines -c < build/liblines.a > size; print "LIB $?"\r',
+        b'cat size; print "ARCHIVE $?"\r',
+        b'/bin/run lines -c < lines > size; print "EXE $?"\r',
+        b'cat size; print "PROGRAM $?"\r',
+        b'/bin/run lines < input > report; print "RUN $?"\r',
+        b'cat report; print "OUTPUT $?"\r',
+        b'/pkg/make -f/home/Makefile lines; print "SKIP $?"\r',
+        b'exit 0\r',
+    ),
+    'project-rebuild': (
+        READ_CLOCK,
+        b'print >> src/lines.c; print "EDIT $?"\r',
+        b'[[ src/lines.c -nt build/lines.o ]]; print "STALE $?"\r',
+        b'/pkg/make -f/home/Makefile lines; print "REBUILD $?"\r',
+        b'pkg install lines; print "ADD $?"\r',
+        b'rm lines; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'project-cold': (
+        READ_CLOCK,
+        b'[[ ! -e lines && -e build/liblines.a ]]; print "COLD $?"\r',
+        b'pkg verify lines; print "VERIFY $?"\r',
+        b'pkg run lines < input > report; print "RUN $?"\r',
+        b'cat report; print "OUTPUT $?"\r',
+        b'exit 0\r',
+    ),
     'local-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
     'local-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
     'local-words': (READ_CLOCK, b'exit 0\r'),
@@ -454,7 +515,38 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'local-source':
+    if mode == 'project-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0', b'DIRS 0', b'READY 0')
+    elif mode == 'project-source':
+        children = 0
+        markers = (b'FILE Makefile 0 278', b'FILE inc/lines.h 0 90', b'FILE src/main.c 0 576',
+                   b'verified make 4.4.1\nMV 0')
+    elif mode == 'project-data':
+        children = 0
+        markers = (b'FILE src/lines.c 0 616', b'src/lines.c\nsrc/main.c\nSOURCES 0',
+                   b'ABSENT 0', b'INPUT 0')
+        require(len(re.findall(rb'(?m)^DEEP [1-9]\d*$', text)) == 1, 'missing depth refusal')
+    elif mode in ('project-build', 'project-rebuild'):
+        recipes = [b'/bin/cc -c src/lines.c inc/lines.h -o build/lines.o',
+                   b'/bin/cc -ar build/lines.o -o build/liblines.a',
+                   b'/bin/cc build/main.o build/liblines.a -o lines']
+        if mode == 'project-build':
+            children = 10
+            recipes.insert(0, b'/bin/cc -c src/main.c inc/lines.h -o build/main.o')
+            markers = (b'BUILD 0', b'OBJ 0', b'LIB 0', b'EXE 0', b'RUN 0', b'0 1\n3 2\n4 1\nOUTPUT 0',
+                       b"make: 'lines' is up to date.", b'SKIP 0')
+            for kind in (b'OBJECT', b'ARCHIVE', b'PROGRAM'):
+                sizes = re.findall(rb'(?m)^(\d+)\n' + kind + rb' 0$', text)
+                require(len(sizes) == 1 and 32768 < int(sizes[0]) <= 65536, 'unexpected project size')
+        else:
+            children = 4
+            markers = (b'EDIT 0', b'STALE 0', b'REBUILD 0', b'installed lines local\nADD 0', b'REMOVE 0')
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == recipes, 'unexpected project recipes')
+    elif mode == 'project-cold':
+        children = 1
+        markers = (b'COLD 0', b'verified lines local\nVERIFY 0', b'RUN 0', b'0 1\n3 2\n4 1\nOUTPUT 0')
+    elif mode == 'local-source':
         children = 0
         markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 261', b'FILE freq.c 0 698',
                    b'FILE words.h 0 108')
@@ -557,7 +649,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS)
+    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode == 'project-rebuild')
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
@@ -767,7 +859,8 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
-    if mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]:
+    if (mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
+            or mode in PROJECT_STAGES[1:3]):
         inputs = inputs[:1] + example_inputs(mode) + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
@@ -820,6 +913,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in PROJECT_STAGES[1:]
+                         or previous['mode'] == PROJECT_STAGES[PROJECT_STAGES.index(mode) - 1])
                     and (mode not in LOCAL_STAGES[1:]
                          or previous['mode'] == LOCAL_STAGES[LOCAL_STAGES.index(mode) - 1])
                     and (mode not in LIBRARY_STAGES[1:]
@@ -852,6 +947,7 @@ def run(args):
             state.rename(stage / 'prior.json')
         start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
+                                 compiler_manual=mode == 'manual' and role == 'development-cc',
                                  failure=mode == 'failure', ready_marker=PROMPT,
                                  inputs=inputs)
         if mode != 'manual':

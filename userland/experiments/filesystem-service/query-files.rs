@@ -59,7 +59,7 @@ pub const MAGIC: &[u8; 8] = b"AEFP0009";
 pub const SNAPSHOT_BYTES: usize = 0;
 pub const SHUTDOWN_REQUESTS: u32 = 6;
 const VIEWS: usize = if cfg!(fs_package_import) { 9 } else { 5 };
-const PROCESS_EPOCHS: u8 = if cfg!(fs_package_import) { 48 } else { 15 };
+const PROCESS_EPOCHS: u8 = if cfg!(fs_development_cc) { 96 } else if cfg!(fs_package_import) { 48 } else { 15 };
 const ENV_COUNT: usize = if cfg!(fs_package_import) { 12 } else { 10 };
 const ENV_BYTES: usize = if cfg!(fs_package_import) { 80 } else { 32 };
 const ARG_BYTES: usize = if cfg!(fs_package_import) { 1152 } else { 512 };
@@ -231,7 +231,7 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
             compiler_start(&a.args[..a.argc])?;
         } else if !(1..=9).contains(&a.argc)
             || a.argc > 1
-                && (!(source::cc_name(a.args[1], false)
+                && (!(source::cc_path(a.args[1], false)
                     || a.args[1].strip_prefix(b"@").is_some_and(source::local_name))
                     || a.args[2..a.argc].iter().any(|arg| arg.is_empty()))
         {
@@ -274,7 +274,10 @@ fn development_requires_stdin(path: &[u8]) -> bool {
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
 fn make_target(name: &[u8]) -> bool {
     #[cfg(fs_development_cc)]
-    if source::cc_name(name, true) && matches!(name.get(name.len() - 2..), Some(b".o" | b".a")) {
+    if source::cc_path(name, false)
+        && (name.ends_with(b".o") || name.ends_with(b".a")
+            || !name.rsplit(|&c| c == b'/').next().unwrap().contains(&b'.'))
+    {
         return true;
     }
     (1..=64).contains(&name.len())
@@ -324,7 +327,7 @@ fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
         || names
             .iter()
             .enumerate()
-            .any(|(i, name)| !source::cc_name(name, true) || names[..i].contains(name))
+            .any(|(i, name)| !source::cc_path(name, true) || names[..i].contains(name))
     {
         return Err(Error::Remote(-13));
     }
@@ -335,7 +338,7 @@ fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
     let valid = if compile {
         sources == 1 && sources + headers == names.len()
     } else if archive {
-        objects == names.len() && names.iter().all(|name| name.len() <= 15)
+        objects == names.len() && names.iter().all(|name| name.rsplit(|&c| c == b'/').next().unwrap().len() <= 15)
     } else {
         sources > 0 && sources + headers == names.len()
             || objects > 0 && objects + archives == names.len()
@@ -347,13 +350,14 @@ fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
         let output = args[end + 1];
         // The mode's required output suffix is disjoint from all permitted
         // input suffixes. Program outputs cannot have a suffix at all.
-        if !source::cc_name(output, false)
+        let leaf = output.rsplit(|&c| c == b'/').next().unwrap();
+        if !source::cc_path(output, false)
             || if compile {
                 !output.ends_with(b".o")
             } else if archive {
                 !output.ends_with(b".a")
             } else {
-                output.contains(&b'.') || output == b"Makefile"
+                leaf.contains(&b'.') || leaf == b"Makefile"
             }
         {
             return Err(Error::Remote(-13));
@@ -1604,8 +1608,15 @@ impl<T: Channel> Files<T> {
                     }
                     self.descriptions
                         .open_read_using(i, flags & 64 != 0, |s| {
-                            s.open(dir, &workspace[..b as usize], flags, mode)
-                                .map_err(Error::Remote)
+                            let opened = s.open(dir, &workspace[..b as usize], flags, mode)
+                                .map_err(Error::Remote)?;
+                            #[cfg(fs_development_cc)]
+                            if !self.shell[i] && s.is_directory(opened.node) {
+                                // A declared source name can resolve to a directory.
+                                // Directory views have no physical descriptor to close.
+                                return Err(Error::Remote(-5));
+                            }
+                            Ok(opened)
                         })
                         .map(|n| n as u64)
                         .map_err(failure)
@@ -1808,8 +1819,16 @@ impl<T: Channel> Files<T> {
                         .mkdir(dir, &workspace[..b as usize], c)?;
                     Ok(0)
                 }
+                #[cfg(fs_development_cc)]
+                19 => {
+                    let dir = self.directory(i, a)?;
+                    self.descriptions.source.mkdir(dir, &workspace[..b as usize])?;
+                    Ok(0)
+                }
+                #[cfg(all(fs_development, not(fs_development_cc)))]
+                19 => Err(-13),
                 #[cfg(fs_development)]
-                19 | 25 => Err(-13),
+                25 => Err(-13),
                 #[cfg(all(fs_package_import, not(fs_development)))]
                 25 => {
                     let dir = self.directory(i, a)?;
@@ -1937,6 +1956,28 @@ mod import_tests;
 #[cfg(all(test, fs_development))]
 mod development_command_tests {
     use super::*;
+    #[test]
+    fn development_process_binding_limit_preserves_exact_generation() {
+        let maximum = if cfg!(fs_development_cc) { 96 } else { 48 };
+        assert_eq!(PROCESS_EPOCHS, maximum);
+        for generation in 1..=maximum {
+            let binding = Binding {
+                slot: 9,
+                process_generation: generation,
+                handle: 0xb0000000 | u64::from(generation) << 8 | 10,
+                map_generation: 2,
+            };
+            assert_eq!(binding.index(), Ok(8));
+            assert_eq!(Binding { handle: binding.handle ^ 256, ..binding }.index(), Err(Error::Invalid));
+        }
+        let generation = maximum + 1;
+        assert_eq!(Binding {
+            slot: 9,
+            process_generation: generation,
+            handle: 0xb0000000 | u64::from(generation) << 8 | 10,
+            map_generation: 2,
+        }.index(), Err(Error::Invalid));
+    }
     #[cfg(fs_development_cc)]
     extern crate std;
     #[cfg(fs_development_cc)]
@@ -2069,11 +2110,16 @@ mod development_command_tests {
             assert!(compiler_start(&bad).is_err(), "{bad:?}");
         }
         assert!(make_target(b"lib.a"));
+        assert!(make_target(b"obj/cache.o"));
+        assert!(make_observation(10, 0, b"/home/src/foo.c"));
+        assert!(!make_observation(16, 1, b"/home/src/foo.c"));
+        assert!(compiler_start(&[b"/bin/cc", b"-c", b"src/main.c", b"include/a.h", b"-o", b"out/main.o"]).is_ok());
+        assert!(compiler_start(&[b"/bin/cc", b"src/main.c", b"-o", b"out/Makefile"]).is_err());
         assert!(!make_target(b"../lib.a"));
     }
     #[cfg(fs_development_cc)]
     #[test]
-    fn named_compiler_inputs_are_distinct_flat_sources_and_runner_arguments_are_bounded() {
+    fn named_compiler_inputs_are_distinct_project_sources_and_runner_arguments_are_bounded() {
         let mut a = arguments();
         a.args[..4].copy_from_slice(&[b"/bin/cc", b"one.c", b"two.c", b"defs.h"]);
         a.argc = 4;
@@ -2084,7 +2130,9 @@ mod development_command_tests {
             b"a..c",
             b"/home/a.c",
             b"./a.c",
-            b"dir/a.c",
+            b"dir/sub/a.c",
+            b"dir//a.c",
+            b"dir/../a.c",
             b"-a.c",
             b"a.o",
             b".a.c",
@@ -2227,7 +2275,7 @@ mod development_command_tests {
             b"/home/.terminfo",
             b"/home/.hidden",
             b"../sources",
-            b"/home/nested/input",
+            b"/home/nested/sub/input",
             b"/home/../Makefile",
         ] {
             for op in [1, 8, 10, 16, 21, 22] {

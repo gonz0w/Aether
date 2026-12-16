@@ -18,6 +18,18 @@ static int aecc_flat(const char *name, size_t size)
            strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == size;
 }
 
+/* A path is relative to the held home directory. Keep the complete spelling
+ * for file grants, but archive members and output policy use its basename. */
+static const char *aecc_leaf(const char *path, size_t size)
+{
+    if (!size || size > 63) return NULL;
+    const char *slash = strchr(path, '/');
+    if (!slash) return aecc_flat(path, size) ? path : NULL;
+    size_t prefix = (size_t)(slash - path);
+    if (!aecc_flat(path, prefix) || !aecc_flat(slash + 1, size - prefix - 1)) return NULL;
+    return slash + 1;
+}
+
 static int aecc_parse(char *const argv[], struct aecc_command *cmd)
 {
     *cmd = (struct aecc_command){.first = 1};
@@ -33,10 +45,11 @@ static int aecc_parse(char *const argv[], struct aecc_command *cmd)
     if (end >= cmd->first + 2 && !strcmp(argv[end - 2], "-o")) {
         const char *name = argv[end - 1];
         size_t n = strnlen(name, 64);
-        if (!aecc_flat(name, n)) return 0;
+        const char *leaf = aecc_leaf(name, n);
+        if (!leaf) return 0;
         if (cmd->compile || cmd->archive) {
             if (n < 3 || strcmp(name + n - 2, cmd->compile ? ".o" : ".a")) return 0;
-        } else if (strchr(name, '.') || !strcmp(name, "Makefile")) return 0;
+        } else if (strchr(leaf, '.') || !strcmp(leaf, "Makefile")) return 0;
         cmd->output = name;
         end -= 2;
     }
@@ -46,8 +59,9 @@ static int aecc_parse(char *const argv[], struct aecc_command *cmd)
     for (unsigned i = cmd->first; i < end; ++i) {
         const char *name = argv[i];
         size_t n = strnlen(name, 64);
-        if (n < 3 || !aecc_flat(name, n) || name[n - 2] != '.' ||
-            (cmd->archive && n > 15)) return 0;
+        const char *leaf = aecc_leaf(name, n);
+        if (n < 3 || !leaf || name[n - 2] != '.' ||
+            (cmd->archive && strlen(leaf) > 15)) return 0;
         for (unsigned j = cmd->first; j < i; ++j)
             if (!strcmp(name, argv[j])) return 0;
         switch (name[n - 1]) {

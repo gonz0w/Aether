@@ -3,12 +3,17 @@
 #include <assert.h>
 int main(void)
 {
+#ifdef AETHER_FS_DEVELOPMENT_CC
+    assert(AETHER_FS_HOME_REQUEST_LIMIT == 16384);
+#else
+    assert(AETHER_FS_HOME_REQUEST_LIMIT == 8192);
+#endif
     struct aether_fs_home_result value = {0};
     value.version = 1;
     value.bytes = sizeof value;
     value.flags = 63;
     value.service.ready = 1;
-    value.service.requests = 120;
+    value.service.requests = AETHER_PACKAGE_HASH_SEED_MUTATIONS + 24;
     value.flags &= ~AETHER_FS_HOME_ORDER_REQUIRED;
     int zero = 0;
     assert(!aether_fs_home_order_required(&value, &zero) && !zero);

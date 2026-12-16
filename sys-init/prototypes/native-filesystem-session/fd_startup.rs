@@ -48,7 +48,7 @@ pub const PIPE_GENERATIONS: u32 = if cfg!(native_package_import) {
 } else {
     9
 };
-pub const PROCESS_GENERATIONS: u32 = if cfg!(native_package_import) { 48 } else { 15 };
+pub const PROCESS_GENERATIONS: u32 = if cfg!(fs_development_cc) { 96 } else if cfg!(native_package_import) { 48 } else { 15 };
 pub const PID_STRIDE: u32 = if cfg!(native_package_import) { 11 } else { 7 };
 pub const SUPERVISOR_PID: u32 = if cfg!(native_package_import) { 11 } else { 7 };
 pub const ROOT_PID: u32 = PID_STRIDE + 2;

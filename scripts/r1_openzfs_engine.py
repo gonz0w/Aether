@@ -95,6 +95,7 @@ def build(args):
         need(0 < pool < 2**64 and 0 < leaf < 2**64 and pool != leaf, 'expected exported pool and leaf GUIDs')
     else:
         need(pool == leaf == 0, 'only root import accepts GUIDs')
+    development_cc = args.role == 'development-cc'
     development_make = args.role in ('development-make', 'development-disk', 'development-cc')
     development = args.role == 'development' or development_make or installed
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
@@ -250,9 +251,11 @@ def build(args):
                 if package_role == 'cold':
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
             if development:
-                package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(96 if development_make else 80)))
+                package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(192 if development_cc else 96 if development_make else 80)))
             if development_make:
                 package_flags.append('-DAETHER_FS_DEVELOPMENT_MAKE=1')
+            if development_cc:
+                package_flags.append('-DAETHER_FS_DEVELOPMENT_CC=1')
             if hash_role is not None or query_role is not None or import_role is not None:
                 hash_record = frontend_record['home_engine_rust']['package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash']
                 package_flags.extend(('-DAETHER_FS_PACKAGE_HASH=1',

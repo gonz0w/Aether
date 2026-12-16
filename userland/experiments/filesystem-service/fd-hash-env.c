@@ -56,7 +56,7 @@ static int cc_arguments(const char *path, char *const argv[], int compiler)
         if (!length || length > 24 || *local < 'a' || *local > 'z' ||
             strspn(local, "abcdefghijklmnopqrstuvwxyz0123456789-") != length) return 0;
         /* FILE also excludes reserved names and verifies the published record. */
-    } else if (!aecc_flat(argv[1], strnlen(argv[1], 64))) return 0;
+    } else if (!aecc_leaf(argv[1], strnlen(argv[1], 64))) return 0;
     for (unsigned i = 2; argv[i]; ++i)
         if (i >= 9 || !*argv[i]) return 0;
     return 1;
@@ -85,9 +85,9 @@ static int query_path(const char *path, char *const argv[])
         if (argv[3] || !*argv[2] || argv[2][0] == '-') return 0;
         size_t n = strnlen(argv[2], 65);
 #ifdef AEFD_DEVELOPMENT_CC
-        if (n >= 3 && n <= 63 && (!strcmp(argv[2] + n - 2, ".o") || !strcmp(argv[2] + n - 2, ".a")))
-            return argv[2][0] != '.' && !strstr(argv[2], "..") &&
-                strspn(argv[2], "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-") == n;
+        const char *leaf = aecc_leaf(argv[2], n);
+        if (leaf && (!strchr(leaf, '.') || (n >= 3 &&
+            (!strcmp(argv[2] + n - 2, ".o") || !strcmp(argv[2] + n - 2, ".a"))))) return 1;
 #endif
         return n <= 64 && strspn(argv[2], "abcdefghijklmnopqrstuvwxyz"
             "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == n;

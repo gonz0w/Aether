@@ -32,18 +32,7 @@ static unsigned aether_cc_source_count;
 struct aether_cc_include { const char *bytes; size_t size, at; };
 static struct aether_cc_include aether_cc_includes[16];
 
-static int aether_cc_name(const char *name, size_t size)
-{
-    if (size < 3 || size > 63 || name[size - 2] != '.' ||
-        !strchr("choa", name[size - 1])) return 0;
-    for (size_t i = 0; i < size; ++i) {
-        unsigned char ch = (unsigned char)name[i];
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-              (ch >= '0' && ch <= '9') || ch == '_' || (i && (ch == '.' || ch == '-')))) return 0;
-        if (i && ch == '.' && name[i - 1] == '.') return 0;
-    }
-    return 1;
-}
+#include "development-cc-arguments.h"
 
 static int aether_cc_include_open(const char *path, int flags, ...)
 {
@@ -51,7 +40,7 @@ static int aether_cc_include_open(const char *path, int flags, ...)
     const char *name = path;
     static const char prefix[] = "/aether/include/";
     if (!strncmp(path, prefix, sizeof prefix - 1)) name += sizeof prefix - 1;
-    if (!aether_cc_name(name, strlen(name))) { errno = EACCES; return -1; }
+    if (!aecc_leaf(name, strlen(name))) { errno = EACCES; return -1; }
     const char *bytes = NULL;
     size_t size = 0;
     for (unsigned i = 0; i < sizeof aether_cc_headers / sizeof *aether_cc_headers; ++i)

@@ -492,7 +492,9 @@ impl Peer {
     };
 }
 const fn namespace_request_limit(import_phase: u8) -> u32 {
-    if cfg!(native_development) {
+    if cfg!(fs_development_cc) {
+        16384
+    } else if cfg!(native_development) {
         8192
     } else if cfg!(native_package_import) {
         match import_phase {
@@ -503,6 +505,15 @@ const fn namespace_request_limit(import_phase: u8) -> u32 {
         }
     } else {
         256
+    }
+}
+
+#[cfg(all(test, native_development))]
+#[test]
+fn development_namespace_request_limit_is_compiler_scoped() {
+    let expected = if cfg!(fs_development_cc) { 16384 } else { 8192 };
+    for phase in 1..=8 {
+        assert_eq!(namespace_request_limit(phase), expected);
     }
 }
 /// Armed only across one exclusive Files call; pointers loan disjoint fixed-slot

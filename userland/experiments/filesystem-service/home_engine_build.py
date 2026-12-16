@@ -343,14 +343,14 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             role=package, bytes=package_bytes, sha256=inputs[str(package_elf)])
 
     if development:
-        mutations = 96 if development_make else 80
+        mutations = 192 if development_cc else 96 if development_make else 80
         package_file_bytes = dict(bytecount=49152, wc=102400, **{'toybox-dev': 200704})
         if development_make:
             package_file_bytes['make'] = 360448
         if development_cc:
-            package_file_bytes['local'] = 32832
+            package_file_bytes['local'] = 65600
         env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations))
-        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=32768 if development_cc else 4096, observed_objects=20)
+        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=16384 if development_cc else 8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=65536 if development_cc else 4096, observed_objects=40 if development_cc else 20)
     if hash_payload is not None:
         if import_role is not None:
             names = payload['NAMES']

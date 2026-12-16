@@ -50,7 +50,7 @@ static unsigned char *aecc_from_state(TCCState *state, size_t *size)
     }
     for (unsigned i = 0; i < 3; ++i) {
         Section *s = sections[i];
-        if (!s || s->data_offset > AETHER_CC_SLOT_BYTES ||
+        if (!s || s->data_offset > UINT16_MAX ||
             !aecc_alignment(s->sh_addralign) || (i < 2 && s->data_offset && !s->data)) return NULL;
         Section *r = s->reloc;
         if (!r) continue;
@@ -220,6 +220,7 @@ static int aether_cc_objects(const unsigned char *const *bytes, const size_t *si
         (void)type;
     }
     if (!text || main >= text || data > AETHER_CC_SLOT_BYTES - 24 - text ||
+        writable - data > UINT16_MAX ||
         AETHER_CC_DATA_DELTA % 16 || AETHER_CC_DATA_DELTA / 16 > UINT16_MAX) goto done;
     size_t size = 24 + text + data;
     output = calloc(1, size);

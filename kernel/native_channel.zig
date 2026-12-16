@@ -63,6 +63,10 @@ pub const Channel = struct {
         if (c.sustained) return -22;
         return c.createBounded(owner, 96);
     }
+    pub fn createDevelopmentCc(c: *Channel, owner: usize) i64 {
+        if (c.sustained) return -22;
+        return c.createBounded(owner, 192);
+    }
     pub fn createSession(c: *Channel, owner: usize) i64 {
         if (c.sustained) return -22;
         return c.createBounded(owner, 15);
@@ -472,4 +476,23 @@ test "import channel lifetime is explicit and preserves legacy limits" {
     try std.testing.expectEqual(@as(i64, -28), channel.createImport(10));
     try std.testing.expectEqual(@as(i64, -28), channel.create(10));
     try std.testing.expectEqual(@as(i64, -28), channel.createSession(10));
+}
+
+test "compiler channels keep distinct capabilities through doubled process lifetime" {
+    var channel = Channel{ .identity = 17 };
+    var previous: u64 = 0;
+    for (1..193) |generation| {
+        try std.testing.expect(channel.createDevelopmentCc(10) > 0);
+        try std.testing.expectEqual(@as(u64, generation), channel.generation);
+        const reader = channel.cap(0);
+        const writer = channel.cap(1);
+        if (previous != 0) try std.testing.expect(channel.lookup(10, previous) == null);
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, reader));
+        try std.testing.expectEqual(@as(i64, 0), channel.close(10, writer));
+        previous = reader;
+    }
+    const exhausted = channel;
+    try std.testing.expectEqual(@as(i64, -28), channel.createDevelopmentCc(10));
+    try std.testing.expectEqualDeep(exhausted, channel);
+    try std.testing.expectEqual(@as(i64, -28), channel.createImport(10));
 }

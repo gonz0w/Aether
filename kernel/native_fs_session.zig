@@ -412,7 +412,7 @@ const TestApplicationImage = struct {
 };
 
 test "compiler application requires AENFS018 and exact compiler reference" {
-    const rows = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 36864 + 8 + 32 + 32, 64 + 64 + 35151 + 4 };
+    const rows = [_]usize{ 64 + 64 + 1286 + 4, 64 + 64 + 666 + 4, 64 + 64 + 26428 + 69632 + 8 + 32 + 32, 64 + 64 + 35151 + 4 };
     const reference_length = rows[0] + rows[1] + rows[2] + rows[3];
     const nested_length = 192 + 3 * 4096 + 1;
     const allocator = std.testing.allocator;
@@ -432,26 +432,26 @@ test "compiler application requires AENFS018 and exact compiler reference" {
     for (0..3) |i| @memcpy(nested[192 + i * 4096 ..][0..4096], &image);
     const reference = raw[64 + 4096 + nested_length ..];
     var end: usize = 0;
-    for ([_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC3", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, rows, 0..) |tag, notice, length, index| {
+    for ([_]*const [8]u8{ "AEDEV001", "AEDEVWC1", "AEDEVCC4", "AEDEVMA1" }, [_]u32{ 1286, 666, 26428, 35151 }, rows, 0..) |tag, notice, length, index| {
         @memcpy(reference[end..][0..8], tag);
         for (0..6) |i| std.mem.writeInt(u32, reference[end + 8 + i * 4 ..][0..4], 1, .little);
         std.mem.writeInt(u32, reference[end + 8 ..][0..4], 64, .little);
         std.mem.writeInt(u32, reference[end + 12 ..][0..4], notice, .little);
         if (index == 2) {
-            for ([_]u32{ 36864, 8, 32, 32 }, 0..) |n, i|
+            for ([_]u32{ 69632, 8, 32, 32 }, 0..) |n, i|
                 std.mem.writeInt(u32, reference[end + 16 + i * 4 ..][0..4], n, .little);
-            const runner = reference[end + 64 + 64 + 26428 ..][0..36864];
+            const runner = reference[end + 64 + 64 + 26428 ..][0..69632];
             @memcpy(runner[0..4096], &image);
-            std.mem.writeInt(u64, runner[64 + 56 + 32 ..][0..8], 36864, .little);
-            std.mem.writeInt(u64, runner[64 + 56 + 40 ..][0..8], 36864, .little);
-            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 36864 ..][0..4], 4096, .little);
-            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 36864 + 4 ..][0..4], 65536, .little);
+            std.mem.writeInt(u64, runner[64 + 56 + 32 ..][0..8], 69632, .little);
+            std.mem.writeInt(u64, runner[64 + 56 + 40 ..][0..8], 69632, .little);
+            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 69632 ..][0..4], 4096, .little);
+            std.mem.writeInt(u32, reference[end + 64 + 64 + 26428 + 69632 + 4 ..][0..4], 131072, .little);
             std.mem.writeInt(u16, runner[56..58], 5, .little);
             const at = 64 + 4 * 56;
             std.mem.writeInt(u32, runner[at..][0..4], 1, .little);
             std.mem.writeInt(u32, runner[at + 4 ..][0..4], 6, .little);
-            std.mem.writeInt(u64, runner[at + 16 ..][0..8], 0x200000 + 69632, .little);
-            std.mem.writeInt(u64, runner[at + 40 ..][0..8], 32768, .little);
+            std.mem.writeInt(u64, runner[at + 16 ..][0..8], 0x200000 + 135168, .little);
+            std.mem.writeInt(u64, runner[at + 40 ..][0..8], 65536, .little);
             std.mem.writeInt(u64, runner[at + 48 ..][0..8], 4096, .little);
             std.mem.writeInt(u64, runner[64 + 32 ..][0..8], 280, .little);
             std.mem.writeInt(u64, runner[64 + 40 ..][0..8], 280, .little);

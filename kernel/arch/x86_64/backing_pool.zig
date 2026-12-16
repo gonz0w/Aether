@@ -235,11 +235,11 @@ test "compiler partition extends only the selected Owner within the fixed pool" 
         const make = try Partition.filesystemDevelopmentMake(owner, 11);
         try std.testing.expectEqual(stop, selected.first);
         try std.testing.expectEqual(make.first, selected.first);
-        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 10) 360 else 640), selected.count);
+        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 10) 392 else 640), selected.count);
         if (owner != 10) try std.testing.expectEqual(make.count, selected.count);
         stop += selected.count;
     }
-    try std.testing.expectEqual(@as(usize, 14312), stop);
+    try std.testing.expectEqual(@as(usize, 14344), stop);
     try std.testing.expect(stop <= geometry.pages);
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(11, 11));
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(0, 7));

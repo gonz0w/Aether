@@ -432,6 +432,12 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     if mawk:
         base.append("-ffile-prefix-map=" + str(SDK) + "=/sdk/aether")
     common = provider_flags(base, profile, helper=tool)
+    # Embedded tools must decode later process generations too, without
+    # becoming compiler callers or receiving the Make recipe role.
+    if development and (label == "development-cc" or
+                        (label in ("development-bytecount", "development-wc")
+                         and os.environ.get("AETHER_DEVELOPMENT_CC") == "1")):
+        common.append("-DAEFD_CC_GENERATIONS")
     recipes = make_entry and os.environ.get("AETHER_MAKE_RECIPES") == "1"
     if recipes:
         common.extend(("-DAEFD_MAKE_RECIPES", "-DAEFD_DEVELOPMENT_TIME"))

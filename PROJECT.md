@@ -7,6 +7,22 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native project directories and session limits (2026-12-16)
+
+For [#340](https://github.com/gonz0w/Aether/issues/340#issuecomment-7778743072)
+Cam approved one persistent directory level beneath `/home` on the compiler
+image. Zsh can create and list these directories and work with their files.
+Keep Make's content access to the home Makefile. Allow explicit project
+metadata, compiler inputs and one checked output, and named snapshots through
+the same sealed runner. No package root changes or new program file rights.
+
+Only this image may use 64 KiB per build file, program and private writable
+data, 40 observed objects, 192 mutations, 16384 filesystem requests and 96
+generations per eight reusable child slots. Keep one foreground command at
+a time. Allow 900 seconds for manual sessions plus bounded cleanup. Automated
+boots retain the 330/360-second limits. Allow a 160 KiB runner, 480 KiB
+compiler row, 960 KiB reference, 168 KiB of Owner code and 392 Owner pages.
+
 ## Local package builds and installation (2026-12-16)
 
 For [#318](https://github.com/gonz0w/Aether/issues/318) Cam approved

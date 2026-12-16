@@ -2852,6 +2852,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-PROJECTS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2160,
+      "command": "Build --with-cc. Run compiler, engine, FILE, process generation, launcher and package checks. Separately review project-seed, project-source, project-data, project-build, project-rebuild and project-cold before each offline boot. Stop on failure. Each boot allows 360 seconds including cleanup.",
+      "invariants": "Only development-cc supports one project directory level, 64 KiB files, 96 generations per child slot and extended manual sessions. Keep serialized foreground calls, scoped inputs, one output, immutable execution and the stopped export chain.",
+      "oracle": "Persist three directories, enumerate sources, deny deeper creation, build an object, library and program over 32 KiB each, and complete ten descendants. Rebuild only changed dependencies, install, remove the home copy, then verify and run after restart.",
+      "gaps": "One directory level, finite credits, no parallel jobs or general distribution. Generation exhaustion and the longer interactive deadline use host controls."
+    },
+    {
       "id": "AT-DEVELOPMENT-LOCAL-PACKAGES",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

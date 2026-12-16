@@ -101,6 +101,10 @@ int main(void)
     char *app[] = {"/bin/cc", "main.o", "lib.a", "-o", "app", NULL};
     assert(aefd_hash_arguments(output, "/bin/cc", archive, environment));
     assert(aefd_hash_arguments(output, "/bin/cc", app, environment));
+    char *project[] = {"/bin/cc", "-c", "src/main.c", "inc/api.h", "-o", "build/main.o", NULL};
+    assert(aefd_hash_arguments(output, "/bin/cc", project, environment));
+    project[5] = "build/../main.o";
+    assert(!aefd_hash_arguments(output, "/bin/cc", project, environment));
     archive[2] = "one.a";
     assert(!aefd_hash_arguments(output, "/bin/cc", archive, environment));
     archive[2] = "12345678901234.o";
@@ -111,7 +115,7 @@ int main(void)
     assert(!aefd_hash_arguments(output, "/bin/cc", archive, environment));
     archive[5] = "main.o";
     assert(aefd_hash_arguments(output, "/bin/cc", archive, environment));
-    const char *denied_outputs[] = {"Makefile", ".config", "a.c", "a.h", "a.o", "a.a", "-o", "../app", ""};
+    const char *denied_outputs[] = {"Makefile", ".config", "a.c", "a.h", "a.o", "a.a", "-o", "../app", "obj/Makefile", "obj/.file", "a/b/c", ""};
     for (unsigned i = 0; i < sizeof denied_outputs / sizeof *denied_outputs; ++i) {
         app[4] = (char *)denied_outputs[i];
         assert(!aefd_hash_arguments(output, "/bin/cc", app, environment));
@@ -128,7 +132,7 @@ int main(void)
     assert(!aefd_hash_arguments(output, "/bin/cc", compile, environment));
     link[2] = "main.o";
     assert(!aefd_hash_arguments(output, "/bin/cc", link, environment));
-    const char *bad[] = {"", "/home/more.c", "dir/x.c", "main.c", "a..c", ".b.c", "-b.c", "foo.o"};
+    const char *bad[] = {"", "/home/more.c", "dir/sub/x.c", "dir//x.c", "dir/../x.c", "main.c", "a..c", ".b.c", "-b.c", "foo.o"};
     for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
         units[2] = (char *)bad[i];
         assert(!aefd_hash_arguments(output, "/bin/cc", units, environment));

@@ -40,7 +40,7 @@ def main():
     profile = runpy.run_path(str(SOURCE / 'home_engine_build.py'))['select_profile'](
         False, False, False, False, False, 0, development=True, development_make=args.development_make, development_disk=args.development_disk, development_cc=args.development_cc)
     flags = ['--edition=2021', *[v for name in profile for v in ('--cfg', name)]]
-    mutations = 96 if args.development_make else 80
+    mutations = 192 if args.development_cc else 96 if args.development_make else 80
     env = dict(os.environ, AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations),
                DYLD_LIBRARY_PATH=str(Path(tools['rustc']['path']).parent.parent / 'lib'))
 
@@ -65,6 +65,7 @@ def main():
                          '--extern=filesystem_policy=' + str(work / 'libfilesystem_policy.rlib'),
                          '--test', SOURCE / 'service.rs', '-o', work / 'service-tests'])
     print(run('service', [work / 'service-tests', 'development_realtime']).decode(), end='')
+    print(run('request-limit', [work / 'service-tests', 'import_wire_actual_server_enforces_selected_complete_request_fence']).decode(), end='')
     run('service-lib', [rustc, *flags, '-Ldependency=' + str(work),
                        '--crate-name=filesystem_service', '--crate-type=lib',
                        '--extern=filesystem_policy=' + str(work / 'libfilesystem_policy.rlib'),
@@ -78,6 +79,8 @@ def main():
                'AETHER_FS_PACKAGE_IMPORT=1', 'AETHER_PACKAGE_IMPORT_PHASE=4', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(mutations)]
     if args.development_make:
         defines.append('AETHER_FS_DEVELOPMENT_MAKE=1')
+    if args.development_cc:
+        defines.append('AETHER_FS_DEVELOPMENT_CC=1')
     includes = [SOURCE, ROOT / 'user/storage/service-runtime', ROOT / 'user/storage/openzfs-volume']
     run('c-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
                     *['-D' + value for value in defines], *['-I' + str(path) for path in includes],
@@ -98,6 +101,18 @@ def main():
                   '-DAEFD_PACKAGE_IMPORT', '-DAEFD_EXTERNAL_STARTUP']
     if args.development_make and not args.development_disk:
         time_flags.extend(('-DAEFD_DEVELOPMENT_TIME', '-DAEFD_TIME_PROVIDER_TEST'))
+    identity_flags = ['-DAEFD_PACKAGE_HASH', '-DAEFD_PACKAGE_QUERY', '-DAEFD_PACKAGE_IMPORT']
+    if args.development_cc:
+        identity_flags.append('-DAEFD_DEVELOPMENT_CC')
+    run('identity-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                           *identity_flags, SOURCE / 'fd-process-identity-tests.c',
+                           '-o', work / 'identity-tests'])
+    run('identity', [work / 'identity-tests'])
+    if args.development_cc:
+        run('helper-identity-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                                      *identity_flags[:-1], '-DAEFD_CC_GENERATIONS',
+                                      SOURCE / 'fd-process-identity-tests.c', '-o', work / 'helper-identity-tests'])
+        run('helper-identity', [work / 'helper-identity-tests'])
     run('time-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
                        *time_flags, SOURCE / 'fd-client.c', SOURCE / 'fd-development-time-tests.c',
                        '-o', work / 'time-tests'])
@@ -120,17 +135,24 @@ def main():
 
     c_command = [tools['clang']['path'], '-std=c17', '-fsyntax-only',
                  *['-I' + str(path) for path in includes], SOURCE / 'development-result-tests.c']
+    base_defines = [value for value in defines if not value.startswith(('AETHER_FS_DEVELOPMENT_MAKE=', 'AETHER_FS_DEVELOPMENT_CC=', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS='))]
     for label, bad, diagnostic in (
-        ('c-deny-default-96', [value for value in defines if not value.startswith(('AETHER_FS_DEVELOPMENT_MAKE=', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS='))]
+        ('c-deny-default-96', [value for value in defines if not value.startswith(('AETHER_FS_DEVELOPMENT_MAKE=', 'AETHER_FS_DEVELOPMENT_CC=', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS='))]
             + ['AETHER_PACKAGE_HASH_SEED_MUTATIONS=96'], 'unchanged mutation bound'),
         ('c-deny-orphan-make', ['AETHER_FS_DEVELOPMENT_MAKE=1'], 'complete closed development selection'),
-        ('c-deny-make-80', [value for value in defines if not value.startswith(('AETHER_FS_DEVELOPMENT_MAKE=', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS='))]
+        ('c-deny-orphan-cc', ['AETHER_FS_DEVELOPMENT_CC=1'], 'requires embedded Make'),
+        ('c-deny-make-192', [*base_defines, 'AETHER_FS_DEVELOPMENT_MAKE=1', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=192'], 'exact mutation bound'),
+        ('c-deny-cc-96', [*base_defines, 'AETHER_FS_DEVELOPMENT_MAKE=1', 'AETHER_FS_DEVELOPMENT_CC=1', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=96'], 'exact mutation bound'),
+        ('c-deny-make-80', [value for value in defines if not value.startswith(('AETHER_FS_DEVELOPMENT_MAKE=', 'AETHER_FS_DEVELOPMENT_CC=', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS='))]
             + ['AETHER_FS_DEVELOPMENT_MAKE=1', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=80'], 'exact mutation bound'),
     ):
         deny(label, [*c_command, *['-D' + value for value in bad]], diagnostic)
     deny('rust-deny-orphan-make', [rustc, '--edition=2021', '--cfg', 'fs_development_make',
          '--crate-type=lib', SOURCE / 'home-native-result.rs', '-o', work / 'denied.rlib'],
          'complete closed development selection')
+    deny('rust-deny-orphan-cc', [rustc, '--edition=2021', '--cfg', 'fs_development_cc',
+         '--crate-type=lib', SOURCE / 'home-native-result.rs', '-o', work / 'denied-cc.rlib'],
+         'requires embedded Make')
     print('Development engine controls passed, including the C handoff and mixed-profile denials.')
 
 
