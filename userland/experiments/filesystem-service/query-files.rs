@@ -273,7 +273,7 @@ fn development_requires_stdin(path: &[u8]) -> bool {
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
 fn make_target(name: &[u8]) -> bool {
     #[cfg(fs_development_cc)]
-    if source::cc_name(name, true) && name.ends_with(b".o") {
+    if source::cc_name(name, true) && matches!(name.get(name.len() - 2..), Some(b".o" | b".a")) {
         return true;
     }
     (1..=64).contains(&name.len())
@@ -298,16 +298,26 @@ fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
     }
 }
 #[cfg(fs_development_cc)]
-fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
-    let start = if args.get(1) == Some(&b"-c".as_slice()) {
-        2
+fn compiler_end(args: &[&[u8]]) -> usize {
+    if args.len() >= 3 && args[args.len() - 2] == b"-o" {
+        args.len() - 2
     } else {
-        1
-    };
+        args.len()
+    }
+}
+#[cfg(fs_development_cc)]
+fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
+    if args.is_empty() || args.len() > 10 {
+        return Err(Error::Remote(-13));
+    }
+    let compile = args.get(1) == Some(&b"-c".as_slice());
+    let archive = args.get(1) == Some(&b"-ar".as_slice());
+    let start = if compile || archive { 2 } else { 1 };
     if args.len() == 1 {
         return Ok(start);
     }
-    let names = args.get(start..).ok_or(Error::Remote(-13))?;
+    let end = compiler_end(args);
+    let names = args.get(start..end).ok_or(Error::Remote(-13))?;
     if names.is_empty()
         || names.len() > 8
         || names
@@ -319,15 +329,36 @@ fn compiler_start(args: &[&[u8]]) -> Result<usize, Error> {
     }
     let sources = names.iter().filter(|name| name.ends_with(b".c")).count();
     let headers = names.iter().filter(|name| name.ends_with(b".h")).count();
-    if (start == 2 && sources == 1 && sources + headers == names.len())
-        || (start == 1
-            && (sources > 0 && sources + headers == names.len()
-                || names.iter().all(|name| name.ends_with(b".o"))))
-    {
-        Ok(start)
+    let objects = names.iter().filter(|name| name.ends_with(b".o")).count();
+    let archives = names.iter().filter(|name| name.ends_with(b".a")).count();
+    let valid = if compile {
+        sources == 1 && sources + headers == names.len()
+    } else if archive {
+        objects == names.len() && names.iter().all(|name| name.len() <= 15)
     } else {
-        Err(Error::Remote(-13))
+        sources > 0 && sources + headers == names.len()
+            || objects > 0 && objects + archives == names.len()
+    };
+    if !valid {
+        return Err(Error::Remote(-13));
     }
+    if end != args.len() {
+        let output = args[end + 1];
+        // The mode's required output suffix is disjoint from all permitted
+        // input suffixes. Program outputs cannot have a suffix at all.
+        if !source::cc_name(output, false)
+            || if compile {
+                !output.ends_with(b".o")
+            } else if archive {
+                !output.ends_with(b".a")
+            } else {
+                output.contains(&b'.') || output == b"Makefile"
+            }
+        {
+            return Err(Error::Remote(-13));
+        }
+    }
+    Ok(start)
 }
 
 #[cfg(fs_development_cc)]
@@ -336,6 +367,9 @@ struct CompilerGrant {
     committed: bool,
     names: [[u8; 64]; 8],
     lengths: [u8; 8],
+    output: [u8; 64],
+    output_length: u8,
+    output_opened: bool,
 }
 #[cfg(fs_development_cc)]
 impl CompilerGrant {
@@ -353,12 +387,16 @@ impl CompilerGrant {
             && cwd == source::PM
             && op == 16
             && dir == 16
-            && flags & !64 == 1
-            && self
-                .names
-                .iter()
-                .zip(self.lengths)
-                .any(|(name, length)| length != 0 && &name[..usize::from(length)] == path)
+            && (flags & !64 == 1
+                && self
+                    .names
+                    .iter()
+                    .zip(self.lengths)
+                    .any(|(name, length)| length != 0 && &name[..usize::from(length)] == path)
+                || !self.output_opened
+                    && self.output_length != 0
+                    && flags & !64 == (22 | (0o600 << 16))
+                    && &self.output[..usize::from(self.output_length)] == path)
     }
 }
 pub struct Files<T: Channel> {
@@ -1206,9 +1244,18 @@ impl<T: Channel> Files<T> {
                     committed: false,
                     names: [[0; 64]; 8],
                     lengths: [0; 8],
+                    output: [0; 64],
+                    output_length: 0,
+                    output_opened: false,
                 });
                 let grant = self.compiler.as_mut().ok_or(Error::Invalid)?;
-                for (i, name) in a.args[compiler_start(&a.args[..a.argc])?..a.argc]
+                let end = compiler_end(&a.args[..a.argc]);
+                if end != a.argc {
+                    let output = a.args[end + 1];
+                    grant.output[..output.len()].copy_from_slice(output);
+                    grant.output_length = output.len() as u8;
+                }
+                for (i, name) in a.args[compiler_start(&a.args[..a.argc])?..end]
                     .iter()
                     .enumerate()
                 {
@@ -1529,6 +1576,19 @@ impl<T: Channel> Files<T> {
                         || self.open_node(source::TOOLS_IMPORT))
                     {
                         return Err(-16);
+                    }
+                    #[cfg(fs_development_cc)]
+                    if self
+                        .compiler
+                        .as_ref()
+                        .is_some_and(|grant| grant.binding == binding && flags & 2 != 0)
+                    {
+                        // Consume before storage observations. An uncertain or
+                        // refused output open cannot replay the write grant.
+                        self.compiler.as_mut().unwrap().output_opened = true;
+                        self.descriptions
+                            .source
+                            .compiler_output(dir, &workspace[..b as usize])?;
                     }
                     #[cfg(fs_development)]
                     if flags & 16 != 0 {
@@ -1956,6 +2016,57 @@ mod development_command_tests {
             b"h.h",
         ];
         assert_eq!(compiler_start(&names), Ok(2));
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn compiler_archives_and_outputs_have_exact_shapes() {
+        for valid in [
+            vec![
+                b"/bin/cc".as_slice(),
+                b"-c",
+                b"one.c",
+                b"defs.h",
+                b"-o",
+                b"one.o",
+            ],
+            vec![
+                b"/bin/cc".as_slice(),
+                b"-ar",
+                b"one.o",
+                b"two.o",
+                b"-o",
+                b"lib.a",
+            ],
+            vec![b"/bin/cc".as_slice(), b"lib.a", b"one.o", b"-o", b"app"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"app"],
+            vec![b"/bin/cc".as_slice(), b"-ar", b"one.o"],
+        ] {
+            assert!(compiler_start(&valid).is_ok(), "{valid:?}");
+            assert!(compiler_end(&valid) <= valid.len());
+        }
+        for bad in [
+            vec![b"/bin/cc".as_slice(), b"-o", b"app"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"Makefile"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"one.c"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"defs.h"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"../app"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"/home/app"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"-o", b"app.exe"],
+            vec![b"/bin/cc".as_slice(), b"-c", b"one.c", b"-o", b"lib.a"],
+            vec![b"/bin/cc".as_slice(), b"-ar", b"one.o", b"-o", b"one.o"],
+            vec![b"/bin/cc".as_slice(), b"-ar", b"one.c"],
+            vec![b"/bin/cc".as_slice(), b"-ar", b"long-object-name.o"],
+            vec![b"/bin/cc".as_slice(), b"-ar", b"lib.a"],
+            vec![b"/bin/cc".as_slice(), b"lib.a"],
+            vec![b"/bin/cc".as_slice(), b"one.c", b"lib.a"],
+            vec![b"/bin/cc".as_slice(), b"one.o", b"lib.a", b"lib.a"],
+            vec![b"/bin/cc".as_slice(), b"-o", b"app", b"one.c"],
+        ] {
+            assert!(compiler_start(&bad).is_err(), "{bad:?}");
+        }
+        assert!(make_target(b"lib.a"));
+        assert!(!make_target(b"../lib.a"));
     }
     #[cfg(fs_development_cc)]
     #[test]

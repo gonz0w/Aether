@@ -14,14 +14,18 @@
 #define AETHER_CC_DATA_DELTA 65536U
 #endif
 #include "development-cc-link.h"
+#include "development-cc-archive.h"
 
 static int link_files(int argc, char **argv)
 {
     const unsigned char *bytes[8] = {0};
     size_t sizes[8];
+    const char *names[8];
     int result = 3;
     if (argc < 3 || argc > 10) return 3;
     for (int i = 2; i < argc; ++i) {
+        const char *base = strrchr(argv[i], '/');
+        names[i - 2] = base ? base + 1 : argv[i];
         FILE *input = fopen(argv[i], "rb");
         unsigned char *raw = malloc(AETHER_CC_SLOT_BYTES + 1);
         bytes[i - 2] = raw;
@@ -30,20 +34,24 @@ static int link_files(int argc, char **argv)
         int bad = ferror(input);
         if (fclose(input) || bad) goto done;
     }
-    result = aether_cc_objects(bytes, sizes, argc - 2);
+    result = !strcmp(argv[1], "ar") ? aecc_archive(names, bytes, sizes, argc - 2) :
+             !strcmp(argv[1], "inputs") ? aecc_link_inputs(names, bytes, sizes, argc - 2) :
+             aether_cc_objects(bytes, sizes, argc - 2);
 done:
     for (int i = 2; i < argc; ++i) free((void *)bytes[i - 2]);
     return result;
 }
 int main(int argc, char **argv)
 {
-    if (argc >= 2 && !strcmp(argv[1], "link")) return link_files(argc, argv);
+    if (argc >= 2 && (!strcmp(argv[1], "link") || !strcmp(argv[1], "ar") ||
+                      !strcmp(argv[1], "inputs"))) return link_files(argc, argv);
     if (argc != 2) return 3;
     TCCState *state = tcc_new();
     if (!state) return 3;
     state->nostdinc = 1; state->nostdlib = 1;
     if (tcc_set_output_type(state, TCC_OUTPUT_OBJ)) return 3;
     const char *name = argv[1];
+    char chain[128];
     const char *source = "extern int puts(const char*); int main(void){puts(\"hi\");return 42;}";
     if (!strcmp(name, "named"))
         source = "int datum=1; int main(void){return ++datum;}";
@@ -66,6 +74,24 @@ int main(int argc, char **argv)
         source = "int datum=39; static int local=1; int helper(void){return ++local;}";
     else if (!strcmp(name, "object-changed"))
         source = "int datum=40; static int local=1; int helper(void){return ++local;}";
+    else if (!strcmp(name, "object-ar-main"))
+        source = "extern int first(void); int main(void){return first();}";
+    else if (!strcmp(name, "object-ar-first"))
+        source = "extern int second(void); int first(void){return second()+1;}";
+    else if (!strcmp(name, "object-ar-second"))
+        source = "int second(void){return 41;}";
+    else if (!strcmp(name, "object-ar-unused"))
+        source = "extern int unavailable(void); int main(void){return unavailable();}";
+    else if (!strcmp(name, "object-ar-chain-root"))
+        source = "extern int n0(void); int main(void){return n0();}";
+    else if (strlen(name) == 16 && !strncmp(name, "object-ar-chain", 15) &&
+             name[15] >= '0' && name[15] <= '7') {
+        int n = name[15] - '0';
+        if (n == 7) snprintf(chain, sizeof chain, "int n%d(void){return 42;}", n);
+        else snprintf(chain, sizeof chain, "extern int n%d(void); int n%d(void){return n%d();}", n + 1, n, n + 1);
+        source = chain;
+    } else if (!strcmp(name, "object-ar-big"))
+        source = "char storage[3000]={1}; int helper(void){return storage[0];}";
     else if (!strcmp(name, "object-bss"))
         source = "int datum; static char storage[4097]; int helper(void){return ++storage[4096];}";
     else if (!strcmp(name, "object-common")) {

@@ -59,7 +59,12 @@ class DevelopmentCCBuilder(unittest.TestCase):
 
     def test_libc_jump_targets_and_order(self):
         names = ('read write close __errno_location strcmp strncmp strlen memcpy memmove '
-                 'memset memcmp strchr getenv puts putchar').split()
+                 'memset memcmp strchr getenv puts putchar '
+                 'malloc free calloc realloc atoi memchr strrchr strstr strcpy strncpy '
+                 'isalnum isalpha isblank iscntrl isdigit isgraph islower isprint '
+                 'ispunct isspace isupper isxdigit tolower toupper getchar fread fwrite '
+                 'ferror feof fflush fgetc fputc fgets fputs '
+                 '__aether_stdin __aether_stdout __aether_stderr').split()
         raw = image()
         symbols = [f'aether_cc_enter T {0x206000 + len(names) * 8:x}']
         for index, name in enumerate(names):
@@ -131,6 +136,60 @@ class DevelopmentCompiler(unittest.TestCase):
         binary = Path(os.environ['AETHER_CC_HOST_COMPILER']).absolute()
         return subprocess.run([binary, *args], input=source, cwd=cwd,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)
+
+    def test_named_outputs_and_lazy_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def build(*args):
+                result = self.compile(b'', *args, cwd=root)
+                self.assertEqual(result.returncode, 0, (args, result.stderr))
+                self.assertEqual(result.stdout, b'')
+                return (root / args[-1]).read_bytes()
+
+            sources = {
+                'main': 'extern int first(void); int main(void){return first();}',
+                'first': 'extern int second(void); int first(void){return second();}',
+                'second': 'int second(void){return 7;}',
+                'unused': 'extern int missing(void); int main(void){return missing();}',
+            }
+            for name, source in sources.items():
+                (root / (name + '.c')).write_text(source)
+                build('-c', name + '.c', '-o', name + '.o')
+            args = ('-ar', 'second.o', 'first.o', 'unused.o')
+            archive = build(*args, '-o', 'lib.a')
+            self.assertTrue(archive.startswith(b'!<arch>\nsecond.o/'))
+            self.assertEqual(self.compile(b'', *args, cwd=root).stdout, archive)
+            linked = build('main.o', 'lib.a', '-o', 'app')
+            record(linked)
+            self.assertEqual(linked, self.compile(b'', 'main.o', 'first.o', 'second.o', cwd=root).stdout)
+            for bad in (archive[:-1], archive + b'x', archive[:8], archive.replace(b'first.o/', b'../st.o/'),
+                        archive.replace(b'unused.o/', b'second.o/'), archive.replace(b'100644', b'100777'),
+                        archive.replace(b'missing', b'invalid')):
+                (root / 'lib.a').write_bytes(bad)
+                failed = self.compile(b'', 'main.o', 'lib.a', '-o', 'app', cwd=root)
+                self.assertEqual((failed.returncode, failed.stdout), (2, b''))
+                self.assertEqual((root / 'app').read_bytes(), linked)
+            for args in [('-ar', 'main.c'), ('-ar', 'second.o', '-o', 'main.o'),
+                         ('-c', 'main.c', '-o', 'app'), ('main.c', '-o', 'Makefile'),
+                         ('main.c', '-o', 'main.c'), ('main.o', '-o', '../outside'),
+                         ('-o', 'app'), ('main.c', '-o'), ('main.c', '-o', 'app', 'main.o')]:
+                failed = self.compile(b'', *args, cwd=root)
+                self.assertEqual((failed.returncode, failed.stdout), (2, b''), args)
+            self.assertEqual((root / 'main.c').read_text(), sources['main'])
+
+    def test_recase_library_and_package_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for file in (ROOT / 'sys-init/examples/recase').iterdir():
+                (root / file.name).write_bytes(file.read_bytes())
+            (root / 'bytecount.c').write_bytes((ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c').read_bytes())
+            for command in ('-c main.c -o main.o', '-c map.c mode.h -o map.o',
+                            '-ar map.o -o libcase.a', 'main.o libcase.a -o recase', 'bytecount.c -o bc'):
+                result = self.compile(b'', *command.split(), cwd=root)
+                self.assertEqual((result.returncode, result.stdout), (0, b''), result.stderr)
+            for program in ('recase', 'bc'):
+                record((root / program).read_bytes())
 
     def test_persistent_objects_and_large_writable_program(self):
         with tempfile.TemporaryDirectory() as temp:

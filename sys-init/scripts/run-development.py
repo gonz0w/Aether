@@ -160,9 +160,9 @@ RECIPE_INPUTS = {
 }
 
 
-def package_inputs():
+def package_inputs(part=slice(None)):
     path = ROOT / 'pkg-mgr/recipes/bytecount/bytecount.c'
-    return source_inputs(path, '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e')
+    return source_inputs(path, '257dc3ebecc91aa28d2f6819d27507591331e9256e436c9bcbb1a0f2c740a57e', part)
 
 
 def source_inputs(path, digest, part=slice(None)):
@@ -200,18 +200,71 @@ STATS_PARTS = {
 }
 
 
-def stats_inputs(mode):
+RECASE = {
+    'Makefile': '65a546dcd14391fa6b935b88487332f5f010cfffa0822b05cdfb6164a020a6d4',
+    'main.c': '7e4e4464c8448f8f6859a908dbb169d74dbd6cf838d4211e4b51ff3962ecf471',
+    'map.c': 'ec383ebbef46b753f12eac5f2b1b2ea64a48fe389284e0b10b6863ab29cea448',
+    'mode.h': '1c916fbb2a76cfaa4181019a0b653c7475cd6cb832b81de597b8c1f0255c0b5b',
+}
+
+
+def example_inputs(mode):
+    if mode in ('library-first', 'library-last'):
+        return package_inputs(slice(1144) if mode == 'library-first' else slice(1144, None))
+    if mode == 'library-source':
+        example, pins = 'recase', RECASE
+        parts = ((name, slice(None)) for name in pins)
+    else:
+        example, pins = 'stats', STATS
+        parts = STATS_PARTS[mode]
     lines = []
-    for name, part in STATS_PARTS[mode]:
-        lines.extend(source_inputs(ROOT / 'sys-init/examples/stats' / name, STATS[name], part))
+    for name, part in parts:
+        lines.extend(source_inputs(ROOT / 'sys-init/examples' / example / name, pins[name], part))
         write = b'>>' if part.start else b'>'
         lines.append(b'print -rn -- "$src" %s %s; print "FILE %s $? ${#src}"\r'
                      % (write, name.encode(), name.encode()))
     return tuple(lines)
 
 
-CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed')
+LIBRARY_STAGES = ('library-seed', 'library-source', 'library-first', 'library-last',
+                  'library-build', 'library-rebuild')
+CC_SEEDS = ('cc-seed', 'link-seed', 'object-seed', 'library-seed')
 CC_INPUTS = {
+    'library-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
+    'library-source': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
+    'library-first': (
+        READ_CLOCK,
+        b'print -rn -- "$src" > bytecount.c; print "FIRST $? ${#src}"\r',
+        b'exit 0\r',
+    ),
+    'library-last': (
+        READ_CLOCK,
+        b'print -rn -- "$src" >> bytecount.c; print "LAST $? ${#src}"\r',
+        b'print "AeTher 42" > input\r',
+        b'exit 0\r',
+    ),
+    'library-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile all; print "BUILD $?"\r',
+        b'/bin/run recase < input > result; print "CASE $?"\r',
+        b'cat result; print "UPPER $?"\r',
+        b'/bin/run bc --decimal < result > size; print "BC $?"\r',
+        b'cat size; print "COUNT $?"\r',
+        b'exit 0\r',
+    ),
+    'library-rebuild': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile recase; print "SKIP $?"\r',
+        b"print '#define MAP tolower' > mode.h\r",
+        b'[[ mode.h -nt map.o ]]; print "STALE $?"\r',
+        b'/pkg/make -f/home/Makefile all; print "REBUILD $?"\r',
+        b'/bin/cc main.o libcase.a -o input; print "PROTECT $?"\r',
+        b'print broken > broken.a\r',
+        b'/bin/cc main.o broken.a -o recase; print "INVALID $?"\r',
+        b'/bin/run recase < input > result; print "RUN $?"\r',
+        b'cat result; print "LOWER $?"\r',
+        b'exit 0\r',
+    ),
     'object-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
     'object-prepare': (READ_CLOCK, b'pkg verify make; print "MV $?"\r', b'exit 0\r'),
     'object-main': (
@@ -339,7 +392,26 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'object-seed':
+    if mode == 'library-source':
+        children = 0
+        markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 248', b'FILE main.c 0 403',
+                   b'FILE map.c 0 210', b'FILE mode.h 0 64')
+    elif mode in ('library-first', 'library-last'):
+        children = 0
+        markers = (b'FIRST 0 1144' if mode == 'library-first' else b'LAST 0 1144',)
+    elif mode in ('library-build', 'library-rebuild'):
+        children = 8
+        recipes = [b'/bin/cc -c map.c mode.h -o map.o', b'/bin/cc -ar map.o -o libcase.a',
+                   b'/bin/cc main.o libcase.a -o recase']
+        if mode == 'library-build':
+            recipes.insert(0, b'/bin/cc -c main.c -o main.o')
+            recipes.append(b'/bin/cc bytecount.c -o bc')
+            markers = (b'BUILD 0', b'CASE 0', b'AETHER 42\nUPPER 0', b'BC 0', b'10\nCOUNT 0')
+        else:
+            markers = (b"make: 'recase' is up to date.", b'SKIP 0', b'STALE 0', b'REBUILD 0',
+                       b'PROTECT 2', b'INVALID 2', b'RUN 0', b'aether 42\nLOWER 0')
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == recipes, 'unexpected Make recipe order')
+    elif mode in ('object-seed', 'library-seed'):
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0',)
     elif mode == 'object-prepare':
@@ -602,8 +674,8 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
-    if mode in STATS_PARTS:
-        inputs = inputs[:1] + stats_inputs(mode) + inputs[1:]
+    if mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4]:
+        inputs = inputs[:1] + example_inputs(mode) + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
     if args.fixture or mode == 'failure':
         session.mkdir(mode=0o700)
@@ -655,6 +727,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in LIBRARY_STAGES[1:]
+                         or previous['mode'] == LIBRARY_STAGES[LIBRARY_STAGES.index(mode) - 1])
                     and (mode != 'object-prepare' or previous['mode'] == 'object-seed')
                     and (mode != 'object-main' or previous['mode'] == 'object-prepare')
                     and (mode != 'object-build' or previous['mode'] == 'object-main')

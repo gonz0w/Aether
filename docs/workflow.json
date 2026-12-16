@@ -2832,6 +2832,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-LIBRARIES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2160,
+      "command": "Build --with-cc. Run compiler, archive, FILE and launcher controls, then separately review library-seed, library-source, library-first, library-last, library-build and library-rebuild before each offline boot. Stop on failure. Each boot allows 360 seconds including cleanup.",
+      "invariants": "Keep the compiler limits and one foreground recipe. Read only declared inputs. Permit a single named compiler output, replacing only a recognized same-kind artifact after compilation. Preserve the exact stopped export chain.",
+      "oracle": "One Make invocation builds recase from objects and a static archive plus unchanged bytecount. Run both. Skip unchanged work, change one header, rebuild only the dependent object, archive and executable. Reject an unrelated overwrite and malformed archive, then check the updated output and clean halt.",
+      "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

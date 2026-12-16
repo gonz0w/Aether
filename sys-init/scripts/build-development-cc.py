@@ -236,7 +236,8 @@ pub fn main() !void {
                    config_sha256=sha(src / 'config.h'), recipe_sha256=sha(Path(__file__)),
                    provider_sha256=sha(SOURCE / 'r1-zsh-source.py'), patches=[],
                    exports=exports, sources={name: sha(SOURCE / name) for name in ('development-cc.c',
-                            'development-cc-headers.h', 'development-cc-link.h', 'development-cc-object.h', 'development-cc-exports.def',
+                            'development-cc-arguments.h', 'development-cc-archive.h', 'development-cc-headers.h',
+                            'development-cc-link.h', 'development-cc-object.h', 'development-cc-exports.def',
                             'development-cc-runner.c', 'development-cc-slot.S', 'development-cc-format.h')})
     (work / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(json.dumps(receipt))

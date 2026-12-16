@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* The pinned upstream compiler remains one translation unit. Its generated
- * bytes are copied to inherited stdout and are never executed here. */
+ * bytes are published only after validation and never executed here. */
 #define ONE_SOURCE 1
 #include "tcc.h"
 #include "development-cc-headers.h"
@@ -18,7 +18,9 @@
 #undef bss_section
 #undef symtab_section
 #include "development-cc-format.h"
+#include "development-cc-arguments.h"
 #include "development-cc-link.h"
+#include "development-cc-archive.h"
 
 /* This compiler has no wall-clock grant. TinyCC reaches time() only for its
  * calendar macros. Reject them through its active compilation error boundary
@@ -29,21 +31,12 @@ time_t time(time_t *out)
     _tcc_error("calendar macros are unsupported");
 }
 
-static int aether_cc_load(int argc, char **argv, int compile, int *objects)
+static int aether_cc_load(const struct aecc_command *cmd, char **argv)
 {
-    if (argc < 2 || argc > (int)AETHER_CC_SOURCES + 1) return 0;
-    unsigned units = 0;
-    for (int i = 1; i < argc; ++i) {
-        size_t size = strnlen(argv[i], 64);
-        if (!aether_cc_name(argv[i], size)) return 0;
-        int object = argv[i][size - 1] == 'o';
-        if (i == 1) *objects = object;
-        if (object != *objects || (object && compile)) return 0;
-        units += argv[i][size - 1] == 'c';
+    for (unsigned i = cmd->first; i < cmd->first + cmd->count; ++i) {
+        size_t size = strlen(argv[i]);
         for (unsigned j = 0; j < sizeof aether_cc_headers / sizeof *aether_cc_headers; ++j)
             if (!strcmp(argv[i], aether_cc_headers[j].name)) return 0;
-        for (unsigned j = 0; j < aether_cc_source_count; ++j)
-            if (!strcmp(argv[i], aether_cc_sources[j].name)) return 0;
         struct aether_cc_source *source = &aether_cc_sources[aether_cc_source_count];
         memcpy(source->name, argv[i], size + 1);
         char *bytes = malloc(AETHER_CC_SLOT_BYTES + 1);
@@ -61,17 +54,19 @@ static int aether_cc_load(int argc, char **argv, int compile, int *objects)
             if ((size_t)n > AETHER_CC_SLOT_BYTES + 1 - used) { valid = 0; break; }
             used += (size_t)n;
         }
-        if (close(fd) || !valid || used > AETHER_CC_SLOT_BYTES || !used || (!object && memchr(bytes, 0, used))) return 0;
+        if (close(fd) || !valid || used > AETHER_CC_SLOT_BYTES || !used || (!cmd->binary && memchr(bytes, 0, used))) return 0;
         bytes[used] = 0;
         source->size = used;
     }
-    return *objects || (compile ? units == 1 : units > 0);
+    return 1;
 }
 
 int main(int argc, char **argv)
 {
     char *source = NULL;
-    int objects = 0, compile = argc > 1 && !strcmp(argv[1], "-c");
+    struct aecc_command cmd;
+    if (!aecc_parse(argv, &cmd)) return 2;
+    aecc_output = cmd.output;
     int result = 2;
     TCCState *state = NULL;
     if (argc == 1) {
@@ -80,17 +75,20 @@ int main(int argc, char **argv)
         size_t bytes = fread(source, 1, AETHER_CC_SLOT_BYTES + 1, stdin);
         if (ferror(stdin) || !bytes || bytes > AETHER_CC_SLOT_BYTES || memchr(source, 0, bytes)) goto done;
         source[bytes] = 0;
-    } else if (!aether_cc_load(argc - compile, argv + compile, compile, &objects)) {
+    } else if (!aether_cc_load(&cmd, argv)) {
         goto done;
     }
-    if (objects) {
+    if (cmd.binary) {
+        const char *names[AETHER_CC_SOURCES];
         const unsigned char *bytes[AETHER_CC_SOURCES];
         size_t sizes[AETHER_CC_SOURCES];
         for (unsigned i = 0; i < aether_cc_source_count; ++i) {
+            names[i] = aether_cc_sources[i].name;
             bytes[i] = (const unsigned char *)aether_cc_sources[i].bytes;
             sizes[i] = aether_cc_sources[i].size;
         }
-        result = aether_cc_objects(bytes, sizes, aether_cc_source_count);
+        result = cmd.archive ? aecc_archive(names, bytes, sizes, cmd.count)
+                             : aecc_link_inputs(names, bytes, sizes, cmd.count);
         goto done;
     }
     state = tcc_new();
@@ -109,7 +107,7 @@ int main(int argc, char **argv)
             }
         }
     }
-    result = compile ? aether_cc_object(state) : aether_cc_link(state);
+    result = cmd.compile ? aether_cc_object(state) : aether_cc_link(state);
 done:
     free(source);
     if (state) tcc_delete(state);
