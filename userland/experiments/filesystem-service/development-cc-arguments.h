@@ -30,7 +30,65 @@ static const char *aecc_leaf(const char *path, size_t size)
     return slash + 1;
 }
 
-static int aecc_parse(char *const argv[], struct aecc_command *cmd)
+/* Grant lists are validated before the committed launch is sent. FILE remains
+ * the authority for resolving names and deriving the corresponding grants. */
+struct aecc_run { unsigned program; };
+
+static int aecc_run_list(const char *list, unsigned limit, char names[5][64], unsigned *count)
+{
+    unsigned entries = 0;
+    for (;;) {
+        const char *comma = strchr(list, ',');
+        size_t size = comma ? (size_t)(comma - list) : strlen(list);
+        if (!size || size > 63 || entries == limit) return 0;
+        char name[64];
+        memcpy(name, list, size);
+        name[size] = 0;
+        if (!aecc_leaf(name, size)) return 0;
+        for (unsigned i = 0; i < *count; ++i)
+            if (!strcmp(name, names[i])) return 0;
+        memcpy(names[(*count)++], name, size + 1);
+        ++entries;
+        if (!comma) return 1;
+        list = comma + 1;
+    }
+}
+
+static inline int aecc_run_parse(char *const argv[], struct aecc_run *cmd)
+{
+    *cmd = (struct aecc_run){.program = 1};
+    unsigned argc = 0;
+    while (argv[argc]) {
+        if (argc == 9 || !argv[argc][0]) return 0;
+        ++argc;
+    }
+    if (argc == 1) return 1; /* inherited executable and streams */
+    char names[5][64];
+    unsigned count = 0;
+    if (!strcmp(argv[1], "--read")) {
+        if (argc < 4 || !aecc_leaf(argv[2], strnlen(argv[2], 64))) return 0;
+        cmd->program = 3;
+    } else {
+        if (!strncmp(argv[cmd->program], "--read=", 7)) {
+            if (!aecc_run_list(argv[cmd->program] + 7, 2, names, &count)) return 0;
+            if (++cmd->program == argc) return 0;
+        }
+        if (!strncmp(argv[cmd->program], "--create=", 9)) {
+            if (!aecc_run_list(argv[cmd->program] + 9, 3, names, &count)) return 0;
+            if (++cmd->program == argc) return 0;
+        }
+    }
+    const char *program = argv[cmd->program];
+    if (program[0] == '@') {
+        const char *local = program + 1;
+        size_t length = strnlen(local, 25);
+        if (!length || length > 24 || *local < 'a' || *local > 'z' ||
+            strspn(local, "abcdefghijklmnopqrstuvwxyz0123456789-") != length) return 0;
+    } else if (!aecc_leaf(program, strnlen(program, 64))) return 0;
+    return 1; /* Program arguments are never interpreted as grant options. */
+}
+
+static inline int aecc_parse(char *const argv[], struct aecc_command *cmd)
 {
     *cmd = (struct aecc_command){.first = 1};
     if (!argv[1]) return 1; /* inherited source and output */

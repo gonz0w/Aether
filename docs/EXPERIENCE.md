@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#348 comm port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-comm)
+preserves the upstream tab-separated stdout format and writes plain text
+to each selected output in split mode. Errors and usage go to stderr.
+The package usage line names the optional read and create lists. Existing
+serial prompts and boot records stay unchanged.
+
 The [#345 puff port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-puff)
 retains upstream diagnostics on stderr and binary output on stdout. The
 example redirects output to a file and prints only known ASCII results.

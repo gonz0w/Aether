@@ -162,6 +162,32 @@ class Compiler(unittest.TestCase):
         self.assertEqual(contents, [(ROOT / 'sys-init/examples/lines' / name).read_bytes()
                                     for name in runner.LINES])
 
+    def test_comm_transfer(self):
+        received = {}
+        for mode, parts in runner.COMM_PARTS.items():
+            lines = runner.example_inputs(mode)
+            self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
+            for line in lines:
+                self.assertTrue(len(line) <= 71 and line.endswith(b'\r'))
+                self.assertTrue(all(32 <= c < 127 for c in line[:-1]))
+            for name, _ in parts:
+                self.assertEqual(lines[0], b"src=''\r")
+                lines = lines[1:]
+                append = name in received
+                data = received.setdefault(name, bytearray())
+                while lines[0].startswith(b"src+=$'"):
+                    data.extend(codecs.escape_decode(lines[0][7:-2])[0])
+                    lines = lines[1:]
+                self.assertIn((b' >> ' if append else b' > ') + name.encode() + b';', lines[0])
+                lines = lines[1:]
+            self.assertFalse(lines)
+            with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+                runner.example_inputs(mode)
+        self.assertEqual(set(received), {'comm.c', 'Makefile', 'LICENSE'})
+        for name, data in received.items():
+            self.assertEqual(data, (ROOT / 'pkg-mgr/recipes/comm' / name).read_bytes())
+        self.assertEqual(bundle._digest(received['LICENSE']), bundle.WC_LICENSE)
+
     def test_puff_transfer(self):
         lines = runner.puff_inputs()
         self.assertLess(sum(map(len, lines + runner.CC_INPUTS['puff-prepare'])), 1900)
@@ -222,7 +248,20 @@ class Compiler(unittest.TestCase):
                    b'/bin/cc build/main.o build/liblines.a -o lines\n')
         rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
                    b'/bin/cc main.o libcase.a -o recase\n')
+        split = b'L\nant\nbee\nyak\nLEFT 0\nR\ncat\nhen\nRIGHT 0\nC\nbee\nfox\nBOTH 0\n'
         checks = [
+            ('comm-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
+            ('comm-first', 0, b'\nFILE Makefile 0 71\nFILE comm.c 0 1180\n'),
+            ('comm-next', 0, b'\nFILE comm.c 0 1280\n'),
+            ('comm-last', 0, b'\nFILE comm.c 0 593\nFILE LICENSE 0 666\nLEFT 0\nRIGHT 0\n'),
+            ('comm-build', 4, b'\n/bin/cc comm.c -o comm\nBUILD 0\n'
+             b"make: 'comm' is up to date.\nSKIP 0\nHOME 0\n" + split +
+             b'installed comm local\nADD 0\nREMOVE 0\n'),
+            ('comm-cold', 6, b'\nGONE 0\nverified comm local\nVERIFY 0\n'
+             b'OLD\nant\nbee\nyak\ncat\nhen\nbee\nfox\nSAVED 0\nRUN 0\nFILTER 0\n'
+             b'S\nbee\nfox\nTEXT 0\ncomm: cannot read b\nDENIED 1\ncomm: cannot read lost\n'
+             b'MISSING 1\ncomm: cannot create q\nNOOUT 1\ncomm: cannot create x\n'
+             b'EXISTS 1\nABSENT 0\n' + split),
             ('puff-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
             ('puff-prepare', 1, b'\nRULES 0 176\nHELPER 0 597\nCOPY 0\n'),
             ('puff-source', 3, b'\nCORE 0\nHEADER 0\nCLI 0\nINPUT 0\nSHORT 0\n'),
@@ -310,6 +349,13 @@ class Compiler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
             failures = {
+                'comm-last': [(b'666', b'665')],
+                'comm-build': [(b'comm.c -o comm', b'a.c -o comm'), (b'REMOVE 0', b'REMOVE 1'),
+                               (b'bee\nyak', b'yak'), (b'cat\nhen', b'cat\nhen\nextra')],
+                'comm-cold': [(b'GONE 0', b'GONE 1'), (b'EXISTS 1', b'EXISTS 0'),
+                              (b'SAVED 0', b'SAVED 1'), (b'DENIED 1', b'DENIED 0'),
+                              (b'MISSING 1', b'MISSING 0'), (b'NOOUT 1', b'NOOUT 0'),
+                              (b'ABSENT 0', b'ABSENT 1'), (b'bee\nfox', b'bee\nhen')],
                 'puff-prepare': [(b'597', b'596')],
                 'puff-source': [(b'CORE 0', b'CORE 1')],
                 'puff-build': [(b'pufftest.o', b'puff.o'), (b'SKIP 0', b'/bin/cc x.c\nSKIP 0'),

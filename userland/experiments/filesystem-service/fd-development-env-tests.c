@@ -177,6 +177,28 @@ int main(void)
     limit[9] = NULL;
     limit[4] = "";
     assert(!aefd_hash_arguments(output, "/bin/run", limit, environment));
+    char *multi[] = {"/bin/run", "--read=left,right", "--create=only-left,only-right,common", "@comm", "left", "right", "only-left", "only-right", "common", NULL};
+    assert(aefd_hash_arguments(output, "/bin/run", multi, environment));
+    assert(output[0] == 9 && output[2] == 6);
+    const char *bad_lists[] = {"--read=", "--read=left,", "--read=,right", "--read=left,,right", "--read=left,right,third", "--read=left,left", "--read=../left", "--read=/home/left", "--read=a/b/c", "--read=.left"};
+    for (unsigned i = 0; i < sizeof bad_lists / sizeof *bad_lists; ++i) {
+        multi[1] = (char *)bad_lists[i];
+        assert(!aefd_hash_arguments(output, "/bin/run", multi, environment));
+    }
+    multi[1] = "--read=left,right";
+    const char *bad_creates[] = {"--create=", "--create=a,", "--create=a,,b", "--create=a,b,c,d", "--create=a,a", "--create=left", "--create=a,right", "--read=other", "--create=../out"};
+    for (unsigned i = 0; i < sizeof bad_creates / sizeof *bad_creates; ++i) {
+        multi[2] = (char *)bad_creates[i];
+        assert(!aefd_hash_arguments(output, "/bin/run", multi, environment));
+    }
+    multi[1] = "--create=out"; multi[2] = "--read=left";
+    assert(!aefd_hash_arguments(output, "/bin/run", multi, environment));
+    char *read_only[] = {"/bin/run", "--read=src/left,src/right", "comm", "--create=arg", NULL};
+    char *create_only[] = {"/bin/run", "--create=out/left,out/right,out/common", "@comm", NULL};
+    assert(aefd_hash_arguments(output, "/bin/run", read_only, environment));
+    assert(aefd_hash_arguments(output, "/bin/run", create_only, environment));
+    read_only[2] = NULL;
+    assert(!aefd_hash_arguments(output, "/bin/run", read_only, environment));
     named[1] = "app";
     named[2] = "--read";
     assert(aefd_hash_arguments(output, "/bin/run", named, environment));

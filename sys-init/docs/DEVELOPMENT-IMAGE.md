@@ -414,7 +414,7 @@ step exists for either tool. Select `--with-cc` on every boot.
 
 Start a fresh session and rebuild programs from earlier compiler images.
 The new libc calls changed the pinned runner data displacement from
-145152 to 153328 bytes. Local packages cannot be replaced in place.
+153328 to 154240 bytes. Local packages cannot be replaced in place.
 
 For a manual session use a new private session path with the reviewed
 fixture. After a clean exit, omit `--fixture` to reopen the same disk.
@@ -582,6 +582,108 @@ Compilation and link failures leave the previous result alone. Truncation
 uses remove and create, so a storage failure can leave an absent or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
+
+### Build and install comm
+
+The [Aether port of Toybox comm](../../pkg-mgr/recipes/comm/comm.c)
+compares **two text files sorted in byte order**. It reads both files
+concurrently. Equal lines pair off one at a time, so extra copies appear
+in the corresponding file's unique output. A missing final newline is
+accepted. Embedded NUL bytes are rejected. Sort order is the caller's
+responsibility.
+
+Use a fresh compiler image and session as above. Import Make once with
+`pkg import make`. Save the [Makefile](../../pkg-mgr/recipes/comm/Makefile),
+`comm.c` and [Toybox license](../../pkg-mgr/recipes/comm/LICENSE) in
+`/home`. Preserve the Makefile's recipe tab. At the Zsh prompt, check each
+status before continuing.
+
+```sh
+print -rl -- ant bee bee fox yak > a
+print -rl -- bee cat fox hen > b
+/pkg/make -f/home/Makefile comm
+/bin/run --read=a,b comm -12 a b
+pkg install comm
+```
+
+The filter prints `bee` and `fox`. After a clean exit and restart, create
+three new files with the installed program.
+
+```sh
+pkg verify comm
+pkg run --read=a,b --create=x,y,z comm a b x y z
+cat x
+cat y
+cat z
+```
+
+| File | Contents, one entry per line |
+| --- | --- |
+| `x` | `ant`, `bee`, `yak` from the left input only |
+| `y` | `cat`, `hen` from the right input only |
+| `z` | `bee`, `fox` from both inputs |
+
+With just two operands, `comm` writes tab-separated columns to stdout.
+Use `-1`, `-2` or `-3` together or individually in one option word to
+suppress columns. A single `-` input reads stdin. With five operands, the
+last three are output filenames. Status 0 means success, 1 means an I/O
+or text error and 2 means invalid usage. **Creation is exclusive per file.**
+An existing file is never replaced. On failure earlier outputs may be
+empty or incomplete. Check the status before using them and pick fresh
+names for another run.
+
+#### Grant file access for one launch
+
+Both `/bin/run` and `pkg run` accept optional `--read=a,b` and
+`--create=x,y,z` before the program name, in that order. The launcher
+removes the options before entering the program. Supply filenames again
+as required by the program. Ordinary arguments grant no access.
+
+- Give one or two input names and one to three output names when using
+  the respective options. Use distinct relative names without spaces or
+  empty entries. Each name is at most 63 bytes and may include one project
+  directory under `/home`. Each option word must fit in 159 bytes.
+- Both options together leave room for five program arguments. The older
+  `--read FILE` form remains available for one input without creation.
+- Inputs open with `r` or `rb`. Each named output permits one exclusive
+  create attempt with `wx` or `wbx`. A failed attempt consumes that name.
+  There is no append, replacement, removal or directory grant. The file
+  service binds these permissions to the committed process generation.
+
+#### Reproduce the comm check
+
+The port uses Ilya Kuzmich's `toys/posix/comm.c` from Toybox 0.8.14.
+The source member has SHA-256
+`9eee7c0964bfe5f73276bf33be0af53622756c466bc74fa894192770b9b191d5`.
+The [provenance test](../../pkg-mgr/tests/comm_test.py) compares the
+original notice, merge loop and license against the [existing archive
+pin](../../pkg-mgr/development_bundle.py). The port replaces Toybox's
+multicall setup with a standalone entry point and checked stdio, and
+adds split output. The automated session sends the reviewed text files
+in three bounded transfers. All compilation and installation happen in
+the guest.
+
+Use a new disposable session. Review the ISO, fixture and first command,
+then review each stopped export before the next launch. Stop on failure.
+The build stage checks an unchanged rebuild, writes into `d/`, installs
+and removes the home program. The cold stage verifies the saved contents,
+creates new outputs, filters stdout, and checks refusals and preservation.
+
+```sh
+AETHER_TOYBOX_ARCHIVE="$sources/toybox-0.8.14.tar.gz" python3 -B pkg-mgr/tests/comm_test.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-first
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-next
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-last
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check comm-cold
+```
 
 ### Build and install puff
 
@@ -844,7 +946,8 @@ memory operations, character classification and conversion, and buffered
 I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
 opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
 I/O. The runner supports `setjmp`, `longjmp`, `fclose` and `fopen` with
-`r` or `rb` for the [explicit input](#build-and-install-puff). The image builder
+read and exclusive-create modes for [explicit names](#grant-file-access-for-one-launch).
+Use `getline` to read variable-length lines. The image builder
 checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.

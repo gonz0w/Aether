@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "native-comm",
+      "sources": ["recipes/comm/Makefile", "recipes/comm/comm.c", "recipes/comm/LICENSE"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/comm_test.py", "../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
+      "oracle": "Build and install the Toybox comm port on Aether. Verify two simultaneous reads, three exclusive outputs, persisted results, cold filtering and denied replacement.",
+      "gap": "Sorted text only. Individual output files are exclusive, with no group rollback."
+    },
+    {
       "id": "native-puff",
       "sources": ["recipes/puff/Makefile", "recipes/zlib/source.kv", "development_bundle.py", "development.rs", "../sys-init/examples/puff/copy.c"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],

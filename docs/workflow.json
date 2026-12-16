@@ -2862,6 +2862,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-DEVELOPMENT-COMM",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 2160,
+      "command": "Build --with-cc. Verify the pinned Toybox port and transfer controls. Review comm-seed, comm-first, comm-next, comm-last, comm-build and comm-cold separately before each offline launch. Stop on failure.",
+      "invariants": "No host executable transfer. Bind up to two named reads and three exclusive creates to the committed runner only. Preserve older grants, limits, immutable snapshots and stopped disk identities.",
+      "oracle": "Build on Aether and check three outputs. Install, remove the home copy, restart, verify stored and fresh outputs, check filtering and refuse missing inputs, ungranted access and replacement.",
+      "gaps": "Sorted text within compiler-image limits. No multi-file atomicity or general filesystem access."
+    },
+    {
       "id": "AT-DEVELOPMENT-PUFF",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",
