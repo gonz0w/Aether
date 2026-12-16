@@ -64,7 +64,7 @@ class DevelopmentCCBuilder(unittest.TestCase):
                  'isalnum isalpha isblank iscntrl isdigit isgraph islower isprint '
                  'ispunct isspace isupper isxdigit tolower toupper getchar fread fwrite '
                  'ferror feof fflush fgetc fputc fgets fputs '
-                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf').split()
+                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol').split()
         raw = image()
         symbols = [f'aether_cc_enter T {0x212000 + len(names) * 8:x}']
         for index, name in enumerate(names):
@@ -136,6 +136,20 @@ class DevelopmentCompiler(unittest.TestCase):
         binary = Path(os.environ['AETHER_CC_HOST_COMPILER']).absolute()
         return subprocess.run([binary, *args], input=source, cwd=cwd,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10, check=False)
+
+    def test_strtol_is_declared_with_long_result_and_linked(self):
+        source = b"""#include <stdlib.h>
+typedef char check_long[sizeof(strtol("0", NULL, 10)) == sizeof(long) ? 1 : -1];
+int main(void) {
+ char *end;
+ long value = strtol("100000000Z", &end, 16);
+ return value != 4294967296L || *end != 'Z';
+}"""
+        result = self.compile(source)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        record(result.stdout)
+        missing = self.compile(source.replace(b'strtol', b'unknown_strtol'))
+        self.assertEqual((missing.returncode, missing.stdout), (2, b''))
 
     def test_formatted_calls_generate_checked_records(self):
         source = b"""#include <stdio.h>

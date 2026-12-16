@@ -2,6 +2,7 @@
 """Synthetic compiler selection, handoff and serial controls."""
 import codecs
 import importlib
+import os
 from pathlib import Path
 import struct
 import sys
@@ -160,6 +161,38 @@ class Compiler(unittest.TestCase):
         self.assertEqual(contents, [(ROOT / 'sys-init/examples/lines' / name).read_bytes()
                                     for name in runner.LINES])
 
+    def test_writer_pins_and_selection(self):
+        args = SimpleNamespace(with_make=False, with_cc=True, zlib_archive=None)
+        with self.assertRaises(ValueError):
+            runner.selection(args, 'writer-source')
+        args.zlib_archive = Path(__file__)
+        self.assertEqual(runner.selection(args, 'writer-source'), 'development-cc')
+        for mode in ('manual', 'writer-build', 'writer-cold', 'project-source'):
+            with self.assertRaises(ValueError):
+                runner.selection(args, mode)
+        with self.assertRaisesRegex(ValueError, 'unexpected zlib archive'):
+            runner.writer_inputs(args.zlib_archive)
+
+    @unittest.skipUnless(os.environ.get('AETHER_ZLIB_ARCHIVE'), 'requires the pinned zlib archive')
+    def test_writer_transfer(self):
+        archive = Path(os.environ['AETHER_ZLIB_ARCHIVE'])
+        lines = runner.writer_inputs(archive)
+        self.assertLess(sum(map(len, lines + runner.CC_INPUTS['writer-source'])), 1900)
+        received = []
+        for line in lines:
+            self.assertTrue(line.endswith(b'\r') and len(line) <= 71)
+            self.assertTrue(all(32 <= b < 127 for b in line[:-1]))
+            if line == b"src=''\r":
+                received.append(bytearray())
+            elif line.startswith(b"src+=$'"):
+                received[-1].extend(codecs.escape_decode(line[7:-2])[0])
+        rules, source = received
+        self.assertEqual(rules, (ROOT / 'pkg-mgr/recipes/bin-writer/Makefile').read_bytes())
+        self.assertEqual(bundle._digest(source),
+                         '3e425db304213f97b268a5372b606224e3ea72f3728d277e640bdc1ec5315cd8')
+        with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
+            runner.writer_inputs(archive)
+
     def test_selection_and_evidence(self):
         project = (b'/bin/cc -c src/lines.c inc/lines.h -o build/lines.o\n'
                    b'/bin/cc -ar build/lines.o -o build/liblines.a\n'
@@ -167,6 +200,13 @@ class Compiler(unittest.TestCase):
         rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
                    b'/bin/cc main.o libcase.a -o recase\n')
         checks = [
+            ('writer-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
+            ('writer-source', 0, b'\nRULES 0 87\nSRC 0 748\nverified make 4.4.1\nMV 0\n'),
+            ('writer-build', 4, b'\n/bin/cc src/bin-writer.c -o bin-writer\nBUILD 0\n'
+             b"make: 'bin-writer' is up to date.\nSKIP 0\nINPUT 0\nHOME 0\nAether\nTEXT 0\n"
+             b'installed bin-writer local\nADD 0\nREMOVE 0\n'),
+            ('writer-cold', 3, b'\nGONE 0\nverified bin-writer local\nVERIFY 0\nRUN 0\nAether\nCOPY 0\n'
+             b'PAIRS 0\nBINARY 0\nOPEN 0\nNUL 0\nEOF 1\nBYTES 0\nCLOSE 0\nEMPTY 0\nZERO 0\nSIZE 0\n'),
             ('project-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIRS 0\nREADY 0\n'),
             ('project-source', 0, b'\nFILE Makefile 0 278\nFILE inc/lines.h 0 90\nFILE src/main.c 0 576\n'
              b'verified make 4.4.1\nMV 0\n'),
@@ -224,6 +264,7 @@ class Compiler(unittest.TestCase):
         ]
         args = SimpleNamespace(with_make=False, with_cc=True)
         for mode, children, text in checks:
+            args.zlib_archive = Path('zlib-1.3.2.tar.gz') if mode == 'writer-source' else None
             self.assertTrue(all(c.endswith(b'\r') and len(c) <= 71 for c in runner.CC_INPUTS[mode]))
             self.assertEqual(runner.selection(args, mode), 'development-cc')
             with self.assertRaises(ValueError):
@@ -232,6 +273,10 @@ class Compiler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
             failures = {
+                'writer-source': [(b'748', b'747')],
+                'writer-build': [(b'src/bin-writer.c', b'other.c'), (b'REMOVE 0', b'REMOVE 1')],
+                'writer-cold': [(b'NUL 0', b'NUL 1'), (b'EOF 1', b'EOF 0'), (b'BYTES 0', b'BYTES 1'),
+                                (b'GONE 0', b'GONE 1'), (b'SIZE 0', b'SIZE 1')],
                 'project-data': [(b'DEEP 1', b'DEEP 0')],
                 'project-build': [(b'49893', b'32768'), (b'49962', b'65537'), (b'49927', b'0'),
                                   (b'build/main.o', b'main.o')],

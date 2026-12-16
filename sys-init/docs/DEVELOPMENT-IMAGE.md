@@ -579,6 +579,68 @@ uses remove and create, so a storage failure can leave an absent or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
 
+### Build and install bin-writer
+
+The upstream `bin-writer` utility converts hexadecimal byte pairs on
+standard input to binary on standard output. Supply two digits per byte
+and exactly one separator between pairs. The final separator is optional.
+Upstream does not validate malformed input or check each write. Use
+known-good input and check the resulting file. Redirect binary data to
+a file to avoid sending control bytes to the console.
+
+Use a fresh compiler session. Adding `strtol` changed the runner data
+displacement from 145008 to 145152 bytes in the pinned build. Rebuild
+programs from the earlier image. Existing local packages cannot be
+replaced in place.
+
+The source is the unchanged 748-byte
+`contrib/puff/bin-writer.c` in the [pinned zlib 1.3.2 archive](../../pkg-mgr/recipes/zlib/source.kv).
+Its SHA-256 is
+`3e425db304213f97b268a5372b606224e3ea72f3728d277e640bdc1ec5315cd8`.
+Keep the original zlib and puff notices with the archive. Only the
+[Aether Makefile](../../pkg-mgr/recipes/bin-writer/Makefile) is local.
+The archive stays on the host. The launcher verifies both hashes, reads
+one member in memory and sends source and Makefile as quoted data to Zsh.
+Aether compiles, links and installs the executable.
+
+From `/home`, with Make imported and these files saved as
+`src/bin-writer.c` and `Makefile`, run the following commands.
+
+```sh
+/pkg/make -f/home/Makefile bin-writer
+print '41 65 74 68 65 72 0a' > hex
+/bin/run bin-writer < hex > text
+cat text
+pkg install bin-writer
+pkg verify bin-writer
+pkg run bin-writer < hex > copy
+cat copy
+```
+
+Both files should contain `Aether` followed by a newline. Installation
+requires a fresh package name. Use `pkg run bin-writer` on later boots.
+
+For the automated check, use a new disposable session. Review the ISO,
+fixture and first command before starting. Review each stopped export
+before the next command and stop on failure. Only the second stage needs
+the zlib archive. The third stage checks an unchanged rebuild and removes
+the home executable after installation. The last stage verifies and runs
+the installed copy. It checks text, empty input and the four output bytes
+`41 00 7a 21` from `41,00,7A,21`.
+
+```sh
+AETHER_ZLIB_ARCHIVE="$sources/zlib-1.3.2.tar.gz" \
+  python3 -B sys-init/tests/test_development_cc.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-source --zlib-archive "$sources/zlib-1.3.2.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check writer-cold
+```
+
 ### Build a project
 
 Use the compiler image and import Make once. From `/home`, run
@@ -694,11 +756,11 @@ can invoke the compiler. Neither command adds a PATH search.
 The [built-in header subset](../../userland/experiments/filesystem-service/development-cc-headers.h)
 covers `stddef.h`, `stdint.h`, `stdbool.h`, `limits.h`, `errno.h`, `unistd.h`,
 `stdlib.h`, `string.h`, `ctype.h` and `stdio.h`. The [runner export table](../../userland/experiments/filesystem-service/development-cc-exports.def)
-lists the supported calls, including heap allocation, `atoi`, string and
+lists the supported calls, including heap allocation, `atoi`, `strtol`, string and
 memory operations, character classification and conversion, and buffered
 I/O on inherited `stdin`, `stdout` and `stderr`. The target libc owns the
 opaque streams. Use `printf`, `fprintf`, `snprintf` and `sscanf` for formatted
-I/O. File opening and `strtol` remain outside this subset. The image builder
+I/O. File opening remains outside this subset. The image builder
 checks each eight-byte
 jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
