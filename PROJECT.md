@@ -17,6 +17,17 @@ and version-only execution. Preserve the installer, compiler and fixed
 disk profiles. Require linked fits and separate review before the
 [bounded trial](https://github.com/gonz0w/Aether/issues/341#issuecomment-7780595734).
 This grants no release, network, arbitrary patches or replacement.
+
+## Multiple runner inputs and exclusive creation (2026-12-16)
+
+For [#348](https://github.com/gonz0w/Aether/issues/348) Cam approved
+`--read=a,b` and `--create=x,y,z` on `/bin/run` and `pkg run` for the
+compiler image. Each committed launch may read up to two explicitly named
+regular home files and exclusively create up to three named outputs once
+each. Keep the existing home path depth, inherited streams, plain arguments,
+single-file syntax and resource ceilings. No replacement, append, deletion,
+directory access or implicit grants. This enables the native Toybox comm port.
+
 ## Native puff port and explicit input (2026-12-16)
 
 For [#345](https://github.com/gonz0w/Aether/issues/345#issuecomment-7782799993)

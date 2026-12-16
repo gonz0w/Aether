@@ -64,7 +64,7 @@ class DevelopmentCCBuilder(unittest.TestCase):
                  'isalnum isalpha isblank iscntrl isdigit isgraph islower isprint '
                  'ispunct isspace isupper isxdigit tolower toupper getchar fread fwrite '
                  'ferror feof fflush fgetc fputc fgets fputs '
-                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol fopen fclose setjmp longjmp').split()
+                 '__aether_stdin __aether_stdout __aether_stderr printf fprintf snprintf sscanf strtol fopen fclose setjmp longjmp getline').split()
         raw = image()
         symbols = [f'aether_cc_enter T {0x212000 + len(names) * 8:x}']
         for index, name in enumerate(names):
@@ -113,7 +113,7 @@ int aether_cc_enter(const unsigned char *code, int argc, char **argv) {
  assert(!argv[argc]); ++calls; return 7;
 }
 FILE *__real_fopen(const char *path, const char *mode) {
- assert(!strcmp(path,"input")); assert(!strcmp(mode,"r") || !strcmp(mode,"rb"));
+ assert(!strcmp(path,"input")); assert(!strcmp(mode,"r") || !strcmp(mode,"rb") || !strcmp(mode,"wx") || !strcmp(mode,"wbx"));
  ++opened; errno=ENOENT; return NULL;
 }
 int main(void) {
@@ -129,14 +129,28 @@ int main(void) {
  expected_argc=6; expected_argv=grant+3; assert(runner_main(9,grant)==7);
  assert(runner_main(3,missing)==126); assert(runner_main(4,empty)==126);
  assert(runner_main(4,empty_program)==126); assert(runner_main(10,too_many)==126);
- assert(calls==3);
- const char *modes[]={"", "w", "wb", "a", "r+", "rb+", "re", "rt", NULL};
+ char *multi[]={"/bin/run","--read=left,right","--create=a,b,c","@comm","left","right","a","b","c",NULL};
+ expected_argc=6; expected_argv=multi+3; assert(runner_main(9,multi)==7);
+ char *create[]={"/bin/run","--create=a,b,c","comm","--read=argument",NULL};
+ expected_argc=2; expected_argv=create+2; assert(runner_main(4,create)==7);
+ char *read[]={"/bin/run","--read=left,right","comm",NULL};
+ expected_argc=1; expected_argv=read+2; assert(runner_main(3,read)==7);
+ const char *bad[]={"--read=", "--read=left,left", "--read=left,right,third", "--read=../left", "--create=a,a", "--create=a,b,c,d"};
+ for(unsigned i=0;i<sizeof bad/sizeof *bad;++i) {
+  read[1]=(char *)bad[i]; assert(runner_main(3,read)==126);
+ }
+ multi[2]="--create=left"; assert(runner_main(9,multi)==126);
+ multi[1]="--create=a"; multi[2]="--read=left"; assert(runner_main(9,multi)==126);
+ assert(calls==6);
+ const char *modes[]={"", "w", "wb", "a", "r+", "rb+", "re", "rt", "w+x", "wxb", "ax", "wx+", NULL};
  for (unsigned i=0;i<sizeof modes/sizeof *modes;++i) {
   errno=0; assert(!__wrap_fopen("input",modes[i]) && errno==EACCES);
  }
  assert(!opened);
  assert(!__wrap_fopen("input","r") && errno==ENOENT);
- assert(!__wrap_fopen("input","rb") && errno==ENOENT && opened==2);
+ assert(!__wrap_fopen("input","rb") && errno==ENOENT);
+ assert(!__wrap_fopen("input","wx") && errno==ENOENT);
+ assert(!__wrap_fopen("input","wbx") && errno==ENOENT && opened==4);
  FILE *file=tmpfile(); assert(file);
  int fd=fileno(file); assert(!__stdio_close(file) && closed==fd);
  assert(!fclose(file));
@@ -152,6 +166,29 @@ int main(void) {
             self.assertEqual(build.returncode, 0, build.stderr)
             result = subprocess.run([root / 'runner'], capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pkg_run_preserves_leading_grants_and_program_arguments(self):
+        startup = (builder.SOURCE / 'development-cc.zshrc').read_text().replace('/bin/run', 'capture_run')
+        source = startup + '\ncapture_run() { print -rl -- "$@"; }\npkg run "$@"\n'
+        cases = [
+            (['comm', 'left', '--read=argument'], ['@comm', 'left', '--read=argument']),
+            (['--read', 'input', 'puff', 'input'], ['--read', 'input', '@puff', 'input']),
+            (['--read=left,right', 'comm'], ['--read=left,right', '@comm']),
+            (['--create=a,b,c', 'comm'], ['--create=a,b,c', '@comm']),
+            (['--read=left,right', '--create=a,b,c', 'comm', 'left', 'right', 'a', 'b', 'c'],
+             ['--read=left,right', '--create=a,b,c', '@comm', 'left', 'right', 'a', 'b', 'c']),
+        ]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(['/bin/zsh', '-f', '-c', source, 'control', *arguments],
+                                        capture_output=True, timeout=10)
+                self.assertEqual((result.returncode, result.stderr), (0, b''))
+                self.assertEqual(result.stdout.decode().splitlines(), expected)
+        for arguments in [[], ['--read'], ['--read', 'input'], ['--create=a'],
+                          ['--read=left,right'], ['comm', *['arg'] * 8]]:
+            result = subprocess.run(['/bin/zsh', '-f', '-c', source, 'control', *arguments],
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 64)
 
     def test_runner_slot_requires_one_complete_zero_rx_extent(self):
         raw = image()
@@ -213,6 +250,18 @@ int main(void) {
  FILE *input = fopen("input", "rb");
  if (setjmp(state)) return input ? fclose(input) : 1;
  longjmp(state, 1);
+}"""
+        result = self.compile(source)
+        self.assertEqual((result.returncode, result.stderr), (0, b''))
+        record(result.stdout)
+
+    def test_comm_getline_lp64_declaration_and_export(self):
+        source = b"""#include <stdio.h>
+#include <unistd.h>
+typedef char check_ssize[sizeof(getline(NULL, NULL, stdin)) == sizeof(ssize_t) ? 1 : -1];
+int main(void) {
+ char *line = NULL; size_t length = 0;
+ return getline(&line, &length, stdin) < 0;
 }"""
         result = self.compile(source)
         self.assertEqual((result.returncode, result.stderr), (0, b''))

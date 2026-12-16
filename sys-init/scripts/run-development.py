@@ -260,9 +260,23 @@ LINES = {
 }
 
 
+COMM = {
+    'Makefile': '26e793ee51535b017b87dd6b71c60543cc0945838ccb5d01a0a09a0cb4389a59',
+    'comm.c': 'e96acf87d6187b8c29dbf7708723ff7437f4a56f338cde59ac868db72a8e435f',
+    'LICENSE': '948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d',
+}
+COMM_PARTS = {
+    'comm-first': (('Makefile', slice(None)), ('comm.c', slice(1180))),
+    'comm-next': (('comm.c', slice(1180, 2460)),),
+    'comm-last': (('comm.c', slice(2460, None)), ('LICENSE', slice(None))),
+}
+
+
 def example_inputs(mode):
     if mode in ('library-first', 'library-last', 'local-first', 'local-last'):
         return package_inputs(slice(1144) if mode.endswith('-first') else slice(1144, None))
+    if mode in COMM_PARTS:
+        return file_inputs(ROOT / 'pkg-mgr/recipes/comm', COMM, COMM_PARTS[mode])
     if mode in ('project-source', 'project-data'):
         example, pins = 'lines', LINES
         names = ('Makefile', 'inc/lines.h', 'src/main.c') if mode == 'project-source' else ('src/lines.c',)
@@ -277,9 +291,13 @@ def example_inputs(mode):
     else:
         example, pins = 'stats', STATS
         parts = STATS_PARTS[mode]
+    return file_inputs(ROOT / 'sys-init/examples' / example, pins, parts)
+
+
+def file_inputs(directory, pins, parts):
     lines = []
     for name, part in parts:
-        lines.extend(source_inputs(ROOT / 'sys-init/examples' / example / name, pins[name], part))
+        lines.extend(source_inputs(directory / name, pins[name], part))
         write = b'>>' if part.start else b'>'
         lines.append(b'print -rn -- "$src" %s %s; print "FILE %s $? ${#src}"\r'
                      % (write, name.encode(), name.encode()))
@@ -292,10 +310,56 @@ LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'loc
                 'local-build', 'local-install', 'local-cold')
 PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
                   'project-rebuild', 'project-cold')
+COMM_STAGES = ('comm-seed', *COMM_PARTS, 'comm-build', 'comm-cold')
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
-CC_SEEDS = ('puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+CC_SEEDS = ('comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 CC_INPUTS = {
+    'comm-seed': (
+        b'pkg import make; print "MADD $?"\r',
+        READ_CLOCK,
+        b'mkdir d; print "DIR $?"\r',
+        b'exit 0\r',
+    ),
+    'comm-first': (READ_CLOCK, b'exit 0\r'),
+    'comm-next': (READ_CLOCK, b'exit 0\r'),
+    'comm-last': (
+        READ_CLOCK,
+        b'print -rl -- ant bee bee fox yak > a; print "LEFT $?"\r',
+        b'print -rl -- bee cat fox hen > b; print "RIGHT $?"\r',
+        b'exit 0\r',
+    ),
+    'comm-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile comm; print "BUILD $?"\r',
+        b'/pkg/make -f/home/Makefile comm; print "SKIP $?"\r',
+        b'/bin/run --read=a,b --create=d/l,d/r,d/c comm a b d/l d/r d/c\r',
+        b'print "HOME $?"\r',
+        b'print L; cat d/l; print "LEFT $?"\r',
+        b'print R; cat d/r; print "RIGHT $?"\r',
+        b'print C; cat d/c; print "BOTH $?"\r',
+        b'pkg install comm; print "ADD $?"\r',
+        b'rm comm; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'comm-cold': (
+        READ_CLOCK,
+        b'[[ ! -e comm ]]; print "GONE $?"\r',
+        b'pkg verify comm; print "VERIFY $?"\r',
+        b'print OLD; cat d/l; cat d/r; cat d/c; print "SAVED $?"\r',
+        b'pkg run --read=a,b --create=x,y,z comm a b x y z; print "RUN $?"\r',
+        b'pkg run --read=a,b comm -12 a b > same; print "FILTER $?"\r',
+        b'print S; cat same; print "TEXT $?"\r',
+        b'pkg run --read=a comm a b; print "DENIED $?"\r',
+        b'pkg run --read=a,lost comm a lost; print "MISSING $?"\r',
+        b'pkg run --read=a,b comm a b q m n; print "NOOUT $?"\r',
+        b'pkg run --read=a,b --create=x,m,n comm b a x m n; print "EXISTS $?"\r',
+        b'[[ ! -e q && ! -e m && ! -e n ]]; print "ABSENT $?"\r',
+        b'print L; cat x; print "LEFT $?"\r',
+        b'print R; cat y; print "RIGHT $?"\r',
+        b'print C; cat z; print "BOTH $?"\r',
+        b'exit 0\r',
+    ),
     'puff-seed': (
         b'pkg import make; print "MADD $?"\r',
         READ_CLOCK,
@@ -632,7 +696,34 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'puff-seed':
+    if mode == 'comm-seed':
+        children = 0
+        markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
+    elif mode == 'comm-first':
+        children = 0
+        markers = (b'FILE Makefile 0 71', b'FILE comm.c 0 1180')
+    elif mode == 'comm-next':
+        children = 0
+        markers = (b'FILE comm.c 0 1280',)
+    elif mode == 'comm-last':
+        children = 0
+        markers = (b'FILE comm.c 0 593', b'FILE LICENSE 0 666', b'LEFT 0', b'RIGHT 0')
+    elif mode in ('comm-build', 'comm-cold'):
+        markers = (b'L\nant\nbee\nyak\nLEFT 0', b'R\ncat\nhen\nRIGHT 0', b'C\nbee\nfox\nBOTH 0')
+        if mode == 'comm-build':
+            children = 4
+            require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == [b'/bin/cc comm.c -o comm'],
+                    'unexpected comm build')
+            markers += (b'BUILD 0', b"make: 'comm' is up to date.", b'SKIP 0', b'HOME 0',
+                        b'installed comm local\nADD 0', b'REMOVE 0')
+        else:
+            children = 6
+            markers += (b'GONE 0', b'verified comm local\nVERIFY 0',
+                        b'OLD\nant\nbee\nyak\ncat\nhen\nbee\nfox\nSAVED 0', b'RUN 0',
+                        b'FILTER 0', b'S\nbee\nfox\nTEXT 0', b'comm: cannot read b', b'DENIED 1',
+                        b'comm: cannot read lost', b'MISSING 1', b'comm: cannot create q',
+                        b'NOOUT 1', b'comm: cannot create x', b'EXISTS 1', b'ABSENT 0')
+    elif mode == 'puff-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
     elif mode == 'puff-prepare':
@@ -808,7 +899,8 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installs = 2 if mode == 'local-install' else int(mode in CC_SEEDS or mode in ('project-rebuild', 'writer-build', 'puff-build'))
+    installing = (*CC_SEEDS, 'project-rebuild', 'writer-build', 'puff-build', 'comm-build')
+    installs = 2 if mode == 'local-install' else int(mode in installing)
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
@@ -1083,7 +1175,7 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
-    if (mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
+    if (mode in COMM_PARTS or mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
             or mode in PROJECT_STAGES[1:3] or mode in ('puff-prepare', 'writer-source')):
         if mode == 'puff-prepare':
             transfer = puff_inputs()
@@ -1150,6 +1242,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in COMM_STAGES[1:]
+                         or previous['mode'] == COMM_STAGES[COMM_STAGES.index(mode) - 1])
                     and (mode not in PUFF_STAGES[1:]
                          or previous['mode'] == PUFF_STAGES[PUFF_STAGES.index(mode) - 1])
                     and (mode not in WRITER_STAGES[1:]

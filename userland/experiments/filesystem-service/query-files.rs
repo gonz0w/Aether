@@ -297,26 +297,62 @@ fn make_observation(op: u64, flags: u64, path: &[u8]) -> bool {
     }
 }
 #[cfg(fs_development_cc)]
-fn runner_start(args: &[&[u8]]) -> Result<usize, Error> {
+fn runner_options<'a>(args: &[&'a [u8]]) -> Result<(usize, &'a [u8], &'a [u8]), Error> {
     if !(1..=9).contains(&args.len()) {
         return Err(Error::Remote(-13));
     }
-    let start = if args.get(1) == Some(&b"--read".as_slice()) {
+    let mut start = 1;
+    let mut reads: &[u8] = b"";
+    let mut creates: &[u8] = b"";
+    if args.get(start) == Some(&b"--read".as_slice()) {
         if args.len() < 4 || !source::cc_path(args[2], false) {
             return Err(Error::Remote(-13));
         }
-        3
+        reads = args[2];
+        start = 3;
     } else {
-        1
-    };
+        if let Some(list) = args.get(start).and_then(|arg| arg.strip_prefix(b"--read=")) {
+            runner_list(list, 2)?;
+            reads = list;
+            start += 1;
+        }
+        if let Some(list) = args.get(start).and_then(|arg| arg.strip_prefix(b"--create=")) {
+            runner_list(list, 3)?;
+            creates = list;
+            start += 1;
+        }
+        if !reads.is_empty() && !creates.is_empty()
+            && reads.split(|&c| c == b',').any(|read| creates.split(|&c| c == b',').any(|create| create == read))
+        {
+            return Err(Error::Remote(-13));
+        }
+    }
     if args.len() > 1
-        && (!(source::cc_path(args[start], false)
-            || args[start].strip_prefix(b"@").is_some_and(source::local_name))
+        && (start >= args.len()
+            || !(source::cc_path(args[start], false)
+                || args[start].strip_prefix(b"@").is_some_and(source::local_name))
             || args[start + 1..].iter().any(|arg| arg.is_empty()))
     {
         return Err(Error::Remote(-13));
     }
-    Ok(start)
+    Ok((start, reads, creates))
+}
+#[cfg(fs_development_cc)]
+fn runner_list(list: &[u8], limit: usize) -> Result<(), Error> {
+    let mut count = 0;
+    for name in list.split(|&c| c == b',') {
+        count += 1;
+        if count > limit || !source::cc_path(name, false)
+            || list.split(|&c| c == b',').filter(|other| *other == name).count() != 1
+        {
+            return Err(Error::Remote(-13));
+        }
+    }
+    Ok(())
+}
+#[cfg(fs_development_cc)]
+fn runner_start(args: &[&[u8]]) -> Result<usize, Error> {
+    runner_options(args).map(|(start, _, _)| start)
 }
 
 #[cfg(fs_development_cc)]
@@ -393,6 +429,9 @@ struct CompilerGrant {
     output: [u8; 64],
     output_length: u8,
     output_opened: bool,
+    // Runner reads use slots 0..2; exclusive creates use slots 5..8.
+    runner: bool,
+    created: u8,
 }
 #[cfg(fs_development_cc)]
 impl CompilerGrant {
@@ -415,11 +454,20 @@ impl CompilerGrant {
                     .names
                     .iter()
                     .zip(self.lengths)
-                    .any(|(name, length)| length != 0 && &name[..usize::from(length)] == path)
-                || !self.output_opened
-                    && self.output_length != 0
-                    && flags & !64 == (22 | (0o600 << 16))
-                    && &self.output[..usize::from(self.output_length)] == path)
+                    .enumerate()
+                    .any(|(i, (name, length))| (!self.runner || i < 2)
+                        && length != 0 && &name[..usize::from(length)] == path)
+                || if self.runner {
+                    flags & !64 == (30 | (0o600 << 16))
+                        && self.names[5..].iter().zip(&self.lengths[5..]).enumerate()
+                            .any(|(i, (name, &length))| self.created & (1 << i) == 0
+                                && length != 0 && &name[..usize::from(length)] == path)
+                } else {
+                    !self.output_opened
+                        && self.output_length != 0
+                        && flags & !64 == (22 | (0o600 << 16))
+                        && &self.output[..usize::from(self.output_length)] == path
+                })
     }
 }
 pub struct Files<T: Channel> {
@@ -1203,10 +1251,15 @@ impl<T: Channel> Files<T> {
             }
             let package = development_command(path, &a)?;
             #[cfg(fs_development_cc)]
-            if self.compiler.is_some()
-                && (package == source::Package::Cc && a.argc > 1
-                    || package == source::Package::Runner && a.args[1] == b"--read")
-            {
+            let (program_index, reads, creates) = if package == source::Package::Runner {
+                runner_options(&a.args[..a.argc])?
+            } else {
+                (0, b"".as_slice(), b"".as_slice())
+            };
+            #[cfg(fs_development_cc)]
+            let needs_grant = package == source::Package::Cc && a.argc > 1 || program_index > 1;
+            #[cfg(fs_development_cc)]
+            if self.compiler.is_some() && needs_grant {
                 return Err(Error::Remote(-16));
             }
             #[cfg(fs_development_cc)]
@@ -1245,7 +1298,7 @@ impl<T: Channel> Files<T> {
                         .source
                         .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
                 } else {
-                    let program = a.args[runner_start(&a.args[..a.argc])?];
+                    let program = a.args[program_index];
                     if let Some(name) = program.strip_prefix(b"@") {
                         self.descriptions.source.runner_local(name)?
                     } else {
@@ -1269,11 +1322,9 @@ impl<T: Channel> Files<T> {
             };
             self.ticket = Some((b, exec));
             #[cfg(fs_development_cc)]
-            if package == source::Package::Cc && a.argc > 1
-                || package == source::Package::Runner && a.args[1] == b"--read"
-            {
-                // Reuse the committed process grant for one runner read. A
-                // runner has no output grant; ordinary arguments add no rights.
+            if needs_grant {
+                // Reuse the same lifetime-bound foreground grant. Runner
+                // creation never uses the compiler replacement output.
                 self.compiler = Some(CompilerGrant {
                     binding: b,
                     committed: false,
@@ -1282,21 +1333,31 @@ impl<T: Channel> Files<T> {
                     output: [0; 64],
                     output_length: 0,
                     output_opened: false,
+                    runner: package == source::Package::Runner,
+                    created: 0,
                 });
                 let grant = self.compiler.as_mut().ok_or(Error::Invalid)?;
-                let (start, end) = if package == source::Package::Runner {
-                    (2, 3)
+                if package == source::Package::Runner {
+                    for (offset, list) in [(0, reads), (5, creates)] {
+                        if !list.is_empty() {
+                            for (i, name) in list.split(|&c| c == b',').enumerate() {
+                                grant.names[offset + i][..name.len()].copy_from_slice(name);
+                                grant.lengths[offset + i] = name.len() as u8;
+                            }
+                        }
+                    }
                 } else {
-                    (compiler_start(&a.args[..a.argc])?, compiler_end(&a.args[..a.argc]))
-                };
-                if package == source::Package::Cc && end != a.argc {
-                    let output = a.args[end + 1];
-                    grant.output[..output.len()].copy_from_slice(output);
-                    grant.output_length = output.len() as u8;
-                }
-                for (i, name) in a.args[start..end].iter().enumerate() {
-                    grant.names[i][..name.len()].copy_from_slice(name);
-                    grant.lengths[i] = name.len() as u8;
+                    let start = compiler_start(&a.args[..a.argc])?;
+                    let end = compiler_end(&a.args[..a.argc]);
+                    if end != a.argc {
+                        let output = a.args[end + 1];
+                        grant.output[..output.len()].copy_from_slice(output);
+                        grant.output_length = output.len() as u8;
+                    }
+                    for (i, name) in a.args[start..end].iter().enumerate() {
+                        grant.names[i][..name.len()].copy_from_slice(name);
+                        grant.lengths[i] = name.len() as u8;
+                    }
                 }
             }
             Ok(exec)
@@ -1621,13 +1682,20 @@ impl<T: Channel> Files<T> {
                     {
                         // Consume before storage observations. An uncertain or
                         // refused output open cannot replay the write grant.
-                        self.compiler.as_mut().unwrap().output_opened = true;
-                        self.descriptions
-                            .source
-                            .compiler_output(dir, &workspace[..b as usize])?;
+                        let grant = self.compiler.as_mut().unwrap();
+                        if grant.runner {
+                            for (i, (name, &length)) in grant.names[5..].iter().zip(&grant.lengths[5..]).enumerate() {
+                                if length != 0 && &name[..usize::from(length)] == &workspace[..b as usize] {
+                                    grant.created |= 1 << i;
+                                }
+                            }
+                        } else {
+                            grant.output_opened = true;
+                            self.descriptions.source.compiler_output(dir, &workspace[..b as usize])?;
+                        }
                     }
                     #[cfg(fs_development)]
-                    if flags & 16 != 0 {
+                    if flags & 16 != 0 && !(cfg!(fs_development_cc) && !self.shell[i] && flags & 8 != 0) {
                         let path = &workspace[..b as usize];
                         if let Ok(node) = self.descriptions.source.resolve(dir, path) {
                             if self.open_node(node) {
@@ -2248,6 +2316,46 @@ mod development_command_tests {
         assert!(development_command(b"/bin/run", &a).is_ok());
         assert_eq!(runner_start(&a.args[..a.argc]), Ok(1));
         assert_eq!(runner_start(&[b"/bin/run"]), Ok(1));
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_lists_have_exact_order_distinct_paths_and_unchanged_argument_bounds() {
+        for args in [
+            vec![b"/bin/run".as_slice(), b"--read=a,b", b"--create=x,y,z", b"@comm", b"a", b"b"],
+            vec![b"/bin/run".as_slice(), b"--create=out/x,out/y", b"bin/comm"],
+            vec![b"/bin/run".as_slice(), b"--read=a", b"app"],
+            vec![b"/bin/run".as_slice(), b"app", b"--read=a,a", b"--create="],
+        ] {
+            assert!(runner_start(&args).is_ok(), "{args:?}");
+        }
+        for options in [
+            vec![b"--read=".as_slice()], vec![b"--create=".as_slice()],
+            vec![b"--read=a,b,c".as_slice()], vec![b"--create=x,y,z,w".as_slice()],
+            vec![b"--read=a,a".as_slice()], vec![b"--create=x,x".as_slice()],
+            vec![b"--read=a,,b".as_slice()], vec![b"--create=x,".as_slice()],
+            vec![b"--read=a,b".as_slice(), b"--create=x,a"],
+            vec![b"--create=x".as_slice(), b"--read=a"],
+            vec![b"--read=a".as_slice(), b"--read=b"],
+            vec![b"--create=x".as_slice(), b"--create=y"],
+            vec![b"--read=a".as_slice(), b"--create=/home/x"],
+            vec![b"--read=./a".as_slice()], vec![b"--create=a/b/c".as_slice()],
+            vec![b"--read=../a".as_slice()], vec![b"--create=.hidden".as_slice()],
+            vec![b"--read".as_slice(), b"a", b"--create=x"],
+        ] {
+            let mut args = vec![b"/bin/run".as_slice()];
+            args.extend(options);
+            args.push(b"app");
+            assert!(runner_start(&args).is_err(), "{args:?}");
+        }
+        assert!(runner_start(&[b"/bin/run", b"--read=a,b"]).is_err());
+        assert!(runner_start(&[b"/bin/run", b"--create=x"]).is_err());
+        let mut args: std::vec::Vec<&[u8]> = vec![b"/bin/run", b"--read=a,b", b"--create=x,y,z", b"app", b"1", b"2", b"3", b"4", b"5"];
+        assert_eq!(runner_start(&args), Ok(3));
+        args.push(b"6");
+        assert!(runner_start(&args).is_err());
+        let long = [b'a'; 64];
+        assert!(runner_list(&long, 2).is_err());
+        assert!(runner_list(&long[..63], 2).is_ok());
     }
     #[test]
     fn make_command_is_selected_only_in_its_profile() {

@@ -49,22 +49,8 @@ static int cc_arguments(const char *path, char *const argv[], int compiler)
         struct aecc_command cmd;
         return aecc_parse(argv, &cmd);
     }
-    if (!argv[1]) return 1;
-    unsigned program = 1;
-    if (!strcmp(argv[1], "--read")) {
-        if (!argv[2] || !aecc_leaf(argv[2], strnlen(argv[2], 64)) || !argv[3]) return 0;
-        program = 3;
-    }
-    if (argv[program][0] == '@') {
-        const char *local = argv[program] + 1;
-        size_t length = strnlen(local, 25);
-        if (!length || length > 24 || *local < 'a' || *local > 'z' ||
-            strspn(local, "abcdefghijklmnopqrstuvwxyz0123456789-") != length) return 0;
-        /* FILE also excludes reserved names and verifies the published record. */
-    } else if (!aecc_leaf(argv[program], strnlen(argv[program], 64))) return 0;
-    for (unsigned i = program + 1; argv[i]; ++i)
-        if (i >= 9 || !*argv[i]) return 0;
-    return 1;
+    struct aecc_run cmd;
+    return aecc_run_parse(argv, &cmd);
 }
 #endif
 static int query_path(const char *path, char *const argv[])

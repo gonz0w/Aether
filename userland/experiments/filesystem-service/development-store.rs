@@ -740,10 +740,12 @@ impl<T: Channel> Source<T> {
         self.image[..clear].fill(0);
         self.client.close(entry.handle).map_err(error).and(result)
     }
-    pub fn open(&mut self, dir: u8, path: &[u8], flags: u64, _: u64) -> Result<Open, i64> {
+    pub fn open(&mut self, dir: u8, path: &[u8], flags: u64, mode: u64) -> Result<Open, i64> {
         let read = flags & 1 != 0;
         let write = flags & 2 != 0;
-        if !read && !write || flags & 60 != 0 && !write || flags & 8 != 0 && flags & 4 == 0 {
+        if !read && !write || flags & 60 != 0 && !write || flags & 8 != 0 && flags & 4 == 0
+            || cfg!(fs_development_cc) && (flags & !255 != 0 || mode & !0o777 != 0)
+        {
             return Err(-22);
         }
         let mut buf = [0; 64];
@@ -1111,6 +1113,8 @@ mod development_metadata_tests {
         short: bool,
         #[cfg(fs_development_cc)]
         offsets: Vec<u64>,
+        #[cfg(fs_development_cc)]
+        writing: Option<(usize, usize)>,
     }
     #[derive(Clone)]
     struct Wire(Rc<RefCell<Disk>>);
@@ -1130,6 +1134,18 @@ mod development_metadata_tests {
     impl Channel for Wire {
         fn send(&mut self, request: &Message) -> Result<(), i64> {
             let mut disk = self.0.borrow_mut();
+            #[cfg(fs_development_cc)]
+            if let Some((offset, count)) = disk.writing.take() {
+                disk.code.resize(offset + count, 0);
+                disk.code[offset..offset + count].copy_from_slice(&request[..count]);
+                disk.size = disk.code.len() as u64;
+                let mut raw = reply();
+                put(&mut raw, 4, 1);
+                put(&mut raw, 5, count as u64);
+                put(&mut raw, 6, 2);
+                disk.replies.push_back(raw);
+                return Ok(());
+            }
             if disk.lookup {
                 assert_eq!(&request[..disk.expected_name.len()], disk.expected_name);
                 assert_eq!(request[disk.expected_name.len()], 0);
@@ -1200,6 +1216,13 @@ mod development_metadata_tests {
                     disk.replies.push_back(frame);
                     return Ok(());
                 }
+                #[cfg(fs_development_cc)]
+                5 => {
+                    let count = word(request, 5) as usize;
+                    assert!(count <= 64);
+                    disk.writing = Some((word(request, 4) as usize, count));
+                    return Ok(());
+                }
                 3 => put(&mut raw, 1, disk.close_error as u64),
                 7 | 9 => {
                     assert_eq!(word(request, 3), 2);
@@ -1267,6 +1290,8 @@ mod development_metadata_tests {
             short: false,
             #[cfg(fs_development_cc)]
             offsets: vec![],
+            #[cfg(fs_development_cc)]
+            writing: None,
         }));
         let mut source = Source {
             client: Client::connect_home(Wire(disk.clone()), 1).ok().unwrap(),
@@ -1605,7 +1630,8 @@ mod development_metadata_tests {
         workspace[..path.len()].copy_from_slice(path);
         let (reply, _) = files.prepare(b, &request, &mut workspace).unwrap();
         files.delivered(b).unwrap();
-        word(&reply, 1) as i64
+        let status = word(&reply, 1) as i64;
+        if status == 0 { word(&reply, 4) as i64 } else { status }
     }
     #[cfg(fs_development_cc)]
     #[test]
@@ -1690,6 +1716,178 @@ mod development_metadata_tests {
         let next = files.exec_committed(b, 2, exec).unwrap();
         assert!(files.compiler.is_none());
         assert_eq!(file_request(&mut files, next, 16, 16, 1, b"input"), -13);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_lists_grant_two_reads_and_three_exclusive_outputs_through_file_requests() {
+        let (mut files, disk, b, _) = runner_files();
+        let args = command_arguments(&[b"/bin/run", b"--read=left,right", b"--create=x,y,z", b"a.c", b"left", b"right"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        assert!(!files.compiler.as_ref().unwrap().permits(b, PM, 16, 16, 1, b"left"));
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let grant = files.compiler.as_ref().unwrap();
+        assert!(grant.runner);
+        assert!(!grant.permits(b, PM, 16, 16, 1, b"left"));
+        assert!(!grant.permits(next, PKG, 16, 16, 1, b"left"));
+        for name in [b"left".as_slice(), b"right"] {
+            disk.borrow_mut().expected_name = name;
+            let fd = file_request(&mut files, next, 16, 16, 65, name);
+            assert!(fd >= 0, "{fd}");
+            assert_eq!(file_request(&mut files, next, 2, fd as u64, 0, b"123"), 3);
+            assert_eq!(file_request(&mut files, next, 5, fd as u64, 0, b""), 0);
+        }
+        for (i, name) in [b"x".as_slice(), b"y", b"z"].into_iter().enumerate() {
+            {
+                let mut disk = disk.borrow_mut();
+                disk.expected_name = name;
+                disk.exists = false;
+            }
+            let fd = file_request(&mut files, next, 16, 16, 30 | 64 | (0o600 << 16), name);
+            assert!(fd >= 0, "{fd}");
+            let (_, opened, _) = files.handle(1, fd as u64).unwrap();
+            assert!(!opened.read && opened.write && !opened.append && opened.physical.is_some());
+            assert_eq!(file_request(&mut files, next, 17, fd as u64, 0, b"ok\n"), 3);
+            assert_eq!(disk.borrow().code, b"ok\n");
+            assert_eq!(file_request(&mut files, next, 5, fd as u64, 0, b""), 0);
+            let before = disk.borrow().operations.len();
+            assert_eq!(file_request(&mut files, next, 16, 16, 30 | (0o600 << 16), name), -13);
+            assert_eq!(disk.borrow().operations.len(), before);
+            assert_eq!(files.compiler.as_ref().unwrap().created, (1 << (i + 1)) - 1);
+        }
+        assert_eq!(disk.borrow().operations.iter().filter(|&&(op, _)| op == 7).count(), 3);
+        assert!(!disk.borrow().operations.iter().any(|&(op, _)| op == 9));
+        files.settle(next).unwrap();
+        assert!(files.compiler.is_none());
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_output_denials_precede_storage_and_failed_creates_cannot_replay() {
+        let (mut files, disk, b, _) = runner_files();
+        let args = command_arguments(&[b"/bin/run", b"--read=input", b"--create=output,other", b"a.c"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        let flags = 30 | (0o600 << 16);
+        let before = disk.borrow().operations.len();
+        for (op, dir, flags, name) in [
+            (16, 16, 1, b"output".as_slice()),
+            (16, 16, 2, b"output"), (16, 16, 22 | (0o600 << 16), b"output"),
+            (16, 16, 14 | (0o600 << 16), b"output"), (16, 16, flags | 1, b"output"),
+            (16, 16, flags | 32, b"output"), (16, 16, flags | 128, b"output"),
+            (16, 16, 30 | (0o644 << 16), b"output"), (16, 16, flags, b"input"),
+            (16, 16, flags, b"missing"), (16, 16, flags, b"/home/output"),
+            (16, 16, flags, b"./output"), (16, 0, flags, b"output"),
+            (19, 16, 0o600, b"output"), (20, 16, 0, b"output"),
+            (10, 0, 0, b"output"),
+        ] {
+            assert_eq!(file_request(&mut files, next, op, dir, flags, name), -13);
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+        assert_eq!(files.compiler.as_ref().unwrap().created, 0);
+        disk.borrow_mut().expected_name = b"output";
+        let original = disk.borrow().code.clone();
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"output"), -17);
+        assert_eq!(disk.borrow().code, original);
+        assert!(!disk.borrow().operations.iter().any(|&(op, _)| matches!(op, 7 | 9)));
+        let before = disk.borrow().operations.len();
+        disk.borrow_mut().exists = false;
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"output"), -13);
+        assert_eq!(disk.borrow().operations.len(), before);
+        disk.borrow_mut().expected_name = b"input";
+        assert_eq!(file_request(&mut files, next, 16, 16, 1, b"input"), -2);
+        disk.borrow_mut().expected_name = b"other";
+        disk.borrow_mut().exists = true;
+        disk.borrow_mut().kind = 1;
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"other"), -17);
+        assert_eq!(files.compiler.as_ref().unwrap().created, 3);
+        let before = disk.borrow().operations.len();
+        assert_eq!(file_request(&mut files, next, 16, 16, flags, b"other"), -13);
+        assert_eq!(disk.borrow().operations.len(), before);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_malformed_lists_never_observe_storage_and_uncertain_create_is_consumed() {
+        let (mut files, disk, b, _) = runner_files();
+        let before = disk.borrow().operations.len();
+        for options in [
+            vec![b"--read=a,a".as_slice()], vec![b"--create=x,x".as_slice()],
+            vec![b"--read=input".as_slice(), b"--create=input"],
+            vec![b"--create=x".as_slice(), b"--read=input"],
+            vec![b"--read=".as_slice()], vec![b"--create=/home/x".as_slice()],
+        ] {
+            let mut args = vec![b"/bin/run".as_slice()];
+            args.extend(options);
+            args.push(b"a.c");
+            assert!(files.validate_exec(b, b"/bin/run", &command_arguments(&args), None).is_err());
+            assert!(files.compiler.is_none() && files.ticket.is_none());
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+        let args = command_arguments(&[b"/bin/run", b"--create=output", b"a.c"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        disk.borrow_mut().expected_name = b"output";
+        disk.borrow_mut().close_error = -5;
+        let mut request = [0; 64];
+        request[..8].copy_from_slice(MAGIC);
+        for (index, value) in [(1, 16), (2, next.map_generation), (3, 1), (4, 16), (5, 6), (6, 30 | (0o600 << 16))] {
+            put(&mut request, index, value);
+        }
+        let mut workspace = [0; 4096];
+        workspace[..6].copy_from_slice(b"output");
+        // An uncertain physical close retires the connection before a FILE
+        // reply can be delivered; it is not an ordinary errno reply.
+        assert_eq!(files.prepare(next, &request, &mut workspace), Err(Error::Closed));
+        assert!(files.cleanup().is_some());
+        assert_eq!(files.compiler.as_ref().unwrap().created, 1);
+        let before = disk.borrow().operations.len();
+        assert_eq!(files.prepare(next, &request, &mut workspace), Err(Error::Closed));
+        assert_eq!(disk.borrow().operations.len(), before);
+        assert!(!disk.borrow().operations.iter().any(|&(op, _)| matches!(op, 7 | 9)));
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn runner_lists_retire_on_refusal_abort_and_uncertain_settlement_before_slot_reuse() {
+        let args = command_arguments(&[b"/bin/run", b"--read=input", b"--create=output", b"a.c"]);
+        for outcome in 0..3 {
+            let (mut files, disk, b, _) = runner_files();
+            let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+            if outcome == 0 {
+                files.exec_refused(b).unwrap();
+            } else {
+                let next = files.exec_committed(b, 2, exec).unwrap();
+                assert!(files.fork_allowed(next).is_err());
+                if outcome == 1 {
+                    files.abort();
+                } else {
+                    disk.borrow_mut().close_error = -5;
+                    assert!(files.settle(next).is_err());
+                }
+            }
+            assert!(files.compiler.is_none());
+        }
+        let (mut files, disk, b, _) = runner_files();
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        files.settle(next).unwrap();
+        let reused = Binding { process_generation: 2, handle: 0xb0000203, map_generation: 3, ..b };
+        files.views[1] = Some(reused);
+        let before = disk.borrow().operations.len();
+        assert_eq!(file_request(&mut files, reused, 16, 16, 1, b"input"), -13);
+        assert_eq!(file_request(&mut files, reused, 16, 16, 30 | (0o600 << 16), b"output"), -13);
+        assert_eq!(disk.borrow().operations.len(), before);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn invalid_open_flags_are_rejected_before_any_storage_lookup() {
+        let (mut source, disk) = source();
+        for (flags, mode) in [(16, 0), (8, 0), (1 | 8, 0), (1 | 256, 0), (1, 0o1000)] {
+            assert!(matches!(source.open(PM, b"a.c", flags, mode), Err(-22)));
+        }
+        assert!(disk.borrow().operations.is_empty());
     }
 
     #[cfg(fs_development_cc)]
