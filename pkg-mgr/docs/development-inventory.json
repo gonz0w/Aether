@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "native-xxd",
+      "sources": ["recipes/xxd/Makefile", "recipes/xxd/xxd.c", "recipes/xxd/LICENSE"],
+      "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
+      "tests": ["tests/xxd_test.py", "../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
+      "oracle": "Build and install Toybox xxd on Aether. Check input seeking, backward output patches across buffered writes, cold readback, reverse conversion and exclusive creation.",
+      "gap": "Regular addressed dump subset. Gaps use explicit zero writes and failed conversions can leave partial files."
+    },
+    {
       "id": "native-comm",
       "sources": ["recipes/comm/Makefile", "recipes/comm/comm.c", "recipes/comm/LICENSE"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],

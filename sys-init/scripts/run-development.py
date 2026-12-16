@@ -260,6 +260,19 @@ LINES = {
 }
 
 
+XXD = {
+    'Makefile': '9f8b93a0963e419bb08d1943035e06299e13482aa5266053ae75bf5cf552c84e',
+    'xxd.c': '1bf4af981f0767661d34f8d276c642f60d93c44efb64cfb03e19cd624d2e0e16',
+    'LICENSE': '948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d',
+}
+XXD_PARTS = {
+    'xxd-seed': (('Makefile', slice(None)), ('LICENSE', slice(None))),
+    'xxd-first': (('xxd.c', slice(1390)),),
+    'xxd-next': (('xxd.c', slice(1390, 2780)),),
+    'xxd-last': (('xxd.c', slice(2780, None)),),
+}
+
+
 COMM = {
     'Makefile': '26e793ee51535b017b87dd6b71c60543cc0945838ccb5d01a0a09a0cb4389a59',
     'comm.c': 'e96acf87d6187b8c29dbf7708723ff7437f4a56f338cde59ac868db72a8e435f',
@@ -275,6 +288,8 @@ COMM_PARTS = {
 def example_inputs(mode):
     if mode in ('library-first', 'library-last', 'local-first', 'local-last'):
         return package_inputs(slice(1144) if mode.endswith('-first') else slice(1144, None))
+    if mode in XXD_PARTS:
+        return file_inputs(ROOT / 'pkg-mgr/recipes/xxd', XXD, XXD_PARTS[mode])
     if mode in COMM_PARTS:
         return file_inputs(ROOT / 'pkg-mgr/recipes/comm', COMM, COMM_PARTS[mode])
     if mode in ('project-source', 'project-data'):
@@ -310,11 +325,49 @@ LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'loc
                 'local-build', 'local-install', 'local-cold')
 PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
                   'project-rebuild', 'project-cold')
+XXD_STAGES = (*XXD_PARTS, 'xxd-build', 'xxd-cold')
 COMM_STAGES = ('comm-seed', *COMM_PARTS, 'comm-build', 'comm-cold')
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
-CC_SEEDS = ('comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+CC_SEEDS = ('xxd-seed', 'comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 CC_INPUTS = {
+    'xxd-seed': (
+        READ_CLOCK,
+        b'pkg import make; print "MADD $?"\r',
+        b"print -rl -- '00000404: 0041 425a 0a' '00000406: ff' > h\r",
+        b"print -rl -- '00000405: 43' '00000408: 21' >> h; print PATCH $?\r",
+        b'print Aether > a; print "INPUT $?"\r',
+        b"print '00000000: 0g' > bad; print BAD $?\r",
+        b'exit 0\r',
+    ),
+    'xxd-first': (READ_CLOCK, b'exit 0\r'),
+    'xxd-next': (READ_CLOCK, b'exit 0\r'),
+    'xxd-last': (READ_CLOCK, b'exit 0\r'),
+    'xxd-build': (
+        READ_CLOCK,
+        b'/pkg/make -f/home/Makefile xxd; print "BUILD $?"\r',
+        b'/pkg/make -f/home/Makefile xxd; print "SKIP $?"\r',
+        b'/bin/run --read=h --create=out xxd -r h out; print "HOME $?"\r',
+        b'/bin/run --read=out xxd -s 1024 out; print "SEEK $?"\r',
+        b'pkg install xxd; print "ADD $?"\r',
+        b'rm xxd; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'xxd-cold': (
+        READ_CLOCK,
+        b'[[ ! -e xxd ]]; print "GONE $?"\r',
+        b'pkg verify xxd; print "VERIFY $?"\r',
+        b'pkg run --read=a --create=hex xxd a hex; print "DUMP $?"\r',
+        b'pkg run --read=hex --create=b xxd -r hex b; print "REVERSE $?"\r',
+        b'print COPY; cat b; print "TEXT $?"\r',
+        b'pkg run --create=q xxd -r h q; print "DENIED $?"\r',
+        b'pkg run --read=h xxd -r h q; print "NOOUT $?"\r',
+        b'[[ ! -e q ]]; print "ABSENT $?"\r',
+        b'pkg run --read=hex --create=out xxd -r hex out; print "EXISTS $?"\r',
+        b'pkg run --read=bad --create=f xxd -r bad f; print "INVALID $?"\r',
+        b'pkg run --read=out xxd -s 1024 out; print "SAVED $?"\r',
+        b'exit 0\r',
+    ),
     'comm-seed': (
         b'pkg import make; print "MADD $?"\r',
         READ_CLOCK,
@@ -696,7 +749,30 @@ CC_INPUTS = {
 
 
 def check_cc(text, mode, descendants):
-    if mode == 'comm-seed':
+    if mode == 'xxd-seed':
+        children = 0
+        markers = (b'FILE Makefile 0 69', b'FILE LICENSE 0 666',
+                   b'installed make 4.4.1\nMADD 0', b'PATCH 0', b'INPUT 0', b'BAD 0')
+    elif mode in XXD_PARTS:
+        children = 0
+        markers = (b'FILE xxd.c 0 1387' if mode == 'xxd-last' else b'FILE xxd.c 0 1390',)
+    elif mode in ('xxd-build', 'xxd-cold'):
+        # The last nine bytes span a zero-filled gap and three out-of-order patches.
+        markers = (b'00000400: 0000 0000 0043 ff5a 21                   .....C.Z!',)
+        if mode == 'xxd-build':
+            children = 5
+            require(re.findall(rb'(?m)^/bin/cc [^\n]+$', text) == [b'/bin/cc xxd.c -o xxd'],
+                    'unexpected xxd build')
+            markers += (b'BUILD 0', b"make: 'xxd' is up to date.", b'SKIP 0', b'HOME 0',
+                        b'SEEK 0', b'installed xxd local\nADD 0', b'REMOVE 0')
+        else:
+            children = 7
+            markers += (b'GONE 0', b'verified xxd local\nVERIFY 0', b'DUMP 0', b'REVERSE 0',
+                        b'COPY\nAether\nTEXT 0', b'xxd: cannot read h', b'DENIED 1',
+                        b'xxd: cannot create q', b'NOOUT 1', b'ABSENT 0',
+                        b'xxd: cannot create out', b'EXISTS 1',
+                        b'xxd: invalid data or I/O failure', b'INVALID 1', b'SAVED 0')
+    elif mode == 'comm-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
     elif mode == 'comm-first':
@@ -899,7 +975,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installing = (*CC_SEEDS, 'project-rebuild', 'writer-build', 'puff-build', 'comm-build')
+    installing = (*CC_SEEDS, 'project-rebuild', 'writer-build', 'puff-build', 'comm-build', 'xxd-build')
     installs = 2 if mode == 'local-install' else int(mode in installing)
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
@@ -1175,7 +1251,8 @@ def run(args):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
-    if (mode in COMM_PARTS or mode in STATS_PARTS or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
+    if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
+            or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
             or mode in PROJECT_STAGES[1:3] or mode in ('puff-prepare', 'writer-source')):
         if mode == 'puff-prepare':
             transfer = puff_inputs()
@@ -1242,6 +1319,8 @@ def run(args):
                     and (mode != 'link-build' or previous['mode'] == 'link-seed')
                     and (mode != 'link-rebuild' or previous['mode'] == 'link-build')
                     and (mode != 'link-package' or previous['mode'] == 'link-rebuild')
+                    and (mode not in XXD_STAGES[1:]
+                         or previous['mode'] == XXD_STAGES[XXD_STAGES.index(mode) - 1])
                     and (mode not in COMM_STAGES[1:]
                          or previous['mode'] == COMM_STAGES[COMM_STAGES.index(mode) - 1])
                     and (mode not in PUFF_STAGES[1:]

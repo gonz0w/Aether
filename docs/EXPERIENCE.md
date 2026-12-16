@@ -9,6 +9,11 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#350 xxd port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-xxd)
+writes regular hex dumps to stdout or a new file. Reverse mode sends binary
+data only to a new file. Usage and errors go to stderr. The serial check
+prints only text and keeps existing prompts and boot records.
+
 The [#348 comm port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-comm)
 preserves the upstream tab-separated stdout format and writes plain text
 to each selected output in split mode. Errors and usage go to stderr.

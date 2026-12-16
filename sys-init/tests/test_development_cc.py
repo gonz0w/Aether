@@ -163,8 +163,14 @@ class Compiler(unittest.TestCase):
                                     for name in runner.LINES])
 
     def test_comm_transfer(self):
+        self.check_port_transfer('comm', runner.COMM_PARTS)
+
+    def test_xxd_transfer(self):
+        self.check_port_transfer('xxd', runner.XXD_PARTS)
+
+    def check_port_transfer(self, program, stages):
         received = {}
-        for mode, parts in runner.COMM_PARTS.items():
+        for mode, parts in stages.items():
             lines = runner.example_inputs(mode)
             self.assertLess(sum(map(len, lines + runner.CC_INPUTS[mode])), 1900)
             for line in lines:
@@ -183,9 +189,9 @@ class Compiler(unittest.TestCase):
             self.assertFalse(lines)
             with patch.object(Path, 'read_bytes', return_value=b'changed'), self.assertRaises(ValueError):
                 runner.example_inputs(mode)
-        self.assertEqual(set(received), {'comm.c', 'Makefile', 'LICENSE'})
+        self.assertEqual(set(received), {program + '.c', 'Makefile', 'LICENSE'})
         for name, data in received.items():
-            self.assertEqual(data, (ROOT / 'pkg-mgr/recipes/comm' / name).read_bytes())
+            self.assertEqual(data, (ROOT / 'pkg-mgr/recipes' / program / name).read_bytes())
         self.assertEqual(bundle._digest(received['LICENSE']), bundle.WC_LICENSE)
 
     def test_puff_transfer(self):
@@ -249,7 +255,20 @@ class Compiler(unittest.TestCase):
         rebuild = (b'/bin/cc -c map.c mode.h -o map.o\n/bin/cc -ar map.o -o libcase.a\n'
                    b'/bin/cc main.o libcase.a -o recase\n')
         split = b'L\nant\nbee\nyak\nLEFT 0\nR\ncat\nhen\nRIGHT 0\nC\nbee\nfox\nBOTH 0\n'
+        tail = b'00000400: 0000 0000 0043 ff5a 21                   .....C.Z!\n'
         checks = [
+            ('xxd-seed', 0, b'\nFILE Makefile 0 69\nFILE LICENSE 0 666\ninstalled make 4.4.1\n'
+             b'MADD 0\nPATCH 0\nINPUT 0\nBAD 0\n'),
+            ('xxd-first', 0, b'\nFILE xxd.c 0 1390\n'),
+            ('xxd-next', 0, b'\nFILE xxd.c 0 1390\n'),
+            ('xxd-last', 0, b'\nFILE xxd.c 0 1387\n'),
+            ('xxd-build', 5, b'\n/bin/cc xxd.c -o xxd\nBUILD 0\n'
+             b"make: 'xxd' is up to date.\nSKIP 0\nHOME 0\n" + tail +
+             b'SEEK 0\ninstalled xxd local\nADD 0\nREMOVE 0\n'),
+            ('xxd-cold', 7, b'\nGONE 0\nverified xxd local\nVERIFY 0\nDUMP 0\n'
+             b'REVERSE 0\nCOPY\nAether\nTEXT 0\nxxd: cannot read h\nDENIED 1\n'
+             b'xxd: cannot create q\nNOOUT 1\nABSENT 0\nxxd: cannot create out\nEXISTS 1\n'
+             b'xxd: invalid data or I/O failure\nINVALID 1\n' + tail + b'SAVED 0\n'),
             ('comm-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\nDIR 0\n'),
             ('comm-first', 0, b'\nFILE Makefile 0 71\nFILE comm.c 0 1180\n'),
             ('comm-next', 0, b'\nFILE comm.c 0 1280\n'),
@@ -349,6 +368,13 @@ class Compiler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
             failures = {
+                'xxd-seed': [(b'666', b'665'), (b'PATCH 0', b'PATCH 1')],
+                'xxd-last': [(b'FILE xxd.c', b'FILE x.c')],
+                'xxd-build': [(b'xxd.c -o xxd', b'a.c -o xxd'), (b'REMOVE 0', b'REMOVE 1'),
+                              (b'0043 ff5a', b'0041 425a'), (b'00000400:', b'00000000:')],
+                'xxd-cold': [(b'GONE 0', b'GONE 1'), (b'INVALID 1', b'INVALID 0'),
+                             (b'Aether', b'ether'), (b'ff5a', b'ff00'), (b'ABSENT 0', b'ABSENT 1'),
+                             (b'EXISTS 1', b'EXISTS 0'), (b'DENIED 1', b'DENIED 0')],
                 'comm-last': [(b'666', b'665')],
                 'comm-build': [(b'comm.c -o comm', b'a.c -o comm'), (b'REMOVE 0', b'REMOVE 1'),
                                (b'bee\nyak', b'yak'), (b'cat\nhen', b'cat\nhen\nextra')],
