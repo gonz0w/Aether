@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-make-install",
+      "sources": ["origins_make_install.py", "origins_make.py", "tests/origins_make_install_test.py"],
+      "references": ["docs/ORIGINS-CHOICES.md", "docs/PACKAGE-STATE.md"],
+      "tests": ["tests/origins_make_install_test.py"],
+      "oracle": "Check the authorized Make payload and v2 registration in a disposable private root.",
+      "gap": "Synthetic host stages. Real builds require separate offline verification."
+    },
+    {
       "id": "origins-make-build",
       "sources": ["origins_make_build.py", "tests/origins_make_build_test.py"],
       "references": ["docs/ORIGINS-CHOICES.md", "docs/BINARY-PACKAGE.md"],
@@ -309,6 +317,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-MAKE-INSTALL",
+      "surface": "origins-make-install",
+      "owner": "pkg-mgr maintainer",
+      "family": "package choices",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_make_install_test.py",
+      "anchor": "def test_register_selected_stages(",
+      "clauses": ["#319 private Make installation"],
+      "oracle": "Reopen the selected registration and verify identity, ownership, modes, COPYING, executable and optional manual.",
+      "forbidden": "Implicit changes to world or other packages, unpinned inputs, drift, replacement or adoption of a pending stage.",
+      "limits": "Synthetic host inputs with a single writer. No power-loss recovery or guest activation."
+    },
     {
       "id": "ORIGINS-MAKE-BUILD",
       "surface": "origins-make-build",
