@@ -68,6 +68,14 @@
       "gap": "Synthetic controls need a separate offline SDK run. No post-boot transport, runtime grant or release trust."
     },
     {
+      "id": "session-runtime-package",
+      "sources": ["mk/session_package.py", "mk/session_state.py", "../userland/experiments/session-runtime/package_link.py"],
+      "references": ["docs/SESSION-PACKAGE.md", "docs/PACKAGE-STATE.md", "docs/SDK-REBUILD-PLAN.md", "../userland/docs/SESSION-SDK-BOUNDARY.md"],
+      "tests": ["tests/session_package_test.py", "tests/session_state_test.py", "../userland/experiments/session-runtime/test-package-link.py"],
+      "oracle": "Import the original musl SDK, register the ABI24 runtime, reject stale or incomplete inputs and verify both relinked images.",
+      "gap": "Private tool and delivery pins. Loader check only, no native grant or release."
+    },
+    {
       "id": "native-zpipe",
       "sources": ["recipes/zpipe-native/Makefile", "recipes/zpipe-native/zpipe.c", "recipes/zpipe-native/zutil.h", "recipes/zpipe-native/config.h", "recipes/zpipe-native/LICENSE", "development_bundle.py", "development.rs"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md", "recipes/zlib/source.kv"],

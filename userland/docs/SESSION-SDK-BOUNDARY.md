@@ -1,5 +1,16 @@
 # Session SDK integration boundary — UL-081 / UL-007
 
+## Private package consumer for ABI24
+
+The [session package workflow](../../pkg-mgr/docs/SESSION-PACKAGE.md) builds
+the runtime and memory, fork and wait adapters from the sealed channel-wait
+delivery. The consumer links its own application objects and prebuilt dash
+inputs against the registered runtime and original SDK. It checks the exact
+parent and helper through Aether's ELF parser. This preserves the earlier
+UL-081 assessment and leaves native qualification and SDK promotion separate.
+
+## Original assessment
+
 2026-09-29. UL-081's current boundary assessment is complete. The maintainer assigned bounded libc/POSIX runtime implementation to
 Aether-userland on2026-09-29. Implementation is complete for the bounded candidate; independent review remains pending. This is a local consumer
 handoff, not a shared standard, published SDK API or authorization to edit siblings.

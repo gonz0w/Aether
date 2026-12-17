@@ -25,6 +25,10 @@ An experimental source-and-binary package manager for Aether, with host tooling 
 package-manager execution and storage acceptance remain unproven. Cam owns the
 pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
 
+The [ABI24 package workflow](docs/SESSION-PACKAGE.md) registers the
+session runtime against an unchanged musl SDK and relinks its parent and
+helper in a private build root.
+
 ## Start here
 
 - [Offline base preflight](docs/OFFLINE-BASE.md) checks a pinned development build and sizes optional installs without touching a target.

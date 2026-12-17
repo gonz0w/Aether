@@ -9,6 +9,10 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [private session package check](../pkg-mgr/docs/SESSION-PACKAGE.md)
+emits one TSV verification row on success and plain errors on stderr.
+Captured tool output and local paths stay in private receipts.
+
 The [#353 zpipe decoder](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-zpipe)
 keeps stdout binary and sends plain ASCII diagnostics to stderr. The
 [SDK consumer](../userland/experiments/sdk-consumer/REBUILD-PLAN.md)
