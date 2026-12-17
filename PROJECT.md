@@ -7,6 +7,15 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Public home program runner
+
+Cam approved [#374](https://github.com/gonz0w/Aether/issues/374) for #13
+and #20. Provide `aether-run [--] NAME [ARG ...]` as a compiler development
+image Zsh builtin. Use the public parser and the existing checked `/bin/run`
+snapshot of one flat home program. Inherit streams and return the child's
+status. Exclude PATH lookup, package selection, named file grants, new
+rights, higher limits and changes to installed images.
+
 ## In-place truncation of writable home files
 
 Cam approved [#370](https://github.com/gonz0w/Aether/issues/370) to let the

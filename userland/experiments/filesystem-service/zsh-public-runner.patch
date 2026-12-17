@@ -1,0 +1,28 @@
+--- a/Src/builtin.c
++++ b/Src/builtin.c
+@@ -39,0 +40,23 @@
++/* Aether compiler image only. Preserve the runner's own option grammar.
++ * Zsh metafies arbitrary bytes, including embedded NUL. Never pass a
++ * truncated prefix to the public parser. */
++extern int aether_public_run(char **);
++
++static int
++bin_aether_run(char *name, char **args, Options ops, int func)
++{
++    char *decoded[6] = {0};
++    int i, length;
++    (void)name;
++    (void)ops;
++    (void)func;
++    for (i = 0; args[i]; ++i) {
++        if (i == 5 || strlen(args[i]) > 62)
++            return aether_public_run((char *[]){NULL});
++        decoded[i] = unmetafy(dupstring(args[i]), &length);
++        if ((size_t)length != strlen(decoded[i]))
++            return aether_public_run((char *[]){NULL});
++    }
++    return aether_public_run(decoded);
++}
++
+@@ -49,0 +73 @@
++    BUILTIN("aether-run", BINF_HANDLES_OPTS, bin_aether_run, 0, -1, 0, NULL, NULL),

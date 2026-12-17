@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-PUBLIC-RUNNER",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init and userland #374 #13 #20",
+      "budget_seconds": 720,
+      "command": "Run sys-init/tests/test_development_runner.py, userland/experiments/filesystem-service/check-development-engine.py --development-cc and the command, FILE and owner controls. After review use --with-cc --check runner-seed on a fresh offline pool and --with-cc --check runner-cold on its verified export.",
+      "invariants": "Compiler image only. One flat home program through the checked snapshot with inherited streams. No implicit grant, package selection, PATH lookup or replay. Each boot includes cleanup within 360 seconds.",
+      "oracle": "Local usage, help, version and rejection, native compile, redirected arguments and input, missing and malformed files, replacement, statuses 23 and 126, exact child settlement and cold readback.",
+      "gaps": "No installed image, arbitrary ELF, concurrent jobs, crash recovery or general shell environment."
+    },
+    {
       "id": "AT-DEVELOPMENT-TRUNCATE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init, userland and kernel #370 #10 #11",

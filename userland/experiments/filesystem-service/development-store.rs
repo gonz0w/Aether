@@ -1636,6 +1636,157 @@ mod development_metadata_tests {
     }
     #[cfg(fs_development_cc)]
     #[test]
+    fn named_runner_rejected_commit_preserves_the_pending_snapshot_and_description() {
+        let (mut files, disk, b, fd) = runner_files();
+        let args = command_arguments(&[b"/bin/run", b"a.c"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let snapshot = files.descriptions.source.image.to_vec();
+        let operations = disk.borrow().operations.clone();
+        let handle = files
+            .descriptions
+            .binding_in(1, i32::from(fd))
+            .map(|(at, d)| (at, d.description))
+            .unwrap();
+        assert_eq!(files.exec_committed(b, 3, exec), Err(Error::Invalid));
+        assert_eq!(files.ticket, Some((b, exec)));
+        assert_eq!(files.views[1], Some(b));
+        assert_eq!(files.descriptions.source.image, snapshot.as_slice());
+        assert_eq!(
+            files
+                .descriptions
+                .binding_in(1, i32::from(fd))
+                .map(|(at, d)| (at, d.description))
+                .unwrap(),
+            handle
+        );
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+        assert_eq!(disk.borrow().operations, operations);
+        files.exec_refused(b).unwrap();
+        assert!(files.ticket.is_none());
+        assert!(
+            files
+                .descriptions
+                .source
+                .image
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(
+            files
+                .descriptions
+                .binding_in(1, i32::from(fd))
+                .map(|(at, d)| (at, d.description))
+                .unwrap(),
+            handle
+        );
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn named_runner_ticket_uses_owned_bytes_and_only_one_matching_commit() {
+        let (mut files, disk, b, fd) = runner_files();
+        let args = command_arguments(&[b"/bin/run", b"a.c"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let snapshot = files.descriptions.source.image.to_vec();
+        let operations = disk.borrow().operations.clone();
+        disk.borrow_mut().code.fill(0);
+        assert_eq!(
+            files.validate_exec(b, b"/bin/run", &args, None),
+            Err(Error::Remote(-13))
+        );
+        assert_eq!(files.descriptions.source.image, snapshot.as_slice());
+        assert_eq!(disk.borrow().operations, operations);
+        let foreign = Binding {
+            process_generation: 2,
+            handle: 0xb0000203,
+            ..b
+        };
+        assert_eq!(files.exec_refused(foreign), Err(Error::Invalid));
+        assert_eq!(files.exec_committed(foreign, 2, exec), Err(Error::Invalid));
+        assert_eq!(files.ticket, Some((b, exec)));
+        assert_eq!(files.descriptions.source.image, snapshot.as_slice());
+        let next = files.exec_committed(b, 2, exec).unwrap();
+        assert_eq!(
+            next,
+            Binding {
+                map_generation: 2,
+                ..b
+            }
+        );
+        assert!(files.ticket.is_none());
+        assert!(
+            files
+                .descriptions
+                .source
+                .image
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(files.exec_committed(b, 2, exec), Err(Error::Invalid));
+        assert_eq!(files.exec_committed(next, 3, exec), Err(Error::Invalid));
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+        assert_eq!(disk.borrow().operations, operations);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn named_runner_refusal_rereads_changed_storage_without_stale_authorization() {
+        let (mut files, disk, b, fd) = runner_files();
+        let args = command_arguments(&[b"/bin/run", b"a.c"]);
+        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let original = disk.borrow().code.clone();
+        let snapshot = files.descriptions.source.image.to_vec();
+        disk.borrow_mut().code[16] ^= 1;
+        assert_eq!(files.ticket, Some((b, exec)));
+        assert_eq!(files.descriptions.source.image, snapshot.as_slice());
+        files.exec_refused(b).unwrap();
+        assert!(files.validate_exec(b, b"/bin/run", &args, None).is_err());
+        assert!(files.ticket.is_none());
+        assert!(
+            files
+                .descriptions
+                .source
+                .image
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert!(
+            files
+                .descriptions
+                .source
+                .workspace
+                .iter()
+                .all(|byte| *byte == 0)
+        );
+        assert_eq!(disk.borrow().offsets, [0, 0]);
+        assert_eq!(disk.borrow().operations.last(), Some(&(3, 5)));
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+        let changed = {
+            let mut disk = disk.borrow_mut();
+            let hash = disk.code[8..12]
+                .iter()
+                .chain(&disk.code[16..])
+                .fold(2166136261u32, |h, byte| {
+                    (h ^ u32::from(*byte)).wrapping_mul(16777619)
+                });
+            disk.code[12..16].copy_from_slice(&hash.to_le_bytes());
+            disk.code.clone()
+        };
+        assert_ne!(changed, original);
+        let current = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        assert_eq!(&files.descriptions.source.image[61504..61521], changed);
+        assert_ne!(files.descriptions.source.image, snapshot.as_slice());
+        assert_eq!(files.ticket, Some((b, current)));
+        assert_eq!(disk.borrow().offsets, [0, 0, 0]);
+        assert_eq!(disk.borrow().operations.last(), Some(&(3, 6)));
+        files.exec_refused(b).unwrap();
+        assert!(files.ticket.is_none());
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
     fn named_runner_closes_after_rejection_and_erases_snapshot_on_close_error() {
         for mode in 0..5 {
             let (mut source, disk, _) = runner_source();

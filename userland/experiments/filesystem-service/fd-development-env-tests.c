@@ -202,6 +202,10 @@ int main(void)
     named[1] = "app";
     named[2] = "--read";
     assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+    named[2] = "";
+    assert(aefd_hash_arguments(output, "/bin/run", named, environment));
+    named[1] = "";
+    assert(!aefd_hash_arguments(output, "/bin/run", named, environment));
 #else
     assert(!aefd_hash_arguments(output, "/bin/run", read_run, environment));
 #endif

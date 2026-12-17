@@ -354,7 +354,8 @@ fn runner_options<'a>(args: &[&'a [u8]]) -> Result<(usize, &'a [u8], &'a [u8]), 
         && (start >= args.len()
             || !(source::cc_path(args[start], false)
                 || args[start].strip_prefix(b"@").is_some_and(source::local_name))
-            || args[start + 1..].iter().any(|arg| arg.is_empty()))
+            || ((start != 1 || args[start].starts_with(b"@") || args[start].contains(&b'/'))
+                && args[start + 1..].iter().any(|arg| arg.is_empty())))
     {
         return Err(Error::Remote(-13));
     }
@@ -1537,8 +1538,6 @@ impl<T: Channel> Files<T> {
         exec: Exec,
     ) -> Result<Binding, Error> {
         let i = self.view(b)?;
-        #[cfg(fs_development_make)]
-        self.descriptions.source.clear_image();
         if self.ticket != Some((b, exec)) || b.map_generation.checked_add(1) != Some(generation) {
             return Err(Error::Invalid);
         }
@@ -1555,6 +1554,8 @@ impl<T: Channel> Files<T> {
         self.descriptions
             .commit_exec_close_in(i)
             .map_err(|_| Error::Protocol)?;
+        #[cfg(fs_development_make)]
+        self.descriptions.source.clear_image();
         let next = Binding {
             map_generation: generation,
             ..b
@@ -2296,6 +2297,8 @@ mod development_command_tests {
         }
         a.args[1] = b"app";
         a.args[2] = b"";
+        assert!(development_command(b"/bin/run", &a).is_ok());
+        a.args[1] = b"";
         assert!(development_command(b"/bin/run", &a).is_err());
         a.argc = 2;
         for name in [

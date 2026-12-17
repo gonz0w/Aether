@@ -1,4 +1,35 @@
-# Public aether-run contract proposal (UL-059)
+# Public aether-run (UL-059)
+
+## Compiler development image
+
+[The compiler image guide](../../sys-init/docs/DEVELOPMENT-IMAGE.md#run-a-home-program-from-zsh)
+covers the approved #13/#20 profile. Zsh handles quoting and redirects.
+The builtin decodes each argument, rejects embedded NUL, copies the bounded
+strings and uses the public parser. It handles help, version, usage and
+out-of-scope names locally. Only a flat home name selects the existing
+`/bin/run` tool. Arguments after that name never select packages or grants.
+
+For a launch, one copied shell submits the existing exec request. Its fixed
+transport values are `PATH=/pkg`, `LC_ALL=C`, `HOME=/home`, `PWD=/home`,
+`ROOT=/pkg` and `TMPDIR=/home`. The program entry receives argc and argv.
+There is no caller-controlled environment. FILE validates the owned bytes
+and holds the image for the matching binding, selection and next generation.
+Refusal releases it. A mismatched commit retains the pending image. A
+missing or malformed target can therefore consume a copied shell and still
+admit zero target programs.
+
+The parent waits once for that child. The process owner requires terminal
+identity and full settlement before publishing status. Lost or malformed
+exchanges never authorize replay. A poisoned fork or failed child rebind
+retains the session's existing fail-stop path (116 or 114 respectively).
+A poisoned exec ends the copy with 1. A reported wait failure gives 1 and
+leaves cleanup with the owner. A number alone cannot prove admission or
+cleanup. Use the terminal and reclaim records as well as the public status.
+
+## Earlier standalone proposal
+
+The sections below describe the standalone carrier, fixed probe and historical
+workloads. Their environment and evidence apply only to those profiles.
 
 Status: userland proposal, 2026-09-06. Not a shipped command, approved shared
 interface or runtime acceptance. Userland owns this CLI specification; the producer has supplied a scoped carrier/result witness, while full
