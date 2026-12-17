@@ -7,6 +7,17 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Foreground pipelines on the development console
+
+For [#368](https://github.com/gonz0w/Aether/issues/368) Cam approved extending
+the group below to two direct children on the opt-in development console.
+Zsh may run a two-stage foreground pipeline or capture command output with
+the same four tools, inherited pipe ends and existing file redirections.
+Pair committed tools only through matching opposite ends of a live pipe.
+Deliver Ctrl-C to the current foreground group and reclaim each generation
+before reporting its wait result. Keep all existing limits and other images
+unchanged. No background jobs or additional executable rights.
+
 ## Foreground commands on the development console
 
 Cam approved [#366](https://github.com/gonz0w/Aether/issues/366#issuecomment-7816582239)

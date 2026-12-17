@@ -160,6 +160,12 @@ impl Tree {
         }
         Ok(())
     }
+    #[cfg(native_development_terminal)]
+    pub fn foreground_capacity(&self, parent: Identity) -> bool {
+        // Settled children still count until Zsh collects their wait status.
+        self.peers[0].identity == Some(parent)
+            && self.peers[1..].iter().filter(|p| p.identity.is_some()).count() < 2
+    }
     /// Reserve before native effects. The actual parent snapshot and freeze must
     /// be checked by the sole dispatcher before it calls this method.
     pub fn stage(
@@ -475,6 +481,28 @@ mod tests {
         tree.copied(id, id.handle as i64).unwrap();
         tree.ready(id).unwrap();
         id
+    }
+    #[cfg(native_development_terminal)]
+    #[test]
+    fn development_pipeline_bounds_survive_refused_fork_and_settlement() {
+        let (mut t, r) = root();
+        assert!(t.foreground_capacity(r));
+        let a = fork(&mut t, r, 1);
+        assert!(!t.foreground_capacity(a));
+        assert!(t.foreground_capacity(r));
+        let b = fork(&mut t, r, 2);
+        assert!(!t.foreground_capacity(r));
+        t.refused_fork(r, 3).unwrap();
+        assert_eq!(t.refused_fork(r, 3), Err(-22));
+        t.terminal(a, (1, 1, 1)).unwrap();
+        for step in [Settlement::Streams, Settlement::Files, Settlement::Endpoints, Settlement::NativeReclaim] {
+            t.settled(a, step, 0).unwrap();
+        }
+        assert!(!t.foreground_capacity(r));
+        assert_eq!(t.reaped(r, a), Ok(0));
+        assert!(!t.foreground_capacity(a));
+        assert!(t.foreground_capacity(r));
+        assert_eq!(t.status(r, b), Ok(None));
     }
     #[cfg(native_development_terminal)]
     #[test]

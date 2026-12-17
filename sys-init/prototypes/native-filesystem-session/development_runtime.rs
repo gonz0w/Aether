@@ -168,6 +168,15 @@ impl<K: AppControl> Runtime<K> {
                 self.retire_query_pipes();
             }
             return match self.streams.request(caller(e.identity), frame, |_, _| -13) {
+                // Pending has validated the holder but transferred no bytes.
+                // Wake a masked pipe operation so the tool can unmask SIGINT.
+                #[cfg(native_development_terminal)]
+                Outcome::Pending if self.console.interrupted && self.console.contains(e.identity) => {
+                    let mut reply = [0; 32];
+                    reply[..4].copy_from_slice(&(-4i32).to_le_bytes());
+                    self.io(i, &mut reply, true)?;
+                    Ok(true)
+                }
                 Outcome::Pending => Ok(false),
                 Outcome::Reply(mut reply) => {
                     self.io(i, &mut reply, true)?;

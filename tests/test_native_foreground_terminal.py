@@ -27,7 +27,7 @@ def body(source, name):
 
 CASES = r'''
 fn bind()void{
- reset();active=6;states[6].generation=7;states[1].generation=3;
+ reset();active=10;states[10].generation=7;states[1].generation=3;
  states[1].app_binding=App.Binding.init(1,3,7,8,9).?;
  states[1].tty_signal_owner_generation=7;
  states[0].channel_cap=9;
@@ -37,7 +37,26 @@ fn bind()void{
 }
 fn invoke(post:u64)i64{
  const f:Frame=.{.rax=0x29003,.rdi=handle(2),.rsi=2,.rdx=post};
- _=ttySignalOperation(&f);return @bitCast(states[6].context().frame.rax);
+ _=ttySignalOperation(&f);return @bitCast(states[10].context().frame.rax);
+}
+test "actual foreground uses the import profile for later slots and generations" {
+ for ([_]usize{2, 7, 8, 9}) |slot| {
+  for ([_]u64{1, 16, 48}) |generation| {
+   bind();
+   const child=&states[slot];
+   child.*=states[2];
+   child.generation=generation;
+   child.app_binding=App.Binding.initImport(slot,generation,7,8,9).?;
+   const f:Frame=.{.rax=0x29003,.rdi=handle(slot),.rsi=2,.rdx=1};
+   child.app_binding.clock+=1;
+   _=ttySignalOperation(&f);
+   try std.testing.expectEqual(@as(i64,-13),@as(i64,@bitCast(states[active].context().frame.rax)));
+   child.app_binding.clock-=1;
+   _=ttySignalOperation(&f);
+   try std.testing.expectEqual(@as(u64,3),states[active].context().frame.rax);
+   try std.testing.expect(child.terminal and child.terminal_kind==4 and child.status==2);
+  }
+ }
 }
 test "actual foreground exec setup resets SIGINT only" {
  bind();const child=&states[2];_=try child.signal_actions.install(2,.ignore);
@@ -51,7 +70,7 @@ test "actual foreground exec setup resets SIGINT only" {
 test "actual foreground default preflight is inert and post retires execution" {
  bind();const before=states;
  try std.testing.expectEqual(@as(i64,3),invoke(0));
- var after=states;after[6].execution.frame.rax=before[6].execution.frame.rax;
+ var after=states;after[10].execution.frame.rax=before[10].execution.frame.rax;
  try std.testing.expect(std.meta.eql(before,after));
  try std.testing.expectEqual(@as(i64,3),invoke(1));
  const s=states[2];try std.testing.expect(s.terminal and s.status==2 and s.terminal_kind==4);
@@ -95,12 +114,12 @@ test "actual foreground stale and unsupported relationships are rejected without
    9=>states[2].tty_signal_owner_generation=0,
    10=>states[2].app_binding=App.Binding.init(2,1,7,8,10).?,
    11=>threaded=true,
-   12=>states[6].generation+=1,
+   12=>states[10].generation+=1,
    13=>states[2].app_binding=.{} ,
    else=>unreachable,
   }
   const before=states;try std.testing.expectEqual(@as(i64,-13),invoke(1));
-  var after=states;after[6].execution.frame.rax=before[6].execution.frame.rax;
+  var after=states;after[10].execution.frame.rax=before[10].execution.frame.rax;
   try std.testing.expect(std.meta.eql(before,after));
   try std.testing.expect(closed+stopped+notified+published==0);
  }
@@ -123,6 +142,8 @@ class ForegroundTerminal(unittest.TestCase):
  pub const Signals=@import("arch/x86_64/native_signal.zig");
 };''')
         scaffold = scaffold.replace('fn terminalForegroundChild(_:usize)bool{return false;}\n', '').replace('fn finishForegroundChild(_:usize)void{@panic("unexpected foreground termination");}\n', '')
+        # The import profile has nine application slots and Owner slot 10.
+        scaffold = scaffold.replace('states:[7]State','states:[11]State').replace('usize{return 6;}','usize{return 10;}')
         scaffold = scaffold.replace('admitted:bool=true,terminal:bool=false,generation:u64=1,', '''admitted:bool=true,terminal:bool=false,generation:u64=1,ready:bool=false,
  parent_pid:u64=0,channel_cap:u64=0,image_commit:struct{sequence:u64=0,image:u64=0,pending:bool=false}=.{},
  status:u64=0,terminal_kind:u64=0,revision:u64=0,memory_cap:u64=7,
@@ -134,12 +155,12 @@ fn closeChannels(_:usize)void{closed+=1;}
 fn stopContexts(s:*State)void{stopped+=1;s.app_binding=.{};s.tty_signal_owner_generation=null;s.signal_actions=.{};}
 fn notifyParent(_: *State)void{notified+=1;}
 fn publishSustained()void{published+=1;}
-fn hashLastSlot()usize{return 5;}
-fn appBindingValid(b:*const App.Binding,slot:usize,generation:u64,admitted:bool,terminal:bool,clock:u64)bool{return b.valid(slot,generation,admitted,terminal,clock);}
-fn rotate()void{active=6;}
+fn hashLastSlot()usize{return 9;}
+fn appBindingValid(b:*const App.Binding,slot:usize,generation:u64,admitted:bool,terminal:bool,clock:u64)bool{return b.validImport(slot,generation,admitted,terminal,clock);}
+fn rotate()void{active=10;}
 var threaded=false;''')
         scaffold = scaffold.replace('states=@splat(.{});active=1;threaded=false;', 'states=@splat(.{});active=1;threaded=false;closed=0;stopped=0;notified=0;published=0;')
-        source = scaffold + 'fn processSlot(slot:usize)bool{return slot>0 and slot<6;}\n'
+        source = scaffold + 'fn processSlot(slot:usize)bool{return slot>0 and slot<10;}\n'
         for name in ('handle', 'lookup', 'hashRootValid', 'terminalForegroundChild', 'finishForegroundChild', 'ttySignalOperation', 'deliverPending'):
             # deliverPending has an error-set opening before its body.
             chunk = body(native, name) if name != 'deliverPending' else native[native.index('fn deliverPending('):native.index('// Opt-in, BSP-only.', native.index('fn deliverPending('))]
@@ -168,7 +189,7 @@ var threaded=false;''')
                 finally:
                     actual.unlink()
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                self.assertIn('All 5 tests passed',result.stderr)
+                self.assertIn('All 6 tests passed',result.stderr)
                 (folder/'options.zig').write_text('pub const native_development_terminal=false;pub const native_tty_signal_probe=true;pub const native_signal_termination=false;')
                 descriptor,filename=tempfile.mkstemp(prefix='.foreground-disabled-',suffix='.zig',dir=ROOT/'kernel')
                 os.close(descriptor)

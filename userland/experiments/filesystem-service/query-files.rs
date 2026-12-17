@@ -270,12 +270,23 @@ fn development_requires_stdin(path: &[u8]) -> bool {
 }
 
 #[cfg(fs_development_terminal)]
-fn terminal_input(path: &[u8], stdin: Option<u8>, terminal_stdin: bool) -> Result<bool, Error> {
-    if terminal_stdin && (stdin.is_some()
-        || !matches!(path, b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut")) {
+fn terminal_input(
+    path: &[u8],
+    stdin: Option<u8>,
+    terminal_stdin: bool,
+    pipe_stdin: bool,
+) -> Result<bool, Error> {
+    if terminal_stdin && pipe_stdin
+        || (terminal_stdin || pipe_stdin)
+            && (stdin.is_some()
+                || !matches!(
+                    path,
+                    b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut"
+                ))
+    {
         return Err(Error::Remote(-13));
     }
-    Ok(terminal_stdin)
+    Ok(terminal_stdin || pipe_stdin)
 }
 
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -1228,13 +1239,17 @@ impl<T: Channel> Files<T> {
         let allowed = i == 0 && self.shell[i];
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         let allowed = allowed || self.maker == Some(b);
+        #[cfg(fs_development_terminal)]
+        let children_allowed = self.views[1..].iter().flatten().count() < 2;
+        #[cfg(not(fs_development_terminal))]
+        let children_allowed = self.views[1..].iter().flatten().all(|v| *v == b);
         if allowed
             && !self.pending[i]
             && self.ticket.is_none()
             && !self.open_node(source::WC_IMPORT)
             && !self.open_node(source::TOOLS_IMPORT)
             && !(cfg!(fs_development_make) && self.open_node(20))
-            && self.views[1..].iter().flatten().all(|v| *v == b)
+            && children_allowed
         {
             Ok(())
         } else {
@@ -1242,9 +1257,9 @@ impl<T: Channel> Files<T> {
         }
     }
 
-    // The terminal flag is supplied by the supervisor after authenticating
-    // the process and validating its inherited stdin binding. A missing file
-    // selector alone never supplies this proof.
+    // Stream flags are supplied by the supervisor after authenticating the
+    // process and validating its inherited terminal or pipe binding. A missing
+    // file selector alone never supplies either proof.
     pub fn validate_exec(
         &mut self,
         b: Binding,
@@ -1252,6 +1267,7 @@ impl<T: Channel> Files<T> {
         raw: &[u8; ARG_BYTES],
         #[cfg(fs_development)] stdin: Option<u8>,
         #[cfg(fs_development_terminal)] terminal_stdin: bool,
+        #[cfg(fs_development_terminal)] pipe_stdin: bool,
     ) -> Result<Exec, Error> {
         #[cfg(all(fs_package_import, not(fs_development)))]
         return self.validate_import_exec(b, path, raw);
@@ -1267,7 +1283,7 @@ impl<T: Channel> Files<T> {
             }
             let package = development_command(path, &a)?;
             #[cfg(fs_development_terminal)]
-            let terminal_stdin = terminal_input(path, stdin, terminal_stdin)?;
+            let stream_stdin = terminal_input(path, stdin, terminal_stdin, pipe_stdin)?;
             #[cfg(fs_development_cc)]
             let (program_index, reads, creates) = if package == source::Package::Runner {
                 runner_options(&a.args[..a.argc])?
@@ -1288,7 +1304,7 @@ impl<T: Channel> Files<T> {
             let mut cc_input = None;
             let needs_file = development_requires_stdin(path);
             #[cfg(fs_development_terminal)]
-            let needs_file = needs_file && !terminal_stdin;
+            let needs_file = needs_file && !stream_stdin;
             if needs_file
                 && !(cfg!(fs_development_cc)
                     && matches!(path, b"/bin/cc" | b"/bin/run")
@@ -2500,17 +2516,48 @@ mod development_command_tests {
     #[cfg(fs_development_terminal)]
     #[test]
     fn terminal_input_requires_an_explicit_grant_and_no_file_alias() {
-        for path in [b"/pkg/bytecount".as_slice(), b"/pkg/wc", b"/pkg/grep", b"/pkg/cut"] {
-            assert_eq!(terminal_input(path, None, false), Ok(false));
-            assert_eq!(terminal_input(path, None, true), Ok(true));
+        for path in [
+            b"/pkg/bytecount".as_slice(),
+            b"/pkg/wc",
+            b"/pkg/grep",
+            b"/pkg/cut",
+        ] {
+            assert_eq!(terminal_input(path, None, false, false), Ok(false));
+            assert_eq!(terminal_input(path, None, true, false), Ok(true));
+            assert_eq!(terminal_input(path, None, false, true), Ok(true));
+            assert_eq!(
+                terminal_input(path, None, true, true),
+                Err(Error::Remote(-13))
+            );
             assert!(development_requires_stdin(path));
             for selector in 0..=u8::MAX {
-                assert_eq!(terminal_input(path, Some(selector), true), Err(Error::Remote(-13)));
-                assert_eq!(terminal_input(path, Some(selector), false), Ok(false));
+                for (terminal, pipe) in [(true, false), (false, true), (true, true)] {
+                    assert_eq!(
+                        terminal_input(path, Some(selector), terminal, pipe),
+                        Err(Error::Remote(-13))
+                    );
+                }
+                assert_eq!(
+                    terminal_input(path, Some(selector), false, false),
+                    Ok(false)
+                );
             }
         }
-        for path in [b"/pkg/make".as_slice(), b"/bin/cc", b"/bin/run", b"/home/wc", b"/pkg/wc/", b"wc", b""] {
-            assert_eq!(terminal_input(path, None, true), Err(Error::Remote(-13)));
+        for path in [
+            b"/pkg/make".as_slice(),
+            b"/bin/cc",
+            b"/bin/run",
+            b"/home/wc",
+            b"/pkg/wc/",
+            b"wc",
+            b"",
+        ] {
+            for (terminal, pipe) in [(true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    terminal_input(path, None, terminal, pipe),
+                    Err(Error::Remote(-13))
+                );
+            }
         }
     }
     #[test]

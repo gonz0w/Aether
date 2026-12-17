@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-PIPELINE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init and userland #8 #368",
+      "budget_seconds": 360,
+      "command": "Run sys-init/tests/test_development_pipeline.py and the affected terminal and Rust checks. Build --with-terminal. After review run --check pipeline once on a fresh offline pool including cleanup.",
+      "invariants": "Only one foreground group, at most two direct children. Inherited pipe ends and file redirects only. Keep existing limits and other profiles unchanged.",
+      "oracle": "Read redirected output, capture a substitution, reject a stage, interrupt both commands, verify status, follow-up, reclaim, export and halt.",
+      "gaps": "No nested pipeline, general job control, installed console or reusable disk."
+    },
+    {
       "id": "AT-DEVELOPMENT-TERMINAL",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init, kernel and userland #6 #366",
