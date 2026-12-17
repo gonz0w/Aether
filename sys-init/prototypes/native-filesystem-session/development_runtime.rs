@@ -45,6 +45,16 @@ pub(super) fn launch_arguments(
     Ok(())
 }
 
+#[cfg(native_base_development)]
+pub(super) fn admit_shell(engine: Status) -> Result<(), i64> {
+    // Only this live, ready generation can back a new shell.
+    if engine == (0, 1, 0) {
+        Ok(())
+    } else {
+        Err(-5)
+    }
+}
+
 impl<K: AppControl> Runtime<K> {
     pub(super) fn note_request(&mut self, op: u8, result: u32) {
         self.recent.rotate_left(2);
@@ -327,6 +337,15 @@ impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(native_base_development)]
+    #[test]
+    fn development_admission_requires_live_ready_filesystem() {
+        assert_eq!(admit_shell((0, 1, 0)), Ok(()));
+        for state in [(0, 0, 0), (0, 2, 0), (0, 1, 1), (144, 1, 3), (6, 0, 1), (-9, 0, 0)] {
+            assert_eq!(admit_shell(state), Err(-5));
+        }
+    }
 
     #[test]
     fn development_stdin_follows_the_checked_file_selector() {

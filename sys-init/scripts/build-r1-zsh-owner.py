@@ -175,6 +175,8 @@ def owner_rows(role, *, installed=False):
                 cfg.append('native_package_bytecount_cold')
         if development:
             cfg.append('native_development')
+            if role == 'development' and not installed and name == 'native_app_runtime':
+                cfg.append('native_base_development')
             if role == 'development-cc' and name in ('abi29_dispatch_core', 'fd_startup'):
                 cfg.append('fs_development_cc')
             if installed and name == 'native_app_runtime':
@@ -198,6 +200,9 @@ def owner_rows(role, *, installed=False):
 def build(args, *, installed=None):
     if installed is not None and args.role != 'development':
         raise ValueError('installed build requires the original three-row service')
+    loss = getattr(args, 'engine_loss', False)
+    if loss and (args.role != 'development' or installed is not None):
+        raise ValueError('engine loss requires the base development test image')
     inputs = load_inputs(args)
     removal = removal_input(args)
     rustc, linker = (tool.resolve(strict=True) for tool in (args.rustc, args.linker))
@@ -307,6 +312,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if loss and name == 'native_app_runtime':
+            cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
             cfg = [*cfg, 'native_package_removal']
         for option in cfg:
@@ -356,6 +363,8 @@ pub static LAYOUT: [u64; 2] =
     runtime, alignment = struct.unpack('<QQ', layout_bytes.read_bytes())
     if not 0 < runtime <= (32768 if hash_leaf else 4096) or alignment != 8:
         raise ValueError('Owner Runtime layout exceeds its workspace')
+    if loss != (b'AETHER FS STOP\n' in image):
+        raise ValueError('engine loss marker does not match Owner selection')
     (work / 'owner.bin').write_bytes(image)
     result = dict(role=args.role, owner_bytes=len(image), owner_sha256=digest(image),
                   runtime_bytes=runtime, runtime_alignment=alignment,
@@ -384,6 +393,8 @@ pub static LAYOUT: [u64; 2] =
     if removal is not None:
         result.update(role='removal', removal_request_sha256=args.removal_request_sha256,
                       removal_from=removal[-2], removal_to=removal[-1])
+    if loss:
+        result.update(role='development-engine-loss')
     if installed is not None:
         result.update(role='installed', first_boot_sha256=digest(settings))
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -619,6 +630,8 @@ def main():
     parser.add_argument('--zig', type=Path)
     parser.add_argument('--installed-settings', type=Path,
                         help='80-byte expected input for installed Runtime host controls only')
+    parser.add_argument('--engine-loss', action='store_true',
+                        help='test only, stop the ready filesystem before shell admission')
     parser.add_argument('--wc-fit', type=Path)
     tools = parser.add_mutually_exclusive_group()
     tools.add_argument('--pair-fit', type=Path)
@@ -636,6 +649,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.engine_loss and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
+            parser.error('--engine-loss requires a base development image build')
         removal_input(args)
         if any((arg is not None) != (args.role == 'development-choices')
                for arg in (args.make_choices, args.make_choices_sha256)):

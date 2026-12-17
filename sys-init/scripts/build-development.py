@@ -14,7 +14,7 @@ ROOT = image.ROOT
 HERE = Path(__file__).resolve().parent
 
 
-def assemble(work, tools, engine, shell, owner, role='development', choices=None):
+def assemble(work, tools, engine, shell, owner, role='development', choices=None, engine_loss=False):
     inputs = work / 'inputs'
     inputs.mkdir(mode=0o700)
     members = {}
@@ -30,6 +30,10 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
     raw = image.pack_envelope(role, members['filesystem.elf'], members, None)
     lock = dict(schema='aether-r1-source-zsh-v1', roles={role: dict(
         envelope=image.digest(raw), members={k: image.digest(v) for k, v in members.items()})})
+    if engine_loss:
+        if role != 'development' or b'AETHER FS STOP\n' not in members['owner.bin']:
+            raise ValueError('missing dedicated engine loss Owner')
+        lock['roles'][role]['mode'] = 'development-engine-loss'
     if choices is not None:
         if role != 'development-choices' or choices not in members['owner.bin']:
             raise ValueError('Make pins differ from linked Owner')
@@ -49,6 +53,8 @@ def main():
     parser.add_argument('--sources', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--engine-loss', action='store_true',
+                           help='test only, stop the ready filesystem before shell admission')
     selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
     selection.add_argument('--with-cc', action='store_true', help='include TinyCC and Make in the compiler image')
     selection.add_argument('--with-package-disk', action='store_true', help='prepare the image without the external Make payload')
@@ -130,7 +136,7 @@ def main():
             '--line-read-patch', fit / 'line-read.patch', '--sdk', sdk, '--tools-lock', lock,
             '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
         tools_fit = ('--pair-fit', work / 'pair-fit')
-    make_args = ()
+    make_args = ('--engine-loss',) if args.engine_loss else ()
     if embedded:
         run(HERE / 'build-development-make.py', '--work', work / 'make-fit',
             '--tools-lock', lock, '--sdk', sdk, '--archive', sources / 'make-4.4.1.tar.gz')
@@ -150,7 +156,7 @@ def main():
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
         '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
-    assemble(work, tools, engine, shell, owner, role, choices=choices)
+    assemble(work, tools, engine, shell, owner, role, choices=choices, engine_loss=args.engine_loss)
 
 
 if __name__ == '__main__':

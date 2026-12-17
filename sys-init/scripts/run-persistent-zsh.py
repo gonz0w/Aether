@@ -107,12 +107,41 @@ def observe(raw, transport, role, manual):
     admits = re.findall(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) ', raw, re.M)
     terms = re.findall(TERMINAL, raw, re.M)
     reclaims = re.findall(RECLAIM, raw, re.M)
-    if role == 'failure':
+    if role in ('failure', 'development-failure', 'engine-loss'):
+        loss = role == 'engine-loss'
+        expected_term = (b'0', b'1', b'3', b'143') if loss else (b'0', b'1', b'1', b'5')
+        admission = list(re.finditer(rb'^NATIVE MEMORY admitted slot=0 generation=1 .*$', raw, re.M))
+        terminal = list(re.finditer(TERMINAL, raw, re.M))
+        reclaim = list(re.finditer(RECLAIM, raw, re.M))
+        panic = list(re.finditer(rb'^AETHER PANIC: native supervisor terminated\r?$', raw, re.M))
         require(transport.get('terminal') == 'startup-failure' and admits == [(b'0', b'1')]
-                and terms == [(b'0', b'1', b'1', b'5')] and READY_PROMPT not in raw
-                and b'AETHER NATIVE BLOCK PASS' not in raw and transport.get('input_bytes') == 0,
-                'expected engine startup refusal without shell admission')
-        return dict(engine_exit=5, engine_reclaimed=reclaims == [(b'0', b'1')],
+                and terms == [expected_term] and reclaims == [(b'0', b'1')]
+                and len(admission) == len(terminal) == len(reclaim) == len(panic) == 1
+                and raw.count(b'NATIVE MEMORY admitted ') == raw.count(b'NATIVE terminal ') == 1
+                and admission[0].start() < terminal[0].start() < reclaim[0].start() < panic[0].start()
+                and raw.count(b'AETHER PANIC:') == 1 and READY_PROMPT not in raw
+                and b'AETHER NATIVE BLOCK PASS' not in raw and b'NATIVE init halted' not in raw
+                and transport.get('input_bytes') == 0,
+                'expected engine startup refusal with reclaim and without shell admission')
+        if role != 'failure':
+            markers = list(re.finditer(rb'^FS RECLAIMED\r?$', raw, re.M))
+            require(len(markers) == 1 and raw.count(b'FS RECLAIMED') == 1
+                    and b'FS UNCERTAIN' not in raw
+                    and reclaim[0].start() < markers[0].start() < panic[0].start(),
+                    'missing confirmed engine cleanup diagnostic')
+        if not loss:
+            require(b'AETHER FS STOP' not in raw, 'unexpected filesystem stop fixture')
+        if loss:
+            stops = list(re.finditer(rb'^AETHER FS STOP\r?$', raw, re.M))
+            # The greeting is received and the development cache initialized
+            # locally. No namespace RPC has been sent before root admission.
+            failures = list(re.finditer(rb'^AETHER HASH FAIL v=1 c=-5 p=root t=\d+ n=0 b=\d+\r?$', raw, re.M))
+            require(len(stops) == len(failures) == 1 and raw.count(b'AETHER FS STOP') == 1
+                    and raw.count(b'AETHER HASH FAIL') == 1
+                    and admission[0].start() < stops[0].start() < terminal[0].start()
+                    and reclaim[0].start() < failures[0].start() < markers[0].start(),
+                    'missing ordered filesystem loss and original failure')
+        return dict(engine_exit=143 if loss else 5, engine_reclaimed=True,
                     shell_admitted=False, export='unverified', clean_halt=False)
 
     required = [(b'0', b'1'), (b'1', b'1')]

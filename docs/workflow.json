@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-ENGINE-LOSS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init #16 #360",
+      "budget_seconds": 1080,
+      "command": "After review run first and failure on the base image and engine-loss on the dedicated --engine-loss build. Use fresh offline media per check, 360 seconds each including cleanup. Stop on unexpected results.",
+      "invariants": "Same pinned filesystem and shell. Only the dedicated test Owner stops the ready engine. Use existing cleanup credits and never publish failed media for reuse.",
+      "oracle": "First boot reaches Zsh and exports cleanly. Blank import fails unchanged. Forced stop after setup preserves the root error. Both failures must reclaim the engine before supervisor termination without shell admission or a clean halt.",
+      "gaps": "No replacement, post-admission loss, export on failure or installed-image qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

@@ -209,6 +209,36 @@ and the scripted UART trace for failures. Manual sessions do not save a
 transcript. Keep only compact evidence after testing and remove owned build
 and session files once the emulator is confirmed stopped.
 
+## Filesystem failure before shell admission
+
+On the base development image the Owner checks the current filesystem handle
+again after namespace setup, immediately before launching Zsh. Only a live,
+ready engine with no terminal result can proceed. A failed check uses the
+existing stop and cleanup reserve. `FS RECLAIMED` requires a terminal result,
+successful reclaim and a stale handle. `FS UNCERTAIN` or a missing result
+leaves cleanup unconfirmed. Neither proves export.
+
+For a reviewed, offline failure test, build a separate image. Use the inputs
+above and a fresh private session. This test Owner stops the real filesystem
+after setup. Only the scripted check accepts the `development-engine-loss`
+image. It accepts no manual input.
+
+```sh
+loss="$PWD/userland/build/engine-loss"
+python3 -B sys-init/scripts/build-development.py "$loss" --engine-loss \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B sys-init/scripts/run-development.py "$loss/iso" "$loss/check" \
+  --qemu "$qemu" --check engine-loss --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+For both this check and the blank disk check above, inspect
+`boot-1/result.json`. A pass requires the expected startup failure, confirmed
+engine reclaim, no shell, complete capture and a stopped emulator. The blank
+disk must stay unchanged. The fixture can change during setup. The runner
+records both hashes and publishes no export for either failure. Discard the
+stopped test media. These checks do not cover a failure after admission or
+a replacement filesystem.
+
 ## Opt-in GNU Make version probe
 
 [#265](https://github.com/gonz0w/Aether/issues/265) selects a separate
