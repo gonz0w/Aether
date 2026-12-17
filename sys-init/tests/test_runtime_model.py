@@ -3012,6 +3012,51 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(m.operations[-1].id, op)
         self.assertEqual(m.operations[-1].status, 'success')
 
+    def test_restart_preserves_used_retries_through_cleanup_and_readiness(self):
+        m = ready_model(2)
+        inject(m, 'ready')
+        inject(m, 'fault')
+        inject(m, 'cleaned')
+        self.assertEqual(m.batch(now=1), [('launch', 'a', 2)])
+        inject(m, 'launched')
+        inject(m, 'ready')
+        s = m.state['a']
+        self.assertEqual(s.retries_used, 1)
+
+        _, effects = m.stop(['a'], restart='a')
+        self.assertEqual(effects, [('stop', 'a', 2)])
+        self.assertEqual(inject(m, 'exit'), [('reclaim', 'a', 2)])
+        self.assertEqual((s.retries_used, s.cleanup, s.generation), (1, 'pending', 2))
+        self.assertEqual(inject(m, 'cleaned'), [('launch', 'a', 3)])
+        inject(m, 'launched')
+        inject(m, 'ready')
+        self.assertGreaterEqual(s.retries_used, 1)
+
+    def test_restart_with_credit_cannot_settle_uncertain_cleanup(self):
+        for failure in ('timeout', 'cleanup_failed', 'lost'):
+            with self.subTest(failure=failure):
+                m = ready_model(2)
+                inject(m, 'ready')
+                inject(m, 'fault')
+                inject(m, 'cleaned')
+                m.batch(now=1)
+                inject(m, 'launched')
+                inject(m, 'ready')
+                s = m.state['a']
+                m.stop(['a'], restart='a')
+                self.assertEqual(inject(m, 'exit'), [('reclaim', 'a', 2)])
+                effects = m.batch(now=s.deadline) if failure == 'timeout' else inject(m, failure)
+                self.assertEqual(effects, [])
+                self.assertEqual(m.operations[-1].status, 'incomplete')
+                self.assertEqual(s.cleanup, 'failed' if failure == 'cleanup_failed' else 'unknown')
+                self.assertEqual((s.retries_used, s.generation, s.owned), (1, 2, True))
+                before = m.status('a')
+                with self.assertRaises(Rejected):
+                    m.stop(['a'], restart='a')
+                self.assertEqual(m.status('a'), before)
+                self.assertEqual(inject(m, 'cleaned'), [])
+                self.assertEqual(m.status('a'), before)
+
     def test_T16_late_launch_still_owned(self):
         m = Model([Service('a')]); first, _ = m.start(['a'])
         _, effects = m.stop(['a'])

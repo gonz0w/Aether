@@ -318,7 +318,9 @@ class Model:
                 n = op.restart
                 op.kind, op.restart = 'start', None
                 s = self.state[n]
-                s.desired, s.phase, s.outcome, s.retries_used = True, 'queued', 'pending', 0
+                # Restart continues the activation. Only a new start after
+                # settlement can reset its consumed replacement budget.
+                s.desired, s.phase, s.outcome = True, 'queued', 'pending'
                 op.status = 'pending'
                 self._pump()
                 return
