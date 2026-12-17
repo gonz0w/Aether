@@ -82,7 +82,7 @@ bounded by its Owner and the kernel. The combined profile selects those limits.
 
 ## Package removal support
 
-Neither current profile can implement the [private-root removal contract](../../../pkg-mgr/docs/REMOVAL.md).
+Neither ordinary profile can implement the [private-root removal contract](../../../pkg-mgr/docs/REMOVAL.md).
 Both reject direct lookup and creation of `.removal` and `removals` under
 `/pkg`. The scripted client can still detect a pending transaction by
 listing the directory it already holds. Neither profile can publish an
@@ -119,7 +119,7 @@ ordered cleanup step bound to a particular removal request.
 
 Before import, list, files, verify or run, the [scripted client](query-store.rs)
 checks the complete listing of the held package directory. A name equal to
-`.removal` or `.replacement` blocks startup regardless of entry type.
+`.prepare`, `.removal` or `.replacement` blocks startup regardless of entry type.
 The existing direct replacement check remains. Only a successful listing
 through end of directory can establish absence. Denial, a missing directory,
 overflow, malformed entries and incomplete replies stop admission.
@@ -135,14 +135,19 @@ Run the [import client controls](../../../sys-init/docs/PACKAGE-IMPORT-FIT.md)
 with `import-fit --host-tests` and the [engine controls](README.md#native-import-backend-controls)
 to check the separate reader and storage paths with controlled replies.
 
-### Remaining work
+### Dedicated scripted transaction
 
-Before allowing mutation, scope the exact transaction names and operations,
-measure the required space and request counts, and establish how a restarted
-owner verifies each cleanup effect. A native check must interrupt each move
-and cleanup boundary on a disposable disk, reopen the same disk, preserve
-unrelated data and reject stale receipts after reinstall. Unknown effects
-must stay unresolved until verified.
+The offline [removal role](../../../pkg-mgr/docs/REMOVAL.md#scripted-native-role)
+uses the phase 4 envelope without an ordinary filesystem client. The engine
+accepts only the compiled request digest. It owns an exclusive retained ZPL
+view and never offers a public delete operation. Each backend mutation
+completes the normal retirement path. The combined cleanup operation
+updates the exact pending progress file and removes its checked target in
+one DMU transaction. A changed tree or unknown result retires the session.
+The Owner must observe normal engine termination and complete reclamation
+before it reports a checkpoint. Use the [focused controls and separate
+readback](../../../sys-init/docs/PACKAGE-IMPORT-FIT.md#sealed-removal) on
+the privately approved root only.
 
 The [import controls](README.md#native-import-backend-controls) exercise
 `import_held_modes_and_publication_are_scoped` in phase 4. The development

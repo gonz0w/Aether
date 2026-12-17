@@ -201,7 +201,7 @@ fn run(state: &mut HomeLaunchState) -> i32 {
         | CLOSE_ATTEMPTED
         | ACTIVATION
         | if cfg!(any(fs_home_cold_reopen, fs_package_hash_cold))
-            || cfg!(any(fs_home_cold_note, fs_development)) && home.mutation_attempts == 0
+            || cfg!(any(fs_home_cold_note, fs_development, fs_package_removal)) && home.mutation_attempts == 0
         {
             0
         } else {
@@ -226,6 +226,16 @@ fn run(state: &mut HomeLaunchState) -> i32 {
                     result::hash_seed_mutations()
                 }
         || cfg!(fs_package_import) && !cfg!(fs_development) && match result::import_phase() {
+            #[cfg(fs_package_removal)]
+            4 => {
+                let request = include_bytes!(env!("AETHER_REMOVAL_REQUEST"));
+                let expected = match request[104] {
+                    0 => 7,
+                    from => u64::from(request[105] - from),
+                };
+                home.mutation_attempts != expected || service.state != if expected == 0 { 0 } else { 2 }
+            }
+            #[cfg(not(fs_package_removal))]
             4 => home.mutation_attempts == 0 || home.mutation_attempts > 80 || service.state != 2,
             8 => !(1..=2).contains(&home.mutation_attempts) || service.state != 2 || service.bytes_staged != 2,
             _ => home.mutation_attempts != result::hash_seed_mutations(),

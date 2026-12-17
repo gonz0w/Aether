@@ -27,6 +27,9 @@
 #if defined(AETHER_FS_PACKAGE_QUERY_SECOND) && !defined(AETHER_FS_PACKAGE_QUERY)
 #error "The second package writer requires the query selection"
 #endif
+#if defined(AETHER_FS_PACKAGE_REMOVAL) && (!defined(AETHER_FS_PACKAGE_IMPORT) || AETHER_PACKAGE_IMPORT_PHASE != 4 || defined(AETHER_FS_DEVELOPMENT) || defined(AETHER_FS_PACKAGE_HASH_COLD))
+#error "Package removal requires its dedicated phase 4 selection"
+#endif
 #ifdef AETHER_FS_DEVELOPMENT_MAKE
 #if !defined(AETHER_FS_DEVELOPMENT) || !defined(AETHER_FS_PACKAGE_HASH) || !defined(AETHER_FS_PACKAGE_QUERY) || !defined(AETHER_FS_PACKAGE_IMPORT) || AETHER_PACKAGE_IMPORT_PHASE != 4 || defined(AETHER_FS_PACKAGE_HASH_COLD)
 #error "Development Make requires its complete closed development selection"
@@ -220,7 +223,7 @@ aether_fs_home_receipt_order(const struct aether_fs_bootstrap_receipt *r,
         *protocol = 1;
     return !valid || (r->provider != 0 && !unassigned);
 }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT) || defined(AETHER_FS_PACKAGE_REMOVAL)
 /* Final success only; this does not make an incomplete/unknown record clean. */
 static inline int
 aether_fs_home_cold_final_zero(const struct aether_fs_home_result *h)
@@ -398,7 +401,7 @@ aether_fs_home_order_required(const struct aether_fs_home_result *h,
                 !s->requests && !s->stop && !s->error && !s->txg &&
                 !s->bytes_staged && !s->state;
     }
-#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT)
+#if defined(AETHER_FS_HOME_COLD_REOPEN) || defined(AETHER_FS_HOME_COLD_NOTE) || defined(AETHER_FS_PACKAGE_HASH_COLD) || defined(AETHER_FS_DEVELOPMENT) || defined(AETHER_FS_PACKAGE_REMOVAL)
     order |= active && !aether_fs_home_cold_final_zero(h);
 #else
     order |= active;

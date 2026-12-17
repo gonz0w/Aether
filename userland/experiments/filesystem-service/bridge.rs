@@ -8,6 +8,15 @@ mod mixed_bridge;
 #[path = "namespace-bridge.rs"]
 mod namespace_bridge;
 
+#[cfg(all(fs_package_removal, not(all(fs_package_import, fs_mixed, fs_bulk, fs_metadata, fs_package_query))))]
+compile_error!("removal requires the closed mixed import profile");
+#[cfg(fs_package_removal)]
+#[path = "../../../pkg-mgr/removal.rs"]
+mod removal;
+#[cfg(fs_package_removal)]
+#[path = "removal-bridge.rs"]
+mod removal_bridge;
+
 use core::{
     ffi::{c_char, c_void, CStr},
     marker::PhantomData,

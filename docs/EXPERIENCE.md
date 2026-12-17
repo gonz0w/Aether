@@ -9,6 +9,13 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [private removal trial](../sys-init/docs/PACKAGE-IMPORT-FIT.md#sealed-removal)
+uses plain ASCII results and escaped errors on stderr. An unconfirmed guest
+result warns that publication and cleanup are unknown. Keep the existing
+internal builder and runner argument conventions, including argparse usage
+exit 2 and no standalone version flag. The private UART record follows
+export and reclaim. Ordinary shell prompts and boot markers are unchanged.
+
 The [private session package check](../pkg-mgr/docs/SESSION-PACKAGE.md)
 emits one TSV verification row on success and plain errors on stderr.
 Captured tool output and local paths stay in private receipts.

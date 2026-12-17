@@ -167,7 +167,7 @@ def envelope(role, app_root, engine_root):
     return pack_envelope(role, engine, app, profile['envelope'])
 
 
-def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=None):
+def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=None, removal=None):
     imports = role in package_import_payload.ROLES
     local_lock = role in DEVELOPMENT or imports or role.startswith('query-')
     lock_path = inputs / 'artifacts.json' if local_lock else SOURCE_ARTIFACT_LOCK
@@ -178,6 +178,11 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
     if lock.get('schema') != 'aether-r1-source-zsh-v1':
         raise ValueError('invalid R1 source artifact lock')
     role_lock = lock['roles'][role]
+    if removal is None and role_lock.get('mode') == 'native-package-removal-v1':
+        raise ValueError('removal source requires explicit selection')
+    if removal is not None and (role != 'import' or role_lock.get('mode') != 'native-package-removal-v1'
+            or role_lock.get('removal_request_sha256') != digest(removal)):
+        raise ValueError('removal source mode or request differs')
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
     if role in DEVELOPMENT:
         names.add('boot-data.bin')
@@ -192,6 +197,8 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         names.update(package_query_payload.NAMES)
     if imports:
         names.update(package_import_payload.NAMES)
+    if removal is not None:
+        names.add('removal-request.bin')
     if set(role_lock['members']) != names:
         raise ValueError('incomplete R1 source artifact lock')
     payloads = {}
@@ -205,6 +212,20 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
+    linked = (payloads['owner.bin'], payloads['filesystem.elf'])
+    if imports and removal is None and any(b'AERM0001' in binary for binary in linked):
+        raise ValueError('removal binaries require explicit selection')
+    if removal is not None:
+        import removal_request
+        if (payloads.pop('removal-request.bin') != removal
+                or any(removal not in binary or bytes.fromhex(digest(removal)) not in binary
+                       for binary in linked)
+                or digest(payloads['package.tsv']) != removal_request.RECORD
+                or import_pins != (removal_request.DESCRIPTOR, removal_request.TARGET)):
+            raise ValueError('removal request or reviewed package differs from linked inputs')
+        if report is not None:
+            report.update(role='removal', mode='native-package-removal-v1',
+                          removal_request_sha256=digest(removal), removal_from=removal[-2], removal_to=removal[-1])
     if role == 'development-choices':
         sys.path.insert(0, str(ROOT / 'pkg-mgr'))
         import development_choices
@@ -248,6 +269,13 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
 
 
 def pack_envelope(role, engine, app, expected):
+    raw = compose_envelope(role, engine, app)
+    if not (role in DEVELOPMENT and expected is None) and digest(raw) != expected:
+        raise ValueError(f'composed envelope does not match the accepted {role} bytes')
+    return raw
+
+
+def compose_envelope(role, engine, app):
     profile = PROFILES[role]
     imports = role in DEVELOPMENT or role in package_import_payload.ROLES
     has_reference = imports or role.startswith(('hash-', 'mawk-', 'query-'))
@@ -287,8 +315,6 @@ def pack_envelope(role, engine, app, expected):
     else:
         raw = struct.pack('<8sII', profile['magic'], len(engine), len(nested)) + bytes(range(32))
         raw += engine + nested
-    if not (role in DEVELOPMENT and expected is None) and digest(raw) != expected:
-        raise ValueError(f'composed envelope does not match the accepted {role} bytes')
     return raw
 
 
@@ -466,6 +492,10 @@ pub fn main() !void {
 
 def build(args, work, report):
     imports = args.role in package_import_payload.ROLES
+    removal = None
+    if getattr(args, 'removal_request', None) is not None:
+        import removal_request
+        removal = removal_request.read(args.removal_request, args.removal_request_sha256)
     packed = work / 'envelope.bin'
     if args.source_inputs is None:
         raw = envelope(args.role, args.app_seal.resolve(strict=True),
@@ -476,7 +506,7 @@ def build(args, work, report):
         raw, lock_sha = source_envelope(args.role, args.source_inputs.resolve(strict=True),
                                        lock_sha256=getattr(args, 'source_artifact_lock_sha256', None),
                                        import_pins=(args.import_descriptor_sha256, args.import_target_sha256)
-                                       if imports else None, report=report)
+                                       if imports else None, report=report, removal=removal)
         report['source_artifact_lock_sha256'] = lock_sha
     packed.write_bytes(raw)
     if args.role.startswith('hash-'):
@@ -584,6 +614,10 @@ def build(args, work, report):
         raise ValueError('kernel sources or build inputs changed during image preparation')
     artifact_lock = (args.source_inputs.resolve(strict=True) / 'artifacts.json'
                      if args.role in DEVELOPMENT or imports or args.role.startswith('query-') else SOURCE_ARTIFACT_LOCK)
+    if removal is not None:
+        import removal_request
+        if removal_request.read(args.removal_request, args.removal_request_sha256) != removal:
+            raise ValueError('removal request changed during image build')
     if args.source_inputs is not None and identity(artifact_lock) != report['source_artifact_lock_sha256']:
         raise ValueError('source artifact lock changed during image preparation')
     iso, kernel = work / 'image/aether.iso', work / 'image/bin/aether'
@@ -607,7 +641,17 @@ def main():
     parser.add_argument('--source-artifact-lock-sha256')
     parser.add_argument('--import-descriptor-sha256')
     parser.add_argument('--import-target-sha256')
+    parser.add_argument('--removal-request', type=Path)
+    parser.add_argument('--removal-request-sha256')
     args = parser.parse_args()
+    if args.removal_request is not None or args.removal_request_sha256 is not None:
+        if args.role != 'import' or args.removal_request is None or args.removal_request_sha256 is None:
+            parser.error('removal requires both request inputs and the import role')
+        import removal_request
+        try:
+            removal_request.read(args.removal_request, args.removal_request_sha256)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     imports = args.role in package_import_payload.ROLES
     if (args.role in DEVELOPMENT or imports or args.role.startswith('query-')) and not re.fullmatch('[0-9a-f]{64}', args.source_artifact_lock_sha256 or ''):
         parser.error('query and import roles require the reviewed --source-artifact-lock-sha256')

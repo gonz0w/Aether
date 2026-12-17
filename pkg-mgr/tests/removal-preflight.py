@@ -89,7 +89,7 @@ def check_preflight(root):
     other.write_bytes(data.replace(b'\nfile\t', b'\ndependency\tbytecount\nfile\t', 1))
     expect('dependent')
     other.write_bytes(data)
-    for name in ('.removal', '.replacement', '.binary-work.interrupted',
+    for name in ('.prepare', '.removal', '.replacement', '.binary-work.interrupted',
                  'state/packages/.pending.interrupted'):
         path = root / name
         path.mkdir()

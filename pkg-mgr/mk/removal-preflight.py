@@ -39,7 +39,7 @@ def inspect_inputs(root, pin):
 
     info = inspect(root, stat.S_ISDIR, 'root')
     require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, 'root')
-    guards = ('.removal', '.replacement')
+    guards = ('.prepare', '.removal', '.replacement')
     for name in guards:
         try:
             (root / name).lstat()

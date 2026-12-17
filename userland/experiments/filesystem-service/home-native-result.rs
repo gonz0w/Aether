@@ -334,7 +334,7 @@ impl HomeResult {
     }
     /// Complete healthy cold teardown only. ORDERED may still be set while the
     /// producer checks this predicate; no other flag is ignored.
-    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development))]
+    #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development, fs_package_removal))]
     pub fn cold_final_zero(&self) -> bool {
         self.version == 1
             && self.bytes == 320
@@ -369,7 +369,7 @@ impl HomeResult {
     }
     pub fn requires_ordering(&self) -> bool {
         let active = self.flags & ACTIVATION != 0;
-        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development))]
+        #[cfg(any(fs_home_cold_reopen, fs_home_cold_note, fs_package_hash_cold, fs_development, fs_package_removal))]
         let active = active && !self.cold_final_zero();
         active || cfg!(fs_development) && self.mutation_attempts != 0 || self.mkdir.requires_ordering() || self.create.requires_ordering()
     }
@@ -556,6 +556,25 @@ pub struct HomeLaunchState {
     pub home: HomeResult,
     pub startup_reader_close: i64,
     pub startup_writer_close: i64,
+}
+
+#[cfg(all(test, fs_package_removal))]
+#[test]
+fn only_clean_receipt_readback_can_skip_write_ordering() {
+    let mut value = HomeResult::initial();
+    value.flags = ENTRY | CALLBACK | ACCEPTED | CLOSE_ATTEMPTED | ACTIVATION;
+    value.service.ready = 1;
+    value.service.requests = 200;
+    assert!(value.cold_final_zero() && value.valid() && !value.requires_ordering());
+    value.service.reader_close = -5;
+    assert!(value.requires_ordering() && !value.valid());
+    value.service.reader_close = 0;
+    value.mutation_attempts = 1;
+    value.service.txg = 42;
+    value.service.state = 2;
+    assert!(value.requires_ordering() && !value.valid());
+    value.flags |= ORDERED;
+    assert!(value.valid());
 }
 
 #[cfg(all(test, fs_development))]

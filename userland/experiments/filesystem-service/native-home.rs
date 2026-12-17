@@ -40,6 +40,9 @@ compile_error!("fs_home_terminfo_six is incompatible with old-three or AF09 drai
 #[cfg(not(test))]
 use core::arch::asm;
 use core::{ffi::c_void, ptr::NonNull};
+#[cfg(fs_package_removal)]
+#[path = "native-removal.rs"]
+mod removal;
 #[cfg(all(
     not(fs_package_hash),
     any(not(fs_package_bytecount), fs_package_bytecount_cold)
@@ -512,6 +515,10 @@ pub unsafe extern "C" fn aether_fs_home_run(
     };
     // SAFETY: checked nonnull; trusted caller guarantees exclusive live SPA contract.
     let mut spa = unsafe { Spa::from_raw(NonNull::new(spa).unwrap()) };
+    #[cfg(fs_package_removal)]
+    if cfg!(fs_package_removal) {
+        return removal::serve(endpoints, &mut spa, name, output);
+    }
     let mut setup = spa
         .open(name)
         .and_then(|backend| Owner::new(backend, EntryUtc, reader));
