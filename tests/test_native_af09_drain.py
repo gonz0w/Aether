@@ -52,6 +52,8 @@ const claim_profile=false;const disk_claim=@compileError("OFFLINE_DISK_CLAIM");
 const supervised=true;const session_lifecycle=true;const combined_profile=true;const sustained=false;const pipeline_session=true;
 const native_tick_limit:usize=6000;const io_profile=false;const channel_profile=true;
 const cc_development = false; // AF09 uses the ordinary session channel limits.
+fn terminalForegroundChild(_:usize)bool{return false;}
+fn finishForegroundChild(_:usize)void{@panic("AF09 has no foreground SIGINT policy");}
 const virtio_net = false; // AF09 has no network device.
 const Net = struct {};
 const firewall = false;

@@ -99,6 +99,52 @@ capture or cleanup is incomplete, preserve the session, verify host stop
 and investigate the failed step. Never reuse a disk with unknown export.
 Editing the source plan after building does not reconfigure the ISO.
 
+## Foreground command input and disconnect
+
+For one private serial session, build the opt-in terminal image using
+[the offline prerequisites](#build). Use the supplied launcher with this
+image. It encodes operator input before forwarding it to the guest.
+
+```sh
+image="$PWD/userland/build/foreground"
+python3 -B sys-init/scripts/build-development.py "$image" --with-terminal \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/session" \
+  --with-terminal --qemu "$(command -v qemu-system-x86_64)" \
+  --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+At the Zsh prompt, run `pkg import`, then `/pkg/bytecount --decimal`.
+Type `abc`, press Enter, then press Ctrl-D on the empty line. Expect
+`4` including the newline. Start bytecount again and press Ctrl-C.
+At the next prompt, `print $?` should report `130`. Run `exit 0` to
+export the pool and halt. This mode uses a fresh disposable disk every
+time. It does not publish a disk for a later session.
+
+Bytecount, wc, grep and cut can read the terminal after import. Existing
+file redirection still selects the file. The Rust owner hands the terminal
+to one committed tool at a time and checks its exact generation before
+signalling it. Only Zsh changes modes. The kernel records a real signal
+termination and the shell receives the wait result after cleanup. Zsh
+continues to use `+m`. There are no background jobs, stop/continue, or
+general process-group controls in this profile.
+
+The launcher sends FF FF for a literal byte FF and FF 00 on host input
+loss or SIGHUP. Ctrl-D stays input. Hangup ends the session, discards
+pending input and prevents reconnection. Sys-init stops the admitted
+processes, reclaims their resources and restores terminal state before
+export. Check `boot-1/result.json` for confirmed shutdown. Preserve
+incomplete sessions for diagnosis and never resume unconfirmed media.
+The guest buffers up to 128 decoded bytes. An ordinary byte beyond that
+bound during a foreground command fails the session with overflow.
+
+For the reviewed offline checks, add `--check terminal` to the launcher
+command using a fresh session path. After confirming the outcome and host
+stop, use another fresh path and `--check hangup` for disconnect at the
+prompt. Each run allows 330 seconds plus bounded cleanup. Stop at the
+first unexpected result. The scripted hangup exercises the framed guest
+path. Host terminal loss is checked separately in the launcher tests.
+
 ## First boot
 
 Run from a foreground terminal with the pinned QEMU on PATH.

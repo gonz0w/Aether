@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Framed serial lifetime and development terminal qualification boundaries."""
+import importlib
+import errno
+import json
+import signal
+from pathlib import Path
+from contextlib import contextmanager, nullcontext
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+serial = importlib.import_module('persistent_zsh_serial')
+development = importlib.import_module('run-development')
+image = importlib.import_module('build-persistent-zsh')
+
+
+def uart(hangup=False):
+    def admit(slot):
+        return f'NATIVE MEMORY admitted slot={slot} generation=1 used=1 remaining=1\n'.encode()
+    def retire(slot, number, kind=1, detail=0):
+        return (f'NATIVE terminal slot={slot} generation=1 kind={kind} detail={detail}\n'
+                f'NATIVE CLEANUP v=1 slot={slot} generation=1 phase=7 selected=6 pages=8192 reclaimed={number}\n').encode()
+    start = b'AETHER TTY SESSION v=1\n' + admit(0) + admit(1) + serial.PROMPT
+    if hangup:
+        return (start + retire(1, 1, 3, 143) + retire(0, 2)
+                + b'AETHER TTY HANGUP v=1 mode_cleanup=0 export=confirmed\n'
+                + b'NATIVE init halted ticks=30 idle=2 reclaimed=2\nAETHER NATIVE BLOCK PASS\n')
+    return (start + b'\nIMPORT 0\n' + admit(2) + serial.TTY_FOREGROUND + b'4\n'
+            + retire(2, 1) + b'TTYCOUNT 0\n' + serial.PROMPT + admit(3) + serial.TTY_FOREGROUND
+            + retire(3, 2, 4, 2) + b'AETHER TTY SIGINT v=1\n' + b'TTYINT 130\n' + serial.PROMPT
+            + b'\nTTYERR\nTTYAFTER\n' + retire(1, 3) + retire(0, 4)
+            + b'AETHER DEVELOPMENT OWNER v=1 requests=30 descendants=2 root_status=0 pipe_cleanup=0 mode_cleanup=0\n'
+            + b'NATIVE init halted ticks=30 idle=2 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
+
+
+class DevelopmentTerminal(unittest.TestCase):
+    def transfer(self, manual=True, framed=True):
+        child = SimpleNamespace(stdout=SimpleNamespace(fileno=lambda: 10),
+                                stderr=SimpleNamespace(fileno=lambda: 11),
+                                stdin=SimpleNamespace(fileno=lambda: 12))
+        return serial.Transfer(child, dict(input_bytes=0, input_stages=[dict(accepted_bytes=0)]),
+                               manual, framed=framed)
+
+    def test_literal_reserved_bytes_and_eof_have_distinct_wire_meanings(self):
+        transfer = self.transfer()
+        with patch.object(serial.os, 'read', return_value=b'\x00\xff\xffx'):
+            transfer.read(0)
+        self.assertEqual(transfer.pending, b'\x00\xff\xff\xff\xffx')
+        with patch.object(serial.os, 'read', return_value=b''):
+            transfer.read(0)
+        self.assertEqual(transfer.pending, b'\x00\xff\xff\xff\xffx\xff\x00')
+        transfer.hangup()
+        self.assertEqual(transfer.pending.count(b'\xff\x00'), 1)
+        self.assertTrue(transfer.input_ended)
+        with patch.object(serial.os, 'write', return_value=1):
+            transfer.write(12)
+        self.assertFalse(transfer.record['hangup_sent'])
+        with patch.object(serial.os, 'write', return_value=len(transfer.pending)):
+            transfer.write(12)
+        self.assertTrue(transfer.record['hangup_sent'])
+        legacy = self.transfer(framed=False)
+        with patch.object(serial.os, 'read', return_value=b''), self.assertRaises(OSError):
+            legacy.read(0)
+
+    def test_hangup_does_not_wait_for_another_operator_read(self):
+        transfer = self.transfer()
+        transfer.hangup()
+        with patch.object(serial.select, 'select', return_value=([], [], [])) as select:
+            transfer.pump(serial.time.monotonic() + 1, operator_input=True)
+        self.assertNotIn(0, select.call_args.args[0])
+        self.assertIn(12, select.call_args.args[1])
+
+    def test_staged_input_waits_for_the_foreground_marker(self):
+        transfer = self.transfer(manual=False)
+        chunks = iter([
+            serial.PROMPT,
+            b'\nIMPORT 0\n' + serial.PROMPT,
+            serial.TTY_FOREGROUND,
+            b'4\nTTYCOUNT 0\n' + serial.PROMPT,
+            serial.TTY_FOREGROUND,
+            b'TTYINT 130\n' + serial.PROMPT,
+            b'\nNATIVE init halted ticks=30 idle=2 reclaimed=4\nAETHER NATIVE BLOCK PASS\n',
+        ])
+        accepted = []
+        def pump(*_, **__):
+            if transfer.pending:
+                accepted.append(transfer.pending)
+                transfer.pending = b''
+            transfer.uart.extend(next(chunks))
+        transfer.pump = pump
+        with patch.object(serial, 'exited', return_value=False):
+            result = serial.run_session(transfer, serial.time.monotonic(), serial.time.monotonic() + 10,
+                                        False, False, serial.TERMINAL_INPUTS, [], terminal_check='terminal')
+        self.assertEqual(result, 'halt')
+        self.assertEqual(accepted, list(serial.TERMINAL_INPUTS))
+
+    def test_sighup_queues_one_guest_hangup_and_waits_for_halt(self):
+        transfer = self.transfer(manual=True)
+        accepted = []
+        def pump(*_, **__):
+            accepted.append(transfer.pending)
+            transfer.pending = b''
+            transfer.uart.extend(b'NATIVE init halted ticks=30 idle=2 reclaimed=2\nAETHER NATIVE BLOCK PASS\n')
+        transfer.pump = pump
+        signal_queue = [signal.SIGHUP]
+        with patch.object(serial, 'exited', return_value=False):
+            result = serial.run_session(transfer, serial.time.monotonic(), serial.time.monotonic() + 10,
+                                        True, False, (), signal_queue)
+        self.assertEqual((result, accepted, signal_queue), ('halt', [serial.TTY_HANGUP], []))
+        transfer = self.transfer(framed=False)
+        with self.assertRaisesRegex(RuntimeError, 'host signal'):
+            serial.run_session(transfer, 0, 10, True, False, (), [signal.SIGHUP])
+
+    def test_lost_display_keeps_guest_capture_and_hangup_running(self):
+        transfer = self.transfer()
+        transfer.uart.extend(b'guest output')
+        with patch.object(serial.os, 'write', side_effect=OSError(errno.EIO, 'PTY closed')):
+            transfer.write(1)
+        self.assertTrue(transfer.display_disabled)
+        self.assertEqual(transfer.pending, serial.TTY_HANGUP)
+        with patch.object(serial.os, 'write') as write:
+            transfer.write(1)
+            write.assert_not_called()
+        with patch.object(serial.select, 'select', return_value=([], [], [])) as select:
+            transfer.pump(serial.time.monotonic() + 1, operator_input=True)
+        self.assertNotIn(0, select.call_args.args[0])
+        self.assertNotIn(1, select.call_args.args[1])
+        self.assertIn(10, select.call_args.args[0])
+        with patch.object(serial.os, 'read', return_value=b'cleanup observed'):
+            transfer.read(10)
+        self.assertTrue(transfer.uart.endswith(b'cleanup observed'))
+        legacy = self.transfer(framed=False)
+        with patch.object(serial.os, 'write', side_effect=OSError(errno.EIO, 'PTY closed')), self.assertRaises(OSError):
+            legacy.write(1)
+
+    def test_pty_input_eio_and_sighup_disable_display(self):
+        transfer = self.transfer()
+        with patch.object(serial.os, 'read', side_effect=OSError(errno.EIO, 'PTY closed')):
+            transfer.read(0)
+        self.assertTrue(transfer.input_ended and transfer.display_disabled)
+        self.assertEqual(transfer.pending, serial.TTY_HANGUP)
+        with patch.object(serial.os, 'read', side_effect=OSError(errno.EBADF, 'bad descriptor')), self.assertRaises(OSError):
+            self.transfer().read(0)
+
+    def test_terminal_restore_attempts_all_steps_and_reports_failure(self):
+        with patch.object(serial.os, 'isatty', return_value=True), \
+                patch.object(serial.os, 'ttyname', return_value='/dev/tty'), \
+                patch.object(serial.os, 'tcgetpgrp', return_value=1), \
+                patch.object(serial.os, 'getpgrp', return_value=1), \
+                patch.object(serial.os, 'get_blocking', return_value=True), \
+                patch.object(serial.os, 'set_blocking'), \
+                patch.object(serial.tty, 'setraw'), \
+                patch.object(serial.termios, 'tcgetattr', return_value=[]), \
+                patch.object(serial.termios, 'tcsetattr', side_effect=serial.termios.error(errno.EIO, 'closed')), \
+                patch.object(serial.termios, 'tcflush') as flush:
+            with self.assertRaisesRegex(OSError, 'restoration unconfirmed'):
+                with serial.terminal(True) as state:
+                    self.assertFalse(state['restored'])
+            self.assertFalse(state['restored'])
+            self.assertIn('terminal modes', state['errors'][0])
+            flush.assert_called_once()
+
+    def test_capture_keeps_guest_result_when_host_restoration_fails(self):
+        for fail_restore in (False, True):
+            transfer = self.transfer()
+            transfer.hangup()
+            transfer.pending = b''
+            transfer.record['hangup_sent'] = True
+            transfer.uart.extend(uart(True))
+            child = transfer.child
+            child.pid = 123
+            child.stdout.close = child.stderr.close = lambda: None
+            @contextmanager
+            def host_terminal(_manual):
+                state = {'restored': False}
+                yield state
+                state['restored'] = not fail_restore
+                if fail_restore:
+                    raise serial.termios.error(errno.EIO, 'host terminal lost')
+            def stop(_child, _transfer, record, _owned, _deadline):
+                record.update(host_stop_confirmed=True, group_absent=True, stdout_eof=True,
+                              stderr_eof=True, stop_signal_sent=True, hangup_sent=True,
+                              display_abandoned=True)
+            with patch.object(serial, 'terminal', host_terminal), \
+                    patch.object(serial, 'interrupts', return_value=nullcontext([])), \
+                    patch.object(serial.subprocess, 'Popen', return_value=child), \
+                    patch.object(serial, 'Transfer', return_value=transfer), \
+                    patch.object(serial.os, 'getpgid', return_value=123), \
+                    patch.object(serial.os, 'getsid', return_value=123), \
+                    patch.object(serial.os, 'getpgrp', return_value=1), \
+                    patch.object(serial.os, 'set_blocking'), \
+                    patch.object(serial, 'run_session', return_value='halt'), \
+                    patch.object(serial, 'stop', side_effect=stop):
+                raw, record = serial.capture([], file_limit=1, manual=True, framed=True)
+            self.assertEqual(raw, uart(True))
+            self.assertTrue(record['host_stop_confirmed'] and record['capture_complete'])
+            self.assertFalse(record['display_complete'])
+            self.assertEqual(record['status'], 'failed' if fail_restore else 'complete')
+            self.assertEqual(record['host_terminal']['restored'], not fail_restore)
+            self.assertEqual('terminal_error' in record, fail_restore)
+
+    def test_terminal_publishes_one_exclusive_result_after_verification(self):
+        for mode, hangup in [('terminal', False), ('hangup', True), ('manual', True), ('manual', False)]:
+            with self.subTest(mode=mode, hangup=hangup), tempfile.TemporaryDirectory() as directory:
+                stage = Path(directory).resolve(strict=True)
+                disk = stage / 'media'
+                disk.touch()
+                result = dict(transport=dict(status='complete', host_stop_confirmed=True, terminal='halt',
+                                             group_absent=True, capture_complete=True, hangup_sent=hangup))
+                identity = development.boot.identity(disk)
+                with patch.object(development.boot, 'written_native_media_snapshot', return_value={'sha256': 'actual'}):
+                    development.record_terminal(stage, uart(hangup), mode, result, disk, identity)
+                    receipt = stage / 'result.json'
+                    self.assertEqual(json.loads(receipt.read_bytes()), result)
+                    self.assertEqual((result['status'], result['after']), ('passed', 'actual'))
+                    with self.assertRaises(FileExistsError):
+                        development.record_terminal(stage, uart(hangup), mode, result, disk, identity)
+                self.assertFalse((stage / 'export.json').exists())
+
+    def test_failed_terminal_capture_keeps_error_without_touching_disk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            with self.assertRaisesRegex(ValueError, 'cleanup incomplete'):
+                development.record_terminal(stage, b'', 'terminal', {'transport': {'status': 'failed'}},
+                                            stage / 'absent', None)
+            failed = json.loads((stage / 'result.json').read_bytes())
+            self.assertEqual(failed['status'], 'failed')
+            self.assertIn('cleanup incomplete', failed['error'])
+            self.assertNotIn('after', failed)
+
+    def test_check_selection_rejects_existing_images_and_resume(self):
+        args = SimpleNamespace(with_terminal=True, with_make=False, fixture=Path('fresh'))
+        self.assertEqual(development.selection(args, 'terminal'), 'development-terminal')
+        for key, value in [('fixture', None), ('with_cc', True), ('package_disk', Path('disk'))]:
+            with patch.object(args, key, value, create=True), self.assertRaises(ValueError):
+                development.selection(args, 'terminal')
+        args.with_terminal = False
+        with self.assertRaises(ValueError):
+            development.selection(args, 'hangup')
+
+    def test_marker_lock_and_owner_must_agree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            data = {'owner.bin': b'AETHER TTY SESSION v=1\n', 'zsh.elf': b'zsh',
+                    'helper.elf': b'zsh', 'filesystem.elf': b'fs', 'boot-data.bin': b'data'}
+            for key, value in data.items():
+                (root / key).write_bytes(value)
+            for mode, expected in [('development-terminal', True), ('development', False)]:
+                entry = dict(envelope='a' * 64, members={k: image.digest(v) for k, v in data.items()}, mode=mode)
+                lock = json.dumps(dict(schema='aether-r1-source-zsh-v1', roles={'development': entry})).encode()
+                (root / 'artifacts.json').write_bytes(lock)
+                report = dict(role='development')
+                with patch.object(image, 'pack_envelope', return_value=b'envelope'):
+                    if expected:
+                        image.source_envelope('development', root, lock_sha256=image.digest(lock), report=report)
+                        self.assertEqual(report['role'], mode)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'terminal Owner'):
+                            image.source_envelope('development', root, lock_sha256=image.digest(lock), report=report)
+
+    def test_qualification_requires_cleanup_and_actual_output(self):
+        host = dict(status='complete', host_stop_confirmed=True, group_absent=True,
+                    capture_complete=True, terminal='halt', hangup_sent=True)
+        for mode in ('terminal', 'hangup'):
+            raw = uart(mode == 'hangup')
+            result = development.check(raw, mode, host)
+            self.assertEqual(result['export'], 'confirmed')
+            for a, b in [(b'phase=7', b'phase=6'), (b'mode_cleanup=0', b'mode_cleanup=1'),
+                         (b'AETHER NATIVE BLOCK PASS', b''), (b'TTYINT 130', b'TTYINT 0'),
+                         (b'kind=4 detail=2', b'kind=1 detail=0'),
+                         (b'kind=3 detail=143', b'kind=1 detail=0')]:
+                if a not in raw:
+                    continue
+                with self.subTest(mode=mode, mutation=a), self.assertRaises(ValueError):
+                    development.check(raw.replace(a, b), mode, host)
+            with self.assertRaises(ValueError):
+                development.check(raw, mode, dict(host, host_stop_confirmed=False))
+        raw = uart().replace(b'\nTTYERR\n', b'\nprint -u2 TTYERR\n')
+        with self.assertRaisesRegex(ValueError, 'missing terminal output'):
+            development.check(raw, 'terminal', host)
+
+
+if __name__ == '__main__':
+    unittest.main()

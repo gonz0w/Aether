@@ -27,6 +27,10 @@ mod removal_client;
 #[cfg(native_development)]
 #[path = "development_runtime.rs"]
 mod development;
+#[cfg(native_development_terminal)]
+mod development_terminal;
+#[cfg(all(native_development_terminal, any(not(native_base_development), native_installed, native_engine_loss, native_engine_restart, native_serial_boot)))]
+compile_error!("framed terminal requires a dedicated development image");
 #[cfg(any(native_engine_restart, all(test, native_base_development)))]
 mod development_restart;
 #[cfg(all(native_engine_restart, any(not(native_base_development), native_engine_loss, native_installed)))]
@@ -893,6 +897,8 @@ pub struct Runtime<K: AppControl> {
     root_status: Option<i32>,
     #[cfg(native_development)]
     recent: [u8; 6],
+    #[cfg(native_development_terminal)]
+    console: development_terminal::Console,
     mutations: usize,
     trace: [u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
     trace_events: TraceCount,
@@ -1015,6 +1021,8 @@ impl<K: AppControl> Runtime<K> {
             put!(root_status, None);
             #[cfg(native_development)]
             put!(recent, [0; 6]);
+            #[cfg(native_development_terminal)]
+            put!(console, development_terminal::Console::NEW);
             put!(mutations, 0);
             put!(trace, [0; TRACE_EVENTS * TRACE_EVENT_BYTES]);
             put!(trace_events, 0);
@@ -1693,6 +1701,14 @@ impl<K: AppControl> Runtime<K> {
             return Ok(());
         }
         self.tree.copied(child, result)?;
+        #[cfg(native_development_terminal)]
+        {
+            // A copied shell cannot become a signal target by inheriting FDs.
+            self.budget.before(&mut self.kernel)?;
+            if self.kernel.terminal_sigint(child.handle, false) != -13 {
+                return Err(-5);
+            }
+        }
         self.trace_event(1, expected.identity.pid, child.pid)?;
         let parent = binding(expected.identity, expected.generation);
         let child_binding = binding(child, self.next_map);
@@ -1772,6 +1788,8 @@ impl<K: AppControl> Runtime<K> {
                 arguments,
                 #[cfg(native_development)]
                 development::stdin_file(stdin),
+                #[cfg(native_development_terminal)]
+                development_terminal::terminal_stdin(stdin),
             )
         })
     }
@@ -1826,6 +1844,12 @@ impl<K: AppControl> Runtime<K> {
             Ok(exec) => exec,
             Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
         };
+        #[cfg(native_development_terminal)]
+        if self.console.group.is_some() || e.parent != self.id(0)?.pid
+            || !matches!(exec, filesystem_readonly::Exec::Tool { .. })
+        {
+            return self.refuse_exec(i, sequence, freeze, before, -13);
+        }
         #[cfg(native_package_import)]
         if e.role == Role::Find
             && !if cfg!(all(fs_development_make, not(fs_development_disk))) {
@@ -1935,9 +1959,18 @@ impl<K: AppControl> Runtime<K> {
         let raw: &mut [u8; hash_frames::STARTUP] =
             (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&plan, role, raw)?;
+        #[cfg(native_development_terminal)]
+        {
+            self.console.group = Some(e.identity);
+            self.console.input = development_terminal::terminal_stdin(plan.bindings[0]);
+        }
         self.budget.before(&mut self.kernel)?;
         zero(self.kernel.publish(e.identity.handle, freeze))?;
         self.io(i, raw, true)?;
+        #[cfg(native_development_terminal)]
+        if self.console.input {
+            self.emit(&mut { *b"AETHER TTY FOREGROUND v=1\n" })?;
+        }
         self.saved.fill(0);
         self.arguments.fill(0);
         Ok(())
@@ -2075,7 +2108,12 @@ impl<K: AppControl> Runtime<K> {
             }
             return Ok(false);
         }
-        if self.peers[i].at != 0 && !self.peers[i].pending {
+        #[cfg(native_development_terminal)]
+        let forced = self.console.closed && actual.2 == 3 && actual.0 == 144
+            || self.console.group == Some(id) && self.console.interrupted && actual.2 == 4 && actual.0 == 3;
+        #[cfg(not(native_development_terminal))]
+        let forced = false;
+        if !forced && (actual.2 != 1 || self.peers[i].at != 0 && !self.peers[i].pending) {
             return Err(-5);
         }
         self.tree.terminal(id, actual)?;
@@ -2095,8 +2133,21 @@ impl<K: AppControl> Runtime<K> {
             return Err(-5);
         }
         self.tree.settled(id, Settlement::NativeReclaim, 0)?;
+        #[cfg(native_development_terminal)]
+        {
+            if i != 0 {
+                self.budget.before(&mut self.kernel)?;
+                if self.kernel.terminal_sigint(id.handle, false) != -3 {
+                    return Err(-5);
+                }
+            }
+            self.console.detached(id);
+            if actual.2 == 4 {
+                self.emit(&mut { *b"AETHER TTY SIGINT v=1\n" })?;
+            }
+        }
         if i == 0 {
-            self.root_status = Some(((actual.0 - 1) as i32) << 8);
+            self.root_status = Some(self.tree.peer(id)?.status);
         } else {
             self.streams.release_reclaimed(id.pid).map_err(i64::from)?;
         }
@@ -2212,7 +2263,8 @@ impl<K: AppControl> Runtime<K> {
                             if actual.1 > 1 || actual.2 != 0 {
                                 return Err(-5);
                             }
-                        } else if (1..=256).contains(&actual.0) && actual.2 == 1 {
+                        } else if (1..=256).contains(&actual.0) && (actual.2 == 1
+                            || cfg!(native_development_terminal) && actual.0 == 3 && actual.2 == 4) {
                             settling = true;
                         } else {
                             return Err(-5);
@@ -2506,6 +2558,9 @@ impl<K: AppControl> Runtime<K> {
         loop {
             self.budget.observe_as(&mut self.kernel, CreditKind::ControlScan)?;
             let sequence = self.budget.sequence;
+            #[cfg(native_development_terminal)]
+            let mut progress = self.poll_console()?;
+            #[cfg(not(native_development_terminal))]
             let mut progress = false;
             for i in (0..PEER_COUNT).rev() {
                 progress |= self.terminal(i)?;
@@ -2536,7 +2591,11 @@ impl<K: AppControl> Runtime<K> {
             }
         }
         let (admitted, reclaimed) = self.tree.counts()?;
-        if self.root_status != Some(0)
+        #[cfg(native_development_terminal)]
+        let stopped = self.console.closed && self.root_status == Some(15);
+        #[cfg(not(native_development_terminal))]
+        let stopped = false;
+        if !stopped && self.root_status != Some(0)
             || !cfg!(native_development) && (self.stdout != self.output().len() || self.stderr != 0)
             || !cfg!(native_development) && admitted == 0
             || admitted != reclaimed
@@ -2809,6 +2868,8 @@ impl<K: AppControl> Runtime<K> {
                 self.emit(&mut { *b"sys-init: Filesystem ready for Zsh.\n" })?;
                 #[cfg(native_base_development)]
                 development::admit_shell(self.ctl(0x20001, self.engine, 0)?)?;
+                #[cfg(native_development_terminal)]
+                self.emit(&mut { *core::hint::black_box(b"AETHER TTY SESSION v=1\n") })?;
                 self.root(work)?;
                 self.phase = RunPhase::Dispatch;
                 self.dispatch(work, image)?;

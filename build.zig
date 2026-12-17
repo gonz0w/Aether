@@ -80,6 +80,10 @@ pub fn build(b: *std.Build) void {
     if (development_restart and (!live or !native_fs_session or !native_fs_application_profile or installed != null or development_make or development_disk or development_cc or choice_encoded != null or release_artifact))
         @panic("filesystem replacement requires the private base development profile");
     options.addOption(bool, "native_development_restart", development_restart);
+    const development_terminal = b.option(bool, "native-development-terminal", "Private base development foreground terminal") orelse false;
+    if (development_terminal and (!live or !native_fs_session or !native_fs_application_profile or installed != null or development_make or development_disk or development_cc or choice_encoded != null or development_restart or release_artifact))
+        @panic("foreground terminal requires the private base development profile");
+    options.addOption(bool, "native_development_terminal", development_terminal);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
@@ -322,6 +326,8 @@ pub fn build(b: *std.Build) void {
     if (native_tty_signal_probe and (!native_tty_mode_probe or !native_signal_actions or !native_signal_public or !native_signal_mask_delivery))
         @panic("TTY signal probe requires its MODE profile and checked public action/mask-delivery closure");
     options.addOption(bool, "native_tty_signal_probe", native_tty_signal_probe);
+    if (development_terminal and (!native_zsh_terminfo or !native_tty_signal_probe or !native_package_hash or !native_signal_suspend))
+        @panic("foreground terminal requires the Zsh signal and process closure");
     if (native_zsh_terminfo and (!native_fs_application_profile or !native_tty_mode_probe or !native_tty_signal_probe))
         @panic("Zsh terminfo requires its private large-application MODE and exact-generation SIGINT closure");
     if (native_zsh_external and (!native_zsh_terminfo or !native_process_copy or !native_process_exec or !native_copy_signals or !native_signal_actions or !native_signal_public or !native_signal_suspend or !native_parent_identity))

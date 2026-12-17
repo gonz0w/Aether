@@ -16,7 +16,7 @@ import sys
 import tarfile
 import time
 
-from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK
+from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP
 
 boot = importlib.import_module('run-persistent-zsh')
 require = boot.require
@@ -1171,10 +1171,69 @@ def check_restart(raw, transport):
                 uncertain_cleanup_refused=True, exhausted_restart_refused=True)
 
 
+def check_terminal(raw, mode, transport, *, scripted=True):
+    text = raw.replace(b'\r', b'')
+    require(raw.count(b'AETHER TTY SESSION v=1\n') == 1 and HALT.search(raw),
+            'missing terminal session or halt')
+    require(b'AETHER PANIC:' not in raw, 'unexpected terminal panic')
+    require(transport['terminal'] == 'halt', 'terminal session did not halt')
+    cleanups = re.findall(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=7 [^\n]+', raw)
+    admitted = re.findall(rb'NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+', raw)
+    require(len(admitted) == len(set(admitted)) and set(admitted) == set(cleanups),
+            'terminal generations were not all reclaimed')
+    require(len(cleanups) == len(set(cleanups)) and len(cleanups) >= 2, 'missing terminal reclamation')
+    require(re.search(rb'reclaimed=' + str(len(cleanups)).encode() + rb'\nAETHER NATIVE BLOCK PASS\n\Z', raw),
+            'terminal final reclaim count differs')
+    endings = list(re.finditer(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', raw))
+    require(len(endings) == len(admitted) and len({m.group(1, 2) for m in endings}) == len(endings)
+            and {m.group(1, 2) for m in endings} == set(admitted), 'terminal outcome identities differ')
+    receipt_offset = raw.find(b'AETHER TTY HANGUP v=1' if mode == 'hangup' else b'AETHER DEVELOPMENT OWNER v=1')
+    for ending in endings:
+        slot, generation, kind, detail = ending.groups()
+        identity = rb'slot=' + slot + rb' generation=' + generation + rb' '
+        admission = re.search(rb'NATIVE MEMORY admitted ' + identity, raw)
+        reclaim = re.search(rb'NATIVE CLEANUP v=1 ' + identity + rb'phase=7 ', raw)
+        require(admission.start() < ending.start() < reclaim.start() < receipt_offset,
+                'terminal observation or reclamation out of order')
+        if mode == 'hangup':
+            require((kind, detail) == ((b'1', b'0') if slot == b'0' else (b'3', b'143')),
+                    'hangup did not stop the admitted process')
+        elif kind != b'1' or detail != b'0':
+            require(slot not in (b'0', b'1') and (kind, detail) == (b'4', b'2'),
+                    'terminal child did not terminate with SIGINT')
+    if mode == 'terminal':
+        signalled = [m for m in endings if m.group(3, 4) == (b'4', b'2')]
+        require(len(signalled) == 1 and signalled[0].start() < raw.find(b'AETHER TTY SIGINT v=1\n'),
+                'missing native SIGINT termination')
+    if mode == 'hangup':
+        receipt = b'AETHER TTY HANGUP v=1 mode_cleanup=0 export=confirmed\n'
+        require(raw.count(receipt) == 1 and OWNER.search(raw) is None
+                and raw.find(receipt) < HALT.search(raw).start()
+                and (not scripted or len(cleanups) == 2) and transport.get('hangup_sent') is True,
+                'hangup cleanup or export unconfirmed')
+        require(not scripted or raw.count(PROMPT) == 1 and raw.count(b'AETHER TTY FOREGROUND v=1\n') == 0,
+                'hangup admitted an unexpected command')
+    else:
+        receipt = OWNER.findall(raw)
+        require(len(receipt) == 1 and int(receipt[0][1]) == 2,
+                'terminal child settlement missing')
+        require(raw.count(b'AETHER TTY FOREGROUND v=1\n') == 2
+                and raw.count(b'AETHER TTY SIGINT v=1\n') == 1,
+                'terminal foreground or interrupt missing')
+        for line in (b'IMPORT 0', b'TTYCOUNT 0', b'TTYINT 130', b'TTYERR', b'TTYAFTER'):
+            require(text.count(b'\n' + line + b'\n') == 1, 'missing terminal output ' + str(line))
+        require(re.search(rb'(?m)^4\n(?:NATIVE [^\n]*\n)*TTYCOUNT 0\n', text),
+                'terminal input count mismatch')
+        require(len(cleanups) == 4, 'terminal cleanup count mismatch')
+    return dict(mode_cleanup=0, export='confirmed', clean_halt=True, reclaims=len(cleanups))
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
+    if mode in ('terminal', 'hangup'):
+        return check_terminal(raw, mode, transport)
     if mode == 'engine-restart':
         return check_restart(raw, transport)
     if mode in ('failure', 'engine-loss'):
@@ -1242,11 +1301,18 @@ MAKE_CHOICES = ('vanilla', 'lean', 'docs', 'corrected')
 
 
 def selection(args, mode):
+    terminal_profile = getattr(args, 'with_terminal', False)
     disk_profile = getattr(args, 'with_package_disk', False)
     package = getattr(args, 'package_disk', None)
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
+    if terminal_profile or mode in ('terminal', 'hangup'):
+        require(terminal_profile and not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
+                                              getattr(args, 'zlib_archive', None)))
+                and mode in ('terminal', 'hangup', 'manual')
+                and args.fixture is not None, 'terminal checks require a fresh framed terminal image')
+        return 'development-terminal'
     if mode in ('engine-loss', 'engine-restart'):
         require(not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                          getattr(args, 'zlib_archive', None))) and args.fixture is not None,
@@ -1396,6 +1462,27 @@ def record_negative(stage, raw, transport, mode, result, disk, identity, *, role
         boot.write_json(stage / 'result.json', result)
 
 
+def record_terminal(stage, raw, mode, result, disk, identity):
+    """Publish exactly one terminal result, including a failed verification."""
+    transport = result['transport']
+    result['status'] = 'failed'
+    try:
+        if mode == 'manual' and transport.get('hangup_sent'):
+            require(transport['status'] == 'complete' and transport['host_stop_confirmed']
+                    and transport['group_absent'] and transport['capture_complete'], 'serial capture incomplete')
+            result['observed'] = check_terminal(raw, 'hangup', transport, scripted=False)
+        else:
+            result['observed'] = check(raw, mode, transport)
+        require(boot.identity(disk) == identity, 'disk replaced')
+        result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+        result['status'] = 'passed'
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
+
+
 def record_restart(stage, raw, transport, result, disk, identity):
     """Record the completed test without authorizing ordinary cold continuation."""
     result['status'] = 'failed'
@@ -1454,12 +1541,14 @@ def run(args):
     try:
         result = run_selected(args, image, report, configured, role)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
-        if configured is not None:
+        if configured is not None or role == 'development-terminal':
             print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
                   file=sys.stderr)
         raise
     if configured is not None:
         configured_summary(mode, result)
+    elif role == 'development-terminal':
+        print('Terminal session ended. Cleanup and export confirmed.', file=sys.stderr)
 
 
 def run_selected(args, image, report, configured, role):
@@ -1467,7 +1556,7 @@ def run_selected(args, image, report, configured, role):
     mode = args.check or 'manual'
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
-              'engine-restart': (RESTART_INPUT,)}.get(mode, ())
+              'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,)}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
@@ -1588,12 +1677,17 @@ def run_selected(args, image, report, configured, role):
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  failure=mode in ('failure', 'engine-loss'), ready_marker=PROMPT,
-                                 inputs=inputs)
+                                 inputs=inputs, framed=role == 'development-terminal',
+                                 terminal_check=mode if mode in ('terminal', 'hangup') else None)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
+        if role == 'development-terminal':
+            record_terminal(stage, raw, mode, result, disk, identity)
+            variables.unlink()
+            return result
         if mode not in ('failure', 'engine-loss', 'engine-restart'):
             boot.write_json(stage / 'result.json', result)
         if package is not None:
@@ -1626,6 +1720,7 @@ if __name__ == '__main__':
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
     selected = parser.add_mutually_exclusive_group()
+    selected.add_argument('--with-terminal', action='store_true', help='require the framed development terminal image')
     selected.add_argument('--with-cc', action='store_true', help='require an AENFS018 development image')
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
@@ -1633,13 +1728,13 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
-        parser.error('first, engine-loss, engine-restart and seed checks require --fixture')
+    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('first, engine-loss, engine-restart, terminal, hangup and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

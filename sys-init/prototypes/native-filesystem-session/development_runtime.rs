@@ -178,6 +178,8 @@ impl<K: AppControl> Runtime<K> {
         if !matches!(op, 1..=3) {
             return Err(-22);
         }
+        #[cfg(native_development_terminal)]
+        let console = &mut self.console;
         let eligible = op == 1 && frame[16] == 1 && i == 0;
         let mut actual = *frame;
         if op == 1 {
@@ -211,6 +213,11 @@ impl<K: AppControl> Runtime<K> {
                         )
                     })
                 } else {
+                    #[cfg(native_development_terminal)]
+                    {
+                        if !console.reader(e.identity) { return -13; }
+                        if console.interrupted { return -4; }
+                    }
                     terminal
                         .read_signalled(
                             *who,
@@ -221,6 +228,8 @@ impl<K: AppControl> Runtime<K> {
                                 kernel,
                                 budget,
                                 target: e.identity.handle,
+                                #[cfg(native_development_terminal)]
+                                console,
                             },
                         )
                         .map(|outcome| match outcome {
@@ -251,13 +260,21 @@ impl<K: AppControl> Runtime<K> {
 
     pub(super) fn development_receipt(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         let (admitted, reclaimed) = self.tree.counts()?;
+        #[cfg(native_development_terminal)]
+        let stopped = self.console.closed && self.root_status == Some(15);
+        #[cfg(not(native_development_terminal))]
+        let stopped = false;
         if self.engine != 0
-            || self.root_status != Some(0)
+            || !stopped && self.root_status != Some(0)
             || admitted != reclaimed
             || (1..PEER_COUNT).any(|i| self.tree.at(i).is_some())
             || self.tty.as_ref().and_then(|t| t.3.cleanup_result()) != Some(0)
         {
             return Err(-5);
+        }
+        #[cfg(native_development_terminal)]
+        if stopped {
+            return self.emit(&mut { *b"AETHER TTY HANGUP v=1 mode_cleanup=0 export=confirmed\n" });
         }
         work.fill(0);
         let mut used = 0;
@@ -298,6 +315,8 @@ struct SignalBackend<'a, K> {
     kernel: &'a mut K,
     budget: &'a mut Budget,
     target: u64,
+    #[cfg(native_development_terminal)]
+    console: &'a mut development_terminal::Console,
 }
 impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
     fn read(&mut self, output: &mut [u8]) -> Completion {
@@ -307,7 +326,11 @@ impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
                 stop: Stop::Unknown,
             };
         }
-        completion(self.kernel.serial(false, output), output.len())
+        #[cfg(native_development_terminal)]
+        let result = self.console.read(output);
+        #[cfg(not(native_development_terminal))]
+        let result = self.kernel.serial(false, output);
+        completion(result, output.len())
     }
     fn write(&mut self, _: serial_tty::Role, input: &[u8]) -> Completion {
         if self.budget.before(self.kernel).is_err() {
