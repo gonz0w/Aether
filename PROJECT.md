@@ -7,6 +7,16 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Shared daemon retry budget
+
+For [#358](https://github.com/gonz0w/Aether/issues/358#issuecomment-7814668890)
+Cam approved a shared retry limit for automatic and explicit replacements
+of eligible daemons. Deny exhaustion before stopping a live instance.
+Charge only a fresh launch after confirmed cleanup. The [runtime model
+contract](sys-init/docs/specs/RUNTIME-V0.md#launch-readiness-and-restart)
+keeps manual-only services unchanged. This grants no new native authority
+or automatic Zsh restart.
+
 ## Native bytecount removal and recovery
 
 For [#356](https://github.com/gonz0w/Aether/issues/356#issuecomment-7810180147)
