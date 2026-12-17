@@ -1,7 +1,7 @@
 {
   "schema": "aether-serial-boot-v1",
   "filesystem": {
-    "sha256": "be63b21b6148a29ed202a0ac97aa8b576c27285f545c72c339b0dc5ae3e81a48",
+    "sha256": "c2438496c7437c39c7a10a057fb09abf2d4e5fcd49aade454a1cb20af84e783f",
     "storage": "private-pool",
     "replacements_after_exit": 2
   },

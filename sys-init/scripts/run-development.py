@@ -1154,15 +1154,30 @@ def check_restart(raw, transport):
             'incomplete restart session or unexpected failure')
     admits = list(re.finditer(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) .*$', raw, re.M))
     terms = list(re.finditer(boot.TERMINAL, raw, re.M))
-    reclaims = list(re.finditer(boot.RECLAIM, raw, re.M))
+    cleanup = list(re.finditer(rb'^NATIVE CLEANUP [^\n]*$', raw, re.M))
     expected = [(b'0', b'1'), (b'1', b'1'), (b'0', b'2'), (b'0', b'3')]
     retired = [(b'1', b'1'), (b'0', b'1'), (b'0', b'2'), (b'0', b'3')]
     require([row.groups() for row in admits] == expected
             and len(admits) == raw.count(b'NATIVE MEMORY admitted ')
             and [row.groups() for row in terms] == [(*who, b'1', b'0') for who in retired]
             and len(terms) == raw.count(b'NATIVE terminal ')
-            and [row.groups() for row in reclaims] == retired,
-            'wrong restart admissions, terminal states or reclaims')
+            and len(cleanup) == raw.count(b'NATIVE CLEANUP') == 7 * len(retired),
+            'wrong restart admissions, terminal states or cleanup count')
+    # A terminal result alone cannot settle a generation. Require all seven
+    # kernel boundaries before the next restart, including the exact count
+    # transition at final reclaim. Slot 10 is the supervisor on this image.
+    reclaims = []
+    for index, (slot, generation) in enumerate(retired):
+        steps = cleanup[index * 7:(index + 1) * 7]
+        require(terms[index].end() <= steps[0].start(), 'cleanup before terminal')
+        for phase, row in enumerate(steps, 1):
+            selected = slot if phase == 1 else b'10'
+            pages = 640 if slot == b'1' else 8192
+            count = index + (phase == 7)
+            require(row.group() == b'NATIVE CLEANUP v=1 slot=%s generation=%s phase=%d '
+                    b'selected=%s pages=%d reclaimed=%d' % (slot, generation, phase, selected, pages, count),
+                    'wrong restart cleanup phase, identity or progress')
+        reclaims.append(steps[-1])
     labels = [b'AETHER FS RESTART v=1', b'FS DENY used=0 cleanup=unknown started=0',
               b'FS START used=1 cleanup=ok generation=2',
               b'FS START used=2 cleanup=ok generation=3',

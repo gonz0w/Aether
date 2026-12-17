@@ -15,13 +15,17 @@ offline target handoff. This interactive live image keeps its own defaults.
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)
 through the `r1_openzfs_support.py` step, including firmware, tool checks,
 source archives, SDK and runtime. Keep its `work` and `sources` variables.
-Use new paths under `userland/build` for the image and session.
+Use new paths under `userland/build` for the image and session. If you
+already have the SDK, runtime and OpenZFS support, set `work` to their
+parent, `sources` to the offline archive directory and `tools_lock` to
+the matching tool lock. The recipe puts the lock at `$work/tools.json`.
 
 ```sh
+tools_lock="${tools_lock:-$work/tools.json}"
 image="$PWD/userland/build/development"
 session="$PWD/userland/build/my-session"
 python3 -B sys-init/scripts/build-development.py "$image" \
-  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+  --base "$work" --tools-lock "$tools_lock" --sources "$sources"
 ```
 
 Include `toybox-0.8.14.tar.gz` in `$sources` using the
@@ -49,12 +53,13 @@ with [First boot](#first-boot) using this `image`. The sample ships with
 `2` for the supervised check. It never restarts Zsh.
 
 ```sh
+tools_lock="${tools_lock:-$work/tools.json}"
 plan="$PWD/userland/build/serial-boot.json"
 cp -i sys-init/examples/serial-boot.json "$plan"
 # Choose 0 or 2 in the copy before building.
 image="$PWD/userland/build/serial-services"
 python3 -B sys-init/scripts/build-development.py "$image" \
-  --services "$plan" --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+  --services "$plan" --base "$work" --tools-lock "$tools_lock" --sources "$sources"
 ```
 
 The filesystem must use the private pool. The serial Zsh dependency
@@ -66,12 +71,33 @@ or select another package. Unknown fields and duplicate keys are errors.
 
 The SHA-256 pins select the expected filesystem and Zsh ELF bytes. If a pin
 fails, check the source archives and tool lock against the reviewed build.
-Review intentional binary changes before updating the plan. The builder
-records the plan and actual image member hashes, including the sys-init
-Owner and boot data, in `iso/serial-boot.json`. The launcher checks this
-lock and the envelope against `iso/image.json`. Keep these files together.
-Trust the build directory as a unit. These local hashes do not authenticate
-a replacement directory.
+Review intentional binary changes before updating the plan.
+
+The configured builder records the plan and actual image member hashes,
+including the sys-init Owner and boot data, in `iso/serial-boot.json`.
+The launcher checks this lock and the envelope against `iso/image.json`.
+Keep these files together. Trust the build directory as a unit. These
+local hashes do not authenticate a replacement directory.
+
+After changing the base filesystem or Zsh, check the shipped example
+against the build before handing it to another operator. This works on
+either the ordinary base image or the supervised build above. It reads
+the actual executables and leaves the plan untouched.
+
+```sh
+python3 -B - "$image/inputs" <<'PY'
+import hashlib
+from pathlib import Path
+import sys
+sys.path.insert(0, 'sys-init/scripts')
+import serial_boot
+plan = serial_boot.read_plan(Path('sys-init/examples/serial-boot.json'))
+members = {name: hashlib.sha256((Path(sys.argv[1]) / name).read_bytes()).hexdigest()
+           for name in ('filesystem.elf', 'zsh.elf')}
+if serial_boot.validate(plan, members) != 2:
+    raise SystemExit('The example must select two replacements')
+PY
+```
 
 For the sample value `2`, use a fresh session for each check. Run the
 following only after reviewing the image and disposable inputs. Check the
