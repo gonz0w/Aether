@@ -194,6 +194,20 @@ class Compiler(unittest.TestCase):
             self.assertEqual(data, (ROOT / 'pkg-mgr/recipes' / program / name).read_bytes())
         self.assertEqual(bundle._digest(received['LICENSE']), bundle.WC_LICENSE)
 
+    def test_zpipe_transfer(self):
+        helper = runner.copy_inputs()
+        self.assertLess(sum(map(len, helper + runner.CC_INPUTS['zpipe-seed'])), 1900)
+        self.assertLess(sum(map(len, runner.CC_INPUTS['zpipe-source'])), 1900)
+        self.assertEqual(len(runner.ZPIPE_COPIES), 13)
+        for i, (name, size) in enumerate(bundle.ZPIPE_MEMBERS):
+            self.assertEqual(runner.ZPIPE_COPIES[i],
+                             f'/bin/run copy {size} < /src/{name} > {name}; print "SRC {i} $?"\r'.encode())
+        first, last, short = [codecs.escape_decode(line.split(b"'")[1])[0]
+                              for line in runner.CC_INPUTS['zpipe-source'] if line.startswith(b'printf ')]
+        self.assertEqual(zlib.decompress(first + last), b'Aether Aether Aether\n')
+        with self.assertRaises(zlib.error):
+            zlib.decompress(short)
+
     def test_puff_transfer(self):
         lines = runner.puff_inputs()
         self.assertLess(sum(map(len, lines + runner.CC_INPUTS['puff-prepare'])), 1900)
@@ -256,7 +270,20 @@ class Compiler(unittest.TestCase):
                    b'/bin/cc main.o libcase.a -o recase\n')
         split = b'L\nant\nbee\nyak\nLEFT 0\nR\ncat\nhen\nRIGHT 0\nC\nbee\nfox\nBOTH 0\n'
         tail = b'00000400: 0000 0000 0043 ff5a 21                   .....C.Z!\n'
+        checksum = (b'/bin/cc -c adler32.c zutil.h config.h -o adler32.o\n'
+                    b'/bin/cc -ar inflate.o inftrees.o inffast.o adler32.o -o libinflate.a\n'
+                    b'/bin/cc zpipe.o libinflate.a -o zpipe\n'
+                    b"BUILD 0\nmake: 'zpipe' is up to date.\nSKIP 0\nRUN 0\nAether Aether Aether\nTEXT 0\n")
         checks = [
+            ('zpipe-seed', 1, b'\nHELPER 0 597\ninstalled make 4.4.1\nMADD 0\nCOPY 0\n'),
+            ('zpipe-source', 13, b'\n' + b''.join(b'SRC %d 0\n' % i for i in range(13)) + b'BAD 0\n'),
+            ('zpipe-build', 10, b'\n/bin/cc -c zpipe.c zutil.h -o zpipe.o\n'
+             b'/bin/cc -c inflate.c zutil.h inftrees.h inflate.h inffast.h -o inflate.o\n'
+             b'/bin/cc -c inftrees.c zutil.h inftrees.h inflate.h inffixed.h -o inftrees.o\n'
+             b'/bin/cc -c inffast.c zutil.h inftrees.h inflate.h inffast.h -o inffast.o\n' + checksum),
+            ('zpipe-config', 6, b'\nCONFIG 0\n' + checksum + b'installed zpipe local\nADD 0\nREMOVE 0\n'),
+            ('zpipe-cold', 2, b'\nGONE 0\nverified zpipe local\nVERIFY 0\nRUN 0\n'
+             b'Aether Aether Aether\nTEXT 0\nzpipe: invalid input or I/O failure\nINVALID 1\n'),
             ('xxd-seed', 0, b'\nFILE Makefile 0 69\nFILE LICENSE 0 666\ninstalled make 4.4.1\n'
              b'MADD 0\nPATCH 0\nINPUT 0\nBAD 0\n'),
             ('xxd-first', 0, b'\nFILE xxd.c 0 1390\n'),
@@ -368,6 +395,11 @@ class Compiler(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner.check_cc(text, mode, children + 1)
             failures = {
+                'zpipe-source': [(b'SRC 12 0', b'SRC 12 1')],
+                'zpipe-build': [(b'inffixed.h', b'inffast.h'), (b'SKIP 0', b'/bin/cc x.c\nSKIP 0')],
+                'zpipe-config': [(b'CONFIG 0', b'CONFIG 1'), (b'config.h', b'other.h'),
+                                 (b'CONFIG 0', b'CONFIG 0\n/bin/cc -c inflate.c -o inflate.o')],
+                'zpipe-cold': [(b'GONE 0', b'GONE 1'), (b'INVALID 1', b'INVALID 0')],
                 'xxd-seed': [(b'666', b'665'), (b'PATCH 0', b'PATCH 1')],
                 'xxd-last': [(b'FILE xxd.c', b'FILE x.c')],
                 'xxd-build': [(b'xxd.c -o xxd', b'a.c -o xxd'), (b'REMOVE 0', b'REMOVE 1'),

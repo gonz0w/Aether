@@ -2862,6 +2862,26 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-SDK-REBUILD-CONSUMER",
+      "reference": "userland/experiments/sdk-consumer/REBUILD-PLAN.md",
+      "owner": "Aether/userland/pkg-mgr",
+      "budget_seconds": 180,
+      "command": "python3 -B userland/experiments/sdk-consumer/test-rebuild.py",
+      "invariants": "Keep both SDK roots read-only. Preserve planner pins, complete reports, failure receipts and child cleanup.",
+      "oracle": "Check unchanged, direct and transitive decisions and unrelated data. Reject invalid reports, missing and stale bindings and wrong pins.",
+      "gaps": "Actual roots require AETHER_SDK_REBUILD_CASES. No update or apply step."
+    },
+    {
+      "id": "AT-DEVELOPMENT-ZPIPE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 1800,
+      "command": "Build --with-cc --with-zpipe. Review zpipe-seed, zpipe-source, zpipe-build, zpipe-config and zpipe-cold separately before each offline launch. Stop on failure.",
+      "invariants": "Only the pinned source set may use the larger reference. Preserve file limits, inherited streams, sealed execution and the stopped disk chain.",
+      "oracle": "Build five objects, archive and link on Aether. Check unchanged skips, selective configuration rebuild, installation, cold decompression and truncated input failure.",
+      "gaps": "One zlib stream, decoder only. Failures may leave partial output."
+    },
+    {
       "id": "AT-DEVELOPMENT-XXD",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

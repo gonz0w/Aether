@@ -312,33 +312,79 @@ def validate_puff_sources(raw):
         raise ValueError('puff sources differ from the pinned unmodified bytes')
 
 
-def puff_sources(path):
-    """Read only the three exact regular members, without extracting or fetching."""
+def _zlib_members(path, directory, selection):
+    """Read only the selected regular members without extracting or fetching."""
     with path.open('rb') as source_archive:
         raw = source_archive.read(PUFF_ARCHIVE_BYTES + 1)
     if len(raw) != PUFF_ARCHIVE_BYTES or _digest(raw) != PUFF_ARCHIVE_SHA256:
-        raise ValueError('puff requires the pinned zlib 1.3.2 archive')
+        raise ValueError('expected the pinned zlib 1.3.2 archive')
     sources = []
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:gz') as archive:
         members = archive.getmembers()
-        for name, size in PUFF_MEMBERS:
+        for name, size in selection:
             selected = [member for member in members
-                        if member.name == 'zlib-1.3.2/contrib/puff/' + name]
+                        if member.name == 'zlib-1.3.2/' + directory + name]
             if len(selected) != 1 or not selected[0].isreg() or selected[0].size != size:
-                raise ValueError('puff requires exact regular source members')
+                raise ValueError('expected exact regular zlib source members')
             with archive.extractfile(selected[0]) as source:
                 sources.append(source.read(size + 1))
-    result = b''.join(sources)
+    return sources
+
+
+def puff_sources(path):
+    result = b''.join(_zlib_members(path, 'contrib/puff/', PUFF_MEMBERS))
     validate_puff_sources(result)
     return result
 
 
+# Fixed, non-executable alternative to the puff suffix. Keep the same member
+# order in the Owner's read-only /src view and the guest copy commands.
+ZPIPE_UPSTREAM = (
+    ('inflate.c', 52247), ('inftrees.c', 16672), ('inffast.c', 12982), ('adler32.c', 4964),
+    ('inftrees.h', 3003), ('inflate.h', 6683), ('inffast.h', 422), ('inffixed.h', 5968),
+)
+ZPIPE_CONFIG = b'/* Aether port: select the checksum implementation. */\n#include "config.h"\n'
+ZPIPE_RECIPE = (('zutil.h', 5537), ('config.h', 122), ('zpipe.c', 2776), ('Makefile', 514), ('LICENSE', 1331))
+ZPIPE_MEMBERS = tuple((name, size + (len(ZPIPE_CONFIG) if name == 'adler32.c' else 0))
+                      for name, size in ZPIPE_UPSTREAM) + ZPIPE_RECIPE
+ZPIPE_BYTES = sum(size for _, size in ZPIPE_MEMBERS)
+ZPIPE_SHA256 = '52c355f6e9bcc250f56b51d7233bd14004d0932b4c7575b018fa112c1a34ab8e'
+ZPIPE_LIMIT = 1020 * 1024
+
+
+def validate_zpipe_sources(raw):
+    if len(raw) != ZPIPE_BYTES or _digest(raw) != ZPIPE_SHA256:
+        raise ValueError('unexpected zpipe source set')
+
+
+def zpipe_sources(path):
+    members = _zlib_members(path, '', ZPIPE_UPSTREAM)
+    sources = [ZPIPE_CONFIG + data if name == 'adler32.c' else data
+               for (name, _), data in zip(ZPIPE_UPSTREAM, members, strict=True)]
+    for name, size in ZPIPE_RECIPE:
+        file = ROOT / 'recipes/zpipe-native' / name
+        if file.is_symlink() or not file.is_file() or file.stat().st_size != size:
+            raise ValueError('unexpected zpipe recipe member ' + name)
+        sources.append(file.read_bytes())
+    result = b''.join(sources)
+    validate_zpipe_sources(result)
+    return result
+
+
+def pack_zpipe(prefix, archive):
+    return _pack_sources(prefix, archive, zpipe_sources)
+
+
 def pack_puff(prefix, archive):
+    return _pack_sources(prefix, archive, puff_sources)
+
+
+def _pack_sources(prefix, archive, read_sources):
     """Append a fixed source suffix after all four unchanged compiler frames."""
     rows = development_rows(prefix, True, cc=True)
     if sum(HEADER.size + sum(row[1:]) for row in rows) != len(prefix):
-        raise ValueError('puff source suffix is already present')
-    result = prefix + puff_sources(archive)
+        raise ValueError('source suffix is already present')
+    result = prefix + read_sources(archive)
     development_rows(result, True, cc=True)
     return result
 
@@ -360,7 +406,7 @@ def development_rows(raw, make, *, cc=False):
         selection[2] = (b'AEDEVCC4', 26428, 480)
     if make:
         selection.append((b'AEDEVMA1', 35151, 352))
-    if len(raw) > (960 if cc else 768 if make else 344) * 1024:
+    if len(raw) > (ZPIPE_LIMIT if cc else (768 if make else 344) * 1024):
         raise ValueError('development reference overflow')
     rows = []
     at = 0
@@ -387,7 +433,11 @@ def development_rows(raw, make, *, cc=False):
                 raise ValueError('invalid compiler source, license or runner slot')
         rows.append(fields)
         at = end
-    if at != len(raw):
+    if cc and len(raw) - at == ZPIPE_BYTES:
+        validate_zpipe_sources(raw[at:])
+    elif cc and len(raw) > 960 * 1024:
+        raise ValueError('development reference overflow')
+    elif at != len(raw):
         if not cc:
             raise ValueError('trailing development data')
         validate_puff_sources(raw[at:])

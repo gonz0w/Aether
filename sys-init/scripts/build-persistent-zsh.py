@@ -269,10 +269,10 @@ def pack_envelope(role, engine, app, expected):
             header, maximum = package_import_payload.HEADER, 72 * 4096
         if role in DEVELOPMENT:
             sys.path.insert(0, str(ROOT / 'pkg-mgr'))
-            from development_bundle import development_rows
+            from development_bundle import ZPIPE_LIMIT, development_rows
             embedded = role in ('development-make', 'development-cc')
             development_rows(data, embedded, cc=role == 'development-cc')
-            header, maximum = 192, (960 if role == 'development-cc' else 768 if embedded else 344) * 1024
+            header, maximum = 192, ZPIPE_LIMIT if role == 'development-cc' else (768 if embedded else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
                 or role in DEVELOPMENT and data[:8] != b'AEDEV001'

@@ -73,6 +73,8 @@ pub struct Payload<'a> {
     #[cfg(fs_development_cc)]
     pub puff_sources: &'a [u8],
     #[cfg(fs_development_cc)]
+    pub zlib_sources: &'a [u8],
+    #[cfg(fs_development_cc)]
     pub runner_slot: usize,
     #[cfg(fs_development_cc)]
     pub runner_delta: usize,
@@ -139,6 +141,53 @@ impl Sha256 {
         digest
     }
 }
+#[cfg(fs_development_cc)]
+pub(super) const ZLIB_SOURCE_PATHS: [&[u8]; 13] = [
+    b"/src/inflate.c",
+    b"/src/inftrees.c",
+    b"/src/inffast.c",
+    b"/src/adler32.c",
+    b"/src/inftrees.h",
+    b"/src/inflate.h",
+    b"/src/inffast.h",
+    b"/src/inffixed.h",
+    b"/src/zutil.h",
+    b"/src/config.h",
+    b"/src/zpipe.c",
+    b"/src/Makefile",
+    b"/src/LICENSE",
+];
+#[cfg(fs_development_cc)]
+pub(super) const ZLIB_SOURCE_OFFSETS: [usize; 14] = [
+    0, 52247, 68919, 81901, 86940, 89943, 96626, 97048, 103016, 108553, 108675, 111451, 111965, 113296,
+];
+#[cfg(fs_development_cc)]
+pub(super) const ZLIB_SOURCE_BYTES: usize = 113296;
+#[cfg(fs_development_cc)]
+fn source_suffix(raw: &[u8]) -> Result<(&[u8], &[u8]), Error> {
+    if raw.is_empty() {
+        return Ok((&[], &[]));
+    }
+    const PUFF_DIGEST: [u8; 32] = [
+        0xc8, 0x8e, 0xbc, 0x77, 0xd6, 0x00, 0x94, 0xf6, 0xa1, 0xbf, 0x0f, 0x2a, 0x80, 0xdf,
+        0xb4, 0xe8, 0x7c, 0xc1, 0x2a, 0xfa, 0x86, 0xa3, 0xb0, 0x82, 0x23, 0x31, 0x52, 0x4e,
+        0x6c, 0x92, 0xa5, 0x50,
+    ];
+    const ZLIB_DIGEST: [u8; 32] = [
+        0x52, 0xc3, 0x55, 0xf6, 0xe9, 0xbc, 0xc2, 0x50, 0xf5, 0x6b, 0x51, 0xd7, 0x23, 0x3b, 0xd1, 0x40,
+        0x04, 0xd0, 0x93, 0x2b, 0x4c, 0x75, 0x75, 0xb0, 0x18, 0xfa, 0x11, 0x2c, 0x1a, 0x34, 0xab, 0x8e,
+    ];
+    let zlib = raw.len() == ZLIB_SOURCE_BYTES;
+    let expected = if zlib { ZLIB_DIGEST } else if raw.len() == 44300 { PUFF_DIGEST } else {
+        return Err(Error::Invalid);
+    };
+    let mut hash = Sha256::new();
+    hash.update(raw);
+    if hash.finish() != expected {
+        return Err(Error::Invalid);
+    }
+    Ok(if zlib { (&[], raw) } else { (raw, &[]) })
+}
 impl<'a> Payload<'a> {
     pub fn parse(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
         #[cfg(fs_development_disk)]
@@ -156,7 +205,7 @@ impl<'a> Payload<'a> {
         if phase != 8
             || raw.len()
                 > if cfg!(fs_development_cc) {
-                    960 * 1024
+                    1020 * 1024
                 } else if cfg!(all(fs_development_make, not(fs_development_disk))) {
                     768 * 1024
                 } else {
@@ -193,22 +242,10 @@ impl<'a> Payload<'a> {
             return Err(Error::Invalid);
         }
         #[cfg(fs_development_cc)]
-        let puff_sources = &raw[tools_end + fourth..];
+        let (puff_sources, zlib_sources) = source_suffix(&raw[tools_end + fourth..])?;
         #[cfg(fs_development_cc)]
-        if !puff_sources.is_empty() {
-            const PUFF_DIGEST: [u8; 32] = [
-                0xc8, 0x8e, 0xbc, 0x77, 0xd6, 0x00, 0x94, 0xf6, 0xa1, 0xbf, 0x0f, 0x2a, 0x80, 0xdf,
-                0xb4, 0xe8, 0x7c, 0xc1, 0x2a, 0xfa, 0x86, 0xa3, 0xb0, 0x82, 0x23, 0x31, 0x52, 0x4e,
-                0x6c, 0x92, 0xa5, 0x50,
-            ];
-            if puff_sources.len() != 44300 {
-                return Err(Error::Invalid);
-            }
-            let mut hash = Sha256::new();
-            hash.update(puff_sources);
-            if hash.finish() != PUFF_DIGEST {
-                return Err(Error::Invalid);
-            }
+        if zlib_sources.is_empty() && raw.len() > 960 * 1024 {
+            return Err(Error::Invalid);
         }
         let mut state = DigestState([0; 16]);
         let mut digest = [0; 32];
@@ -237,6 +274,8 @@ impl<'a> Payload<'a> {
             runner_image,
             #[cfg(fs_development_cc)]
             puff_sources,
+            #[cfg(fs_development_cc)]
+            zlib_sources,
             #[cfg(fs_development_cc)]
             runner_slot,
             #[cfg(fs_development_cc)]
@@ -753,7 +792,37 @@ const _: () =
 
 #[cfg(test)]
 mod tests {
+    #[cfg(fs_development_cc)]
+    extern crate std;
     use super::*;
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn source_suffix_rejects_unknown_lengths_and_wrong_digests() {
+        assert!(matches!(source_suffix(&[]), Ok(([], []))));
+        for size in [1, 44300, ZLIB_SOURCE_BYTES - 1, ZLIB_SOURCE_BYTES,
+                     ZLIB_SOURCE_BYTES + 1, ZLIB_SOURCE_BYTES + 44300] {
+            let bytes = std::vec![0; size];
+            assert!(source_suffix(&bytes).is_err(), "size {size}");
+        }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    #[ignore = "requires a separately selected pinned zlib source suffix"]
+    fn source_suffix_accepts_pinned_zlib_and_refuses_drift() {
+        let path = std::env::var("AETHER_ZLIB_SOURCE_FILE").unwrap();
+        let mut bytes = std::fs::read(path).unwrap();
+        let (puff, zlib) = source_suffix(&bytes).unwrap();
+        assert!(puff.is_empty());
+        assert_eq!(zlib, bytes);
+        assert_eq!(ZLIB_SOURCE_OFFSETS[13], bytes.len());
+        bytes[ZLIB_SOURCE_OFFSETS[9]] ^= 1;
+        assert!(source_suffix(&bytes).is_err());
+        bytes[ZLIB_SOURCE_OFFSETS[9]] ^= 1;
+        bytes.push(0);
+        assert!(source_suffix(&bytes).is_err());
+        bytes.resize(ZLIB_SOURCE_BYTES + 44300, 0);
+        assert!(source_suffix(&bytes).is_err());
+    }
     #[test]
     fn development_shared_package_selection() {
         let payload = Payload {
@@ -769,6 +838,8 @@ mod tests {
             runner_image: &[],
             #[cfg(fs_development_cc)]
             puff_sources: &[],
+            #[cfg(fs_development_cc)]
+            zlib_sources: &[],
             #[cfg(fs_development_cc)]
             runner_slot: 0,
             #[cfg(fs_development_cc)]

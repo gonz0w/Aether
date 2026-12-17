@@ -119,7 +119,10 @@ pub fn matchesDiskExecutable(reference: []const u8, bytes: []const u8) bool {
 
 // Separate AENFS017 selection. The old three rows keep their exact ceilings.
 pub const make_development_maximum_bytes = 768 * 1024;
-pub const cc_development_maximum_bytes = 960 * 1024;
+const cc_reference_limit = 960 * 1024;
+// Leave one guard page between the largest pinned source set and the Make cache.
+pub const cc_development_maximum_bytes = 1020 * 1024;
+pub const zpipe_source_bytes = 113296;
 pub const cc_slot_bytes = 65536;
 pub const puff_source_bytes = 44300;
 pub const make_cache_base = 0xb00000;
@@ -174,7 +177,9 @@ fn parseBuildDevelopment(raw: []const u8, comptime cc: bool) Error!Payload {
     // Only the compiler image may append the fixed, non-executable source
     // suffix. The host and immutable Owner pin its exact bytes; it never joins
     // the executable member list used by the kernel's sealed launcher.
-    if (at != raw.len and (!cc or raw.len - at != puff_source_bytes)) return error.InvalidPayload;
+    const suffix = raw.len - at;
+    if (suffix != 0 and (!cc or (suffix != puff_source_bytes and suffix != zpipe_source_bytes))) return error.InvalidPayload;
+    if (raw.len > cc_reference_limit and suffix != zpipe_source_bytes) return error.InvalidPayload;
     if (cc) try validateRunner(raw[result.runner.offset..][0..result.runner.length], result.runner_slot, result.runner_data_delta);
     return result;
 }
@@ -689,8 +694,22 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
         }
         out += capacity;
     }
-    try std.testing.expectEqual(cc_development_maximum_bytes, out);
+    try std.testing.expectEqual(cc_reference_limit, out);
     try std.testing.expectEqual(@as(usize, 240), (try parseCcDevelopment(extended[0..out])).pages());
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(extended[0 .. out + 1]));
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(extended[0 .. out + puff_source_bytes]));
+    // Only the decoder suffix may use the additional read-only pages.
+    const last = out - capacities[3];
+    const tail = extended[last + 28 ..][0..4];
+    const reduction = cc_reference_limit + zpipe_source_bytes - cc_development_maximum_bytes;
+    std.mem.writeInt(u32, tail, std.mem.readInt(u32, tail, .little) - reduction, .little);
+    const full = extended[0..cc_development_maximum_bytes];
+    const decoder = try parseCcDevelopment(full);
+    try std.testing.expectEqual(@as(usize, 255), decoder.pages());
+    try std.testing.expectEqual(make_cache_base, reference_base + (decoder.pages() + 1) * 4096);
+    try std.testing.expectEqual(sourced.development_members[3].length, decoder.development_members[3].length);
+    try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(full[0 .. full.len - 1]));
+    try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(full));
     try std.testing.expectError(error.InvalidPayload, parseCcDevelopment(extended));
     try std.testing.expectError(error.InvalidPayload, parseMakeDevelopment(extended[0..out]));
 }

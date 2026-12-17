@@ -773,6 +773,110 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --with-cc --qemu "$qemu" --check xxd-cold
 ```
 
+### Build and install zpipe
+
+Build the zlib 1.3.2 inflate library and a streaming decoder from the
+[pinned archive](../../pkg-mgr/recipes/zlib/source.kv) on Aether.
+This port accepts one zlib-wrapped stream. Use `puff` for raw DEFLATE.
+Compression, gzip containers and preset dictionaries are outside this port.
+
+Select a fresh compiler image and a new session. Choose only one source
+set per image. The builder checks the archive and the combined 113,296
+source bytes against SHA-256
+`52c355f6e9bcc250f56b51d7233bd14004d0932b4c7575b018fa112c1a34ab8e`.
+The Owner checks the same digest before exposing 13 read-only names.
+The sources include the upstream inflate implementation, a configuration
+include added to Adler-32, a decoder-only
+[header and CLI](../../pkg-mgr/recipes/zpipe-native/) and the license.
+Keep all notices. The normal compiler image and `--with-puff` retain their
+existing file sets.
+
+```sh
+python3 -B sys-init/scripts/build-development.py "$image" --with-cc --with-zpipe \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+```
+
+For interactive use, boot with `--with-cc`, run `pkg import make`, save the
+[copy helper](../examples/puff/copy.c) as `/home/copy.c` and run
+`/bin/cc copy.c -o copy` from `/home`. Exit cleanly and reopen the same
+session between groups. Check each status before continuing.
+
+```sh
+/bin/run copy 52247 < /src/inflate.c > inflate.c
+/bin/run copy 16672 < /src/inftrees.c > inftrees.c
+/bin/run copy 12982 < /src/inffast.c > inffast.c
+/bin/run copy 5039 < /src/adler32.c > adler32.c
+/bin/run copy 3003 < /src/inftrees.h > inftrees.h
+/bin/run copy 6683 < /src/inflate.h > inflate.h
+/bin/run copy 422 < /src/inffast.h > inffast.h
+/bin/run copy 5968 < /src/inffixed.h > inffixed.h
+/bin/run copy 5537 < /src/zutil.h > zutil.h
+/bin/run copy 122 < /src/config.h > config.h
+/bin/run copy 2776 < /src/zpipe.c > zpipe.c
+/bin/run copy 514 < /src/Makefile > Makefile
+/bin/run copy 1331 < /src/LICENSE > LICENSE
+printf '\x78\x9c\x73\x4c\x2d\xc9\x48\x2d\x52' > data
+printf '\x70\x44\xa6\xb8\x00\x52\xa0\x07\x56' >> data
+```
+
+The [Makefile](../../pkg-mgr/recipes/zpipe-native/Makefile) builds five
+objects, archives four as `libinflate.a` and links the decoder. A second
+invocation should skip all seven commands. Expect `Aether Aether Aether`.
+
+```sh
+/pkg/make -f/home/Makefile zpipe
+/pkg/make -f/home/Makefile zpipe
+/bin/run zpipe -d < data > out
+cat out
+```
+
+On reopening, select the upstream division-free checksum implementation.
+Only `adler32.o`, the archive and the executable should rebuild. Install
+the result and remove the home executable.
+
+```sh
+print '#define NO_DIVIDE' > config.h
+/pkg/make -f/home/Makefile zpipe
+/pkg/make -f/home/Makefile zpipe
+/bin/run zpipe -d < data > out
+cat out
+pkg install zpipe
+rm zpipe
+```
+
+After another clean restart, verify and use the installed snapshot.
+
+```sh
+pkg verify zpipe
+pkg run zpipe -d < data > cold
+cat cold
+```
+
+Use fresh output paths for your own data. Files retain the 64 KiB limit.
+Invalid or trailing input and I/O failures return 1 and may leave partial
+output. Discard that output. Usage errors return 2.
+
+#### Reproduce the zpipe check
+
+The [host controls](../../pkg-mgr/tests/zpipe_native_test.py) use
+`AETHER_ZLIB_ARCHIVE` and the optional `AETHER_CC_HOST_COMPILER` harness.
+The native sequence uses a new disposable disk and transfers source only.
+Review each launch and its stopped predecessor separately. Stop on any
+failure. The cold check also rejects a truncated stream.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check zpipe-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check zpipe-source
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check zpipe-build
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check zpipe-config
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check zpipe-cold
+```
+
 ### Build and install puff
 
 Use this port of Mark Adler's `pufftest.c` and `puff.c` to inspect or
@@ -1043,7 +1147,8 @@ jump slot against its linked provider and measures the displacement to a
 private, 16-byte-aligned writable array in the runner's non-executable BSS.
 The 64 KiB RX slot ends immediately before the libc jump table. The compiler
 image allows a 160 KiB runner and a 480 KiB `AEDEVCC4` row within the
-960 KiB reference. The row encodes the slot offset and data displacement
+960 KiB reference. Only the pinned `--with-zpipe` source set allows a
+1020 KiB reference, leaving a guard page before the Make cache. The row encodes the slot offset and data displacement
 as two little-endian 32-bit byte counts in its eight-byte geometry field.
 The Owner limits are 168 KiB of code and 392 pages. The per-process budget
 is unchanged.

@@ -110,10 +110,10 @@ test "Make development capacity keeps 318 mappings and two slack pages in the sa
 }
 
 test "compiler development capacity fits its expanded reference in the same pool" {
-    const mapped = cc_owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 240 + 80;
-    try std.testing.expectEqual(@as(usize, 375), mapped);
+    const mapped = cc_owner_code_limit / 4096 + owner_stack_pages + 8 + 1 + 255 + 80;
+    try std.testing.expectEqual(@as(usize, 390), mapped);
     try std.testing.expectEqual(@as(usize, 32), cc_owner_pages - 360);
-    try std.testing.expectEqual(@as(usize, 17), cc_owner_pages - mapped);
+    try std.testing.expectEqual(@as(usize, 2), cc_owner_pages - mapped);
     try std.testing.expectEqual(@as(usize, 14344), cc_backing_pages);
     try std.testing.expectEqual(@as(usize, 2040), 16384 - cc_backing_pages);
 }

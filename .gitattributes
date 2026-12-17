@@ -8,3 +8,6 @@ userland/experiments/filesystem-service/zsh-execute-stack.patch whitespace=-blan
 userland/experiments/filesystem-service/zsh-execute-external.patch whitespace=-blank-at-eol,-space-before-tab
 userland/experiments/filesystem-service/zsh-execute-hash-command.patch whitespace=-blank-at-eol,-space-before-tab
 user/storage/openzfs-volume/r1-source-overlays/*.patch whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab
+
+# Exact pinned zlib.h notice including its terminating blank line.
+pkg-mgr/recipes/zpipe-native/LICENSE whitespace=-blank-at-eof

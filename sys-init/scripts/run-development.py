@@ -21,6 +21,8 @@ from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK
 boot = importlib.import_module('run-persistent-zsh')
 require = boot.require
 ROOT = boot.ROOT
+sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+import development_bundle
 PROMPT = b'AETHER-ZSH> '
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
@@ -187,13 +189,17 @@ def quoted_source(source):
     return tuple(lines)
 
 
+def copy_inputs():
+    helper = source_inputs(ROOT / 'sys-init/examples/puff/copy.c',
+                           '1256bf5cd6f1308e65cf16f05395c8f91c4bcce94e89ae80490f445500384c9b')
+    return helper + (b'print -rn -- "$src" > copy.c; print "HELPER $? ${#src}"\r',)
+
+
 def puff_inputs():
     rules = source_inputs(ROOT / 'pkg-mgr/recipes/puff/Makefile',
                           '74cf32d2e7acb288ff6732c753df6f77618c6fdd24cb4b13ecb83075ec15e9cc')
-    helper = source_inputs(ROOT / 'sys-init/examples/puff/copy.c',
-                           '1256bf5cd6f1308e65cf16f05395c8f91c4bcce94e89ae80490f445500384c9b')
     return (rules + (b'print -rn -- "$src" > Makefile; print "RULES $? ${#src}"\r',)
-            + helper + (b'print -rn -- "$src" > copy.c; print "HELPER $? ${#src}"\r',))
+            + copy_inputs())
 
 
 def writer_inputs(archive):
@@ -327,10 +333,51 @@ PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-bui
                   'project-rebuild', 'project-cold')
 XXD_STAGES = (*XXD_PARTS, 'xxd-build', 'xxd-cold')
 COMM_STAGES = ('comm-seed', *COMM_PARTS, 'comm-build', 'comm-cold')
+ZPIPE_STAGES = ('zpipe-seed', 'zpipe-source', 'zpipe-build', 'zpipe-config', 'zpipe-cold')
+ZPIPE_COPIES = tuple(f'/bin/run copy {size} < /src/{name} > {name}; print "SRC {i} $?"\r'.encode()
+                     for i, (name, size) in enumerate(development_bundle.ZPIPE_MEMBERS))
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
-CC_SEEDS = ('xxd-seed', 'comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+CC_SEEDS = ('zpipe-seed', 'xxd-seed', 'comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+ZPIPE_BUILD = (
+    b'/pkg/make -f/home/Makefile zpipe; print "BUILD $?"\r',
+    b'/pkg/make -f/home/Makefile zpipe; print "SKIP $?"\r',
+    b'/bin/run zpipe -d < data > out; print "RUN $?"\r',
+    b'cat out; print "TEXT $?"\r',
+)
 CC_INPUTS = {
+    'zpipe-seed': (
+        READ_CLOCK,
+        b'pkg import make; print "MADD $?"\r',
+        b'/bin/cc copy.c -o copy; print "COPY $?"\r',
+        b'exit 0\r',
+    ),
+    'zpipe-source': (
+        READ_CLOCK,
+        *ZPIPE_COPIES,
+        b"printf '\\x78\\x9c\\x73\\x4c\\x2d\\xc9\\x48\\x2d\\x52' > data\r",
+        b"printf '\\x70\\x44\\xa6\\xb8\\x00\\x52\\xa0\\x07\\x56' >> data\r",
+        b"printf '\\x78\\x9c\\x73' > bad; print BAD $?\r",
+        b'exit 0\r',
+    ),
+    'zpipe-build': (READ_CLOCK, *ZPIPE_BUILD, b'exit 0\r'),
+    'zpipe-config': (
+        READ_CLOCK,
+        b"""print '#define NO_DIVIDE' > config.h; print "CONFIG $?"\r""",
+        *ZPIPE_BUILD,
+        b'pkg install zpipe; print "ADD $?"\r',
+        b'rm zpipe; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'zpipe-cold': (
+        READ_CLOCK,
+        b'[[ ! -e zpipe ]]; print "GONE $?"\r',
+        b'pkg verify zpipe; print "VERIFY $?"\r',
+        b'pkg run zpipe -d < data > cold; print "RUN $?"\r',
+        b'cat cold; print "TEXT $?"\r',
+        b'pkg run zpipe -d < bad > partial; print "INVALID $?"\r',
+        b'exit 0\r',
+    ),
     'xxd-seed': (
         READ_CLOCK,
         b'pkg import make; print "MADD $?"\r',
@@ -799,6 +846,33 @@ def check_cc(text, mode, descendants):
                         b'FILTER 0', b'S\nbee\nfox\nTEXT 0', b'comm: cannot read b', b'DENIED 1',
                         b'comm: cannot read lost', b'MISSING 1', b'comm: cannot create q',
                         b'NOOUT 1', b'comm: cannot create x', b'EXISTS 1', b'ABSENT 0')
+    elif mode == 'zpipe-seed':
+        children = 1
+        markers = (b'HELPER 0 597', b'installed make 4.4.1\nMADD 0', b'COPY 0')
+    elif mode == 'zpipe-source':
+        children = len(ZPIPE_COPIES)
+        markers = tuple(b'SRC %d 0' % i for i in range(children)) + (b'BAD 0',)
+    elif mode in ('zpipe-build', 'zpipe-config'):
+        recipes = [b'/bin/cc -c zpipe.c zutil.h -o zpipe.o',
+                   b'/bin/cc -c inflate.c zutil.h inftrees.h inflate.h inffast.h -o inflate.o',
+                   b'/bin/cc -c inftrees.c zutil.h inftrees.h inflate.h inffixed.h -o inftrees.o',
+                   b'/bin/cc -c inffast.c zutil.h inftrees.h inflate.h inffast.h -o inffast.o',
+                   b'/bin/cc -c adler32.c zutil.h config.h -o adler32.o',
+                   b'/bin/cc -ar inflate.o inftrees.o inffast.o adler32.o -o libinflate.a',
+                   b'/bin/cc zpipe.o libinflate.a -o zpipe']
+        markers = (b'BUILD 0', b"make: 'zpipe' is up to date.", b'SKIP 0',
+                   b'RUN 0', b'Aether Aether Aether\nTEXT 0')
+        if mode == 'zpipe-config':
+            recipes = recipes[-3:]
+            markers += (b'CONFIG 0', b'installed zpipe local\nADD 0', b'REMOVE 0')
+        children = len(recipes) + 3
+        before, _, after = text.partition(b'\nBUILD 0\n')
+        require(re.findall(rb'(?m)^/bin/cc [^\n]+$', before) == recipes and b'/bin/cc ' not in after,
+                'unexpected zpipe build')
+    elif mode == 'zpipe-cold':
+        children = 2
+        markers = (b'GONE 0', b'verified zpipe local\nVERIFY 0', b'RUN 0',
+                   b'Aether Aether Aether\nTEXT 0', b'zpipe: invalid input or I/O failure', b'INVALID 1')
     elif mode == 'puff-seed':
         children = 0
         markers = (b'installed make 4.4.1\nMADD 0', b'DIR 0')
@@ -975,7 +1049,7 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installing = (*CC_SEEDS, 'project-rebuild', 'writer-build', 'puff-build', 'comm-build', 'xxd-build')
+    installing = (*CC_SEEDS, 'zpipe-config', 'project-rebuild', 'writer-build', 'puff-build', 'comm-build', 'xxd-build')
     installs = 2 if mode == 'local-install' else int(mode in installing)
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
@@ -1107,7 +1181,6 @@ def check(raw, mode, transport, make_choice=None):
             require(re.search(rb'\n' + label + rb' [1-9]\d*\n', text), 'missing refusal ' + str(label))
 
 
-sys.path.insert(0, str(ROOT / 'pkg-mgr'))
 import development_disk as package_disk_format
 PACKAGE_BYTES = 333312
 CHOICE_PACKAGE_BYTES = 688 * 512
@@ -1253,8 +1326,10 @@ def run(args):
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
             or mode in LIBRARY_STAGES[1:4] or mode in LOCAL_STAGES[1:5]
-            or mode in PROJECT_STAGES[1:3] or mode in ('puff-prepare', 'writer-source')):
-        if mode == 'puff-prepare':
+            or mode in PROJECT_STAGES[1:3] or mode in ('puff-prepare', 'writer-source', 'zpipe-seed')):
+        if mode == 'zpipe-seed':
+            transfer = copy_inputs()
+        elif mode == 'puff-prepare':
             transfer = puff_inputs()
         elif mode == 'writer-source':
             transfer = writer_inputs(args.zlib_archive)
@@ -1283,8 +1358,10 @@ def run(args):
             envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
             with envelope.open('rb') as stream:
                 require(stream.read(8) == b'AENFS018', 'expected a compiler image')
-                if mode in PUFF_STAGES:
-                    import development_bundle
+                if mode in ZPIPE_STAGES:
+                    stream.seek(-development_bundle.ZPIPE_BYTES, os.SEEK_END)
+                    development_bundle.validate_zpipe_sources(stream.read())
+                elif mode in PUFF_STAGES:
                     stream.seek(-development_bundle.PUFF_BYTES, os.SEEK_END)
                     development_bundle.validate_puff_sources(stream.read())
         iso = boot.checked(image / 'image/aether.iso', report['iso_sha256'])
@@ -1323,6 +1400,8 @@ def run(args):
                          or previous['mode'] == XXD_STAGES[XXD_STAGES.index(mode) - 1])
                     and (mode not in COMM_STAGES[1:]
                          or previous['mode'] == COMM_STAGES[COMM_STAGES.index(mode) - 1])
+                    and (mode not in ZPIPE_STAGES[1:]
+                         or previous['mode'] == ZPIPE_STAGES[ZPIPE_STAGES.index(mode) - 1])
                     and (mode not in PUFF_STAGES[1:]
                          or previous['mode'] == PUFF_STAGES[PUFF_STAGES.index(mode) - 1])
                     and (mode not in WRITER_STAGES[1:]

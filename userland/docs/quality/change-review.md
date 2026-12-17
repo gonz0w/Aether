@@ -1,5 +1,21 @@
 # Change review outline
 
+2026-12-16 [#22](https://github.com/gonz0w/Aether/issues/22), delivered with
+[#353](https://github.com/gonz0w/Aether/issues/353). The
+[SDK plan consumer](../../experiments/sdk-consumer/REBUILD-PLAN.md) verifies
+the existing package owner's complete report before exposing decisions. Calling
+the producer alone leaves its consumer exit-status, framing and binding checks
+unexercised. A small wrapper reuses that producer's state and graph policy and
+retains failures without duplicating a scheduler, package schema or update path.
+Require unchanged, direct, transitive and unrelated outcomes on actual SDK and
+consumer records and precise stale or missing binding failures. Check input
+hashes and modes remain equal. Evidence uses a fresh private directory outside
+both roots, a 180-second child deadline and a 4 MiB read limit per stream. No
+new dependency, runtime authority, unsafe code, native execution or resource
+limit follows. Focused controls and actual-root results belong to the owning
+issue's compact receipts. Private standards and full aggregate coverage remain
+unavailable under #141. Separate final review remains with the integrating lead.
+
 2026-12-13 [#253](https://github.com/gonz0w/Aether/issues/253)
 [development package](../../../sys-init/docs/DEVELOPMENT-IMAGE.md).
 Two separate copies exceed the mutation ledger and duplicate the

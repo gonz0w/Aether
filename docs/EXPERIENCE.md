@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [#353 zpipe decoder](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-zpipe)
+keeps stdout binary and sends plain ASCII diagnostics to stderr. The
+[SDK consumer](../userland/experiments/sdk-consumer/REBUILD-PLAN.md)
+preserves the planner's TSV output and separates diagnostics on stderr.
+Neither command adds styling or changes serial boot markers.
+
 The [#350 xxd port](../sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-install-xxd)
 writes regular hex dumps to stdout or a new file. Reverse mode sends binary
 data only to a new file. Usage and errors go to stderr. The serial check
