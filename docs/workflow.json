@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-ENGINE-RESTART",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init and kernel #16 #362",
+      "budget_seconds": 360,
+      "command": "Build --engine-restart with pinned development inputs. After separate review run --check engine-restart on one disposable offline fixture, 360 seconds including cleanup. Stop on unexpected results.",
+      "invariants": "Restrict each new grant to the same private region after export, no clients, closed channels, reclaim and a stale handle. Never resume shell or give the supervisor disk IO. Keep the two-replacement limit and original session deadline.",
+      "oracle": "One clean shell exit. Refuse replacement before final cleanup confirmation with both credits left. Admit generations two and three. Refuse another start before stopping generation three. Verify final export, four reclaims, clean halt and host stop.",
+      "gaps": "No live-client migration, crash recovery, automatic restart, installed disk or ordinary development change."
+    },
+    {
       "id": "AT-DEVELOPMENT-ENGINE-LOSS",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init #16 #360",

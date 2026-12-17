@@ -239,6 +239,50 @@ records both hashes and publishes no export for either failure. Discard the
 stopped test media. These checks do not cover a failure after admission or
 a replacement filesystem.
 
+## Bounded filesystem replacement
+
+The private `--engine-restart` image runs a single Zsh session. After Zsh
+exits with status zero, sys-init checks that no clients remain and the
+terminal has been restored. It asks the filesystem to disconnect, checks
+normal exit after export, verifies channel EOF and broken pipe, checks
+both local closes, reclaims the engine and confirms that its handle is
+stale. Any failed operation ends the sequence. The first time, a request
+made before that last confirmation must be refused with both retries left.
+
+Only this image lets sys-init redelegate the original region (sector 8,
+2097152 sectors, rights 7) with the existing region operation. The kernel
+records a clean retirement only after the ready engine exited normally,
+closed its block grant, lost its mappings and had its backing cleared.
+All application slots and channels must be retired. The same slot's next
+generation can receive the unchanged region once per retirement. The
+supervisor cannot read or write it after delegation. Installed, Make,
+compiler and ordinary development images keep their existing lifetimes.
+
+Each replacement reimports the same pool, reopens the package and home
+roots, publishes readiness and completes both greetings on fresh channels.
+No shell or application cache is created for these two generations. The third
+request after confirmed retirement of the first two engines is refused
+while generation three is still healthy. It then exports and shuts down.
+All three lifetimes share the existing request budget and session limits.
+An uncertain export or an unexpected engine loss cannot authorize recovery.
+
+After separate review, use the pinned inputs from the build section and a
+fresh session. The scripted input is `print FS-SESSION; exit 0`.
+
+```sh
+trial="$PWD/userland/build/engine-restart"
+python3 -B sys-init/scripts/build-development.py "$trial" --engine-restart \
+  --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+python3 -B sys-init/scripts/run-development.py "$trial/iso" "$trial/check" \
+  --qemu "$qemu" --check engine-restart --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+Inspect `check/boot-1/result.json` for the two refusals, two replacements,
+four reclaims, final halt and confirmed emulator stop. No continuation
+receipt is published. Retire the stopped media. This exercise covers
+orderly replacement after client exit. It does not recover a crashed
+filesystem or restart a shell.
+
 ## Opt-in GNU Make version probe
 
 [#265](https://github.com/gonz0w/Aether/issues/265) selects a separate

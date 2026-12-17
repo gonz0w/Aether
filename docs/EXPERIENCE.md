@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [filesystem replacement check](../sys-init/docs/DEVELOPMENT-IMAGE.md#bounded-filesystem-replacement)
+adds private ASCII restart, start and refusal records. The rows distinguish
+unconfirmed cleanup from exhausted retries and report the number used.
+They are confined to the scripted image and use the same internal CLI
+exceptions as the admission check below.
+
 The [filesystem admission check](../sys-init/docs/DEVELOPMENT-IMAGE.md#filesystem-failure-before-shell-admission)
 keeps the original private UART failure row. Optional plain ASCII
 `FS RECLAIMED` and `FS UNCERTAIN` records describe cleanup only. The

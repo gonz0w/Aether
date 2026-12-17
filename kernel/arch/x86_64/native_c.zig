@@ -847,6 +847,22 @@ var block_regions = false;
 var block_base: u64 = 7;
 var block_count: u64 = 1;
 var block_closed = false;
+const fs_restart = @hasDecl(@import("build_options"), "native_development_restart") and @import("build_options").native_development_restart;
+const FsRestart = @import("../../native_fs_restart.zig");
+var block_retirement: FsRestart.Retirement = .{};
+// Retirement checks run before new engine channels can be acquired.
+fn restartClientsGone() bool {
+    for (states[0..workerCount()], 0..) |*worker, slot| {
+        if (slot != FsRoles.engine_slot and slot != supervisorSlot() and worker.admitted) return false;
+    }
+    return true;
+}
+fn restartChannelsClosed() bool {
+    for (channels[0..channelCount()]) |*channel| {
+        if (channel.owners[0] != null or channel.owners[1] != null or channel.stream.count != 0) return false;
+    }
+    return true;
+}
 var block_rights: u64 = 7;
 var block_recipient: ?struct { slot: usize, generation: u64 } = null;
 var console_recipient: ?struct { slot: usize, generation: u64 } = null;
@@ -2799,6 +2815,17 @@ fn control(frame: *const Frame) *const Frame {
             for (s.childRecords()) |*c| c.reset();
             reclaimed += 1;
             publishSustained();
+            if (fs_restart and slot == FsRoles.engine_slot) {
+                block_retirement.record(.{
+                    .generation = s.generation,
+                    .ready = s.ready,
+                    .normal_exit = s.terminal_kind == 1 and s.status == 0,
+                    .reclaimed = !s.admitted,
+                    .block_closed = block_closed,
+                    .channels_closed = restartChannelsClosed(),
+                    .clients_gone = restartClientsGone(),
+                });
+            }
             nativeCleanupTrace(slot, 7);
             result(caller, 0);
             if (af09_enabled) {
@@ -2950,9 +2977,12 @@ fn blockOperation(f: *const Frame) *const Frame {
         active == owner.slot and s.admitted and !s.terminal and s.generation == owner.generation
     else
         active == supervisorSlot();
-    if (!owns or f.rdi != 0xf101) {
+    // This exception permits delegation only. The supervisor never regains IO.
+    const redelegating = fs_restart and active == supervisorSlot() and
+        block_recipient != null and f.rax == 0x27005;
+    if ((!owns and !redelegating) or f.rdi != 0xf101) {
         result(s, -13);
-    } else if (block_closed) {
+    } else if (block_closed and !redelegating) {
         result(s, -9);
     } else if (f.rax == 0x27006) {
         if (f.rdx != 32 or f.r10 != 0) {
@@ -2990,6 +3020,37 @@ fn blockOperation(f: *const Frame) *const Frame {
             const region_start = std.mem.readInt(u64, record[0..8], .little);
             const count = std.mem.readInt(u64, record[8..16], .little);
             const rights = std.mem.readInt(u64, record[16..24], .little);
+            if (redelegating) {
+                const slot = lookup(f.rsi) orelse {
+                    result(s, -9);
+                    return select();
+                };
+                const previous = block_recipient.?;
+                if (!block_retirement.permits(.{
+                    .previous_slot = previous.slot,
+                    .previous_generation = previous.generation,
+                    .slot = slot,
+                    .generation = states[slot].generation,
+                    .live = states[slot].admitted and !states[slot].terminal,
+                    .clients_gone = restartClientsGone(),
+                    .block_closed = block_closed,
+                    .current = .{ block_base, block_count, block_rights },
+                    .requested = .{ region_start, count, rights },
+                })) {
+                    result(s, -13);
+                    return select();
+                }
+                block_retirement = .{};
+                block_closed = false;
+                block_recipient = .{ .slot = slot, .generation = states[slot].generation };
+                result(s, 0);
+                return select();
+            }
+            if (fs_restart and (region_start != 8 or count != 2097152 or rights != 7 or
+                (lookup(f.rsi) orelse workerCount()) != FsRoles.engine_slot or states[FsRoles.engine_slot].generation != 1)) {
+                result(s, -13);
+                return select();
+            }
             if (count == 0 or region_start >= block_count or count > block_count - region_start or rights == 0 or rights & ~block_rights != 0) {
                 result(s, -22);
             } else if (lookup(f.rsi)) |slot| {
@@ -3007,7 +3068,7 @@ fn blockOperation(f: *const Frame) *const Frame {
             } else result(s, -9);
         }
     } else if (f.rax == 0x27003) {
-        if (active != supervisorSlot()) {
+        if (fs_restart or active != supervisorSlot()) {
             result(s, -13);
         } else if (f.rdx == 0 or f.rdx & ~block_rights != 0 or f.r10 != 0) {
             result(s, -22);
