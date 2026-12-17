@@ -178,7 +178,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -192,6 +192,12 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
                                cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development, development_make=development_make, development_disk=development_disk, development_cc=development_cc)
+    if removal is not None:
+        if import_role != 'import' or len(removal) != 106 or development or installed:
+            raise ValueError('removal requires a dedicated phase 4 engine')
+        profile = (*profile, 'fs_package_removal')
+        if removal[-2:] == bytes((1, 2)):
+            profile = (*profile, 'fs_removal_recovery_controls')
     if type(installed) is not bool or (installed and not development):
         raise ValueError('installed root requires the development service')
     if installed and development_make:
@@ -290,6 +296,8 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     source_paths += [S / name for name in ('launch-home-owner.rs', 'home-native-result.rs',
         'home_engine_build.py', 'home_engine_build_tests.py', 'check-metadata-service.py',
         'home_probe_clock_checks.py', 'check-home-wire.py')]
+    if removal is not None:
+        source_paths.extend((S / 'native-removal.rs', S / 'removal-bridge.rs', R.parent / 'pkg-mgr/removal.rs'))
     sources = {str(p): sha(p) for p in source_paths}
     inputs = {**sources, **libraries, str(pins_path): sha(pins_path),
         **{tools[name]['path']: tools[name]['sha256'] for name in ('rustc', 'clippy-driver', 'lld', 'nm', 'readelf')}}
@@ -337,6 +345,16 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     if case_id:
         record['home_engine_rust'].update(drain_case=drain_case, drain_case_id=case_id)
     env = proc.clean_env(work)
+    if removal is not None:
+        request = folder / 'removal-request.bin'
+        request.write_bytes(removal)
+        pin = folder / 'removal-request.sha256'
+        pin.write_bytes(hashlib.sha256(removal).digest())
+        inputs[str(request)] = sha(request)
+        inputs[str(pin)] = sha(pin)
+        env.update(AETHER_REMOVAL_REQUEST=str(request), AETHER_REMOVAL_PIN=str(pin),
+                   AETHER_REMOVAL_RECORD=str(hash_payload[12]), AETHER_REMOVAL_ELF=str(hash_payload[16]),
+                   AETHER_REMOVAL_LICENSE=str(hash_payload[17]))
     if package_elf is not None:
         env['AETHER_PACKAGE_BYTECOUNT_BYTES'] = str(package_bytes)
         record['home_engine_rust']['package'] = dict(

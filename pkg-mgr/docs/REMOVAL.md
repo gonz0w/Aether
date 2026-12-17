@@ -3,9 +3,9 @@
 The maintainer [approved this design](https://github.com/gonz0w/Aether/issues/15#issuecomment-7681750543)
 for the private-root package-state experiment. Removal requires
 verified, unchanged files and a retained recovery receipt. Local changes
-and reverse dependencies block removal. This document specifies the next implementation
-boundary. No removal command or installed-package deletion is implemented by
-this contract. Native filesystem authority and release acceptance remain open.
+and reverse dependencies block removal. The dedicated [scripted role](#scripted-native-role)
+implements this contract for one pinned offline installation. Native
+qualification is tracked in [#356](https://github.com/gonz0w/Aether/issues/356).
 
 The [package state](PACKAGE-STATE.md) layout differs from the development
 image’s single-file installation. This contract confers no removal authority
@@ -54,9 +54,8 @@ stale plan stops before mutation.
 Publish the complete immutable intent under `.removal` by one exclusive,
 same-filesystem rename. The caller holds its digest for finish and recovery.
 All package readers, writers and recovery operations must recognize the pending
-transaction and refuse ordinary access until it is resolved. These guards are a
-requirement for a future implementation and are not present in current state
-helpers. A partial or uncertain intent publication is preserved for inspection
+transaction and refuse ordinary access until it is resolved. All ordinary commands on the scripted image pass through the native
+startup guard. Generic shell helpers alone cannot enforce this contract. A partial or uncertain intent publication is preserved for inspection
 and must not be treated as an authorized transaction.
 
 ## Commit and recovery
@@ -148,15 +147,55 @@ compares the two layouts. The scripted bytecount client now checks for a
 pending removal by listing its held package root and confirming the same
 object and generation. A failed listing blocks the command. This check
 covers one session. Neither profile can open the removal marker or publish
-a receipt. Keep removal disabled.
+a receipt. Only the dedicated private role below may do so.
 
-The next bounded implementation should first establish the root identity,
-no-follow and exclusive publication capabilities required above. Then implement
-the pending guard and receipt-backed transaction in a disposable private root,
-with failure injection at every move, cleanup operation and response boundary.
-Review the contract and implementation separately and qualify the exact native
-filesystem behavior before considering a real installed root. Power-loss and
-flush guarantees require their own evidence.
+## Scripted native role
+
+[#356](https://github.com/gonz0w/Aether/issues/356) selects a dedicated offline
+role. Only this role can change the removal namespace. Its link inputs fix
+the root at `/pkg`, the package at bytecount 0.1 and the exact record,
+executable and license. No shell, path parameter, interactive program or
+service client gets these rights. The ordinary scripted startup check
+also blocks `.prepare` while the intent is being built. This installation
+must have completed both bytecount runs, with unchanged input and output.
+The exact empty world and singleton installed set exclude any selected
+package or reverse dependency.
+
+[Policy](../removal.rs) traverses from the retained dataset root using
+no-follow lookups, exact metadata, complete child counts and byte comparisons.
+The [adapter](../../userland/experiments/filesystem-service/removal-bridge.rs)
+holds the exclusive view. A 106-byte request carries the eight bytes
+`AERM0001`, the 32-byte record digest, a fresh 32-byte operation ID, the
+32-byte intent digest and two checkpoint bytes. Only the initial 0 to 1
+request uses a zero intent digest. The immutable intent contains the first
+72 request bytes, 22 object and generation pairs in policy table order,
+pool and dataset GUIDs, dataset root object and generation, and the exact
+1,221-byte record. Integers are little endian. The lowercase SHA-256 hex
+of the complete intent names the receipt. Progress contains that digest
+in binary followed by nine one-byte confirmations, initially zero.
+
+| Checkpoint | Required durable observation |
+| --- | --- |
+| 1 | The prepared directory was published as `.removal`. Stage and record remain installed. |
+| 2 | The package stage moved to `.removal/payload`. |
+| 3 | The record moved to `.removal/record`. This commits removal. |
+| 4 through 12 | Exactly the confirmed prefix is gone. The order is executable, license, license package directory, licenses, bin, share, local, usr and payload. |
+| 13 | The transaction moved to `removals/PIN`. Its intent, saved record and complete progress remain. |
+
+[Cleanup](../../user/storage/openzfs-volume/zpl-removal.inc) checks the
+progress prefix and changes a single confirmation in the same OpenZFS
+transaction as the exact file or empty-directory removal. Each transition
+revalidates the full expected tree. A 13 to 13 receipt check performs no
+namespace mutations. Only its complete successful close may skip the
+ordered-write check. A partial preparation, mismatched input or unknown
+effect stops the operation. Preserve that disk for inspection. Never retry
+from the requested endpoint alone. The qualification runner accepts only
+a matching sequence of confirmed stops and whole-disk hashes.
+
+See [build and trial instructions](../../sys-init/docs/PACKAGE-IMPORT-FIT.md#sealed-removal)
+for the focused checks. The transaction tests use a controlled store.
+Native evidence, independent readback and outstanding coverage are recorded
+in the owning issue. Controlled exports do not establish power-loss behavior.
 
 ## Simplicity
 

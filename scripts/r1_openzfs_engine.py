@@ -111,12 +111,26 @@ def build(args):
     need((import_role is not None and all(import_pins)) or
          (import_role is None and import_pins == (None, None)),
          'import roles require both independent descriptor and target SHA-256 pins')
+    removal = None
+    request = getattr(args, 'removal_request', None)
+    seal = getattr(args, 'removal_request_sha256', None)
+    if request is not None or seal is not None:
+        import removal_request
+        need(request is not None and import_role == 'import' and
+             import_pins == (removal_request.DESCRIPTOR, removal_request.TARGET),
+             'removal requires the pinned scripted import role')
+        removal = removal_request.read(request, seal)
     import_files = None
     if import_role is not None:
         payload = runpy.run_path(str(ROOT / 'sys-init/scripts/package_import_payload.py'))
         members = payload['read_inputs'](import_folder)
         payload['pack'](import_role, members, pins=import_pins)
         import_files = tuple(import_folder / name for name in payload['NAMES'])
+        if removal is not None:
+            need(sha(import_files[12]) == removal_request.RECORD and
+                 sha(import_files[16]) == '186e9a58ec814d85a70b6decbf2086f6dcab93bba80c75e6dc0390710e318d93'
+                 and sha(import_files[17]) == '904f4df177e4f135c1c39893a81db4c5199909a3bd9a2f5ad7c449fab7e92c1c',
+                 'wrong removal package')
     query_folder = getattr(args, 'query_inputs', None)
     need((query_role is not None) == (query_folder is not None),
          'query roles require --query-inputs DIR')
@@ -222,7 +236,7 @@ def build(args):
                  source_toolchain=(lock, pins), package=package_role, package_elf=args.package_elf,
                  hash_leaf=hash_role, hash_tools=hash_tools if hash_role and not mawk else None, mawk_inputs=mawk_files,
                  query_role=query_role, query_inputs=query_files,
-                 import_role=import_role, import_inputs=import_files,
+                 import_role=import_role, import_inputs=import_files, removal=removal,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
                  development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
@@ -236,7 +250,7 @@ def build(args):
             group, source, target = row
             destination = Path(expand(target))
             destination.parent.mkdir(parents=True, exist_ok=True)
-            package_flags = []
+            package_flags = ['-DAETHER_FS_PACKAGE_REMOVAL=1'] if removal is not None else []
             if fixture and index == 1:
                 need(source == '@root/user/storage/openzfs-volume/root-pool.c', 'wrong fixture source')
                 if fixture == 'unavailable':
@@ -293,6 +307,12 @@ def build(args):
     result = dict(role=args.role, engine_sha256=sha(elf), bytes=elf.stat().st_size,
                   actions=len(actions), generated=generated,
                   frame_units=sorted(frames))
+    if import_role is not None:
+        need(payload['read_inputs'](import_folder) == members, 'import inputs changed during link')
+    if removal is not None:
+        need(removal_request.read(request, seal) == removal, 'removal request changed')
+        result.update(role='removal', mode='native-package-removal-v1', removal_request_sha256=seal,
+                      recovery_controls=removal[-2:] == bytes((1, 2)))
     if package_role is not None:
         result['package'] = frontend_record['home_engine_rust']['package']
     if hash_role is not None or query_role is not None or import_role is not None:
@@ -318,6 +338,8 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--removal-request', type=Path)
+    parser.add_argument('--removal-request-sha256')
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')
     installed_partition.fixture_options(parser.add_mutually_exclusive_group())
     parser.add_argument('--install-base', type=Path, help='private build-development.py output')

@@ -89,6 +89,24 @@ def load_inputs(args):
     return result
 
 
+def removal_input(args):
+    path, pin = getattr(args, 'removal_request', None), getattr(args, 'removal_request_sha256', None)
+    if path is None and pin is None:
+        return None
+    if args.role != 'import' or path is None or pin is None:
+        raise ValueError('removal requires both request inputs and the import role')
+    if getattr(args, 'host_tests', False) or getattr(args, 'runtime_host_tests', False):
+        raise ValueError('removal is a dedicated target build')
+    import removal_request
+    data = removal_request.read(path, pin)
+    members = package_import.read_inputs(args.import_inputs)
+    if (digest(members[12]) != removal_request.RECORD or
+            args.import_descriptor_sha256 != removal_request.DESCRIPTOR or
+            args.import_target_sha256 != removal_request.TARGET):
+        raise ValueError('removal requires the reviewed bytecount inputs')
+    return data
+
+
 def extract_rx(raw, limit):
     if raw[:7] != b'\x7fELF\x02\x01\x01' or len(raw) < 120:
         raise ValueError('expected ELF64 little-endian Owner')
@@ -181,6 +199,7 @@ def build(args, *, installed=None):
     if installed is not None and args.role != 'development':
         raise ValueError('installed build requires the original three-row service')
     inputs = load_inputs(args)
+    removal = removal_input(args)
     rustc, linker = (tool.resolve(strict=True) for tool in (args.rustc, args.linker))
     work = args.work.resolve()
     work.mkdir(mode=0o700)
@@ -194,6 +213,12 @@ def build(args, *, installed=None):
         'AETHER_ZSH_TERMINFO': str(work / 'terminfo'),
         'AETHER_ZSH_FILE_EXEC_ELF': str(work / 'probe'),
     }
+    if removal is not None:
+        request = work / 'removal-request.bin'
+        request.write_bytes(removal)
+        pin = work / 'removal-request.sha256'
+        pin.write_bytes(bytes.fromhex(args.removal_request_sha256))
+        environment.update(AETHER_REMOVAL_REQUEST=str(request), AETHER_REMOVAL_DIGEST=str(pin))
     libraries = {}
     hash_leaf = args.role in DEVELOPMENT or args.role.startswith(('hash-', 'mawk-', 'query-')) or args.role in package_import.ROLES
     if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
@@ -282,6 +307,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if removal is not None and name == 'native_app_runtime':
+            cfg = [*cfg, 'native_package_removal']
         for option in cfg:
             argv.extend(('--cfg', option))
         for dep in dependencies:
@@ -294,6 +321,8 @@ def build(args, *, installed=None):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
+            if removal is not None:
+                argv.append('-Clink-arg=-uAETHER_REMOVAL_REQUEST')
             if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
                 argv.append('-Clink-arg=' + str(digest_object))
         argv.extend((str(ROOT / source), '-o', str(output)))
@@ -352,6 +381,9 @@ pub static LAYOUT: [u64; 2] =
     if args.role in package_import.ROLES:
         result['package_import'] = package_import.describe(reference)
         result['owner_stack_mapping_bytes'] = stack_bytes
+    if removal is not None:
+        result.update(role='removal', removal_request_sha256=args.removal_request_sha256,
+                      removal_from=removal[-2], removal_to=removal[-1])
     if installed is not None:
         result.update(role='installed', first_boot_sha256=digest(settings))
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
@@ -582,6 +614,8 @@ def main():
     parser.add_argument('--import-inputs', type=Path)
     parser.add_argument('--import-descriptor-sha256')
     parser.add_argument('--import-target-sha256')
+    parser.add_argument('--removal-request', type=Path)
+    parser.add_argument('--removal-request-sha256')
     parser.add_argument('--zig', type=Path)
     parser.add_argument('--installed-settings', type=Path,
                         help='80-byte expected input for installed Runtime host controls only')
@@ -602,6 +636,7 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        removal_input(args)
         if any((arg is not None) != (args.role == 'development-choices')
                for arg in (args.make_choices, args.make_choices_sha256)):
             parser.error('provide both Make pin inputs only for development-choices')

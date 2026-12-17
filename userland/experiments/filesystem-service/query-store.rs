@@ -577,7 +577,7 @@ impl<T: Channel> Source<T> {
         while !entries.is_empty() {
             let len = usize::from(u16::from_le_bytes([entries[0], entries[1]]));
             let (name, rest) = entries[4..].split_at(len);
-            if matches!(name, b".removal" | b".replacement") {
+            if matches!(name, b".removal" | b".prepare" | b".replacement") {
                 return Err(Error::Invalid);
             }
             entries = rest;
@@ -2601,6 +2601,7 @@ mod import_tests {
         for (name, kind) in [
             (b".removal".as_slice(), 8),
             (b".removal", 10),
+            (b".prepare", 4),
             (b".replacement", 4),
         ] {
             disk.borrow_mut().operations.clear();

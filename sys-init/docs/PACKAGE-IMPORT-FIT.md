@@ -34,6 +34,49 @@ python3 -B userland/experiments/package-hash-fit/build.py --profile state-import
   --sdk "$sdk" --archive "$toybox_archive" --tools-lock "$tools" --work "$work/import-toybox"
 ```
 
+### Rebuild the scripted bytecount input set
+
+The earlier `--bytecount-only` command selects the 42,904-byte fixture.
+For the scripted import role, use the dedicated offline builder after the
+Zsh, mawk and Toybox builds above. It selects the query/import FILE providers,
+links the unchanged bytecount source against the original SDK, and strips only
+the linked ELF. Set `mawk` to the import builder's `mawk.elf` and `toybox`
+to `state-import/state-import.stripped.elf`. Work and output directories must
+be fresh, separate physical paths with existing parents.
+
+```sh
+python3 -B sys-init/scripts/build-package-import-inputs.py \
+  --sdk "$sdk" --tools-lock "$tools" --mawk "$mawk" --toybox "$toybox" \
+  --work "$work/import-bytecount" --out-dir "$work/import-inputs"
+python3 -B -m unittest discover -s sys-init/tests -p test_package_import_inputs.py -v
+```
+
+The builder pins the current SDK receipt, tool lock, source, template, license,
+mawk and Toybox. The selected bytecount is 27,632 bytes with SHA-256
+`186e9a58ec814d85a70b6decbf2086f6dcab93bba80c75e6dc0390710e318d93`.
+The historical #18 installed ELF was 27,728 bytes with a different digest.
+Both require seven 4 KiB payload chunks. This builder selects the current
+artifact and leaves the earlier fixture intact.
+
+The output directory contains exactly the 19 input members. The builder
+recomputes the v2 record's manifest and build fingerprints and produces a
+native target record and descriptor. Their independent SHA-256 pins are
+printed after successful host checks and retained in `WORK/inputs.json`.
+Use these reviewed pins for the Owner and image builders below. The helper
+checks all eight reference phases against the existing size and mutation
+bounds before staging. It then runs real host `native-import`, package
+verification and removal preflight on its own private root. That executable
+is an Aether input and is never executed on the host.
+
+Each tool run has a 180-second and 4 MiB output bound within a 300-second
+whole build budget. `WORK/commands.json`, numbered tool logs and the compact
+input receipt identify the build. Preserve a failed work directory for
+inspection. After the selected checks, retain compact receipts and remove
+inactive owned build intermediates under the repository retention policy.
+These checks establish host admission and reference fit. Linked Owner fits,
+guest execution, deletion authority and restart recovery require their own
+evidence.
+
 The AEPQ0002 reference carries 19 source members. The three seed roles publish
 mawk and the base directories, Toybox, then the pinned scripts, bundle and
 input. The workspace needs all 19 original filenames from
@@ -294,3 +337,120 @@ finish within the 80-attempt limit on Aether. The filesystem README documents
 `query-file-controls.py --musl-source PATH` for checking the provider's handling
 of writes and its other profiles. Separate linked fits and native evidence
 qualify the workload.
+
+## Sealed removal
+
+The [scripted removal role](../../pkg-mgr/docs/REMOVAL.md#scripted-native-role)
+uses the same independently pinned 19 members. Its private request selects
+the transaction when building the binaries. The phase 4 image envelope
+remains unchanged. The controller starts only the filesystem engine, sends
+the exact request digest and checks the returned intent digest, checkpoint
+and counted backend calls. The completion line follows export, normal engine
+termination, channel closure and reclaim. An incomplete exchange grants no
+continuation.
+
+From the repository root, check the store policy with the actual staged
+members. Use fresh output directories for the backend control.
+
+```sh
+rustc --edition=2021 -Dwarnings --test pkg-mgr/tests/removal.rs -o "$work/transaction-tests"
+AETHER_REMOVAL_FIXTURE="$assets" "$work/transaction-tests" --test-threads=1
+python3 -B userland/experiments/filesystem-service/removal-backend-controls.py \
+  --tools-lock "$tools" --base "$base" --work "$work/cleanup" --evidence "$evidence"
+python3 -B -m unittest discover -s sys-init/tests -p 'test_*package_removal*.py'
+```
+
+The host transaction fixture uses the macOS system SHA-256 implementation.
+Repeat its compile and run with a fresh output and
+`--cfg fs_removal_recovery_controls` to check the additional recovery
+controls. The engine selects these controls only for checkpoint 1 to 2.
+It rejects a stale operation and a damaged in-memory intent, then rereads
+the saved intent before moving the package. It never damages the disk to
+exercise refusal.
+
+Use the reviewed SDK, runtime and support parent as `base`. For each ordinary
+role, build the engine with the same arguments for the import assets and
+pins as the Owner. Run the sealer on the matching component outputs.
+
+```sh
+python3 -B scripts/r1_openzfs_engine.py "$role" --work "$engine_work" \
+  --sdk "$base/sdk/stage/usr" --support "$base/support" --runtime "$base/runtime" \
+  --toolchain "$tools" --import-inputs "$assets" \
+  --import-descriptor-sha256 "$descriptor_sha" --import-target-sha256 "$target_sha"
+python3 -B sys-init/scripts/seal-package-import.py "$role" "$role_inputs" \
+  --apps "$work/import-zsh" --engine "$engine_work" --owner "$owner_work" --inputs "$assets"
+```
+
+Review the printed lock digest before using the source image command above.
+Keep the stopped disk from the ordered import and reboot stages. Each new
+request is an exclusive file. Set `record_sha` to the reviewed installed v2
+record digest. The initial request creates a fresh operation ID. Preserve
+its bytes and the intent digest returned by the successfully stopped role.
+
+```sh
+python3 -B sys-init/scripts/removal_request.py "$request" --record "$record_sha" --to 1
+python3 -B sys-init/scripts/removal_request.py "$next" --record "$record_sha" \
+  --previous "$request" --previous-sha256 "$request_sha" --intent "$intent" --to 2
+```
+
+For each removal image, build the Owner, engine and persistent image with
+role `import` and both `--removal-request "$request"` and
+`--removal-request-sha256 "$request_sha"`. Select `removal` in the sealer
+with `--request "$request" --request-sha256 "$request_sha"`. Both linked
+binaries must contain the same request and digest. The image report identifies
+the role as `removal`. Use a separately reviewed image report digest for
+each step. Under the approved disposable offline trial only, select exactly
+one new stage on the original session.
+
+```sh
+python3 -B sys-init/scripts/run-package-removal.py "$stage" "$session" \
+  --image "$image_work" --image-report-sha256 "$image_report_sha" \
+  --qemu "$qemu" --firmware "$firmware" --request "$request" --request-sha256 "$request_sha"
+```
+
+The order is `remove-01` through `remove-13`, then `verify-receipt` with
+a second target of 13. Use the immediately preceding successful request for
+each new seal. The runner verifies the complete removal chain and the current
+disk against the last stopped result before launch. A consumed stage,
+missing predecessor, different disk, unconfirmed export or wrong pin blocks
+continuation. Stop at the first unexpected result. Keep the compact failure
+receipt and preserve media with uncertain effects.
+
+### Independent readback
+
+Keep the general OpenZFS objects from a pinned phase-one engine in
+`reader_base`. Build the independent observer for the exact stopped
+checkpoint. Build two images per checkpoint using `--section original` and
+`--section tools`, with separate work directories. Both check the complete
+package tree. They divide the unrelated checks between the original zstd
+file and the pm and bundle directories. The initial check uses checkpoint 0 and omits `--intent`.
+All later builds require the returned intent digest. The operation is the
+lowercase hex of bytes 40 through 71 of the original request.
+
+```sh
+python3 -B scripts/build-package-removal-observer.py --work "$reader" \
+  --base-engine "$reader_base" --sdk "$base/sdk/stage/usr" --support "$base/support" \
+  --runtime "$base/runtime" --tools-lock "$tools" --checkpoint 0 --operation "$operation" --section "$section"
+python3 -B sys-init/scripts/run-package-readback.py reboot-import-run "$session" \
+  --image "$reader" --image-report-sha256 "$reader_report_sha" \
+  --section "$section" --parent-sha256 "$stopped_result_sha" --qemu "$qemu" --firmware "$firmware"
+python3 -B sys-init/scripts/run-package-guard.py "$session" --image "$list_image" \
+  --readback-sha256 "$pending_readback_sha" --qemu "$qemu" --firmware "$firmware"
+```
+
+Run the original observation first. The tools observation requires the
+same parent receipt, disk and operation. Supply the actual previous stage name in place of `reboot-import-run` for
+each subsequent observation. The reader uses the existing virtio attachment,
+which rejects a hardware read-only backend. The controller grants READ1 to
+the initial generation only. The independent provider requires a read-only
+SPA and compares object identities, surviving contents, expected absences,
+saved intent, record and progress. The controller observes revoked access
+on two later generations. The host requires an identical whole-disk hash,
+and compares the digest of unrelated files with the initial observation.
+
+Run the last command once after checkpoint 1 with the successful tools readback digest.
+The previously successful list image must refuse at the exact pending guard
+before shell admission. This deliberate startup failure uses a disposable
+QEMU overlay and makes no claim of export. Check the original stopped disk
+hash afterward. Host controls are `test_package_readback.py` and
+`test_package_guard.py` under `sys-init/tests`.

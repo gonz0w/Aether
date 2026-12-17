@@ -7,6 +7,21 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Native bytecount removal and recovery
+
+For [#356](https://github.com/gonz0w/Aether/issues/356#issuecomment-7810180147)
+Cam approved a dedicated offline role for the pinned scripted bytecount
+0.1 v2 installation. Bind one private root and operation across exports.
+Publish a verified intent, withdraw the stage and record, confirm deletion
+of the two exact regular files and their empty directories, and retain the
+receipt. No general deletion, interactive grants or service action.
+
+Use a fresh disposable offline QEMU pool after separate review and measured
+fit. Include controlled interruption at every move and cleanup, same-disk
+recovery, rejected stale or damaged state and independent readback. Keep
+existing limits and stop on the first unexpected result. No physical
+disks, host mounts or network.
+
 ## Native zlib decoder sources (2026-12-16)
 
 For [#353](https://github.com/gonz0w/Aether/issues/353) Cam approved an

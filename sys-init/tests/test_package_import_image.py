@@ -26,10 +26,10 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def envelope(reference, owner=b'o'):
+def envelope(reference, owner=b'o', engine=b'e'):
     nested = struct.pack('<8sIIIIQ', b'AENMX012', 1, 1, 1, len(owner), 0) + bytes(range(160)) + b'zzz' + owner
-    return (struct.pack('<8sIIII32sQ', b'AENFS012', 1, len(nested), len(reference), 0,
-                        bytes(range(32)), 0) + b'e' + nested + reference)
+    return (struct.pack('<8sIIII32sQ', b'AENFS012', len(engine), len(nested), len(reference), 0,
+                        bytes(range(32)), 0) + engine + nested + reference)
 
 
 class ImportImage(unittest.TestCase):

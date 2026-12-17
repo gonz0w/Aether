@@ -22,6 +22,8 @@ mod stream_transport;
 #[path = "tty_mode.rs"]
 mod tty_mode;
 use hash_process::{Phase, Role, Settlement, Tree};
+#[cfg(native_package_removal)]
+mod removal_client;
 #[cfg(native_development)]
 #[path = "development_runtime.rs"]
 mod development;
@@ -142,6 +144,7 @@ fn record_trace_event(
     Ok(())
 }
 #[cfg(all(native_package_import, not(native_development)))]
+#[cfg_attr(native_package_removal, allow(dead_code))]
 fn import_trace_chunk(
     trace: &[u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
     events: TraceCount,
@@ -410,6 +413,7 @@ struct Peer {
     frame_deadline: u64,
 }
 #[derive(Clone, Copy)]
+#[cfg_attr(native_package_removal, allow(dead_code))]
 enum RunPhase {
     Ready,
     Greeting,
@@ -899,6 +903,8 @@ pub struct Runtime<K: AppControl> {
     contained: bool,
     halt_attempted: bool,
     console_attempted: bool,
+    #[cfg(native_package_removal)]
+    removal_result: ([u8; 32], u8, u32),
     phase: RunPhase,
     failure: Option<Failure>,
 }
@@ -1015,6 +1021,8 @@ impl<K: AppControl> Runtime<K> {
             put!(contained, false);
             put!(halt_attempted, false);
             put!(console_attempted, false);
+            #[cfg(native_package_removal)]
+            put!(removal_result, ([0; 32], 0, 0));
             put!(phase, RunPhase::Ready);
             put!(failure, None);
             #[cfg(native_package_import)]
@@ -1205,55 +1213,69 @@ impl<K: AppControl> Runtime<K> {
         self.phase = RunPhase::Greeting;
         #[cfg(native_installed)]
         io.installed_settings(&mut self.arguments)?;
-        let files = Files::connect_in_place(&mut self.files, io, caps[0], self.payload)
-            .map_err(|e| fs(e.error))?;
-        files
-            .configure(|io| {
-                io.disarm();
-                Ok(())
-            })
-            .map_err(fs)?;
-        self.files_live = true;
-        if cfg!(native_package_hash_cold) {
-            self.phase = RunPhase::ColdAuth;
-            #[cfg(not(native_package_query))]
-            self.files(|f| f.cold(work))?;
-            #[cfg(native_package_query)]
-            self.files(|f| f.cold(work, caches))?;
-            #[cfg(native_package_import)]
-            {
-                #[cfg(not(native_development))]
-                { self.expected_output_len = self
-                    .payload
-                    .expected_output(&mut self.expected_output)
-                    .map_err(|_| -22)?; }
-            }
-        } else {
-            #[cfg(not(native_development))]
-            {
-            let effects = self.payload.seed_mutations();
-            // Bootstrap /pkg is engine-local; six other creates, all payload
-            // writes and six held-reference lookups precede seven shutdown RPCs.
-            #[cfg(not(native_package_query))]
-            let rpc = u32::try_from(effects - 1 + 6).map_err(|_| -28)?;
-            #[cfg(native_package_query)]
-            let rpc = u32::try_from(effects + 32).map_err(|_| -28)?;
-            if self
-                .requests
-                .checked_add(rpc + SHUTDOWN_REQUESTS)
-                .is_none_or(|n| n > self.request_limit())
-            {
-                return Err(-28);
-            }
-            self.start_seed()?;
-            self.mutations = self.files(|f| f.seed(work))?;
-            self.finish_seed()?;
-            }
+        #[cfg(native_package_removal)]
+        {
+            let _ = (work, caches);
+            let request = &removal_client::AETHER_REMOVAL_REQUEST;
+            let pin: &[u8; 32] = include_bytes!(env!("AETHER_REMOVAL_DIGEST"));
+            self.removal_result = removal_client::exchange(&mut &mut io, request, pin)?;
+            io.verify(self.engine).map_err(fs)?;
+            if Channel::close(&mut io) != [0; 2] { return Err(-5); }
+            self.phase = RunPhase::Finish;
         }
-        work.fill(0);
+        #[cfg(not(native_package_removal))]
+        {
+            let files = Files::connect_in_place(&mut self.files, io, caps[0], self.payload)
+                .map_err(|e| fs(e.error))?;
+            files
+                .configure(|io| {
+                    io.disarm();
+                    Ok(())
+                })
+                .map_err(fs)?;
+            self.files_live = true;
+            if cfg!(native_package_hash_cold) {
+                self.phase = RunPhase::ColdAuth;
+                #[cfg(not(native_package_query))]
+                self.files(|f| f.cold(work))?;
+                #[cfg(native_package_query)]
+                self.files(|f| f.cold(work, caches))?;
+                #[cfg(native_package_import)]
+                {
+                    #[cfg(not(native_development))]
+                    { self.expected_output_len = self
+                        .payload
+                        .expected_output(&mut self.expected_output)
+                        .map_err(|_| -22)?; }
+                }
+            } else {
+                #[cfg(not(native_development))]
+                {
+                let effects = self.payload.seed_mutations();
+                // Bootstrap /pkg is engine-local; six other creates, all payload
+                // writes and six held-reference lookups precede seven shutdown RPCs.
+                #[cfg(not(native_package_query))]
+                let rpc = u32::try_from(effects - 1 + 6).map_err(|_| -28)?;
+                #[cfg(native_package_query)]
+                let rpc = u32::try_from(effects + 32).map_err(|_| -28)?;
+                if self
+                    .requests
+                    .checked_add(rpc + SHUTDOWN_REQUESTS)
+                    .is_none_or(|n| n > self.request_limit())
+                {
+                    return Err(-28);
+                }
+                self.start_seed()?;
+                self.mutations = self.files(|f| f.seed(work))?;
+                self.finish_seed()?;
+                }
+            }
+            work.fill(0);
+        }
         Ok(())
     }
     #[cfg(not(native_development))]
+    #[cfg_attr(native_package_removal, allow(dead_code))]
     fn start_seed(&mut self) -> Result<(), i64> {
         if cfg!(native_package_hash_cold)
             || !matches!(self.phase, RunPhase::Greeting)
@@ -1272,6 +1294,7 @@ impl<K: AppControl> Runtime<K> {
         Ok(())
     }
     #[cfg(not(native_development))]
+    #[cfg_attr(native_package_removal, allow(dead_code))]
     fn finish_seed(&mut self) -> Result<(), i64> {
         if cfg!(native_package_hash_cold)
             || !matches!(self.phase, RunPhase::Seed)
@@ -2521,11 +2544,12 @@ impl<K: AppControl> Runtime<K> {
         Ok(())
     }
     fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
-        #[cfg(all(native_package_import, native_package_hash_cold, not(native_development)))]
+        #[cfg(all(native_package_import, native_package_hash_cold, not(native_development), not(native_package_removal)))]
         {
             self.mutations = self.files(|f| f.verify_outcome(work))?;
         }
         let engine = self.engine;
+        #[cfg(not(native_package_removal))]
         self.files(|f| {
             f.configure(|io| {
                 io.cleanup = true;
@@ -2546,8 +2570,10 @@ impl<K: AppControl> Runtime<K> {
             return Err(-5);
         }
         self.engine = 0;
-        #[cfg(not(native_development))]
+        #[cfg(all(not(native_development), not(native_package_removal)))]
         self.oracle(work)?;
+        #[cfg(native_package_removal)]
+        self.removal_receipt(work)?;
         #[cfg(native_development)]
         self.development_receipt(work)?;
         if self.console_attempted {
@@ -2562,6 +2588,7 @@ impl<K: AppControl> Runtime<K> {
         Err(-5) // A returning halt is contained, never replayed.
     }
     #[cfg(not(native_development))]
+    #[cfg_attr(native_package_removal, allow(dead_code))]
     fn oracle(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         let (admitted, reclaimed) = self.tree.counts()?;
         let cold = cfg!(native_package_hash_cold);
@@ -2678,6 +2705,7 @@ impl<K: AppControl> Runtime<K> {
         Ok(length)
     }
     #[cfg(all(native_package_import, not(native_development)))]
+    #[cfg_attr(native_package_removal, allow(dead_code))]
     fn import_trace_row(
         &self,
         work: &mut [u8; 4096],
@@ -2727,7 +2755,7 @@ impl<K: AppControl> Runtime<K> {
             self.provision(work)?;
             #[cfg(native_package_query)]
             self.provision(work, caches)?;
-            if cfg!(native_package_hash_cold) {
+            if cfg!(native_package_hash_cold) && !cfg!(native_package_removal) {
                 self.phase = RunPhase::Root;
                 self.root(work)?;
                 self.phase = RunPhase::Dispatch;
@@ -2753,6 +2781,22 @@ impl<K: AppControl> Runtime<K> {
             self.tree.poison();
         }
         result
+    }
+    #[cfg(native_package_removal)]
+    fn removal_receipt(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        const HEX: &[u8;16] = b"0123456789abcdef";
+        let digest: &[u8;32] = include_bytes!(env!("AETHER_REMOVAL_DIGEST"));
+        let mut at = 0;
+        append(work, &mut at, b"AETHER REMOVAL v=1 request=")?;
+        for value in digest { append(work, &mut at, &[HEX[(value >> 4) as usize], HEX[(value & 15) as usize]])?; }
+        append(work, &mut at, b" pin=")?;
+        for value in self.removal_result.0 { append(work, &mut at, &[HEX[(value >> 4) as usize], HEX[(value & 15) as usize]])?; }
+        append(work, &mut at, b" checkpoint=")?;
+        decimal(work, &mut at, u32::from(self.removal_result.1))?;
+        append(work, &mut at, b" requests=")?;
+        decimal(work, &mut at, self.removal_result.2)?;
+        append(work, &mut at, b"\n")?;
+        self.emit(&mut work[..at])
     }
     fn reserved(&mut self) -> Result<(), i64> {
         self.budget.reserve = self.budget.reserve.checked_sub(1).ok_or(-5)?;

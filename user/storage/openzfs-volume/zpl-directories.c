@@ -227,3 +227,7 @@ done:
     mutation_release(&parent);
     return error;
 }
+
+#ifdef AETHER_FS_PACKAGE_REMOVAL
+#include "zpl-removal.inc"
+#endif
