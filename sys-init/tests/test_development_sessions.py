@@ -21,8 +21,12 @@ def restart_uart():
     def admit(slot, generation):
         return f'NATIVE MEMORY admitted slot={slot} generation={generation} used=1 remaining=1\n'.encode()
     def retire(slot, generation, reclaimed):
-        return (f'NATIVE terminal slot={slot} generation={generation} kind=1 detail=0\n'
-                f'NATIVE CLEANUP v=1 slot={slot} generation={generation} phase=7 selected=6 pages=8192 reclaimed={reclaimed}\n').encode()
+        lines = [f'NATIVE terminal slot={slot} generation={generation} kind=1 detail=0\n']
+        for phase in range(1, 8):
+            lines.append(f'NATIVE CLEANUP v=1 slot={slot} generation={generation} phase={phase} '
+                         f'selected={slot if phase == 1 else 10} pages={640 if slot else 8192} '
+                         f'reclaimed={reclaimed if phase == 7 else reclaimed - 1}\n')
+        return ''.join(lines).encode()
     return (admit(0, 1) + admit(1, 1) + b'AETHER-ZSH> print FS-SESSION; exit 0\nFS-SESSION\n'
             + retire(1, 1, 1) + b'AETHER FS RESTART v=1\n' + retire(0, 1, 2)
             + b'FS DENY used=0 cleanup=unknown started=0\n' + admit(0, 2)
@@ -144,6 +148,19 @@ class DevelopmentSessions(unittest.TestCase):
         for changed in (dict(terminal='startup-failure'), dict(input_bytes=0)):
             with self.assertRaises(ValueError):
                 development.check(raw, 'engine-restart', host | changed)
+
+    def test_restart_rejects_incomplete_or_foreign_cleanup(self):
+        raw = restart_uart()
+        host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=len(development.RESTART_INPUT))
+        row = next(line for line in raw.splitlines(keepends=True) if b'generation=2 phase=4 ' in line)
+        for changed in (raw.replace(row, b''), raw.replace(row, row * 2),
+                        raw.replace(row, row.replace(b'generation=2', b'generation=65538')),
+                        raw.replace(row, row.replace(b'slot=0', b'slot=1')),
+                        raw.replace(row, row.replace(b'reclaimed=2', b'reclaimed=3')),
+                        raw.replace(b'pages=8192 reclaimed=3', b'pages=8192 reclaimed=0'),
+                        raw.replace(b'phase=7 selected=10', b'phase=7 malformed')):
+            with self.subTest(change=changed.find(row)), self.assertRaises(ValueError):
+                development.check(changed, 'engine-restart', host)
 
     def test_restart_requires_a_fresh_base_fixture_and_has_one_scripted_command(self):
         args = SimpleNamespace(with_make=False, fixture=Path('fixture'))

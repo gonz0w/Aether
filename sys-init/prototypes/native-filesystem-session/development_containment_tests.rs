@@ -267,3 +267,105 @@ fn development_cleanup_protects_console_and_fault_before_diagnostics() {
     assert!(contain(0, -9, 6, false).is_empty());
     assert!(contain(0, -9, 12, true).is_empty());
 }
+
+#[test]
+fn development_fork_checks_full_sequence_profile_and_map_before_admission() {
+    use hash_frames::{Expected, FORK, FORK_MAGIC, encode, request};
+
+    let parent = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    let plan = Plan {
+        identity: parent,
+        shell: 1,
+        parent: fd_startup::SUPERVISOR_PID,
+        generation: (1 << 32) + 1,
+        bindings: [Binding::default(); 16],
+        sources: [Source::default(); SOURCE_COUNT],
+        history: [0; PIPE_COUNT],
+    };
+    let expected = Expected {
+        identity: parent,
+        parent: plan.parent,
+        generation: plan.generation,
+        role: Role::Shell,
+    };
+    let mut raw = [0; FORK];
+    raw[..8].copy_from_slice(FORK_MAGIC);
+    raw[8..12].copy_from_slice(&1u32.to_le_bytes());
+    raw[12..16].copy_from_slice(&(FORK as u32).to_le_bytes());
+    raw[16..24].copy_from_slice(&1u64.to_le_bytes());
+    encode(&plan, Role::Shell, (&mut raw[32..]).try_into().unwrap()).unwrap();
+    let mut tree = Tree::new();
+    tree.root(parent, plan.generation).unwrap();
+    let (_, sequence) = request(&raw, FORK_MAGIC, expected).unwrap();
+    tree.refused_fork(parent, sequence).unwrap();
+    assert!(tree.stage(parent, sequence, 2).is_err());
+    assert!(request(&raw[..FORK - 1], FORK_MAGIC, expected).is_err());
+    for offset in [7, 8, 12, 24, 31, 32, 68, 72, 80, FORK - 1] {
+        let mut changed = raw;
+        changed[offset] ^= 1;
+        assert!(request(&changed, FORK_MAGIC, expected).is_err());
+    }
+    let mut stale = expected;
+    stale.generation = 1;
+    assert!(request(&raw, FORK_MAGIC, stale).is_err());
+    stale = expected;
+    stale.role = Role::Tool;
+    assert!(request(&raw, FORK_MAGIC, stale).is_err());
+    for bad in [0, u64::MAX] {
+        raw[16..24].copy_from_slice(&bad.to_le_bytes());
+        assert!(request(&raw, FORK_MAGIC, expected).is_err());
+    }
+    raw[16..24].copy_from_slice(&((1u64 << 32) + 2).to_le_bytes());
+    let (_, future) = request(&raw, FORK_MAGIC, expected).unwrap();
+    assert_eq!(tree.stage(parent, future, 2), Err(-22));
+    let child = tree.stage(parent, 2, 2).unwrap();
+    assert_eq!((child.slot, child.epoch), (2, 1));
+    tree.copied(child, child.handle as i64).unwrap();
+    tree.ready(child).unwrap();
+    tree.terminal(child, (24, 1, 1)).unwrap();
+    for step in [
+        Settlement::Streams,
+        Settlement::Files,
+        Settlement::Endpoints,
+        Settlement::NativeReclaim,
+    ] {
+        assert_eq!(tree.reaped(parent, child), Err(-11));
+        tree.settled(child, step, 0).unwrap();
+    }
+    assert_eq!(tree.reaped(parent, child), Ok(23 << 8));
+    assert!(tree.reaped(parent, child).is_err());
+}
+
+#[test]
+fn development_results_bind_role_full_sequence_and_closed_status() {
+    use hash_frames::{decode_receipt, receipt};
+
+    let child = i64::from(Identity::admitted(2, 1, 0xb0000103).unwrap().pid);
+    for (tag, value) in [
+        (b"AEZFR001", child),
+        (b"AEZFC001", child),
+        (b"AEZER001", -13),
+    ] {
+        for sequence in [65535, 65536, (1u64 << 32) + 1, u64::MAX - 1] {
+            let raw = receipt(tag, sequence, value).unwrap();
+            assert_eq!(decode_receipt(&raw, tag, sequence), Ok(value));
+            assert!(decode_receipt(&raw, tag, sequence ^ (1 << 32)).is_err());
+            for offset in (0..8).chain(24..32) {
+                let mut changed = raw;
+                changed[offset] ^= 1;
+                assert!(decode_receipt(&changed, tag, sequence).is_err());
+            }
+            for invalid in [0, i64::MIN, i64::MAX, value + (1 << 32)] {
+                let mut changed = raw;
+                changed[16..24].copy_from_slice(&invalid.to_le_bytes());
+                assert!(decode_receipt(&changed, tag, sequence).is_err());
+            }
+        }
+        for invalid in [0, u64::MAX] {
+            assert!(receipt(tag, invalid, value).is_err());
+            let mut raw = receipt(tag, 1, value).unwrap();
+            raw[8..16].copy_from_slice(&invalid.to_le_bytes());
+            assert!(decode_receipt(&raw, tag, invalid).is_err());
+        }
+    }
+}

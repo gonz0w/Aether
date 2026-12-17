@@ -44,6 +44,14 @@ class SerialBoot(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 serial_boot.validate(self.plan)
 
+    def test_example_requires_both_exact_service_images(self):
+        members = {name + '.elf': self.plan[name]['sha256'] for name in ('filesystem', 'zsh')}
+        self.assertEqual(serial_boot.validate(self.plan, members), 2)
+        for name in members:
+            for changed in ({**members, name: '0' * 64}, {k: v for k, v in members.items() if k != name}):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                    serial_boot.validate(self.plan, changed)
+
     def test_malformed_duplicate_and_large_inputs(self):
         path = self.root / 'plan'
         data = json.dumps(self.plan).encode()
