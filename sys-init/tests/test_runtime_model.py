@@ -1168,7 +1168,7 @@ class JournalRuntimeTests(unittest.TestCase):
         self.assertTrue(r.model.state['a'].owned)
 
     def test_restart_switches_cause_at_new_launch(self):
-        r = JournalRuntime([Service('a')]); r.start(['a']); self.settle(r)
+        r = JournalRuntime([Service('a', retries=1)]); r.start(['a']); self.settle(r)
         r.batch([self.event(r, 'launched')]); self.settle(r)
         operation = r.stop(['a'], restart='a')
         stop, = self.settle(r)
@@ -1177,6 +1177,14 @@ class JournalRuntimeTests(unittest.TestCase):
         r.batch([self.event(r, 'cleaned')])
         launch, = r.issue_obligations()
         self.assertEqual(launch[5:], ('a', 2, 'launch', 'activation', operation))
+        self.assertEqual(r.model.state['a'].retries_used, 1)
+        r.acknowledge(launch, 'executed')
+        r.batch([self.event(r, 'launched')]); self.settle(r)
+        before = self.snapshot(r)
+        with self.assertRaisesRegex(Rejected, 'retry budget exhausted'):
+            r.stop(['a'], restart='a')
+        self.assertEqual(self.snapshot(r), before)
+        self.assertFalse(r.failed)
 
     def test_retry_keeps_original_activation_cause(self):
         r = JournalRuntime([Service('a', retries=1)])
@@ -3030,7 +3038,64 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(inject(m, 'cleaned'), [('launch', 'a', 3)])
         inject(m, 'launched')
         inject(m, 'ready')
-        self.assertGreaterEqual(s.retries_used, 1)
+        self.assertEqual(s.retries_used, 2)
+        with self.assertRaisesRegex(Rejected, 'retry budget exhausted'):
+            m.stop(['a'], restart='a')
+
+    def test_three_restart_requests_share_two_replacements(self):
+        m = ready_model(2)
+        inject(m, 'ready')
+        s = m.state['a']
+        for generation in (1, 2):
+            _, effects = m.stop(['a'], restart='a')
+            self.assertEqual(effects, [('stop', 'a', generation)])
+            self.assertEqual(inject(m, 'exit'), [('reclaim', 'a', generation)])
+            self.assertEqual((s.cleanup, s.retries_used), ('pending', generation - 1))
+            self.assertEqual(inject(m, 'cleaned'), [('launch', 'a', generation + 1)])
+            self.assertEqual(s.retries_used, generation)
+            inject(m, 'launched')
+            inject(m, 'ready')
+        before = deepcopy(m.__dict__)
+        with self.assertRaisesRegex(Rejected, 'retry budget exhausted'):
+            m.stop(['a'], restart='a')
+        self.assertEqual(m.__dict__, before)
+        self.assertEqual((s.generation, s.retries_used, s.ready), (3, 2, True))
+        # Exhaustion must still permit ordinary shutdown of the live generation.
+        self.assertEqual(m.stop(['a'], shutdown=True)[1], [('stop', 'a', 3)])
+        inject(m, 'exit')
+        self.assertEqual(inject(m, 'cleaned'), [])
+        self.assertEqual(s.cleanup, 'complete')
+
+    def test_explicit_replacement_spends_last_automatic_retry(self):
+        m = ready_model(1)
+        inject(m, 'ready')
+        m.stop(['a'], restart='a')
+        inject(m, 'exit')
+        self.assertEqual(inject(m, 'cleaned'), [('launch', 'a', 2)])
+        self.assertEqual(inject(m, 'launch_failed'), [('reclaim', 'a', 2)])
+        inject(m, 'cleaned')
+        self.assertEqual(m.batch(now=10), [])
+        self.assertEqual((m.state['a'].generation, m.state['a'].retries_used), (2, 1))
+        # A new activation after settlement owns its own budget.
+        self.assertEqual(m.start(['a'])[1], [('launch', 'a', 3)])
+        self.assertEqual(m.state['a'].retries_used, 0)
+
+    def test_restart_debits_only_after_dependency_is_ready_again(self):
+        m = Model([Service('db', retries=1),
+                   Service('a', requires=(('db', 'started'),), retries=1)])
+        m.start(['a'])
+        inject(m, 'launched', 'db')
+        inject(m, 'launched')
+        m.stop(['a'], restart='a')
+        inject(m, 'fault', 'db')
+        inject(m, 'cleaned', 'db')
+        inject(m, 'exit')
+        self.assertEqual(inject(m, 'cleaned'), [])
+        s = m.state['a']
+        self.assertEqual((s.phase, s.cleanup, s.retries_used), ('queued', 'complete', 0))
+        self.assertEqual(m.batch(now=1), [('launch', 'db', 2)])
+        self.assertEqual(inject(m, 'launched', 'db'), [('launch', 'a', 2)])
+        self.assertEqual(s.retries_used, 1)
 
     def test_restart_with_credit_cannot_settle_uncertain_cleanup(self):
         for failure in ('timeout', 'cleanup_failed', 'lost'):

@@ -201,6 +201,9 @@ class Model:
         if restart is not None:
             if restart not in scope or len(scope) != 1 or self.spec[restart].kind != 'daemon' or self.state[restart].phase != 'running':
                 raise Rejected('restart requires live daemon')
+            limit = self.spec[restart].retries
+            if limit and self.state[restart].retries_used >= limit:
+                raise Rejected('retry budget exhausted')
         # Admission validation is side-effect-free, including retry-pending consumers.
         for n, s in self.state.items():
             if n not in scope and s.desired and any(p in scope for p, _ in self.spec[n].requires):
@@ -301,7 +304,10 @@ class Model:
                     continue
                 if any(p in self.active.scope and self.state[p].outcome == 'pending' for p in spec.after):
                     continue
-                self._launch(n)
+                # A dependency can delay launch even after confirmed cleanup.
+                replacement = self.active.restart == n and spec.retries > 0
+                self._launch(n, replacement=replacement)
+                self.active.restart = None
                 changed = True
             if not changed:
                 break
@@ -316,7 +322,7 @@ class Model:
             op.status = 'failed' if op.cancelling else 'success'
             if op.restart and op.status == 'success':
                 n = op.restart
-                op.kind, op.restart = 'start', None
+                op.kind = 'start'
                 s = self.state[n]
                 # Restart continues the activation. Only a new start after
                 # settlement can reset its consumed replacement budget.
