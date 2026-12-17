@@ -9,6 +9,13 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [filesystem admission check](../sys-init/docs/DEVELOPMENT-IMAGE.md#filesystem-failure-before-shell-admission)
+keeps the original private UART failure row. Optional plain ASCII
+`FS RECLAIMED` and `FS UNCERTAIN` records describe cleanup only. The
+`AETHER FS STOP` marker is exclusive to a scripted test image. Retain the
+existing internal builder and runner conventions, including argparse exit 2
+and no separate version flag. The interactive prompt is unchanged.
+
 The [private removal trial](../sys-init/docs/PACKAGE-IMPORT-FIT.md#sealed-removal)
 uses plain ASCII results and escaped errors on stderr. An unconfirmed guest
 result warns that publication and cleanup are unknown. Keep the existing

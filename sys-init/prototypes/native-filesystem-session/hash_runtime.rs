@@ -2757,6 +2757,15 @@ impl<K: AppControl> Runtime<K> {
             self.provision(work, caches)?;
             if cfg!(native_package_hash_cold) && !cfg!(native_package_removal) {
                 self.phase = RunPhase::Root;
+                #[cfg(native_engine_loss)]
+                {
+                    // Test-only Owner, after the real filesystem handshake and cold checks.
+                    let mut marker = *core::hint::black_box(b"AETHER FS STOP\n");
+                    self.emit(&mut marker)?;
+                    zero(self.ctl(0x20007, self.engine, 0)?.0)?;
+                }
+                #[cfg(native_base_development)]
+                development::admit_shell(self.ctl(0x20001, self.engine, 0)?)?;
                 self.root(work)?;
                 self.phase = RunPhase::Dispatch;
                 self.dispatch(work, image)?;
@@ -2802,7 +2811,7 @@ impl<K: AppControl> Runtime<K> {
         self.budget.reserve = self.budget.reserve.checked_sub(1).ok_or(-5)?;
         Ok(())
     }
-    fn failure_diagnostic(&mut self) {
+    fn failure_diagnostic(&mut self, #[cfg(native_base_development)] reclaimed: Option<bool>) {
         let Some(failure) = self.failure else {
             return;
         };
@@ -2829,9 +2838,21 @@ impl<K: AppControl> Runtime<K> {
         }
         #[cfg(native_package_import)]
         let mut diagnostic_bytes = length;
+        #[cfg(native_base_development)]
+        if let Some(confirmed) = reclaimed {
+            let mut status = if confirmed { *b"FS RECLAIMED\n" } else { *b"FS UNCERTAIN\n" };
+            if self.budget.reserve <= mandatory || diagnostic_bytes + status.len() > 112
+                || self.reserved().is_err()
+                || self.kernel.serial(true, &mut status) != status.len() as i64
+            {
+                return;
+            }
+            diagnostic_bytes += status.len();
+        }
         #[cfg(native_package_import)]
         if (failure.code == -32
             || failure.code == -5 && matches!(failure.phase, RunPhase::Dispatch))
+            && diagnostic_bytes + 16 <= 112
             && self.budget.reserve > mandatory
             && self.reserved().is_ok()
         {
@@ -2935,7 +2956,11 @@ impl<K: AppControl> Runtime<K> {
                 end.status = self.kernel.close(end.cap);
             }
         }
+        #[cfg(native_base_development)]
+        let mut reclaimed = None;
         if self.engine != 0 {
+            #[cfg(native_base_development)]
+            { reclaimed = Some(false); }
             self.reserved()?;
             self.kernel.ctl(0x20007, self.engine, 0);
             self.reserved()?;
@@ -2944,11 +2969,13 @@ impl<K: AppControl> Runtime<K> {
                 self.reserved()?;
                 if self.kernel.ctl(0x20002, self.engine, 0).0 == 0 {
                     self.reserved()?;
-                    self.kernel.ctl(0x20001, self.engine, 0);
+                    let _stale = self.kernel.ctl(0x20001, self.engine, 0);
+                    #[cfg(native_base_development)]
+                    { reclaimed = Some(_stale.0 == -9); }
                 }
             }
         }
-        self.failure_diagnostic();
+        self.failure_diagnostic(#[cfg(native_base_development)] reclaimed);
         if !self.console_attempted {
             self.reserved()?;
             self.console_attempted = true;
@@ -3098,3 +3125,7 @@ mod query_tests;
 #[cfg(all(test, native_installed))]
 #[path = "installed_runtime_tests.rs"]
 mod development_installed_tests;
+
+#[cfg(all(test, native_base_development))]
+#[path = "development_containment_tests.rs"]
+mod development_containment_tests;

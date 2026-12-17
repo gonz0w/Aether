@@ -1119,13 +1119,13 @@ def check_make(text, mode, make_choice=None):
     require(text.count(b'\nGNU Make ') == 1 and re.search(pattern, text), 'wrong Make version or exit')
 
 
-def check(raw, mode, transport, make_choice=None):
+def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
-    if mode == 'failure':
-        boot.observe(raw, transport, 'failure', False)
-        return
+    if mode in ('failure', 'engine-loss'):
+        return boot.observe(raw, transport, 'engine-loss' if mode == 'engine-loss' else
+                            'development-failure' if role == 'development' else 'failure', False)
     receipt = OWNER.findall(raw)
     require(len(receipt) == 1 and HALT.search(raw), 'missing clean Owner exit or halt')
     if mode == 'manual':
@@ -1193,6 +1193,11 @@ def selection(args, mode):
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
+    if mode == 'engine-loss':
+        require(not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
+                         getattr(args, 'zlib_archive', None))) and args.fixture is not None,
+                'engine-loss requires the base development test image and fresh fixture')
+        return 'development-engine-loss'
     require(sum((disk_profile, args.with_make, compiler, choices_profile)) <= 1,
             'choose one development profile')
     require((getattr(args, 'zlib_archive', None) is not None) == (mode == 'writer-source'),
@@ -1314,6 +1319,27 @@ def command(qemu, image, code, variables, pool, package=None):
         argv.extend(('-drive', f'if=none,id=packages,format=raw,readonly=on,file={package}',
                      '-device', 'virtio-blk-pci,drive=packages,disable-modern=on,addr=0x6'))
     return argv
+
+
+def record_negative(stage, raw, transport, mode, result, disk, identity, *, role='development'):
+    """Retain failure evidence without publishing a reusable export."""
+    result.update(status='failed', observed=dict(engine_reclaimed=None,
+                  export='unverified', clean_halt=False, shell_admitted=None))
+    try:
+        require(transport.get('host_stop_confirmed') and transport.get('group_absent'),
+                'cannot inspect media before confirmed host stop')
+        require(boot.identity(disk) == identity, 'disk replaced')
+        result['after'] = boot.digest(disk)
+        result['disk_changed'] = result['after'] != result['before']
+        result['observed'] = check(raw, mode, transport, role=role)
+        if mode == 'failure':
+            require(not result['disk_changed'], 'failed import changed media')
+        result['status'] = 'passed'
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
 
 
 def run(args):
@@ -1445,27 +1471,29 @@ def run(args):
         start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
-                                 failure=mode == 'failure', ready_marker=PROMPT,
+                                 failure=mode in ('failure', 'engine-loss'), ready_marker=PROMPT,
                                  inputs=inputs)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
-        boot.write_json(stage / 'result.json', result)
+        if mode not in ('failure', 'engine-loss'):
+            boot.write_json(stage / 'result.json', result)
         if package is not None:
             require(package_identity(package, disk, iso, choice_pin=choice_pin) == package_before,
                     'package media changed during the session')
+        if mode in ('failure', 'engine-loss'):
+            record_negative(stage, raw, transport, mode, result, disk, identity, role=role)
+            variables.unlink()
+            return
         check(raw, mode, transport, choice)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
         require(boot.identity(disk) == identity, 'disk replaced')
-        if mode == 'failure':
-            require(boot.digest(disk) == result['before'], 'failed import changed media')
-        else:
-            result['after'] = boot.written_native_media_snapshot(disk)['sha256']
-            boot.write_json(state, result)
+        result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+        boot.write_json(state, result)
         variables.unlink()
 
 
@@ -1483,13 +1511,13 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
-        parser.error('only first and seed checks require --fixture')
+    if options.check and (options.check in ('first', 'engine-loss', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('first, engine-loss and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

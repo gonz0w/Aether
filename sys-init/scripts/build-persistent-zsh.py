@@ -212,6 +212,11 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
+    loss = role_lock.get('mode') == 'development-engine-loss'
+    if loss != (b'AETHER FS STOP\n' in payloads['owner.bin']) or (loss and role != 'development'):
+        raise ValueError('engine loss Owner and development selection differ')
+    if loss and report is not None:
+        report.update(role='development-engine-loss')
     linked = (payloads['owner.bin'], payloads['filesystem.elf'])
     if imports and removal is None and any(b'AERM0001' in binary for binary in linked):
         raise ValueError('removal binaries require explicit selection')
@@ -686,7 +691,7 @@ def main():
         report.update(status='failed', error='build interrupted')
         print('[ERROR] Build interrupted.', file=sys.stderr)
     (work / 'image.json').write_text(json.dumps(report, indent=2) + '\n', encoding='ascii')
-    print(json.dumps(dict(status=report['status'], role=args.role, receipt=str(work / 'image.json'))))
+    print(json.dumps(dict(status=report['status'], role=report['role'], receipt=str(work / 'image.json'))))
     return code
 
 

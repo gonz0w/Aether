@@ -37,6 +37,15 @@ class ReceiptTests(unittest.TestCase):
             observe(FAILURE, dict(HOST, terminal='startup-failure', stderr_eof=False),
                     'failure', False)
 
+    def test_refusal_requires_unique_ordered_reclaim_and_expected_panic(self):
+        terminal, reclaim, panic = FAILURE[len(ENGINE):].splitlines(keepends=True)
+        for raw in (ENGINE + terminal + panic, ENGINE + reclaim + terminal + panic,
+                    FAILURE + reclaim, FAILURE + panic, FAILURE.replace(b'detail=5', b'detail=0'),
+                    FAILURE + b'NATIVE init halted ticks=1 idle=1 reclaimed=1\n',
+                    FAILURE + b'AETHER NATIVE BLOCK PASS\n'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                observe(raw, dict(HOST, terminal='startup-failure'), 'failure', False)
+
     def test_no_qemu_network_or_monitor(self):
         args = RECIPE['command']('qemu', 'image', 'code', 'variables', 'disk')
         self.assertEqual(args[args.index('-nic') + 1], 'none')
