@@ -740,3 +740,190 @@ mod development_realtime_tests {
         assert_eq!(c.channel.closed.get(), 1);
     }
 }
+
+#[cfg(all(test, fs_development, not(fs_installed_root)))]
+mod development_truncate_tests {
+    use super::*;
+    use std::{cell::Cell, rc::Rc};
+
+    struct Frames {
+        reply: core::result::Result<Message, i64>,
+        sent: usize,
+        receives: usize,
+        closed: Rc<Cell<usize>>,
+        send_error: bool,
+    }
+    impl Channel for Frames {
+        fn send(&mut self, raw: &Message) -> core::result::Result<(), i64> {
+            let mut expected = [0; FRAME];
+            expected[..8].copy_from_slice(MAGIC);
+            put(&mut expected, 1, 19);
+            put(&mut expected, 2, 91);
+            put(&mut expected, 3, 3);
+            assert_eq!(*raw, expected);
+            self.sent += 1;
+            if self.send_error {
+                Err(-32)
+            } else {
+                Ok(())
+            }
+        }
+        fn receive(&mut self, out: &mut Message) -> core::result::Result<(), i64> {
+            self.receives += 1;
+            *out = self.reply?;
+            Ok(())
+        }
+        fn close(&mut self) -> [i64; 2] {
+            self.closed.set(self.closed.get() + 1);
+            [-9, -5]
+        }
+    }
+    fn response(code: i64, txg: u64, state: u64) -> Message {
+        let mut reply = [0; FRAME];
+        reply[..8].copy_from_slice(MAGIC);
+        put(&mut reply, 1, code as u64);
+        put(&mut reply, 2, 91);
+        put(&mut reply, 4, txg);
+        put(&mut reply, 6, state);
+        reply
+    }
+    fn client(reply: core::result::Result<Message, i64>) -> (Client<Frames>, Handle) {
+        let file = Handle {
+            epoch: 91,
+            token: 3,
+        };
+        let mut bindings = [None; SLOTS];
+        bindings[0] = Some(Binding {
+            entry: Entry {
+                handle: file,
+                kind: Kind::File,
+                size: 17,
+            },
+            rights: 6,
+        });
+        (
+            Client {
+                channel: Frames {
+                    reply,
+                    sent: 0,
+                    receives: 0,
+                    closed: Rc::new(Cell::new(0)),
+                    send_error: false,
+                },
+                epoch: 91,
+                bindings,
+                next: 4,
+                cleanup: None,
+            },
+            file,
+        )
+    }
+    fn retired(client: &mut Client<Frames>, file: Handle, receipt: MutationFailure) {
+        assert_eq!(receipt.cleanup, Some([-9, -5]));
+        let counts = (client.channel.sent, client.channel.receives);
+        let next = client.truncate_home(file).unwrap_err();
+        assert_eq!(
+            (next.error, next.outcome),
+            (Error::Closed, MutationOutcome::NotSent)
+        );
+        assert_eq!((client.channel.sent, client.channel.receives), counts);
+        assert_eq!(client.abort(), [-9, -5]);
+        assert_eq!(client.channel.closed.get(), 1);
+    }
+    #[test]
+    fn development_truncate_sends_only_current_handle_and_preserves_identity_on_completion() {
+        let (mut c, file) = client(Ok(response(0, 17, 2)));
+        assert_eq!(
+            c.truncate_home(file),
+            Ok(MutationCompletion { txg: 17, bytes: 0 })
+        );
+        assert_eq!(
+            c.bindings[0].unwrap().entry,
+            Entry {
+                handle: file,
+                kind: Kind::File,
+                size: 0
+            }
+        );
+        assert_eq!(
+            (c.channel.sent, c.channel.receives, c.channel.closed.get()),
+            (1, 1, 0)
+        );
+    }
+    #[test]
+    fn development_truncate_rejects_local_invalid_grants_without_sending() {
+        for bad in 0..4 {
+            let (mut c, mut file) = client(Ok(response(0, 17, 2)));
+            match bad {
+                0 => c.bindings[0].as_mut().unwrap().rights = 2,
+                1 => c.bindings[0].as_mut().unwrap().entry.kind = Kind::Directory,
+                2 => file.epoch += 1,
+                _ => file.token += 1,
+            }
+            let result = c.truncate_home(file).unwrap_err();
+            assert_eq!(result.outcome, MutationOutcome::NotSent);
+            assert_eq!(
+                (c.channel.sent, c.channel.receives, c.channel.closed.get()),
+                (0, 0, 0)
+            );
+        }
+    }
+    #[test]
+    fn development_truncate_retains_provider_progress_and_never_replays() {
+        for (code, txg, state, progress) in [
+            (-28, 0, 0, MutationProgress::Unassigned),
+            (
+                -5,
+                0,
+                1,
+                MutationProgress::Committed {
+                    txg: 0,
+                    bytes_staged: 0,
+                },
+            ),
+            (
+                -5,
+                17,
+                2,
+                MutationProgress::Completed {
+                    txg: 17,
+                    bytes_staged: 0,
+                },
+            ),
+            (-5, 0, 3, MutationProgress::Unknown),
+        ] {
+            let (mut c, file) = client(Ok(response(code, txg, state)));
+            let receipt = c.truncate_home(file).unwrap_err();
+            assert_eq!(
+                (receipt.error, receipt.outcome),
+                (Error::Remote(code), MutationOutcome::Reported(progress))
+            );
+            retired(&mut c, file, receipt);
+        }
+    }
+    #[test]
+    fn development_truncate_retires_transport_loss_and_malformed_completions() {
+        for bad in 0..11 {
+            let mut reply = response(0, 17, 2);
+            match bad {
+                0 => reply[0] ^= 1,
+                1 => put(&mut reply, 2, 92),
+                2 => put(&mut reply, 3, 1),
+                3 => put(&mut reply, 7, 1),
+                4 => put(&mut reply, 4, 0),
+                5 => put(&mut reply, 5, 1),
+                6 => put(&mut reply, 6, 1),
+                7 => reply = response(0, 0, 0),
+                8 => reply = response(-5000, 17, 1),
+                _ => (),
+            }
+            let (mut c, file) = client(if bad == 9 { Err(-32) } else { Ok(reply) });
+            if bad == 10 {
+                c.channel.send_error = true;
+            }
+            let receipt = c.truncate_home(file).unwrap_err();
+            assert_eq!(receipt.outcome, MutationOutcome::Unknown);
+            retired(&mut c, file, receipt);
+        }
+    }
+}

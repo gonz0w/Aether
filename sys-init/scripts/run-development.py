@@ -27,6 +27,29 @@ PROMPT = b'AETHER-ZSH> '
 RESTART_INPUT = b'print FS-SESSION; exit 0\r'
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
+TRUNCATE_READS = (
+    b'print -n "LONG["; cat long; x=$?; print "] $x"\r',
+    b'print -n "EMPTY["; cat empty; x=$?; print "] $x"\r',
+    b'print -n "HELD["; cat held; x=$?; print "] $x"\r',
+    b'print -n "AFTER["; cat after; x=$?; print "] $x"\r',
+)
+TRUNCATE_INPUTS = {
+    'truncate': (
+        b'print -rn -- abcdefghijkl > long; print "TSEED $?"\r',
+        b'print -rn -- xy > long; print "TSHORT $?"\r',
+        b'print -rn -- z >> long; print "TAPPEND $?"\r',
+        b'print -rn -- nonempty > empty; print "TESEED $?"\r',
+        b': > empty; print "TEMPTY $?"\r',
+        b'print -rn -- kept > held; exec {fd}< held; print "THOLD $?"\r',
+        b'print -rn -- lost > held; print "TDENY $?"\r',
+        b'exec {fd}<&-; print "TCLOSE $?"\r',
+        b'print -rn -- works > after; print "THEALTH $?"\r',
+        *TRUNCATE_READS,
+        b'print "TDONE $?"; exit 0\r',
+    ),
+    'truncate-cold': (*TRUNCATE_READS, b'print "TCOLD $?"; exit 0\r'),
+}
+
 RUN = b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r'
 CHECK_PACKAGES = (
     b'pkg list; print "LIST $?"\r',
@@ -1288,10 +1311,74 @@ def check_pipeline(text, endings, cleanups):
                 interrupted=2, failed_stage=True)
 
 
+def check_truncate(raw, mode):
+    text = raw.replace(b'\r', b'')
+    require(b'AETHER PANIC:' not in raw and b'NATIVE fault ' not in raw,
+            'truncate session faulted')
+    receipt = list(OWNER.finditer(raw))
+    halt = HALT.search(raw)
+    require(len(receipt) == 1 and int(receipt[0][2]) == 0 and halt is not None
+            and receipt[0].end() <= halt.start() + 1, 'truncate clean exit missing')
+    admitted = list(re.finditer(rb'NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+\n', raw))
+    ended = list(re.finditer(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', raw))
+    reclaimed = list(re.finditer(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=7 [^\n]+\n', raw))
+    expected = {(b'0', b'1'), (b'1', b'1')}
+    require(len(admitted) == len(ended) == len(reclaimed) == 2
+            and all({m.group(1, 2) for m in group} == expected for group in (admitted, ended, reclaimed)),
+            'truncate session process identities differ')
+    for end in ended:
+        identity = end.group(1, 2)
+        admit = next(m for m in admitted if m.group(1, 2) == identity)
+        reclaim = next(m for m in reclaimed if m.group(1, 2) == identity)
+        require(end.group(3, 4) == (b'1', b'0')
+                and admit.end() <= end.start() < reclaim.start() < receipt[0].start(),
+                'truncate session cleanup out of order')
+    require(raw.endswith(b'reclaimed=2\nAETHER NATIVE BLOCK PASS\n'), 'truncate halt cleanup count differs')
+    expected_lines = [b'LONG[xyz] 0', b'EMPTY[] 0', b'HELD[kept] 0', b'AFTER[works] 0']
+    if mode == 'truncate':
+        expected_lines = [b'TSEED 0', b'TSHORT 0', b'TAPPEND 0', b'TESEED 0', b'TEMPTY 0',
+                          b'THOLD 0', b'TCLOSE 0', b'THEALTH 0', *expected_lines, b'TDONE 0']
+        denied = list(re.finditer(rb'(?m)^TDENY [1-9]\d*\n', text))
+        require(len(denied) == 1 and text.find(b'\nTHOLD 0\n') < denied[0].start()
+                < text.find(b'\nTCLOSE 0\n'), 'live alias truncation was not refused')
+    else:
+        expected_lines.append(b'TCOLD 0')
+    cursor = 0
+    for line in expected_lines:
+        marker = b'\n' + line + b'\n'
+        require(len(re.findall(rb'(?m)^' + re.escape(line) + rb'\n', text)) == 1,
+                'truncate output mismatch ' + str(line))
+        at = text.find(marker)
+        require(at >= cursor, 'truncate results out of order')
+        cursor = at + len(marker) - 1
+    root_end = re.search(rb'NATIVE terminal slot=1 generation=1 kind=1 detail=0\n', text)
+    root_reclaim = re.search(rb'NATIVE CLEANUP v=1 slot=1 generation=1 phase=7 ', raw)
+    engine_end = re.search(rb'NATIVE terminal slot=0 generation=1 kind=1 detail=0\n', raw)
+    require(cursor <= root_end.start() and root_reclaim.start() < engine_end.start(),
+            'truncate output or shutdown out of order')
+    return dict(export='confirmed', clean_halt=True, reclaims=2,
+                contents=dict(long='xyz', empty='', held='kept', after='works'))
+
+
+def truncate_continuity(previous, report, disk):
+    require(previous.get('mode') == 'truncate' and previous.get('status') == 'passed'
+            and previous.get('iso') == report['iso_sha256'] and previous.get('disk') == boot.identity(disk)
+            and previous.get('observed') == dict(export='confirmed', clean_halt=True, reclaims=2,
+                contents=dict(long='xyz', empty='', held='kept', after='works')),
+            'truncate cold boot requires the checked writer export')
+    transport = previous.get('transport', {})
+    require(transport.get('status') == 'complete' and transport.get('host_stop_confirmed')
+            and transport.get('group_absent') and transport.get('capture_complete')
+            and transport.get('terminal') == 'halt', 'truncate writer cleanup unconfirmed')
+    return boot.written_native_media_snapshot(disk, previous['after'])
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
+    if mode in TRUNCATE_INPUTS:
+        return check_truncate(raw, mode)
     if mode in ('terminal', 'hangup', 'pipeline'):
         return check_terminal(raw, mode, transport)
     if mode == 'engine-restart':
@@ -1367,6 +1454,12 @@ def selection(args, mode):
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
+    if mode in TRUNCATE_INPUTS:
+        require(not any((terminal_profile, disk_profile, args.with_make, compiler, choices_profile,
+                         package, choice, getattr(args, 'zlib_archive', None)))
+                and bool(args.fixture) == (mode == 'truncate'),
+                'truncate checks require the base development profile and writer fixture only')
+        return 'development'
     if terminal_profile or mode in ('terminal', 'hangup', 'pipeline'):
         require(terminal_profile and not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                                               getattr(args, 'zlib_archive', None)))
@@ -1564,6 +1657,8 @@ def verified_selection(args, mode):
     image = args.image.resolve(strict=True)
     report = boot.read_json(image / 'image.json')
     configured = serial_boot.verify_image(image, report)
+    require(mode not in TRUNCATE_INPUTS or configured is None,
+            'truncate checks require an unconfigured base development image')
     role = selection(args, mode)
     if configured is not None:
         require(mode != 'failure' or args.fixture is None,
@@ -1614,7 +1709,7 @@ def run(args):
 def run_selected(args, image, report, configured, role):
     session = args.session.absolute()
     mode = args.check or 'manual'
-    inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
+    inputs = {**CC_INPUTS, **RECIPE_INPUTS, **TRUNCATE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
               'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
     if mode == 'link-package':
@@ -1711,7 +1806,8 @@ def run_selected(args, image, report, configured, role):
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
-            before = boot.written_native_media_snapshot(disk, previous['after'])
+            before = (truncate_continuity(previous, report, disk) if mode == 'truncate-cold' else
+                      boot.written_native_media_snapshot(disk, previous['after']))
         if make_pins is not None:
             choice = choice_continuity(make_pins, mode, None if args.fixture else previous, choice)
         identity = boot.identity(disk)
@@ -1762,7 +1858,9 @@ def run_selected(args, image, report, configured, role):
             record_restart(stage, raw, transport, result, disk, identity)
             variables.unlink()
             return result
-        check(raw, mode, transport, choice)
+        observed = check(raw, mode, transport, choice)
+        if mode in TRUNCATE_INPUTS:
+            result.update(status='passed', observed=observed)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']
             result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
@@ -1788,12 +1886,12 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', *TRUNCATE_INPUTS, 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
         parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)

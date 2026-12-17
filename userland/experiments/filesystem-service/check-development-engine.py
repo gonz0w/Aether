@@ -66,14 +66,16 @@ def main():
                          '--test', SOURCE / 'service.rs', '-o', work / 'service-tests'])
     print(run('service', [work / 'service-tests', 'development_realtime']).decode(), end='')
     print(run('request-limit', [work / 'service-tests', 'import_wire_actual_server_enforces_selected_complete_request_fence']).decode(), end='')
+    print(run('service-truncate', [work / 'service-tests', 'development_truncate']).decode(), end='')
     run('service-lib', [rustc, *flags, '-Ldependency=' + str(work),
                        '--crate-name=filesystem_service', '--crate-type=lib',
                        '--extern=filesystem_policy=' + str(work / 'libfilesystem_policy.rlib'),
                        SOURCE / 'service.rs', '-o', work / 'libfilesystem_service.rlib'])
+    run('client-build', [rustc, *flags, '-Ldependency=' + str(work),
+                        '--extern=filesystem_service=' + str(work / 'libfilesystem_service.rlib'),
+                        '--test', SOURCE / 'client.rs', '-o', work / 'client-tests'])
+    print(run('client-truncate', [work / 'client-tests', 'development_truncate']).decode(), end='')
     if args.development_make and not args.development_disk:
-        run('client-build', [rustc, *flags, '-Ldependency=' + str(work),
-                            '--extern=filesystem_service=' + str(work / 'libfilesystem_service.rlib'),
-                            '--test', SOURCE / 'client.rs', '-o', work / 'client-tests'])
         print(run('client', [work / 'client-tests', 'development_realtime']).decode(), end='')
     defines = ['AETHER_FS_DEVELOPMENT=1', 'AETHER_FS_PACKAGE_HASH=1', 'AETHER_FS_PACKAGE_QUERY=1',
                'AETHER_FS_PACKAGE_IMPORT=1', 'AETHER_PACKAGE_IMPORT_PHASE=4', 'AETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(mutations)]

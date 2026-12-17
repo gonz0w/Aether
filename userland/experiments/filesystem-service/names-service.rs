@@ -49,6 +49,31 @@ fn import_request<B: Backend, C: Clock>(binding: &Binding, owner: &mut Owner<B,C
     put(&mut reply,4,completion.txg);put(&mut reply,6,completion.state);Ok(reply)
 }
 
+#[cfg(all(fs_development, not(fs_installed_root)))]
+fn truncate_request<B: Backend, C: Clock>(
+    binding: &Binding,
+    owner: &mut Owner<B, C>,
+    raw: &Message,
+) -> Result<Message, Error> {
+    if raw[..8] != MAGIC[..] || word(raw, 1) != 19 || raw[32..].iter().any(|v| *v != 0) {
+        return Err(Error::Invalid);
+    }
+    if word(raw, 2) != binding.epoch {
+        return Err(Error::Stale);
+    }
+    let token = binding
+        .tokens
+        .iter()
+        .flatten()
+        .find(|token| token.id == word(raw, 3))
+        .ok_or(Error::Stale)?;
+    let completion = owner.truncate_home(binding.peer, binding.attachment.session, token.handle)?;
+    let mut reply = message(binding.epoch, 0);
+    put(&mut reply, 4, completion.txg);
+    put(&mut reply, 6, completion.state);
+    Ok(reply)
+}
+
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
 fn realtime_request<B: Backend, C: Clock>(
     binding: &Binding,
@@ -232,6 +257,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
                 || (cfg!(fs_package_query) && opcode == 15)
                 || (cfg!(fs_package_import) && matches!(opcode,16|17))
+                || (cfg!(all(fs_development, not(fs_installed_root))) && opcode == 19)
                 || (cfg!(all(fs_development_make, not(fs_development_disk))) && opcode == 18)
             {
                 0
@@ -293,6 +319,16 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 { import_request(&binding,owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
                 #[cfg(not(fs_package_import))]
                 { failure(epoch,Error::Invalid) }
+            } else if cfg!(all(fs_development, not(fs_installed_root))) && opcode == 19 {
+                #[cfg(all(fs_development, not(fs_installed_root)))]
+                {
+                    truncate_request(&binding, owner, &raw)
+                        .unwrap_or_else(|error| failure(epoch, error))
+                }
+                #[cfg(not(all(fs_development, not(fs_installed_root))))]
+                {
+                    failure(epoch, Error::Invalid)
+                }
             } else if cfg!(all(fs_development_make, not(fs_development_disk))) && opcode == 18 {
                 #[cfg(all(fs_development_make, not(fs_development_disk)))]
                 {
@@ -641,6 +677,60 @@ mod import_wire_tests {
         let mut wanted = message(9, if selected { 0 } else { (-22i64) as u64 });
         if selected { put(&mut wanted, 3, 42); put(&mut wanted, 4, 123); }
         assert_eq!(capture.borrow()[1], wanted);
+        assert_eq!(report.cleanup, [0; 2]);
+    }
+    #[cfg(all(fs_development, not(fs_installed_root)))]
+    #[test]
+    fn development_truncate_header_rejects_unchecked_fields_before_provider() {
+        let mut owner = Owner::new(Storage, Time, 1).unwrap();
+        let binding = Binding::new(&mut owner, 7, Rights::ALL, 9).unwrap();
+        let mut valid = message(9, 19);
+        put(&mut valid, 3, 1);
+        // Token 1 is a directory, so a complete header reaches policy denial.
+        assert!(truncate_request(&binding, &mut owner, &valid).is_err());
+        for offset in 0..FRAME {
+            let mut raw = valid;
+            raw[offset] ^= 0x80;
+            if (24..32).contains(&offset) { continue; }
+            assert!(truncate_request(&binding, &mut owner, &raw).is_err());
+            assert_eq!(owner.mutation_attempts(), 0);
+        }
+        put(&mut valid, 3, 0);
+        assert_eq!(truncate_request(&binding, &mut owner, &valid), Err(Error::Stale));
+        assert_eq!(owner.mutation_attempts(), 0);
+    }
+    #[test]
+    fn development_truncate_operation_selection_consumes_no_body() {
+        use std::{cell::RefCell, rc::Rc};
+        struct Frames {
+            input: std::collections::VecDeque<Message>,
+            output: Rc<RefCell<std::vec::Vec<Message>>>,
+        }
+        impl Channel for Frames {
+            fn receive(&mut self, out: &mut Message) -> Result<(), i64> {
+                *out = self.input.pop_front().ok_or(-32)?;
+                Ok(())
+            }
+            fn send(&mut self, raw: &Message) -> Result<(), i64> {
+                self.output.borrow_mut().push(*raw);
+                Ok(())
+            }
+            fn close(&mut self) -> [i64; 2] { [0; 2] }
+        }
+        let mut owner = Owner::new(Storage, Time, 1).unwrap();
+        let output = Rc::new(RefCell::new(std::vec::Vec::new()));
+        // A foreign token must fail before provider, and must not consume the
+        // following disconnect as a body frame or mutate the request ledger.
+        let mut truncate = message(9, 19);
+        put(&mut truncate, 3, u64::MAX);
+        let frames = Frames { input: [truncate, message(9, 4)].into_iter().collect(), output: output.clone() };
+        let report = run_bound(&mut owner, frames, 9, |owner| {
+            Binding::new(owner, 7, Rights::ALL, 9).map(|b| (b, None))
+        });
+        let selected = cfg!(all(fs_development, not(fs_installed_root)));
+        assert_eq!(report.stop, if selected { Stop::Disconnected } else { Stop::Receive(-22) });
+        assert_eq!(report.requests, if selected { 2 } else { 0 });
+        assert_eq!(word(&output.borrow()[1], 1) as i64, if selected { -9 } else { -22 });
         assert_eq!(report.cleanup, [0; 2]);
     }
     #[test]

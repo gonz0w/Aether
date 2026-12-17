@@ -4,6 +4,9 @@ use super::*;
 use policy::Namespace;
 
 unsafe extern "C" {
+    #[cfg(all(fs_development, not(fs_installed_root)))]
+    fn aether_zpl_shrink(view: *mut c_void, object: u64, generation: u64,
+        size: u64, seconds: u64, nanos: u64, result: *mut RawWrite) -> i32;
     #[cfg(fs_package_import)]
     fn aether_zpl_import_mode(view: *mut c_void, object: u64, generation: u64,
         permissions: u64, seconds: u64, nanos: u64, result: *mut RawWrite) -> i32;
@@ -85,6 +88,12 @@ impl Zpl<'_> {
         // and checked by Owner. All exact slices and initialized output remain
         // disjoint for this synchronous call; C retains no pointer.
         let error = unsafe { match operation {
+            #[cfg(all(fs_development, not(fs_installed_root)))]
+            policy::ImportMutation::TruncateHome { node } => {
+                let (object, generation) = node.identity();
+                aether_zpl_shrink(self.pointer.as_ptr(), object, generation, 0,
+                    utc.seconds, utc.nanoseconds, &mut raw)
+            }
             policy::ImportMutation::Mode { node, permissions } => {
                 let (object, generation) = node.identity();
                 aether_zpl_import_mode(self.pointer.as_ptr(), object, generation,

@@ -693,12 +693,17 @@ impl<K: Control> Channel for Namespace<K> {
             let realtime = op == 18
                 && cfg!(all(native_development, fs_development_make, not(fs_development_disk)))
                 && frame[24..].iter().all(|&byte| byte == 0);
+            let truncate = op == 19
+                && cfg!(all(native_development, native_package_import, not(native_installed)))
+                && self.import_phase == 8
+                && q(24) != 0
+                && frame[32..].iter().all(|&byte| byte == 0);
             let import_mutation = matches!(op, 16 | 17)
                 && cfg!(all(native_package_import, native_package_hash_cold))
                 && (self.import_phase == 4
                     || cfg!(native_development) && self.import_phase == 8 && op == 17);
             if &frame[..8] != b"AFSRPC09"
-                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime)
+                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime || truncate)
             {
                 return Err(-22);
             }

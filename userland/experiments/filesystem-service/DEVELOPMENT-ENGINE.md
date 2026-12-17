@@ -10,10 +10,25 @@ with mode 0700 under the real dataset root.
 
 Home files have safe flat names of 1 to 255 bytes and at most 4096 data bytes.
 Names containing `/` or NUL, and `.` and `..`, are refused. The service supports
-create, read, write at an existing offset, append, rename and unlink. The caller
-implements truncation by closing all references, unlinking and creating a new
-file. The extended rename operation requires the actual held child and both
-directory handles and refuses an occupied destination.
+create, read, write at an existing offset, append, rename and unlink. The extended
+rename operation requires the actual held child and both directory handles
+and refuses an occupied destination.
+
+For a nonempty writable home file, the development FILE owner refuses live
+aliases before opening for truncation. It uses the same held file for the
+operation and subsequent writes. Newly created and already empty files
+require no shrink. Installed images retain their previous namespace protocol.
+
+AF09 operation 19 is private to development sessions without
+`fs_installed_root`. It carries the current epoch, a file token in word 3,
+zero reserved words and no body. Only phase 8 admits it. The Rust owner
+requires write rights, home provenance (including an admitted project),
+no other open handle, a current regular file of mode 0600, one link and
+UID/GID 1000. It rechecks the name, parent, object, generation and metadata
+around one OpenZFS shrink to zero. Success requires state 2, a nonzero
+transaction group, zero staged bytes and a verified zero length. Refresh
+the existing lease and handle only on confirmation. Preserve provider
+progress on failure and retire an uncertain exchange without replay.
 
 The development shell lists only the held home through the existing
 complete directory query. The FILE owner accepts up to 16 regular files

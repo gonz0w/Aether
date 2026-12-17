@@ -2,7 +2,11 @@
 /* One context implementation; original DMU/ZAP/SA owns all disk encoding.
  * See zpl-mutate.h and the namespace batch contract for restricted semantics.
  */
+#if defined(AETHER_FS_DEVELOPMENT) && !defined(AETHER_INSTALLED_SERVICE)
+#include "zpl-resize.c"
+#else
 #include "zpl-write.c"
+#endif
 #include "zpl-mutate.h"
 #include <sys/zfs_acl.h>
 #ifdef AETHER_FS_PACKAGE_IMPORT

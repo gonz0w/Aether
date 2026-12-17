@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-TRUNCATE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init, userland and kernel #370 #10 #11",
+      "budget_seconds": 720,
+      "command": "Run sys-init/tests/test_development_truncate.py, userland/experiments/filesystem-service/check-development-engine.py and affected provider and runtime checks. After review run --check truncate on a fresh offline base pool and --check truncate-cold on its verified export.",
+      "invariants": "One held writable home file, no aliases, unchanged object and generation, no package or installed operation, no retries. Each boot includes cleanup within 360 seconds.",
+      "oracle": "Verify shorter and empty results, append, alias denial, subsequent write, exact cold reads and clean reclaim, halt and export twice.",
+      "gaps": "No arbitrary resizing, atomic truncate plus write, independent recovery from an interrupted shrink or installed image qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-PIPELINE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init and userland #8 #368",

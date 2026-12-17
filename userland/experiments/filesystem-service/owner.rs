@@ -171,6 +171,8 @@ pub struct Completion {
 /// invocation lease. Wire requests carry tokens, never these backend object IDs.
 #[cfg(fs_package_import)]
 pub enum ImportMutation<'a> {
+    #[cfg(all(fs_development, not(fs_installed_root)))]
+    TruncateHome { node: Node },
     Mode { node: Node, permissions: u64 },
     Rename { source: Node, destination: Node, child: Node,
         from: &'a [u8], to: &'a [u8] },

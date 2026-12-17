@@ -788,12 +788,13 @@ impl<T: Channel> Source<T> {
         }
         let physical = if node >= BASE {
             let name = self.scoped_name(dir, path, &mut buf)?;
-            // The wire has no truncate operation. Refuse live aliases, then replace
-            // under the same held grant. This is deliberately not crash atomic.
-            if flags & 16 != 0 && self.info(node).size != 0 {
-                if self.info(node).opens != 0 {
-                    return Err(-16);
-                }
+            let truncate = flags & 16 != 0 && self.info(node).size != 0;
+            if truncate && self.info(node).opens != 0 {
+                return Err(-16);
+            }
+            // Installed images retain the original namespace-only protocol.
+            #[cfg(fs_installed_root)]
+            if truncate {
                 self.mutate_home(name, false)?;
                 self.mutate_home(name, true)?;
                 self.info(node).size = 0;
@@ -804,6 +805,18 @@ impl<T: Channel> Source<T> {
             if entry.kind != Kind::File || entry.size != self.info(node).size {
                 self.client.close(entry.handle).map_err(error)?;
                 return Err(-5);
+            }
+            #[cfg(not(fs_installed_root))]
+            if truncate {
+                if let Err(failure) = self.client.truncate_home(entry.handle) {
+                    // A sent mutation failure already retired the client. Only
+                    // release the lookup locally refused before transmission.
+                    if failure.cleanup.is_none() {
+                        self.client.close(entry.handle).map_err(error)?;
+                    }
+                    return Err(error(failure.error));
+                }
+                self.info(node).size = 0;
             }
             self.info(node).opens += 1;
             Some(entry.handle)
@@ -1243,6 +1256,16 @@ mod development_metadata_tests {
                     return Ok(());
                 }
                 3 => put(&mut raw, 1, disk.close_error as u64),
+                19 => {
+                    assert!(disk.exists && disk.size != 0);
+                    assert_eq!(word(request, 3), disk.next - 1);
+                    assert_eq!(request[32..], [0; 32]);
+                    disk.size = 0;
+                    #[cfg(fs_development_cc)]
+                    disk.code.clear();
+                    put(&mut raw, 4, 1);
+                    put(&mut raw, 6, 2);
+                }
                 7 | 9 => {
                     assert_eq!(word(request, 3), 2);
                     disk.mutation = op;
@@ -2113,16 +2136,17 @@ mod development_metadata_tests {
                     .iter()
                     .filter(|&&(op, _)| op == 7)
                     .count(),
-                1
+                usize::from(!existing)
             );
             assert_eq!(
                 disk.borrow()
                     .operations
                     .iter()
-                    .filter(|&&(op, _)| op == 9)
+                    .filter(|&&(op, _)| op == 19)
                     .count(),
                 usize::from(existing)
             );
+            assert!(!disk.borrow().operations.iter().any(|&(op, _)| op == 9));
             let before = disk.borrow().operations.len();
             assert_eq!(file_request(&mut files, next, 16, 16, flags, b"one.o"), -13);
             assert_eq!(disk.borrow().operations.len(), before);

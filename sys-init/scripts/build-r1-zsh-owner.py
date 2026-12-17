@@ -192,6 +192,8 @@ def owner_rows(role, *, installed=False):
                     cfg.append('fs_development_cc')
             if name in ('filesystem_readonly', 'filesystem_client'):
                 cfg.extend(('fs_development', 'fs_package_import_write'))
+                if installed:
+                    cfg.append('fs_installed_root')
             if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
                 cfg.extend(('native_tty_mode_probe','native_tty_signal_probe','native_tty_canonical_probe'))
         yield name, source, edition, cfg, dependencies

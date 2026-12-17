@@ -226,6 +226,25 @@ impl<T: Channel> Client<T> {
         self.mutation_exchange(&header, &[first, second], 0, true)
     }
 
+    /// Truncate the existing development home file through its current grant.
+    /// Completion preserves identity. The service owns provenance and alias checks.
+    #[cfg(all(fs_development, not(fs_installed_root)))]
+    pub fn truncate_home(
+        &mut self,
+        file: Handle,
+    ) -> core::result::Result<MutationCompletion, MutationFailure> {
+        let (index, binding) = self
+            .binding(file)
+            .map_err(|error| self.mutation_failure(error, MutationOutcome::NotSent))?;
+        if binding.entry.kind != Kind::File || binding.rights & 4 == 0 {
+            return Err(self.mutation_failure(Error::Invalid, MutationOutcome::NotSent));
+        }
+        let request = self.request(19, file.token);
+        let completed = self.mutation_exchange(&request, &[], 0, true)?;
+        self.bindings[index].as_mut().unwrap().entry.size = 0;
+        Ok(completed)
+    }
+
     #[cfg(fs_package_import)]
     pub fn import_mode(
         &mut self,
