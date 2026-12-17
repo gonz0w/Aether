@@ -59,7 +59,10 @@ static inline int aecc_run_parse(char *const argv[], struct aecc_run *cmd)
     *cmd = (struct aecc_run){.program = 1};
     unsigned argc = 0;
     while (argv[argc]) {
-        if (argc == 9 || !argv[argc][0]) return 0;
+        if (argc == 9) return 0;
+        /* Only plain home programs accept empty argument data. */
+        if (!argv[argc][0] && (argc < 2 || !aecc_flat(argv[1], strnlen(argv[1], 64))))
+            return 0;
         ++argc;
     }
     if (argc == 1) return 1; /* inherited executable and streams */

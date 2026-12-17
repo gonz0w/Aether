@@ -255,6 +255,7 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
         common.append("-DAEFD_DEVELOPMENT_TIME")
         if os.environ.get("AETHER_DEVELOPMENT_CC") == "1":
             common.append("-DAEFD_DEVELOPMENT_CC")
+    public_runner = realtime and os.environ.get("AETHER_DEVELOPMENT_CC") == "1"
     entries = []
     selected_providers = (*UNITS, "fd-zsh-external", "fd-tinfo-directory", *PROCESS_UNITS)
     if profile.get("hash_leaf"):
@@ -264,6 +265,12 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
         out = provider / (name + ".o")
         compile_provider(name, src, out, common)
         entries.append(out)
+    if public_runner:
+        for name, source in (("runner-parse", F.parent / "command-runner/runner-parse.c"),
+                             ("development-public-runner", F / "development-public-runner.c")):
+            out = provider / (name + ".o")
+            compile_provider(name, source, out, [*common, "-D_POSIX_C_SOURCE=200809L"])
+            entries.append(out)
     if realtime:
         for name, source in (("fd-development-time", F / "fd-development-time.c"),
                              ("checked-time", F.parent / "native-utc/wrappers.c")):
@@ -318,6 +325,18 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
     if jobs_derived is not None:
         jobs_override = ("  elif [ \"$arg\" = " + str(roots["zsh"] / "Src/jobs.c") +
                          " ]; then\n    selected+=(" + str(jobs_derived) + ")\n")
+    if public_runner:
+        original = roots["zsh"] / "Src/builtin.c"
+        patch = F / "zsh-public-runner.patch"
+        derived = provider / "builtin.c"
+        if (digest(original) != "26efbac972c959441a1d35c2fdb4dc9fcc4a911ef862f2232f74ead050fc4181"
+                or digest(patch) != "c3b26d1e7e49f7b2323ea3fc438204613bf63dfe868c612796c78470be82e866"):
+            raise SystemExit("selected Zsh runner source or patch changed")
+        run([PATCH, "--batch", "--fuzz=0", "-o", derived, original, patch], work,
+            {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        if digest(derived) != "9dcd8dde3e9e32d5f3350698226607013d78d87613f6aa97c5954daa5a98ffb6":
+            raise SystemExit("selected Zsh runner patch result changed")
+        jobs_override += f'  elif [ "$arg" = {original} ]; then\n    selected+=({derived})\n'
     clock_wraps = "--wrap=clock_gettime,--wrap=__clock_gettime,--wrap=gettimeofday," if realtime else ""
     zsh_cc.write_text("""#!/bin/sh
 link=yes

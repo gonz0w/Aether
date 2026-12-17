@@ -362,7 +362,14 @@ ZPIPE_COPIES = tuple(f'/bin/run copy {size} < /src/{name} > {name}; print "SRC {
                      for i, (name, size) in enumerate(development_bundle.ZPIPE_MEMBERS))
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
-CC_SEEDS = ('zpipe-seed', 'xxd-seed', 'comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
+RUNNER_STAGES = ('runner-seed', 'runner-cold')
+RUNNER_TEXT = b'runner arguments and input'
+RUNNER_SOURCE = (b'#include <stdio.h>\n#include <string.h>\n'
+                 b'int main(int n,char **v){if(n!=3 || strcmp(v[0],"sample") || strcmp(v[1],"--help")'
+                 b' || v[2][0] || getchar()!=81)return 99; puts("runner arguments and input"); return 23;}\n')
+RUNNER_RUN = b'aether-run -- sample --help "" < input > result; print "RRUN $?"\r'
+RUNNER_READ = b'cat result; print "RTEXT $?"\r'
+CC_SEEDS = ('runner-seed', 'zpipe-seed', 'xxd-seed', 'comm-seed', 'puff-seed', 'writer-seed', 'cc-seed', 'link-seed', 'object-seed', 'library-seed', 'local-seed', 'project-seed')
 ZPIPE_BUILD = (
     b'/pkg/make -f/home/Makefile zpipe; print "BUILD $?"\r',
     b'/pkg/make -f/home/Makefile zpipe; print "SKIP $?"\r',
@@ -370,6 +377,36 @@ ZPIPE_BUILD = (
     b'cat out; print "TEXT $?"\r',
 )
 CC_INPUTS = {
+    'runner-seed': (
+        READ_CLOCK,
+        b'aether-run --help > help; x=$?; [[ -s help ]]; print "RHELP $x $?"\r',
+        b'aether-run --version > v; x=$?; cat v; print "RVERSION $x $?"\r',
+        b'aether-run --bogus; print "RUSAGE $?"\r',
+        b'aether-run @sample; print "RDENIED $?"\r',
+        *quoted_source(RUNNER_SOURCE),
+        b'print -rn -- "$src" > main.c; print "RSOURCE $?"\r',
+        b'print -rn -- Q > input; print "RINPUT $?"\r',
+        b'/bin/cc main.c -o sample; print "RBUILD $?"\r',
+        RUNNER_RUN, RUNNER_READ,
+        b'aether-run missing; print "RMISSING $?"\r',
+        b'print -rn -- malformed > bad; aether-run bad; print "RBAD $?"\r',
+        *quoted_source(RUNNER_SOURCE.replace(b'return 23;', b'return 126;')),
+        b'print -rn -- "$src" > main.c\r',
+        b'/bin/cc main.c -o sample; print "RREBUILD $?"\r',
+        b'aether-run sample --help "" < input > result; print "RREPLACED $?"\r',
+        b'aether-run sample --help "" < input > result; print "RFOLLOW $?"\r',
+        b'cat result; print "RFINAL $?"\r',
+        b'exit 0\r',
+    ),
+    'runner-cold': (
+        READ_CLOCK,
+        b'aether-run sample --help "" < input > result; print "RSAVED $?"\r',
+        b'cat result; print "RTEXT $?"\r',
+        b'aether-run -- sample --help "" < input > result; print "RFOLLOW $?"\r',
+        b'cat result; print "RFINAL $?"\r',
+        b'exit 0\r',
+    ),
+
     'zpipe-seed': (
         READ_CLOCK,
         b'pkg import make; print "MADD $?"\r',
@@ -1388,10 +1425,108 @@ def truncate_continuity(previous, report, disk):
     return boot.written_native_media_snapshot(disk, previous['after'])
 
 
+def runner_markers(mode):
+    if mode == 'runner-seed':
+        return [b'RHELP 0 0', b'aether-run 0.1 (experimental)', b'RVERSION 0 0',
+                b'RUSAGE 64', b'RDENIED 2', b'RSOURCE 0', b'RINPUT 0',
+                b'RBUILD 0', b'RRUN 23', RUNNER_TEXT, b'RTEXT 0',
+                b'RMISSING 2', b'RBAD 2', b'RREBUILD 0', b'RREPLACED 126',
+                b'RFOLLOW 126', RUNNER_TEXT, b'RFINAL 0']
+    return [b'RSAVED 126', RUNNER_TEXT, b'RTEXT 0',
+            b'RFOLLOW 126', RUNNER_TEXT, b'RFINAL 0']
+
+
+def check_runner(raw, mode, transport):
+    text = raw.replace(b'\r', b'')
+    # A refused exec has a terminal copied shell but no new image admission.
+    results = ([b'RBUILD 0', b'RRUN 23', b'RMISSING 2', b'RBAD 2', b'RREBUILD 0',
+                b'RREPLACED 126', b'RFOLLOW 126'] if mode == 'runner-seed'
+               else [b'RSAVED 126', b'RFOLLOW 126'])
+    refusals = {b'RMISSING 2', b'RBAD 2'}
+    statuses = [int(line.split()[1]) for line in results]
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and transport.get('input_bytes') ==
+                sum(map(len, CC_INPUTS[mode])), 'runner input or shutdown incomplete')
+    require(not any(marker in text for marker in
+                    (b'AETHER PANIC:', b'NATIVE fault ', b'AETHER HASH FAIL', b'FS UNCERTAIN')),
+            'runner session fault')
+    cursor = 0
+    positions = {}
+    for marker in runner_markers(mode):
+        found = re.search(rb'(?m)^' + re.escape(marker) + rb'\n', text[cursor:])
+        require(found is not None, 'missing or out of order runner result ' + str(marker))
+        positions[marker] = cursor + found.start()
+        cursor += found.end()
+    for marker in set(runner_markers(mode)):
+        expected = runner_markers(mode).count(marker)
+        require(len(re.findall(rb'(?m)^' + re.escape(marker) + rb'\n', text)) == expected,
+                'duplicate runner result ' + str(marker))
+    admits = list(re.finditer(rb'(?m)^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+\n', text))
+    ends = list(re.finditer(rb'(?m)^NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', text))
+    cleanup = list(re.finditer(rb'(?m)^NATIVE CLEANUP [^\n]+\n', text))
+    owner = list(OWNER.finditer(text))
+    require(len(ends) == len(statuses) + 2
+            and len(admits) == text.count(b'NATIVE MEMORY admitted ')
+            and len(ends) == text.count(b'NATIVE terminal ')
+            and len(cleanup) == text.count(b'NATIVE CLEANUP') == 7 * len(ends)
+            and len(owner) == text.count(b'AETHER DEVELOPMENT OWNER') == 1,
+            'runner process or cleanup count differs')
+    identities = [m.group(1, 2) for m in ends]
+    expected = [(b'0', b'1'), (b'1', b'1')]
+    expected.extend(identity for identity, line in zip(identities, results) if line not in refusals)
+    require(identities[-2:] == [(b'1', b'1'), (b'0', b'1')]
+            and len(set(identities)) == len(identities)
+            and all(2 <= int(slot) <= 9 and 1 <= int(gen) <= 96 for slot, gen in identities[:-2])
+            and [m.group(1, 2) for m in admits] == expected,
+            'runner process identity differs')
+    for index, (end, status) in enumerate(zip(ends, [*statuses, 0, 0])):
+        identity = end.group(1, 2)
+        admit = next((m for m in admits if m.group(1, 2) == identity), None)
+        steps = cleanup[index * 7:(index + 1) * 7]
+        require(end.group(3, 4) == (b'1', str(status).encode())
+                and (admit is None or admit.end() <= end.start())
+                and end.end() <= steps[0].start(),
+                'runner terminal differs')
+        for phase, row in enumerate(steps, 1):
+            fields = re.fullmatch(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=(\d+) '
+                                  rb'selected=(\d+) pages=(\d+) reclaimed=(\d+)\n', row.group())
+            require(fields is not None and fields.group(1, 2) == identity
+                    and int(fields[3]) == phase and int(fields[5]) > 0
+                    and fields[4] == (identity[0] if phase == 1 else b'10')
+                    and int(fields[6]) == index + (phase == 7), 'runner cleanup differs')
+        if index < len(results):
+            earliest = positions[results[index - 1]] if index else admits[1].end()
+            require(earliest <= (admit or end).start() and steps[-1].end() <= positions[results[index]],
+                    'runner result outside child lifetime order')
+        require(steps[-1].end() <= (ends[index + 1].start() if index + 1 < len(ends)
+                                   else owner[0].start()), 'runner cleanup out of order')
+    require(int(owner[0][1]) > 0 and int(owner[0][2]) == len(statuses)
+            and cursor <= ends[-2].start()
+            and text.endswith(b'reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % len(ends)),
+            'runner final result or halt differs')
+    return dict(export='confirmed', clean_halt=True, reclaims=len(ends),
+                descendants=len(statuses), last_status=126, output=RUNNER_TEXT.decode())
+
+
+def runner_continuity(previous, report, disk):
+    require(previous.get('mode') == 'runner-seed' and previous.get('status') == 'passed'
+            and previous.get('iso') == report['iso_sha256'] and previous.get('disk') == boot.identity(disk)
+            and previous.get('observed') == dict(export='confirmed', clean_halt=True, reclaims=9,
+                descendants=7, last_status=126, output=RUNNER_TEXT.decode()),
+            'runner cold requires the checked writer export')
+    transport = previous.get('transport', {})
+    require(transport.get('status') == 'complete' and transport.get('host_stop_confirmed')
+            and transport.get('group_absent') and transport.get('capture_complete')
+            and transport.get('terminal') == 'halt', 'runner writer cleanup unconfirmed')
+    return boot.written_native_media_snapshot(disk, previous['after'])
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
+    if mode in RUNNER_STAGES:
+        return check_runner(raw, mode, transport)
     if mode in TRUNCATE_INPUTS:
         return check_truncate(raw, mode)
     if mode in ('terminal', 'hangup', 'pipeline'):
@@ -1821,7 +1956,8 @@ def run_selected(args, image, report, configured, role):
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
-            before = (truncate_continuity(previous, report, disk) if mode == 'truncate-cold' else
+            before = (runner_continuity(previous, report, disk) if mode == 'runner-cold' else
+                      truncate_continuity(previous, report, disk) if mode == 'truncate-cold' else
                       boot.written_native_media_snapshot(disk, previous['after']))
         if make_pins is not None:
             choice = choice_continuity(make_pins, mode, None if args.fixture else previous, choice)
@@ -1874,7 +2010,7 @@ def run_selected(args, image, report, configured, role):
             variables.unlink()
             return result
         observed = check(raw, mode, transport, choice)
-        if mode in TRUNCATE_INPUTS:
+        if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES):
             result.update(status='passed', observed=observed)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']

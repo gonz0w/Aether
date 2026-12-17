@@ -106,6 +106,11 @@ def main():
     identity_flags = ['-DAEFD_PACKAGE_HASH', '-DAEFD_PACKAGE_QUERY', '-DAEFD_PACKAGE_IMPORT']
     if args.development_cc:
         identity_flags.append('-DAEFD_DEVELOPMENT_CC')
+        run('public-runner-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
+                                    SOURCE / 'development-public-runner-tests.c',
+                                    SOURCE.parent / 'command-runner/runner-parse.c',
+                                    '-o', work / 'public-runner-tests'])
+        run('public-runner', [work / 'public-runner-tests'])
     run('identity-build', [tools['clang']['path'], '-std=c17', '-Wall', '-Wextra', '-Werror',
                            *identity_flags, SOURCE / 'fd-process-identity-tests.c',
                            '-o', work / 'identity-tests'])

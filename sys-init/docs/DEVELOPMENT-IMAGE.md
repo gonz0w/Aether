@@ -706,6 +706,44 @@ to `new` again. Use `/bin/run < new` after success. Redirecting straight
 to `app` would truncate it before Make checks its timestamp. The direct
 command `/bin/cc < main.c > new` also works without Make.
 
+### Run a home program from Zsh
+
+On the compiler image, use `aether-run [--] NAME [ARG ...]` for a program
+built under `/home`. For example, after saving the program above as `app`,
+run these commands at the prompt.
+
+```sh
+aether-run --help
+aether-run --version
+aether-run app
+print $?
+```
+
+Expect 42 from the last command. The name must be a single filename of
+letters, digits, underscores, dots or hyphens. A leading dot or hyphen and
+consecutive dots are reserved. The name and up to three arguments may each
+use at most 31 bytes. After the name even `--help` and `""` are child data.
+Zsh supplies stdin, stdout and stderr, including any redirects. This
+builtin never searches PATH, selects a package or grants named files.
+See [the runner contract](../../userland/docs/AETHER-RUN.md) for startup
+and settlement details.
+
+Help and version return 0 on delivery. Invalid usage returns 64. An
+unavailable name or a known selection refusal returns 2. Runner I/O or
+result errors return 1. A normal program exit retains its value, including
+1, 2, 64 and 126.
+
+For the automated check use a fresh session, then use its verified export
+only after a successful first run and confirmed stop. Each offline run
+allows 330 seconds of work and 360 seconds including cleanup.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check runner-seed --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --qemu "$qemu" --check runner-cold
+```
+
 ### Build a program from multiple files
 
 With Make installed, use a fresh working set in `/home`. This example
@@ -1379,8 +1417,8 @@ one source from stdin.
 Each C file is compiled separately, then linked in memory by the same
 invocation. Define one external `int main(void)` or
 `int main(int argc, char **argv)`. Only Zsh can invoke `/bin/run`.
-Use `/bin/run app [args]` for a named snapshot, with up to seven nonempty
-arguments. The program sees `app` as `argv[0]` and can consume redirected
+Use `/bin/run app [args]` for a named snapshot, with up to seven arguments.
+Empty arguments are supported for flat home names without file grants. The program sees `app` as `argv[0]` and can consume redirected
 stdin, for example `/bin/run out --decimal < data > count`. Make recipes
 can invoke the compiler. Neither command adds a PATH search.
 
