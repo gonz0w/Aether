@@ -7,6 +7,15 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## In-place truncation of writable home files
+
+Cam approved [#370](https://github.com/gonz0w/Aether/issues/370) to let the
+development filesystem owner shrink a nonempty writable home file to zero
+on an existing redirection. Require the held file identity, its original
+home provenance and no live aliases. Preserve the name and generation.
+Exclude package files, arbitrary resizing, new commands, new budgets and
+installed images. Preserve unknown outcomes without replay.
+
 ## Foreground pipelines on the development console
 
 For [#368](https://github.com/gonz0w/Aether/issues/368) Cam approved extending

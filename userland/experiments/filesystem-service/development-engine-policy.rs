@@ -363,6 +363,93 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             }
         }
     }
+    /// Empty an existing held home file without replacing its object identity.
+    #[cfg(not(fs_installed_root))]
+    pub fn truncate_home(
+        &mut self,
+        peer: u64,
+        session: Session,
+        handle: Handle,
+    ) -> Result<Completion, Error> {
+        let index = self.open(peer, session, handle)?;
+        let file = self.handles[index].ok_or(Error::Stale)?;
+        let lease = self.import_guard.lease(file.node)?;
+        if file.node.kind != Kind::File
+            || !file.rights.contains(Rights::WRITE)
+            || !self.import_guard.home_directory(lease.parent)
+            || !self
+                .identity
+                .is_some_and(|id| id.credentials() == (1000, 1000))
+        {
+            return Err(Error::Denied);
+        }
+        if self.handles.iter().enumerate().any(|(at, open)| {
+            at != index && open.is_some_and(|v| v.node.identity() == file.node.identity())
+        }) {
+            return Err(Error::Backend(16));
+        }
+        let actual = self
+            .backend
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .lookup(lease.parent, lease.name())?;
+        let metadata = self
+            .backend
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .metadata(actual)?;
+        if actual.identity() != file.node.identity()
+            || actual.kind != Kind::File
+            || actual.size == 0
+            || actual.size > HOME_BYTES as u64
+            || metadata.node.object != actual.object
+            || metadata.node.generation != actual.generation
+            || metadata.node.size != actual.size
+            || metadata.links != 1
+            || metadata.parent != lease.parent.object
+            || metadata.uid != 1000
+            || metadata.gid != 1000
+            || metadata.node.mode != 0o100600
+        {
+            return Err(Error::Denied);
+        }
+        let completion = self.effect(ImportMutation::TruncateHome { node: actual })?;
+        let refreshed = (|| {
+            let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+            let node = backend.lookup(lease.parent, lease.name())?;
+            let metadata = backend.metadata(node)?;
+            if node.identity() != actual.identity()
+                || node.kind != Kind::File
+                || node.size != 0
+                || metadata.node.object != node.object
+                || metadata.node.generation != node.generation
+                || metadata.node.size != 0
+                || metadata.parent != lease.parent.object
+                || metadata.links != 1
+                || metadata.uid != 1000
+                || metadata.gid != 1000
+                || metadata.node.mode != 0o100600
+            {
+                return Err(Error::InvalidMetadata);
+            }
+            Ok(node)
+        })();
+        let node = match refreshed {
+            Ok(node) => node,
+            Err(_) => {
+                self.retire();
+                return Err(Error::WriteFailed(Completion {
+                    error: 5,
+                    ..completion
+                }));
+            }
+        };
+        self.handles[index].as_mut().ok_or(Error::Stale)?.node = node;
+        self.import_guard
+            .observe(lease.parent, lease.name(), node)?;
+        Ok(completion)
+    }
+
     pub fn import_mode(
         &mut self,
         _peer: u64,
@@ -481,6 +568,8 @@ mod development_tests {
         BeforeEffect,
         LostAfterEffect,
         WrongCompletion(Completion),
+        #[cfg(not(fs_installed_root))]
+        UnchangedTruncate,
     }
     struct Storage {
         effects: usize,
@@ -638,6 +727,13 @@ mod development_tests {
                 return Err(Lost);
             }
             match operation {
+                #[cfg(not(fs_installed_root))]
+                ImportMutation::TruncateHome { node } => {
+                    assert!(matches!(node.object, 5 | 12));
+                    if !matches!(self.publication_fault, PublicationFault::UnchangedTruncate) {
+                        self.size = 0;
+                    }
+                }
                 ImportMutation::Rename { child, .. } => {
                     if child.object == 4 {
                         self.published = true;
@@ -1416,6 +1512,169 @@ mod development_tests {
         assert_eq!(owner.mutation_attempts(), 1);
         assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
     }
+    #[cfg(not(fs_installed_root))]
+    fn truncate_file(owner: &mut Owner<Storage, Time>, admin: Attachment, home: Entry) -> Entry {
+        owner.backend.as_mut().unwrap().size = 9;
+        owner
+            .lookup(
+                1,
+                admin.session,
+                home.handle,
+                b"note",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap()
+    }
+
+    #[cfg(not(fs_installed_root))]
+    #[test]
+    fn development_truncate_preserves_identity_and_updates_the_existing_handle() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = truncate_file(&mut owner, admin, home);
+        let before = owner.handles[owner.open(1, admin.session, file.handle).unwrap()].unwrap();
+        let completion = owner.truncate_home(1, admin.session, file.handle).unwrap();
+        assert_eq!(
+            completion,
+            Completion {
+                error: 0,
+                txg: 1,
+                bytes_staged: 0,
+                state: 2
+            }
+        );
+        let current = owner.handles[owner.open(1, admin.session, file.handle).unwrap()].unwrap();
+        assert_eq!(current.node.identity(), before.node.identity());
+        assert_eq!(current.rights, before.rights);
+        assert_eq!(current.serial, before.serial);
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 0);
+        assert_eq!(owner.import_guard.lease(current.node).unwrap().node.size, 0);
+        assert_eq!(owner.mutation_attempts(), 1);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
+        // A repeated request cannot manufacture another successful mutation.
+        assert_eq!(
+            owner.truncate_home(1, admin.session, file.handle),
+            Err(Error::Denied)
+        );
+        assert_eq!(owner.mutation_attempts(), 1);
+        owner
+            .write(1, admin.session, file.handle, 0, b"new")
+            .unwrap();
+        assert_eq!(owner.stat(1, admin.session, file.handle).unwrap().size, 3);
+    }
+
+    #[cfg(not(fs_installed_root))]
+    #[test]
+    fn development_truncate_denies_aliases_wrong_rights_packages_stale_and_exhaustion() {
+        let (mut owner, admin, pkg, home) = setup();
+        let file = truncate_file(&mut owner, admin, home);
+        let alias = owner
+            .lookup(1, admin.session, home.handle, b"note", Rights::READ)
+            .unwrap();
+        assert_eq!(
+            owner.truncate_home(1, admin.session, file.handle),
+            Err(Error::Backend(16))
+        );
+        assert_eq!(
+            owner.truncate_home(1, admin.session, alias.handle),
+            Err(Error::Denied)
+        );
+        owner.close(1, admin.session, alias.handle).unwrap();
+        assert!(owner.truncate_home(2, admin.session, file.handle).is_err());
+        assert!(owner
+            .truncate_home(
+                1,
+                Session {
+                    epoch: admin.session.epoch + 1,
+                    ..admin.session
+                },
+                file.handle
+            )
+            .is_err());
+        assert!(owner
+            .truncate_home(
+                1,
+                admin.session,
+                Handle {
+                    serial: u64::MAX,
+                    ..file.handle
+                }
+            )
+            .is_err());
+        let candidate = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"candidate",
+                Rights::new(22).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            owner.truncate_home(1, admin.session, candidate.handle),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.truncate_home(1, admin.session, home.handle),
+            Err(Error::Denied)
+        );
+        owner.writes = MUTATION_LIMIT;
+        assert_eq!(
+            owner.truncate_home(1, admin.session, file.handle),
+            Err(Error::WriteLimit)
+        );
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        assert_eq!(owner.backend.as_ref().unwrap().size, 9);
+    }
+
+    #[cfg(not(fs_installed_root))]
+    #[test]
+    fn development_truncate_failed_or_uncertain_completion_retires_without_replay() {
+        for fault in [
+            PublicationFault::BeforeEffect,
+            PublicationFault::LostAfterEffect,
+            PublicationFault::UnchangedTruncate,
+            PublicationFault::WrongCompletion(Completion {
+                error: 0,
+                txg: 0,
+                bytes_staged: 0,
+                state: 2,
+            }),
+            PublicationFault::WrongCompletion(Completion {
+                error: 0,
+                txg: 1,
+                bytes_staged: 1,
+                state: 2,
+            }),
+            PublicationFault::WrongCompletion(Completion {
+                error: 28,
+                txg: 0,
+                bytes_staged: 0,
+                state: 0,
+            }),
+            PublicationFault::WrongCompletion(Completion {
+                error: 5,
+                txg: 1,
+                bytes_staged: 0,
+                state: 1,
+            }),
+        ] {
+            let (mut owner, admin, _pkg, home) = setup();
+            let file = truncate_file(&mut owner, admin, home);
+            owner.backend.as_mut().unwrap().publication_fault = fault;
+            assert!(owner.truncate_home(1, admin.session, file.handle).is_err());
+            assert!(owner.poisoned && owner.backend.is_none());
+            assert!(owner.handles.iter().all(Option::is_none));
+            assert_eq!(owner.mutation_attempts(), 1);
+            for _ in 0..2 {
+                assert_eq!(
+                    owner.truncate_home(1, admin.session, file.handle),
+                    Err(Error::Poisoned)
+                );
+                assert_eq!(owner.mutation_attempts(), 1);
+            }
+        }
+    }
+
     fn interrupted_publication(fault: PublicationFault, expected: Error, applied: bool) {
         let (mut owner, admin, pkg, _home) = setup();
         let file = owner

@@ -213,6 +213,23 @@ disk identity and stopped media hash against the previous clean export.
 A timeout, interruption or uncertain shutdown blocks automatic reuse. Retain
 the failure receipt and start a different disposable session.
 
+## In-place home file truncation
+
+Use the unconfigured base development image and a fresh disposable session.
+The writer checks a shorter overwrite, an empty file, append, refusal while
+a reader holds the same file and a subsequent successful write. Run the
+second command only after a passing writer, confirmed shutdown and export.
+The cold check requires the same ISO, disk identity and exported disk hash.
+Stop on any unexpected result and preserve the receipts.
+
+```sh
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/truncation" \
+  --qemu "$qemu" --check truncate --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/truncation" \
+  --qemu "$qemu" --check truncate-cold
+```
+
 ## List source files
 
 With `wc` installed, try this at the Zsh prompt in a fresh home with no
@@ -273,8 +290,9 @@ The vanilla fit remains available for comparison.
 - Use flat names of 1–64 bytes in `/home`. Files hold up to 4 KiB each
   (64 KiB and one level of project directories on the compiler image).
   `cat` is a Zsh helper for text. Rename requires a free destination and a
-  closed source. Overwrite of a nonempty file requires closed aliases and
-  uses unlink then create. An intervening failure can lose the old contents.
+  closed source. Overwrite of a nonempty file requires closed aliases.
+  The service truncates the held file in place, preserving its name and
+  identity. Later writes can still fail and leave empty or partial contents.
 - The [engine limits](../../userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md)
   include 80 mutations (96 with Make), 8192 filesystem requests and 20 observed objects.
   The compiler image allows 192 mutations, 16384 requests and 40 observed objects.
@@ -788,8 +806,8 @@ Named outputs must end in `.o` for compilation or `.a` for archiving.
 Programs use extensionless names other than `Makefile`. The committed
 compiler has one write-only open for that name. The filesystem checks a
 prior file's format and checksum before allowing same-kind replacement.
-Compilation and link failures leave the previous result alone. Truncation
-uses remove and create, so a storage failure can leave an absent or
+Compilation and link failures leave the previous result alone. After in-place
+truncation, a storage failure during writing can leave an empty or
 partial file. Check the status and move aside damaged output before
 rebuilding. Shell redirection still truncates first and lacks these checks.
 
