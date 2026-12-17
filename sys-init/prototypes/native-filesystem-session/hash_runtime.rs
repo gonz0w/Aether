@@ -27,6 +27,10 @@ mod removal_client;
 #[cfg(native_development)]
 #[path = "development_runtime.rs"]
 mod development;
+#[cfg(any(native_engine_restart, all(test, native_base_development)))]
+mod development_restart;
+#[cfg(all(native_engine_restart, any(not(native_base_development), native_engine_loss, native_installed)))]
+compile_error!("filesystem restart requires its own base development image");
 #[cfg(native_installed)]
 #[path = "first_boot.rs"]
 mod first_boot;
@@ -1158,13 +1162,9 @@ impl<K: AppControl> Runtime<K> {
         }
         Ok(caps)
     }
-    // Mounting and verifying the disk finishes before any application is polled.
-    #[cfg_attr(native_package_query, inline(never))]
-    fn provision(
-        &mut self,
-        work: &mut [u8; 4096],
-        #[cfg(native_package_query)] caches: filesystem_readonly::Caches<'static>,
-    ) -> Result<(), i64> {
+    // Each connection requires fresh channels and both epoch-bound greetings.
+    #[cfg_attr(not(native_engine_restart), inline(always))]
+    fn connect_engine(&mut self, generation: i64) -> Result<(), i64> {
         if self.engine != 0 || self.files_live {
             return Err(-16);
         }
@@ -1175,7 +1175,7 @@ impl<K: AppControl> Runtime<K> {
         self.engine_ends[0].owned = false;
         self.engine_ends[3].owned = false;
         let got = self.kernel.engine(caps[0], caps[3]);
-        if got != 0xb0000101 {
+        if got != (0xb0000001 | (generation << 8)) {
             if got < 0 {
                 self.engine_ends[0].owned = true;
                 self.engine_ends[3].owned = true;
@@ -1215,7 +1215,6 @@ impl<K: AppControl> Runtime<K> {
         io.installed_settings(&mut self.arguments)?;
         #[cfg(native_package_removal)]
         {
-            let _ = (work, caches);
             let request = &removal_client::AETHER_REMOVAL_REQUEST;
             let pin: &[u8; 32] = include_bytes!(env!("AETHER_REMOVAL_DIGEST"));
             self.removal_result = removal_client::exchange(&mut &mut io, request, pin)?;
@@ -1234,6 +1233,21 @@ impl<K: AppControl> Runtime<K> {
                 })
                 .map_err(fs)?;
             self.files_live = true;
+        }
+        Ok(())
+    }
+    // Mounting and verifying the disk finishes before any application is polled.
+    #[cfg_attr(native_package_query, inline(never))]
+    fn provision(
+        &mut self,
+        work: &mut [u8; 4096],
+        #[cfg(native_package_query)] caches: filesystem_readonly::Caches<'static>,
+    ) -> Result<(), i64> {
+        self.connect_engine(1)?;
+        #[cfg(native_package_removal)]
+        let _ = (work, caches);
+        #[cfg(not(native_package_removal))]
+        {
             if cfg!(native_package_hash_cold) {
                 self.phase = RunPhase::ColdAuth;
                 #[cfg(not(native_package_query))]
@@ -2543,11 +2557,8 @@ impl<K: AppControl> Runtime<K> {
         mode.cleanup(terminal, *who, true)?;
         Ok(())
     }
-    fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
-        #[cfg(all(native_package_import, native_package_hash_cold, not(native_development), not(native_package_removal)))]
-        {
-            self.mutations = self.files(|f| f.verify_outcome(work))?;
-        }
+    #[cfg_attr(not(native_engine_restart), inline(always))]
+    fn reclaim_engine(&mut self) -> Result<(), i64> {
         let engine = self.engine;
         #[cfg(not(native_package_removal))]
         self.files(|f| {
@@ -2566,10 +2577,27 @@ impl<K: AppControl> Runtime<K> {
             return Err(-5);
         }
         zero(self.ctl(0x20002, engine, 0)?.0)?;
-        if self.ctl(0x20001, engine, 0)?.0 != -9 {
+        Ok(())
+    }
+    #[inline(always)]
+    fn confirm_retired(&mut self) -> Result<(), i64> {
+        if self.ctl(0x20001, self.engine, 0)?.0 != -9 {
             return Err(-5);
         }
         self.engine = 0;
+        #[cfg(native_engine_restart)]
+        { self.files_live = false; }
+        Ok(())
+    }
+    fn finish(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        #[cfg(all(native_package_import, native_package_hash_cold, not(native_development), not(native_package_removal)))]
+        {
+            self.mutations = self.files(|f| f.verify_outcome(work))?;
+        }
+        #[cfg(native_engine_restart)]
+        self.exercise_restarts()?;
+        self.reclaim_engine()?;
+        self.confirm_retired()?;
         #[cfg(all(not(native_development), not(native_package_removal)))]
         self.oracle(work)?;
         #[cfg(native_package_removal)]

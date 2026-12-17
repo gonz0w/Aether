@@ -212,6 +212,11 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
+    restart = role_lock.get('mode') == 'development-engine-restart'
+    if restart != (b'AETHER FS RESTART v=1\n' in payloads['owner.bin']) or (restart and role != 'development'):
+        raise ValueError('engine restart Owner and development selection differ')
+    if restart and report is not None:
+        report.update(role='development-engine-restart')
     loss = role_lock.get('mode') == 'development-engine-loss'
     if loss != (b'AETHER FS STOP\n' in payloads['owner.bin']) or (loss and role != 'development'):
         raise ValueError('engine loss Owner and development selection differ')
@@ -602,6 +607,8 @@ def build(args, work, report):
         command.append('-Dnative-package-import=true')
     if args.role in DEVELOPMENT:
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
+    if report['role'] == 'development-engine-restart':
+        command.append('-Dnative-development-restart=true')
     if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc'):
         command.append('-Dnative-development-make=true')
     if args.role == 'development-cc':

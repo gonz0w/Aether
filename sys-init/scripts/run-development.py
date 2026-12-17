@@ -24,6 +24,7 @@ ROOT = boot.ROOT
 sys.path.insert(0, str(ROOT / 'pkg-mgr'))
 import development_bundle
 PROMPT = b'AETHER-ZSH> '
+RESTART_INPUT = b'print FS-SESSION; exit 0\r'
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
 RUN = b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r'
@@ -1119,10 +1120,63 @@ def check_make(text, mode, make_choice=None):
     require(text.count(b'\nGNU Make ') == 1 and re.search(pattern, text), 'wrong Make version or exit')
 
 
+def check_restart(raw, transport):
+    """Require the complete fixed session and three-generation lifecycle."""
+    raw = raw.replace(b'\r', b'')
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and transport.get('input_bytes') == len(RESTART_INPUT)
+            and raw.count(PROMPT) == 1 and b'AETHER PANIC:' not in raw
+            and b'NATIVE fault ' not in raw and b'AETHER HASH FAIL' not in raw
+            and b'AETHER FS STOP' not in raw and b'FS UNCERTAIN' not in raw,
+            'incomplete restart session or unexpected failure')
+    admits = list(re.finditer(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) .*$', raw, re.M))
+    terms = list(re.finditer(boot.TERMINAL, raw, re.M))
+    reclaims = list(re.finditer(boot.RECLAIM, raw, re.M))
+    expected = [(b'0', b'1'), (b'1', b'1'), (b'0', b'2'), (b'0', b'3')]
+    retired = [(b'1', b'1'), (b'0', b'1'), (b'0', b'2'), (b'0', b'3')]
+    require([row.groups() for row in admits] == expected
+            and len(admits) == raw.count(b'NATIVE MEMORY admitted ')
+            and [row.groups() for row in terms] == [(*who, b'1', b'0') for who in retired]
+            and len(terms) == raw.count(b'NATIVE terminal ')
+            and [row.groups() for row in reclaims] == retired,
+            'wrong restart admissions, terminal states or reclaims')
+    labels = [b'AETHER FS RESTART v=1', b'FS DENY used=0 cleanup=unknown started=0',
+              b'FS START used=1 cleanup=ok generation=2',
+              b'FS START used=2 cleanup=ok generation=3',
+              b'FS DENY used=2 cleanup=live started=0']
+    markers = []
+    for label in labels:
+        rows = list(re.finditer(rb'^' + re.escape(label) + rb'\r?$', raw, re.M))
+        require(len(rows) == 1, 'missing or duplicate restart result')
+        markers.append(rows[0])
+    require(raw.count(b'AETHER FS RESTART') == 1 and raw.count(b'FS START ') == 2
+            and raw.count(b'FS DENY ') == 2, 'unexpected restart result')
+    session = list(re.finditer(rb'^FS-SESSION\r?$', raw, re.M))
+    owner = list(re.finditer(rb'^' + OWNER.pattern, raw, re.M))
+    halt = list(re.finditer(rb'^NATIVE init halted ticks=\d+ idle=\d+ reclaimed=4\r?$', raw, re.M))
+    passed = list(re.finditer(rb'^AETHER NATIVE BLOCK PASS\r?$', raw, re.M))
+    require(len(session) == len(owner) == len(halt) == len(passed) == 1
+            and int(owner[0].group(1)) > 0 and owner[0].group(2) == b'0'
+            and raw.count(b'AETHER DEVELOPMENT OWNER') == raw.count(b'NATIVE init halted')
+                == raw.count(b'AETHER NATIVE BLOCK PASS') == 1,
+            'missing session result, Owner success or final halt')
+    prompt = re.search(re.escape(PROMPT), raw)
+    sequence = [admits[0], admits[1], prompt, session[0], terms[0], reclaims[0], markers[0],
+                terms[1], reclaims[1], markers[1], admits[2], markers[2], terms[2], reclaims[2], admits[3],
+                markers[3], markers[4], terms[3], reclaims[3], owner[0], halt[0], passed[0]]
+    require(all(left.end() <= right.start() for left, right in zip(sequence, sequence[1:])),
+            'restart lifecycle observations are out of order')
+    return dict(engine_generations=3, retries_used=2, reclaims=4, shell_admitted=True,
+                descendants=0, export='confirmed', clean_halt=True,
+                uncertain_cleanup_refused=True, exhausted_restart_refused=True)
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
+    if mode == 'engine-restart':
+        return check_restart(raw, transport)
     if mode in ('failure', 'engine-loss'):
         return boot.observe(raw, transport, 'engine-loss' if mode == 'engine-loss' else
                             'development-failure' if role == 'development' else 'failure', False)
@@ -1193,11 +1247,11 @@ def selection(args, mode):
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
-    if mode == 'engine-loss':
+    if mode in ('engine-loss', 'engine-restart'):
         require(not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                          getattr(args, 'zlib_archive', None))) and args.fixture is not None,
-                'engine-loss requires the base development test image and fresh fixture')
-        return 'development-engine-loss'
+                'engine test requires the base development test image and fresh fixture')
+        return 'development-' + mode
     require(sum((disk_profile, args.with_make, compiler, choices_profile)) <= 1,
             'choose one development profile')
     require((getattr(args, 'zlib_archive', None) is not None) == (mode == 'writer-source'),
@@ -1342,12 +1396,28 @@ def record_negative(stage, raw, transport, mode, result, disk, identity, *, role
         boot.write_json(stage / 'result.json', result)
 
 
+def record_restart(stage, raw, transport, result, disk, identity):
+    """Record the completed test without authorizing ordinary cold continuation."""
+    result['status'] = 'failed'
+    try:
+        result['observed'] = check(raw, 'engine-restart', transport)
+        require(boot.identity(disk) == identity, 'disk replaced')
+        result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+        result['status'] = 'passed'
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
+
+
 def run(args):
     session = args.session.absolute()
     mode = args.check or 'manual'
     role = selection(args, mode)
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
-              'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD}.get(mode, ())
+              'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
+              'engine-restart': (RESTART_INPUT,)}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
@@ -1478,13 +1548,17 @@ def run(args):
         result['transport'] = transport
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
-        if mode not in ('failure', 'engine-loss'):
+        if mode not in ('failure', 'engine-loss', 'engine-restart'):
             boot.write_json(stage / 'result.json', result)
         if package is not None:
             require(package_identity(package, disk, iso, choice_pin=choice_pin) == package_before,
                     'package media changed during the session')
         if mode in ('failure', 'engine-loss'):
             record_negative(stage, raw, transport, mode, result, disk, identity, role=role)
+            variables.unlink()
+            return
+        if mode == 'engine-restart':
+            record_restart(stage, raw, transport, result, disk, identity)
             variables.unlink()
             return
         check(raw, mode, transport, choice)
@@ -1511,13 +1585,13 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'engine-loss', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
-        parser.error('first, engine-loss and seed checks require --fixture')
+    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('first, engine-loss, engine-restart and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

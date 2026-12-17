@@ -201,6 +201,9 @@ def build(args, *, installed=None):
     if installed is not None and args.role != 'development':
         raise ValueError('installed build requires the original three-row service')
     loss = getattr(args, 'engine_loss', False)
+    restart = getattr(args, 'engine_restart', False)
+    if restart and (loss or args.role != 'development' or installed is not None):
+        raise ValueError('engine restart requires the base development test image')
     if loss and (args.role != 'development' or installed is not None):
         raise ValueError('engine loss requires the base development test image')
     inputs = load_inputs(args)
@@ -312,6 +315,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if restart and name == 'native_app_runtime':
+            cfg = [*cfg, 'native_engine_restart']
         if loss and name == 'native_app_runtime':
             cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
@@ -363,6 +368,8 @@ pub static LAYOUT: [u64; 2] =
     runtime, alignment = struct.unpack('<QQ', layout_bytes.read_bytes())
     if not 0 < runtime <= (32768 if hash_leaf else 4096) or alignment != 8:
         raise ValueError('Owner Runtime layout exceeds its workspace')
+    if restart != (b'AETHER FS RESTART v=1\n' in image):
+        raise ValueError('engine restart marker does not match Owner selection')
     if loss != (b'AETHER FS STOP\n' in image):
         raise ValueError('engine loss marker does not match Owner selection')
     (work / 'owner.bin').write_bytes(image)
@@ -393,6 +400,8 @@ pub static LAYOUT: [u64; 2] =
     if removal is not None:
         result.update(role='removal', removal_request_sha256=args.removal_request_sha256,
                       removal_from=removal[-2], removal_to=removal[-1])
+    if restart:
+        result.update(role='development-engine-restart')
     if loss:
         result.update(role='development-engine-loss')
     if installed is not None:
@@ -514,6 +523,10 @@ def check_hash_runtime(args):
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
         binary = work / (name + '-tests')
+        # Compile the normal library above, then exercise the opt-in client
+        # replacement path with controlled kernel replies in the test binary.
+        if name == 'native_app_runtime' and 'native_base_development' in cfg:
+            cfg = [*cfg, 'native_engine_restart']
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--test']
         for option in cfg + (['owner_control_host_trap'] if name == 'owner_control' else []):
@@ -630,7 +643,10 @@ def main():
     parser.add_argument('--zig', type=Path)
     parser.add_argument('--installed-settings', type=Path,
                         help='80-byte expected input for installed Runtime host controls only')
-    parser.add_argument('--engine-loss', action='store_true',
+    trial = parser.add_mutually_exclusive_group()
+    trial.add_argument('--engine-restart', action='store_true',
+                       help='test only, restart the filesystem after Zsh exits')
+    trial.add_argument('--engine-loss', action='store_true',
                         help='test only, stop the ready filesystem before shell admission')
     parser.add_argument('--wc-fit', type=Path)
     tools = parser.add_mutually_exclusive_group()
@@ -649,6 +665,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.engine_restart and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
+            parser.error('--engine-restart requires a base development image build')
         if args.engine_loss and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
             parser.error('--engine-loss requires a base development image build')
         removal_input(args)

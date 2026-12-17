@@ -76,6 +76,10 @@ pub fn build(b: *std.Build) void {
     const development_cc = b.option(bool, "native-development-cc", "Separate AENFS018 freestanding compiler development profile") orelse false;
     if (development_cc and (!development_make or development_disk or choice_encoded != null)) @panic("compiler development requires embedded Make capacity");
     options.addOption(bool, "native_development_cc", development_cc);
+    const development_restart = b.option(bool, "native-development-restart", "Private base development filesystem replacement") orelse false;
+    if (development_restart and (!live or !native_fs_session or !native_fs_application_profile or installed != null or development_make or development_disk or development_cc or choice_encoded != null or release_artifact))
+        @panic("filesystem replacement requires the private base development profile");
+    options.addOption(bool, "native_development_restart", development_restart);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
@@ -606,6 +610,12 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     test_step.dependOn(&b.addRunArtifact(fs_session_tests).step);
+    const restart_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("kernel/native_fs_restart.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) });
+    test_step.dependOn(&b.addRunArtifact(restart_tests).step);
     const channel_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("kernel/native_channel.zig"),
         .target = b.graph.host,

@@ -33,6 +33,17 @@ def compiler_file_limit(cls):
     return selected
 
 
+def restart_prelude(native):
+    """Reclaim-only harnesses keep the production default and have no disk grant."""
+    selector = next(line for line in native.splitlines() if line.startswith('const fs_restart = '))
+    return selector + """
+comptime { if (fs_restart) @compileError("OFFLINE_FS_RESTART"); }
+const block_retirement = @compileError("OFFLINE_FS_RETIREMENT");
+const restartChannelsClosed = @compileError("OFFLINE_FS_CHANNELS");
+const restartClientsGone = @compileError("OFFLINE_FS_CLIENTS");
+"""
+
+
 def af09_prelude(native):
     """Keep real default selection; unavailable enabled hooks fail compilation.
 
@@ -119,6 +130,8 @@ class NativeCleanup(unittest.TestCase):
         reclaim = block(native, '        0x20002 => {')
         scaffold = '''const std = @import("std");
 const options = @import("build_options");
+const FsRoles = @compileError("OFFLINE_FS_ROLES");
+const block_closed = @compileError("OFFLINE_FS_BLOCK");
 const Frame = struct {};
 const Reset = struct {
     value: u8 = 9,
@@ -166,7 +179,7 @@ fn aliases(s: *State, detach: bool) void {
 fn publishSustained() void { require(!states[0].admitted and reclaimed == 1); }
 fn result(_: *State, value: i64) void { response = value; }
 '''
-        source = scaffold + af09_prelude(native) + formatter + '\nfn finishTail() *const Frame {\nconst s = &states[0];\n' + tail
+        source = scaffold + restart_prelude(native) + af09_prelude(native) + formatter + '\nfn finishTail() *const Frame {\nconst s = &states[0];\n' + tail
         source += 'return select();\n}\nfn reclaim() *const Frame {\n'
         source += 'const slot: usize = 0; const s = &states[slot]; const caller = &states[2];\n'
         source += 'switch (@as(u64, 0x20002)) {\n' + reclaim + ',\nelse => unreachable,\n}\nreturn select();\n}\n'

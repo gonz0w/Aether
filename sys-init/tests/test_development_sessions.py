@@ -16,7 +16,88 @@ development = importlib.import_module('run-development')
 from test_persistent_zsh_run import ENGINE, FAILURE, HOST
 
 
+def restart_uart():
+    def admit(slot, generation):
+        return f'NATIVE MEMORY admitted slot={slot} generation={generation} used=1 remaining=1\n'.encode()
+    def retire(slot, generation, reclaimed):
+        return (f'NATIVE terminal slot={slot} generation={generation} kind=1 detail=0\n'
+                f'NATIVE CLEANUP v=1 slot={slot} generation={generation} phase=7 selected=6 pages=8192 reclaimed={reclaimed}\n').encode()
+    return (admit(0, 1) + admit(1, 1) + b'AETHER-ZSH> print FS-SESSION; exit 0\nFS-SESSION\n'
+            + retire(1, 1, 1) + b'AETHER FS RESTART v=1\n' + retire(0, 1, 2)
+            + b'FS DENY used=0 cleanup=unknown started=0\n' + admit(0, 2)
+            + b'FS START used=1 cleanup=ok generation=2\n' + retire(0, 2, 3) + admit(0, 3)
+            + b'FS START used=2 cleanup=ok generation=3\nFS DENY used=2 cleanup=live started=0\n'
+            + retire(0, 3, 4)
+            + b'AETHER DEVELOPMENT OWNER v=1 requests=30 descendants=0 root_status=0 pipe_cleanup=0 mode_cleanup=0\n'
+            + b'NATIVE init halted ticks=30 idle=2 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
+
+
 class DevelopmentSessions(unittest.TestCase):
+    def test_restart_requires_the_complete_session_and_retirement_sequence(self):
+        raw = restart_uart()
+        host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=len(development.RESTART_INPUT))
+        result = development.check(raw, 'engine-restart', host)
+        self.assertEqual((result['retries_used'], result['engine_generations'], result['reclaims']), (2, 3, 4))
+        self.assertEqual(result['export'], 'confirmed')
+        self.assertEqual(development.check(raw.replace(b'\n', b'\r\n'), 'engine-restart', host), result)
+        for before, after in ((b'descendants=0', b'descendants=1'), (b'root_status=0', b'root_status=1'),
+                              (b'kind=1 detail=0', b'kind=3 detail=143'),
+                              (b'cleanup=unknown started=0', b'cleanup=ok started=1'),
+                              (b'used=2 cleanup=live', b'used=1 cleanup=live'),
+                              (b'phase=7', b'phase=6'), (b'FS-SESSION\nNATIVE terminal', b'NATIVE terminal'),
+                              (b'reclaimed=4\nAETHER', b'reclaimed=3\nAETHER'),
+                              (b'slot=0 generation=3', b'slot=0 generation=4'),
+                              (b'FS START used=1 cleanup=ok generation=2\n', b'')):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                development.check(raw.replace(before, after), 'engine-restart', host)
+        for extra in (b'AETHER-ZSH> ', b'AETHER PANIC: fail\n', b'NATIVE fault slot=0\n',
+                      b'AETHER FS RESTART v=1\n', b'FS DENY used=2 cleanup=live started=0\n',
+                      b'AETHER NATIVE BLOCK PASS\n'):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                development.check(raw + extra, 'engine-restart', host)
+        marker = b'FS DENY used=0 cleanup=unknown started=0\n'
+        with self.assertRaises(ValueError):
+            development.check(marker + raw.replace(marker, b''), 'engine-restart', host)
+        for key in ('host_stop_confirmed', 'group_absent', 'capture_complete', 'stdout_eof', 'stderr_eof'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                development.check(raw, 'engine-restart', dict(host, **{key: False}))
+        for changed in (dict(terminal='startup-failure'), dict(input_bytes=0)):
+            with self.assertRaises(ValueError):
+                development.check(raw, 'engine-restart', host | changed)
+
+    def test_restart_requires_a_fresh_base_fixture_and_has_one_scripted_command(self):
+        args = SimpleNamespace(with_make=False, fixture=Path('fixture'))
+        self.assertEqual(development.selection(args, 'engine-restart'), 'development-engine-restart')
+        self.assertEqual(development.RESTART_INPUT, b'print FS-SESSION; exit 0\r')
+        for changed in (dict(fixture=None), dict(with_make=True), dict(with_cc=True),
+                        dict(with_package_disk=True), dict(with_make_choices=True),
+                        dict(package_disk=Path('package')), dict(make_choice='lean')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                development.selection(SimpleNamespace(**(vars(args) | changed)), 'engine-restart')
+
+    def test_restart_receipt_never_publishes_an_ordinary_export(self):
+        raw = restart_uart()
+        host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=len(development.RESTART_INPUT))
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp).resolve()
+            disk = stage / 'disk'
+            disk.write_bytes(b'disk')
+            identity = development.boot.identity(disk)
+            with patch.object(development.boot, 'written_native_media_snapshot', return_value={'sha256': 'b' * 64}):
+                development.record_restart(stage, raw, host, {'mode': 'engine-restart'}, disk, identity)
+            result = json.loads((stage / 'result.json').read_text())
+            self.assertEqual(result['status'], 'passed')
+            self.assertEqual(result['after'], 'b' * 64)
+            self.assertEqual(result['observed']['engine_generations'], 3)
+            self.assertFalse((stage / 'export.json').exists())
+            failed = stage / 'unknown'
+            failed.mkdir()
+            with patch.object(development.boot, 'written_native_media_snapshot') as snapshot, self.assertRaises(ValueError):
+                development.record_restart(failed, raw, host | {'group_absent': False}, {}, disk, identity)
+            snapshot.assert_not_called()
+            self.assertEqual(json.loads((failed / 'result.json').read_text())['status'], 'failed')
+            self.assertFalse((failed / 'export.json').exists())
+
     def test_loss_and_blank_startup_require_ordered_confirmed_cleanup(self):
         host = dict(HOST, terminal='startup-failure', capture_complete=True)
         blank = FAILURE.replace(b'AETHER PANIC:', b'FS RECLAIMED\nAETHER PANIC:')
