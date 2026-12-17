@@ -1014,6 +1014,15 @@ fn select() *const Frame {
         af09Refresh();
         if (!idle and !states[active].on_child and af09Blocked(active)) rotate();
     }
+    if (@hasDecl(@import("build_options"), "native_development_terminal") and @import("build_options").native_development_terminal) {
+        if (terminalForegroundChild(active) and states[active].context().signal_mask & 2 == 0 and
+            states[active].signal_actions.pending & 2 != 0 and
+            (states[active].signal_actions.action(2) catch unreachable) == .default)
+        {
+            finishForegroundChild(active);
+            rotate();
+        }
+    }
     const s = &states[active];
     asm volatile ("mov %[p], %%cr3"
         :
@@ -1485,6 +1494,8 @@ fn deliverPending(s: *State, frame: *const Frame, explicit: bool) error{Delivery
     const selected = s.signal_actions.peek(s.context().signal_mask) orelse {
         return null;
     };
+    // The default console SIGINT retires at selection after mask restoration.
+    if (!explicit and selected.action == .default and selected.signal == 2 and terminalForegroundChild(active)) return null;
     if (!explicit and selected.action != .handler) {
         if (@hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe and selected.signal == 2 and selected.action == .default) return error.DeliveryFailed;
         return null;
@@ -3047,7 +3058,8 @@ fn blockOperation(f: *const Frame) *const Frame {
                 return select();
             }
             if (fs_restart and (region_start != 8 or count != 2097152 or rights != 7 or
-                (lookup(f.rsi) orelse workerCount()) != FsRoles.engine_slot or states[FsRoles.engine_slot].generation != 1)) {
+                (lookup(f.rsi) orelse workerCount()) != FsRoles.engine_slot or states[FsRoles.engine_slot].generation != 1))
+            {
                 result(s, -13);
                 return select();
             }
@@ -4113,6 +4125,12 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     if (@import("build_options").native_signal_actions) s.signal_actions = s.signal_actions.forImage();
     load(s, bytes, &image, &bootstrap, slot);
     s.execution = next;
+    if (@hasDecl(@import("build_options"), "native_development_terminal") and @import("build_options").native_development_terminal) {
+        // The selected direct-tool launch policy starts SIGINT with its default
+        // disposition and unblocked. Later transaction masks remain authoritative.
+        _ = s.signal_actions.install(2, .default) catch unreachable;
+        s.execution.signal_mask &= ~@as(u64, 2);
+    }
     launchStack(s, &args, &image);
     s.ready = false;
     s.import_find = if (comptime importEnabled()) args.role == 3 else false;
@@ -4244,6 +4262,43 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
     return select();
 }
 
+// Only the opt-in base console may target a committed direct child. The
+// authenticated Rust owner holds foreground policy, never a numeric group ID.
+fn terminalForegroundChild(slot: usize) bool {
+    if (!@hasDecl(@import("build_options"), "native_development_terminal") or !@import("build_options").native_development_terminal) return false;
+    if (slot < 2 or slot > hashLastSlot() or !hashRootValid()) return false;
+    const root = &states[1];
+    const child = &states[slot];
+    return child.admitted and !child.terminal and child.ready and
+        child.parent_pid == root.generation * states.len + 2 and
+        child.tty_signal_owner_generation == null and
+        appBindingValid(&child.app_binding, slot, child.generation, child.admitted, child.terminal, child.app_binding.clock) and
+        child.app_binding.reader == root.app_binding.reader and child.app_binding.writer == root.app_binding.writer and child.app_binding.epoch == root.app_binding.epoch and
+        child.image_commit.sequence != 0 and child.image_commit.image == 0xc004 and !child.image_commit.pending;
+}
+
+// Completes only the checked foreground child. Pending signal state and
+// execution backing retire through the ordinary stopped-context path.
+fn finishForegroundChild(slot: usize) void {
+    const target = &states[slot];
+    if (channel_profile) closeChannels(slot);
+    target.status = 2;
+    target.terminal_kind = 4;
+    target.terminal = true;
+    target.revision += 1;
+    if (io_profile) {
+        target.stream_closed = @splat(true);
+        target.input.reader_closed = true;
+    }
+    target.memory_cap = 0;
+    target.entropy_grant.selector = 0;
+    stopContexts(target);
+    notifyParent(target);
+    publishSustained();
+    var note: [100]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&note, "NATIVE terminal slot={d} generation={d} kind=4 detail=2\n", .{ slot, target.generation }) catch unreachable);
+}
+
 // One selected relationship, recorded by ordinary app admission. IF=0 spans
 // current disposition classification and pending-bit publication; no lease.
 fn ttySignalOperation(f: *const Frame) *const Frame {
@@ -4273,11 +4328,27 @@ fn ttySignalOperation(f: *const Frame) *const Frame {
         result(caller, -3);
         return select();
     }
+    const foreground_child = terminalForegroundChild(slot);
     if (!processSlot(slot) or threadedSlot(slot) or
-        target.tty_signal_owner_generation != caller.generation or
+        (!foreground_child and target.tty_signal_owner_generation != caller.generation) or
         !target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock))
     {
         result(caller, -13);
+        return select();
+    }
+    if (foreground_child and (target.signal_actions.action(2) catch unreachable) == .default) {
+        // Preserve a masked occurrence until this exact child is selected with
+        // SIGINT unblocked. No target is executed inside the owner's syscall.
+        if (target.context().signal_mask & 2 != 0) {
+            const outcome: i64 = if (f.rdx == 0 or target.signal_actions.pending & 2 == 0) 1 else 2;
+            if (f.rdx == 1) target.signal_actions.post(2) catch unreachable;
+            result(caller, outcome);
+            return select();
+        }
+        if (f.rdx == 1) {
+            finishForegroundChild(slot);
+        }
+        result(caller, 3);
         return select();
     }
     const outcome = target.signal_actions.ttySigint(f.rdx == 1) catch {

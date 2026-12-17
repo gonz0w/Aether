@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def assemble(work, tools, engine, shell, owner, role='development', choices=None, engine_loss=False, engine_restart=False,
-             services=None):
+             services=None, terminal=False):
     inputs = work / 'inputs'
     inputs.mkdir(mode=0o700)
     members = {}
@@ -39,6 +39,10 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
         if role != 'development' or engine_loss or bool(retries) != engine_restart:
             raise ValueError('serial boot plan conflicts with development selection')
         entry['serial_boot'] = services
+    if terminal:
+        if role != 'development' or engine_loss or engine_restart or services is not None or b'AETHER TTY SESSION v=1\n' not in members['owner.bin']:
+            raise ValueError('missing dedicated terminal Owner')
+        lock['roles'][role]['mode'] = 'development-terminal'
     if engine_restart:
         if role != 'development' or engine_loss or b'AETHER FS RESTART v=1\n' not in members['owner.bin']:
             raise ValueError('missing dedicated engine restart Owner')
@@ -66,6 +70,7 @@ def main():
     parser.add_argument('--sources', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--with-terminal', action='store_true', help='enable framed terminal input and foreground commands')
     selection.add_argument('--services', type=Path, metavar='PLAN',
                            help='bind the serial service plan to the base image')
     selection.add_argument('--engine-restart', action='store_true',
@@ -161,6 +166,8 @@ def main():
             '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
         tools_fit = ('--pair-fit', work / 'pair-fit')
     make_args = ('--engine-loss',) if args.engine_loss else ('--engine-restart',) if args.engine_restart else ()
+    if args.with_terminal:
+        make_args += ('--with-terminal',)
     if embedded:
         run(HERE / 'build-development-make.py', '--work', work / 'make-fit',
             '--tools-lock', lock, '--sdk', sdk, '--archive', sources / 'make-4.4.1.tar.gz')
@@ -183,7 +190,7 @@ def main():
         '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
     assemble(work, tools, engine, shell, owner, role, choices=choices, engine_loss=args.engine_loss,
-             engine_restart=args.engine_restart, services=services)
+             engine_restart=args.engine_restart, services=services, terminal=args.with_terminal)
 
 
 if __name__ == '__main__':

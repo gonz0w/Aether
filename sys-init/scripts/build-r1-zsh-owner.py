@@ -203,6 +203,9 @@ def build(args, *, installed=None):
     loss = getattr(args, 'engine_loss', False)
     restart = getattr(args, 'engine_restart', False)
     configured = getattr(args, 'serial_boot', False)
+    terminal = getattr(args, 'with_terminal', False)
+    if terminal and (args.role != 'development' or installed is not None or loss or restart or configured):
+        raise ValueError('terminal requires the base development Owner')
     if configured and (loss or args.role != 'development' or installed is not None):
         raise ValueError('serial boot requires the base development Owner')
     if restart and (loss or args.role != 'development' or installed is not None):
@@ -318,6 +321,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if terminal and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
         if configured and name == 'native_app_runtime':
             cfg = [*cfg, 'native_serial_boot']
         if restart and name == 'native_app_runtime':
@@ -409,6 +414,8 @@ pub static LAYOUT: [u64; 2] =
     if removal is not None:
         result.update(role='removal', removal_request_sha256=args.removal_request_sha256,
                       removal_from=removal[-2], removal_to=removal[-1])
+    if terminal:
+        result.update(role='development-terminal')
     if restart:
         result.update(role='development-engine-restart')
     if loss:
@@ -505,6 +512,8 @@ def check_hash_runtime(args):
     rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role,
                            installed=args.installed_settings is not None))
     for name, source, edition, cfg, dependencies in rows:
+        if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
         if name in (None, 'owner_entry'):
             continue
         output = work / ('lib' + name + '.rlib')
@@ -531,10 +540,12 @@ def check_hash_runtime(args):
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
+        if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
         binary = work / (name + '-tests')
         # Compile the normal library above, then exercise the opt-in client
         # replacement path with controlled kernel replies in the test binary.
-        if name == 'native_app_runtime' and 'native_base_development' in cfg:
+        if name == 'native_app_runtime' and 'native_base_development' in cfg and 'native_development_terminal' not in cfg:
             cfg = [*cfg, 'native_engine_restart']
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--test']
@@ -655,6 +666,7 @@ def main():
     trial = parser.add_mutually_exclusive_group()
     parser.add_argument('--serial-boot', action='store_true',
                         help='use the configured serial development lifecycle')
+    trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
     trial.add_argument('--engine-restart', action='store_true',
                        help='test only, restart the filesystem after Zsh exits')
     trial.add_argument('--engine-loss', action='store_true',
@@ -676,6 +688,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.with_terminal and (args.role != 'development' or args.serial_boot or args.host_tests):
+            parser.error('--with-terminal requires the base development Owner')
         if args.serial_boot and (args.role != 'development' or args.runtime_host_tests or args.host_tests or args.engine_loss):
             parser.error('--serial-boot requires a base development image build')
         if args.engine_restart and (args.role != 'development' or args.runtime_host_tests or args.host_tests):

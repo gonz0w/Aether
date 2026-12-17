@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 import os
+import errno
 import re
 import resource
 import select
@@ -23,6 +24,23 @@ STARTUP_FAILURE = b'AETHER PANIC: native supervisor terminated'
 HALT = re.compile(rb'(?:\A|\n)NATIVE init halted ticks=[0-9]+ idle=[0-9]+ '
                   rb'reclaimed=[0-9]+\nAETHER NATIVE BLOCK PASS\n')
 LIMITS = {'stdout': 65536, 'stderr': 4 * 1024 * 1024}
+TTY_FOREGROUND = b'AETHER TTY FOREGROUND v=1\n'
+TTY_HANGUP = b'\xff\x00'
+TERMINAL_INPUTS = (
+    b'pkg import; print "IMPORT $?"\r',
+    b'/pkg/bytecount --decimal; print "TTYCOUNT $?"\r',
+    b'abc\r\x04',
+    b'/pkg/bytecount --decimal; print "TTYINT $?"\r',
+    b'\x03',
+    b'print -u2 TTYERR; print TTYAFTER; exit 0\r',
+)
+TERMINAL_MARKERS = (PROMPT, PROMPT, TTY_FOREGROUND, PROMPT, TTY_FOREGROUND, PROMPT)
+
+
+def frame_input(data):
+    return data.replace(b'\xff', b'\xff\xff')
+
+
 IMPORT_TIMING_PREFIXES = (b'NATIVE MEMORY admitted slot=', b'NATIVE terminal slot=',
                           b'NATIVE CLEANUP v=1 slot=')
 
@@ -38,17 +56,25 @@ def terminal(manual):
         raise ValueError('manual serial input requires foreground ownership')
     mode = termios.tcgetattr(0)
     blocking = os.get_blocking(1)
+    restoration = {'restored': False}
     try:
         tty.setraw(0, termios.TCSANOW)
         os.set_blocking(1, False)
-        yield
+        yield restoration
     finally:
-        try:
-            os.set_blocking(1, blocking)
-        finally:
-            termios.tcsetattr(0, termios.TCSANOW, mode)
-            # Leave queued guest keystrokes out of the restored host shell.
-            termios.tcflush(0, termios.TCIFLUSH)
+        errors = []
+        for name, restore in (
+                ('output flags', lambda: os.set_blocking(1, blocking)),
+                ('terminal modes', lambda: termios.tcsetattr(0, termios.TCSANOW, mode)),
+                ('pending input', lambda: termios.tcflush(0, termios.TCIFLUSH))):
+            try:
+                restore()
+            except (OSError, termios.error) as error:
+                errors.append(name + ': ' + str(error))
+        restoration['restored'] = not errors
+        if errors:
+            restoration['errors'] = errors
+            raise OSError('host terminal restoration unconfirmed: ' + ', '.join(errors))
 
 
 @contextmanager
@@ -88,15 +114,18 @@ def exited(child):
 
 
 class Transfer:
-    def __init__(self, child, record, manual, stdout_limit=LIMITS['stdout'], *, timing_started=None):
+    def __init__(self, child, record, manual, stdout_limit=LIMITS['stdout'], *, timing_started=None, framed=False):
         self.child = child
         self.record = record
         self.manual = manual
+        self.framed = framed
+        self.input_ended = False
         self.sources = {child.stdout.fileno(): 'stdout', child.stderr.fileno(): 'stderr'}
         self.data = {name: bytearray() for name in LIMITS}
         self.stdout_limit = stdout_limit
         self.overflow = set()
         self.displayed = 0
+        self.display_disabled = False
         self.pending = b''
         self.input_fd = child.stdin.fileno() if child.stdin is not None else None
         self.timing_started = timing_started
@@ -115,11 +144,11 @@ class Transfer:
     def pump(self, deadline, *, operator_input=False, display=True):
         reads = list(self.sources)
         writes = []
-        if operator_input and not self.pending:
+        if operator_input and not self.pending and not self.input_ended:
             reads.append(0)
         if self.pending:
             writes.append(self.input_fd)
-        if display and self.manual and self.displayed < len(self.uart):
+        if display and self.manual and not self.display_disabled and self.displayed < len(self.uart):
             writes.append(1)
         readable, writable, _ = select.select(reads, writes, [], min(.05, max(0, deadline - time.monotonic())))
         if time.monotonic() >= deadline:
@@ -134,10 +163,18 @@ class Transfer:
             block = os.read(fd, 4096)
         except BlockingIOError:
             return
+        except OSError as error:
+            if fd == 0 and self.manual and self.framed and error.errno == errno.EIO:
+                self.hangup()
+                return
+            raise
         if fd == 0:
             if not block:
-                raise OSError('operator input ended before guest shutdown')
-            self.pending = block
+                if not self.framed:
+                    raise OSError('operator input ended before guest shutdown')
+                self.hangup()
+                return
+            self.pending = frame_input(block) if self.framed else block
             return
         name = self.sources[fd]
         elapsed = (time.monotonic() - self.timing_started
@@ -169,22 +206,41 @@ class Transfer:
                 at = self.timing_line_start = end + 1
             timing['last_complete_line_offset'] = self.timing_line_start
 
+    def hangup(self):
+        if self.manual:
+            self.display_disabled = True
+            self.record['display_abandoned'] = True
+        if not self.input_ended:
+            self.pending += TTY_HANGUP
+            self.input_ended = True
+            self.record['hangup_sent'] = False
+
     def write(self, fd):
         try:
             if fd == 1:
+                if self.display_disabled:
+                    return
                 self.displayed += os.write(fd, self.uart[self.displayed:self.displayed + 4096])
             else:
                 count = os.write(fd, self.pending)
                 self.pending = self.pending[count:]
+                if self.input_ended and not self.pending:
+                    self.record['hangup_sent'] = True
                 self.record['input_bytes'] += count
                 if not self.manual:
                     self.record['input_stages'][-1]['accepted_bytes'] += count
         except BlockingIOError:
             return
+        except OSError as error:
+            if fd == 1 and self.manual and self.framed and error.errno in (errno.EIO, errno.EPIPE, errno.ENXIO):
+                self.record['display_error'] = str(error)
+                self.hangup()
+                return
+            raise
 
 
 def run_session(transfer, started, deadline, manual, failure, inputs, pending_signal,
-                ready_marker=PROMPT, session_seconds=SESSION_SECONDS):
+                ready_marker=PROMPT, session_seconds=SESSION_SECONDS, terminal_check=None):
     record = transfer.record
     prompt_by = started + FIRST_PROMPT_SECONDS
     active_until = min(deadline, started + session_seconds) - STOP_SECONDS
@@ -192,7 +248,11 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
     stage = 0
     while True:
         if pending_signal:
-            raise RuntimeError('host signal ' + str(pending_signal[0]))
+            if transfer.framed and pending_signal == [signal.SIGHUP]:
+                transfer.hangup()
+                pending_signal.clear()
+            else:
+                raise RuntimeError('host signal ' + str(pending_signal[0]))
         if transfer.overflow:
             raise ValueError('serial capture limit exceeded')
         now = time.monotonic()
@@ -215,20 +275,26 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
         if not transfer.sources or exited(transfer.child):
             raise RuntimeError('emulator exited before terminal marker')
 
-        prompt = raw.find(ready_marker, prompt_cursor)
+        marker = TERMINAL_MARKERS[stage] if terminal_check == 'terminal' and stage < len(inputs) else ready_marker
+        prompt = raw.find(marker, prompt_cursor)
         if prompt >= 0:
             if failure:
                 raise RuntimeError('unexpected prompt during storage startup failure')
             if 'first_prompt_offset' not in record:
                 record.update(first_prompt_offset=prompt, first_prompt_seconds=now - started)
             if stage < len(inputs):
-                if transfer.pending or raw.find(ready_marker, prompt + len(ready_marker)) >= 0:
+                if transfer.pending or raw.find(marker, prompt + len(marker)) >= 0:
                     raise RuntimeError('guest prompt repeated before input was accepted')
                 record['input_stages'].append({'prompt_offset': prompt, 'uart_offset': len(raw),
                                                'input_bytes': len(inputs[stage]), 'accepted_bytes': 0})
-                transfer.pending = inputs[stage]
+                data = inputs[stage]
+                transfer.pending = (TTY_HANGUP if terminal_check == 'hangup' else
+                                    frame_input(data) if transfer.framed else data)
+                if terminal_check == 'hangup':
+                    transfer.input_ended = True
+                    record['hangup_sent'] = False
                 stage += 1
-            prompt_cursor = prompt + len(ready_marker)
+            prompt_cursor = prompt + len(marker)
         until = active_until if 'first_prompt_offset' in record else min(active_until, prompt_by)
         transfer.pump(until, operator_input=manual and 'first_prompt_offset' in record)
 
@@ -269,13 +335,19 @@ def stop(child, transfer, record, owned, deadline):
     if transfer is not None:
         while transfer.sources and time.monotonic() < deadline:
             transfer.pump(deadline, display=False)
-        while transfer.manual and transfer.displayed < len(transfer.uart) and time.monotonic() < deadline:
+        while transfer.manual and not transfer.display_disabled and transfer.displayed < len(transfer.uart) and time.monotonic() < deadline:
             transfer.pump(deadline)
 
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
-            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False):
+            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None):
     """Run one reviewed command. Return observed UART and host transport facts."""
+    if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup'):
+        raise ValueError('invalid framed terminal selection')
+    if terminal_check is not None and (not framed or manual or failure):
+        raise ValueError('terminal checks require scripted framed input')
+    if terminal_check == 'terminal' and inputs != TERMINAL_INPUTS or terminal_check == 'hangup' and inputs != (TTY_HANGUP,):
+        raise ValueError('unexpected terminal check input')
     if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
         raise ValueError('invalid serial stdout limit')
     if type(import_timing) is not bool or import_timing and (manual or failure or inputs):
@@ -286,7 +358,7 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         raise ValueError('select one serial input mode')
     if type(compiler_manual) is not bool or compiler_manual and not manual:
         raise ValueError('extended compiler session requires manual input')
-    if any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
+    if terminal_check is None and any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
            and item != INTERRUPT_CHECK)
            for item in inputs):
         raise ValueError('invalid fixed serial input')
@@ -296,14 +368,14 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
     session_seconds, total_seconds = (900, 930) if compiler_manual else (SESSION_SECONDS, TOTAL_SECONDS)
     started = time.monotonic()
     deadline = started + total_seconds
-    child = transfer = None
+    child = transfer = host_terminal = None
     owned = False
     record = dict(status='failed', terminal=None, group_absent=False, host_stop_confirmed=False,
                   stdout_eof=False, stderr_eof=False, stop_signal_sent=False, input_bytes=0,
                   input_stages=[], qemu_process_file_limit=file_limit, stdout_limit_bytes=stdout_limit)
     record.update(session_seconds=session_seconds, total_seconds=total_seconds)
     try:
-        with interrupts() as pending_signal, terminal(manual):
+        with interrupts() as pending_signal, terminal(manual) as host_terminal:
             try:
                 child = subprocess.Popen(argv, stdin=subprocess.PIPE if manual or inputs else subprocess.DEVNULL,
                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -312,7 +384,7 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                                          env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
                 record['pid'] = child.pid
                 transfer = Transfer(child, record, manual, stdout_limit,
-                                    timing_started=started if import_timing else None)
+                                    timing_started=started if import_timing else None, framed=framed)
                 pgid, sid = os.getpgid(child.pid), os.getsid(child.pid)
                 record.update(pgid=pgid, sid=sid)
                 owned = pgid == sid == child.pid and child.pid != os.getpgrp()
@@ -321,7 +393,7 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                 if child.stdin is not None:
                     os.set_blocking(child.stdin.fileno(), False)
                 record['terminal'] = run_session(transfer, started, deadline, manual, failure, inputs,
-                                                 pending_signal, ready_marker, session_seconds)
+                                                 pending_signal, ready_marker, session_seconds, terminal_check)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 record['error'] = str(error)
             finally:
@@ -334,9 +406,11 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                     finally:
                         child.stdout.close()
                         child.stderr.close()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, termios.error) as error:
         record['terminal_error'] = str(error)
 
+    if host_terminal is not None:
+        record['host_terminal'] = host_terminal
     raw = bytes(transfer.uart) if transfer is not None else b''
     if transfer is not None:
         record['capture_overflow'] = sorted(transfer.overflow)
@@ -349,7 +423,9 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         transfer is not None and not transfer.overflow and record['stdout_eof'] and record['stderr_eof']
     )
     if (record['terminal'] and record['host_stop_confirmed'] and record['capture_complete']
-            and record['stop_signal_sent'] and record.get('display_complete', True)
+            and record['stop_signal_sent']
+            and (record.get('display_complete', True)
+                 or framed and record.get('hangup_sent') and record.get('display_abandoned'))
             and not any(key in record for key in ('error', 'stop_error', 'terminal_error'))
             and record['elapsed_seconds'] < total_seconds):
         record['status'] = 'complete'

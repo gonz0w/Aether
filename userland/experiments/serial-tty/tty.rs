@@ -356,7 +356,7 @@ impl Terminal {
             return Err(self.poison());
         }
         if completion.stop == Stop::End {
-            self.disconnected = true;
+            self.disconnect();
         }
         if completion.count > 0 {
             return Ok(completion.count);
@@ -529,6 +529,9 @@ impl Terminal {
             let len = self.buffered.tx_len;
             let done = transport(role, &self.buffered.tx[at..len]);
             let count = self.completion(done, len - at)?;
+            if self.disconnected {
+                return Err(Error::HungUp);
+            }
             if count == 0 {
                 return Err(Error::WouldBlock);
             }
@@ -540,7 +543,20 @@ impl Terminal {
         Ok(())
     }
     #[cfg(native_tty_canonical_probe)]
+    fn flush_echo(&mut self, caller: Caller, input: &mut impl SignalInput) -> Result<(), Error> {
+        // An output hangup cannot erase already received input.
+        match self.flush_output(caller, |role, bytes| input.write(role, bytes)) {
+            Err(Error::HungUp) => Ok(()),
+            result => result,
+        }
+    }
+    #[cfg(native_tty_canonical_probe)]
     fn stage_output(&mut self, role: Role, bytes: &[u8]) -> Result<(), Error> {
+        // Writes reject a disconnected terminal at entry. Suppress further
+        // echo while draining the final input prefix.
+        if self.disconnected {
+            return Ok(());
+        }
         if !self.output_live(role) {
             return Err(Error::Denied);
         }
@@ -572,10 +588,17 @@ impl Terminal {
         let mut accepted = 0;
         for byte in &input[..input.len().min(TRANSFER)] {
             self.stage_byte(role, *byte)?;
-            accepted += 1;
-            match self.flush_output(self.caller, &mut transport) {
-                Ok(()) => {}
-                Err(Error::WouldBlock | Error::Backend(_)) => return Ok(accepted),
+            let mut sent = false;
+            match self.flush_output(self.caller, |role, bytes| {
+                let done = transport(role, bytes);
+                sent |= done.count != 0;
+                done
+            }) {
+                Ok(()) => accepted += 1,
+                Err(Error::WouldBlock | Error::Backend(_)) => return Ok(accepted + 1),
+                Err(Error::HungUp) if sent || accepted != 0 => {
+                    return Ok(accepted + usize::from(sent));
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -615,10 +638,10 @@ impl Terminal {
         if output.is_empty() {
             return Ok(ReadOutcome::EmptyRequest);
         }
-        if self.mode.echo && !self.output_live(Role::Stdout) {
+        if self.mode.echo && !self.disconnected && !self.output_live(Role::Stdout) {
             return Err(Error::Denied);
         }
-        self.flush_output(caller, |role, bytes| input.write(role, bytes))?;
+        self.flush_echo(caller, input)?;
         if self.buffered.interrupt {
             self.buffered.interrupt = false;
             return Err(Error::Interrupted);
@@ -636,7 +659,7 @@ impl Terminal {
             return Ok(ReadOutcome::Eof);
         }
         for _ in 0..TRANSFER {
-            self.flush_output(caller, |role, bytes| input.write(role, bytes))?;
+            self.flush_echo(caller, input)?;
             let mut byte = [0];
             let done = input.read(&mut byte);
             if done.stop == Stop::Interrupted {
@@ -745,7 +768,7 @@ impl Terminal {
                 break;
             }
         }
-        self.flush_output(caller, |role, bytes| input.write(role, bytes))?;
+        self.flush_echo(caller, input)?;
         if self.buffered.interrupt {
             self.buffered.interrupt = false;
             return Err(Error::Interrupted);
@@ -860,6 +883,12 @@ impl Terminal {
     /// Trusted owner event, not close of an application alias.
     pub fn disconnect(&mut self) {
         self.disconnected = true;
+        #[cfg(native_tty_canonical_probe)]
+        {
+            self.buffered.tx.fill(0);
+            self.buffered.tx_at = 0;
+            self.buffered.tx_len = 0;
+        }
     }
     /// Trusted owner admission/recovery; never callable through terminal rights.
     pub fn replace(

@@ -1,0 +1,204 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Execute the native foreground SIGINT bodies. Host execution only."""
+import ast
+import hashlib
+import os
+from pathlib import Path
+import resource
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
+from bounded_capture import run_capture
+
+
+def body(source, name):
+    start = source.index('fn ' + name + '(')
+    opening = source.index('{', start)
+    depth, end = 1, opening + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end] + '\n'
+
+
+CASES = r'''
+fn bind()void{
+ reset();active=6;states[6].generation=7;states[1].generation=3;
+ states[1].app_binding=App.Binding.init(1,3,7,8,9).?;
+ states[1].tty_signal_owner_generation=7;
+ states[0].channel_cap=9;
+ states[2].app_binding=App.Binding.init(2,1,7,8,9).?;
+ states[2].parent_pid=3*states.len+2;states[2].ready=true;
+ states[2].image_commit=.{.sequence=1,.image=0xc004,.pending=false};
+}
+fn invoke(post:u64)i64{
+ const f:Frame=.{.rax=0x29003,.rdi=handle(2),.rsi=2,.rdx=post};
+ _=ttySignalOperation(&f);return @bitCast(states[6].context().frame.rax);
+}
+test "actual foreground exec setup resets SIGINT only" {
+ bind();const child=&states[2];_=try child.signal_actions.install(2,.ignore);
+ installHandler(&states[1]);child.execution.signal_mask=6;
+ _=try child.signal_actions.install(3,.ignore);
+ resetExecPolicy(child);
+ try std.testing.expect((try child.signal_actions.action(2))==.default);
+ try std.testing.expect((try child.signal_actions.action(3))==.ignore);
+ try std.testing.expectEqual(@as(u64,4),child.execution.signal_mask);
+}
+test "actual foreground default preflight is inert and post retires execution" {
+ bind();const before=states;
+ try std.testing.expectEqual(@as(i64,3),invoke(0));
+ var after=states;after[6].execution.frame.rax=before[6].execution.frame.rax;
+ try std.testing.expect(std.meta.eql(before,after));
+ try std.testing.expectEqual(@as(i64,3),invoke(1));
+ const s=states[2];try std.testing.expect(s.terminal and s.status==2 and s.terminal_kind==4);
+ try std.testing.expect(s.memory_cap==0 and s.entropy_grant.selector==0 and s.input.reader_closed);
+ try std.testing.expectEqual(@as(usize,1),closed);
+ try std.testing.expectEqual(@as(usize,1),stopped);
+ try std.testing.expectEqual(@as(usize,1),notified);
+ try std.testing.expectEqual(@as(usize,1),published);
+ try std.testing.expectEqual(@as(i64,-3),invoke(1));
+ try std.testing.expect(!states[1].terminal);
+}
+test "actual foreground default mask queues once and retires after safe unmask" {
+ bind();states[2].execution.signal_mask=2;
+ try std.testing.expectEqual(@as(i64,1),invoke(0));
+ try std.testing.expectEqual(@as(u32,0),states[2].signal_actions.pending);
+ try std.testing.expectEqual(@as(i64,1),invoke(1));
+ try std.testing.expectEqual(@as(i64,2),invoke(1));
+ try std.testing.expect(!states[2].terminal and states[2].signal_actions.pending==2);
+ active=2;const s=&states[2];s.execution.signal_mask=0;
+ try std.testing.expect((try deliverPending(s,&s.execution.frame,false))==null);
+ selectionBoundary();try std.testing.expect(s.terminal and s.terminal_kind==4 and s.status==2);
+}
+test "actual foreground ignored signals and handled signals retain their dispositions" {
+ bind();_=try states[2].signal_actions.install(2,.ignore);
+ try std.testing.expectEqual(@as(i64,0),invoke(1));try std.testing.expect(!states[2].terminal);
+ installHandler(&states[2]);try std.testing.expectEqual(@as(i64,1),invoke(1));
+ try std.testing.expectEqual(@as(i64,2),invoke(1));try std.testing.expect(!states[2].terminal);
+}
+test "actual foreground stale and unsupported relationships are rejected without effects" {
+ for(0..14)|bad|{
+  bind();switch(bad){
+   0=>states[1].generation+=1,
+   1=>states[1].terminal=true,
+   2=>states[0].terminal=true,
+   3=>states[0].channel_cap=11,
+   4=>states[2].parent_pid+=1,
+   5=>states[2].ready=false,
+   6=>states[2].image_commit.sequence=0,
+   7=>states[2].image_commit.pending=true,
+   8=>states[2].image_commit.image=0xc001,
+   9=>states[2].tty_signal_owner_generation=0,
+   10=>states[2].app_binding=App.Binding.init(2,1,7,8,10).?,
+   11=>threaded=true,
+   12=>states[6].generation+=1,
+   13=>states[2].app_binding=.{} ,
+   else=>unreachable,
+  }
+  const before=states;try std.testing.expectEqual(@as(i64,-13),invoke(1));
+  var after=states;after[6].execution.frame.rax=before[6].execution.frame.rax;
+  try std.testing.expect(std.meta.eql(before,after));
+  try std.testing.expect(closed+stopped+notified+published==0);
+ }
+}
+'''
+
+
+class ForegroundTerminal(unittest.TestCase):
+    def test_actual_foreground_operation_and_selection(self):
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        tree = ast.parse((ROOT / 'tests/test_native_tty_signal.py').read_text())
+        scaffold = next(ast.literal_eval(n.value) for n in tree.body
+                        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'SCAFFOLD' for t in n.targets))
+        scaffold = scaffold.replace('const K=@import("kernel");', '''const K=struct{
+ pub const Frame=@import("arch/x86_64/context.zig").Frame;
+ pub const E=@import("arch/x86_64/native_execution.zig");
+ pub const App=@import("native_app.zig");
+ pub const Sustained=@import("native_sustained.zig");
+ pub const Pending=@import("arch/x86_64/native_pending.zig");
+ pub const Signals=@import("arch/x86_64/native_signal.zig");
+};''')
+        scaffold = scaffold.replace('fn terminalForegroundChild(_:usize)bool{return false;}\n', '').replace('fn finishForegroundChild(_:usize)void{@panic("unexpected foreground termination");}\n', '')
+        scaffold = scaffold.replace('admitted:bool=true,terminal:bool=false,generation:u64=1,', '''admitted:bool=true,terminal:bool=false,generation:u64=1,ready:bool=false,
+ parent_pid:u64=0,channel_cap:u64=0,image_commit:struct{sequence:u64=0,image:u64=0,pending:bool=false}=.{},
+ status:u64=0,terminal_kind:u64=0,revision:u64=0,memory_cap:u64=7,
+ entropy_grant:struct{selector:u64=7}=.{},stream_closed:[3]bool=@splat(false),input:struct{reader_closed:bool=false}=.{},''')
+        scaffold = scaffold.replace('var threaded=false;', '''const channel_profile=true;const io_profile=true;
+var closed:usize=0;var stopped:usize=0;var notified:usize=0;var published:usize=0;
+const serial=struct{fn write(_:[]const u8)void{}};
+fn closeChannels(_:usize)void{closed+=1;}
+fn stopContexts(s:*State)void{stopped+=1;s.app_binding=.{};s.tty_signal_owner_generation=null;s.signal_actions=.{};}
+fn notifyParent(_: *State)void{notified+=1;}
+fn publishSustained()void{published+=1;}
+fn hashLastSlot()usize{return 5;}
+fn appBindingValid(b:*const App.Binding,slot:usize,generation:u64,admitted:bool,terminal:bool,clock:u64)bool{return b.valid(slot,generation,admitted,terminal,clock);}
+fn rotate()void{active=6;}
+var threaded=false;''')
+        scaffold = scaffold.replace('states=@splat(.{});active=1;threaded=false;', 'states=@splat(.{});active=1;threaded=false;closed=0;stopped=0;notified=0;published=0;')
+        source = scaffold + 'fn processSlot(slot:usize)bool{return slot>0 and slot<6;}\n'
+        for name in ('handle', 'lookup', 'hashRootValid', 'terminalForegroundChild', 'finishForegroundChild', 'ttySignalOperation', 'deliverPending'):
+            # deliverPending has an error-set opening before its body.
+            chunk = body(native, name) if name != 'deliverPending' else native[native.index('fn deliverPending('):native.index('// Opt-in, BSP-only.', native.index('fn deliverPending('))]
+            source += chunk.replace('@import("native_pending.zig")', 'K.Pending').replace('@import("native_signal.zig")', 'K.Signals')
+        start = native.index('    if (@hasDecl(@import("build_options"), "native_development_terminal")',native.index('fn select('))
+        end = native.index('    const s = &states[active];', start)
+        source += 'fn selectionBoundary()void{\n' + native[start:end] + '}\n'
+        start=native.index('    if (@hasDecl(@import("build_options"), "native_development_terminal")',native.index('    s.execution = next;',native.index('fn fileExecOperation') if 'fn fileExecOperation' in native else native.index('fn execFileOperation')))
+        end=native.index('    launchStack(s, &args, &image);',start)
+        source += 'fn resetExecPolicy(s:*State)void{\n'+native[start:end]+'}\n'
+
+        before = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in ('build.zig','kernel/arch/x86_64/native_c.zig','tests/test_native_foreground_terminal.py')}
+        old_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+        try:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (min(old_limit[0] if old_limit[0] >= 0 else 16777216, 16777216), old_limit[1]))
+            with tempfile.TemporaryDirectory(prefix='.foreground-', dir=ROOT/'kernel') as temp:
+                folder=Path(temp)
+                (folder/'options.zig').write_text('pub const native_development_terminal=true;pub const native_tty_signal_probe=true;pub const native_signal_termination=false;')
+                descriptor,filename=tempfile.mkstemp(prefix='.foreground-body-',suffix='.zig',dir=ROOT/'kernel')
+                os.close(descriptor)
+                actual=Path(filename)
+                actual.write_text(source + CASES)
+                command=['zig','test','--test-filter','actual','--cache-dir',str(folder/'cache'),'--global-cache-dir',str(folder/'global'),'--dep','build_options','-Mroot='+str(actual),'-Mbuild_options='+str(folder/'options.zig')]
+                try:
+                    result=run_capture(command,cwd=ROOT,timeout=180)
+                finally:
+                    actual.unlink()
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('All 5 tests passed',result.stderr)
+                (folder/'options.zig').write_text('pub const native_development_terminal=false;pub const native_tty_signal_probe=true;pub const native_signal_termination=false;')
+                descriptor,filename=tempfile.mkstemp(prefix='.foreground-disabled-',suffix='.zig',dir=ROOT/'kernel')
+                os.close(descriptor)
+                actual=Path(filename)
+                disabled='test "actual disabled foreground target remains unauthorized" {bind();const before=states[2];try std.testing.expectEqual(@as(i64,-13),invoke(1));try std.testing.expect(std.meta.eql(before,states[2]));}'
+                setup=CASES[:CASES.index('test "actual')]
+                actual.write_text(source+setup+disabled)
+                command[command.index(next(x for x in command if x.startswith('-Mroot='))) ]='-Mroot='+str(actual)
+                try:
+                    result=run_capture(command,cwd=ROOT,timeout=180)
+                finally:
+                    actual.unlink()
+                self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                self.assertIn('All 1 tests passed',result.stderr)
+
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE,old_limit)
+            self.assertEqual(before,{p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in before})
+
+    def test_closed_build_selection(self):
+        tree=ast.parse((ROOT/'scripts/fs_session.py').read_text())
+        value=next(n.value for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='FLAGS' for t in n.targets))
+        flags=ast.literal_eval(value.func.value).split()+"native-fs-session-init native-fs-owner-data native-fs-owner-stack native-fs-application-profile native-zsh-terminfo native-tty-mode-probe native-tty-signal-probe native-signal-mask-delivery native-zsh-external native-signal-suspend native-zsh-file-exec native-zsh-operator native-zsh-home-redirection native-package-import native-package-hash native-package-query native-development".split()
+        with tempfile.TemporaryDirectory(prefix='foreground-gate-') as temp:
+            folder=Path(temp)
+            image=folder/'dummy';image.write_bytes(b'0')
+            base={'smp':'false','native-c-image':str(image),**dict.fromkeys(flags,'true'),'native-development-terminal':'true'}
+            cases=[({},True),(base,True),({**base,'native-development':'false'},False),({**base,'native-development-make':'true'},False),({**base,'native-development-restart':'true'},False),({**base,'release-artifact':'true'},False),({**base,'native-zsh-terminfo':'false'},False),({**base,'native-tty-signal-probe':'false'},False),({**base,'native-signal-suspend':'false'},False)]
+            deadline=time.monotonic()+180
+            for options,good in cases:
+                command=['zig','build','--help','--cache-dir',str(folder/'cache'),'--global-cache-dir',str(folder/'global'),*['-D'+k+'='+v for k,v in options.items()]]
+                result=run_capture(command,cwd=ROOT,timeout=max(1,deadline-time.monotonic()))
+                self.assertEqual(result.returncode==0,good,result.stdout+result.stderr)

@@ -385,7 +385,9 @@ impl Tree {
     pub fn terminal(&mut self, identity: Identity, actual: (i64, u64, u64)) -> Result<(), i64> {
         let before = *self.peer(identity)?;
         if !matches!(before.phase, Phase::Ready | Phase::Frozen | Phase::Starting)
-            || actual.2 != 1
+            || !(actual.2 == 1 || cfg!(native_development_terminal) &&
+                (actual.2 == 4 && actual.0 == 3 && before.role == Role::Tool
+                 || actual.2 == 3 && actual.0 == 144))
             || !(1..=256).contains(&actual.0)
         {
             self.poisoned = true;
@@ -401,7 +403,11 @@ impl Tree {
         }
         let peer = &mut self.peers[Self::index(identity)?];
         peer.phase = Phase::Terminal;
-        peer.status = ((actual.0 - 1) as i32) << 8;
+        peer.status = match actual.2 {
+            4 => 2, // SIGINT, not a successful exit with code 2.
+            3 => 15, // Supervisor stop on connection loss.
+            _ => ((actual.0 - 1) as i32) << 8,
+        };
         Ok(())
     }
     pub fn settled(
@@ -469,6 +475,21 @@ mod tests {
         tree.copied(id, id.handle as i64).unwrap();
         tree.ready(id).unwrap();
         id
+    }
+    #[cfg(native_development_terminal)]
+    #[test]
+    fn development_foreground_signal_is_waitable_only_after_full_settlement() {
+        let (mut t, r) = root();
+        let child = fork(&mut t, r, 1);
+        t.exec_begin(child, 2).unwrap();
+        t.exec_committed(child, 102).unwrap();
+        t.terminal(child, (3, 1, 4)).unwrap();
+        for step in [Settlement::Streams, Settlement::Files, Settlement::Endpoints, Settlement::NativeReclaim] {
+            assert_eq!(t.status(r, child), Ok(None));
+            t.settled(child, step, 0).unwrap();
+        }
+        assert_eq!(t.reaped(r, child), Ok(2));
+        assert!(t.status(r, child).is_err());
     }
     #[cfg(not(native_package_query))]
     #[test]

@@ -393,6 +393,13 @@ the offending byte once, returns explicit EOVERFLOW and fails closed. Recognized
 canonical VINTR clears unfinished input for ignored/masked/handled outcomes;
 only eligible handled input can interrupt. Unknown effects are never replayed.
 
+On a final output End, count only the source prefix already sent, including
+a partially transmitted newline. A zero-byte End before any progress reports
+HungUp. Retire any unsent output suffix immediately on disconnect and suppress
+further echo while draining the final input. A later read stays at EOF once
+the input backend is empty. See [the opt-in console](../../../sys-init/docs/DEVELOPMENT-IMAGE.md#foreground-command-input-and-disconnect)
+for the separate session-ending supervisor event.
+
 At most3 pending output/echo bytes retain their physical offset and authorized
 role. Echo requires a still-held Stdout WRITE alias in the same Terminal, even
 when the application's original fd1 is closed and FD10 retains the source.

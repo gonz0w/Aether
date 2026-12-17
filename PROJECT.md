@@ -7,6 +7,21 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Foreground commands on the development console
+
+Cam approved [#366](https://github.com/gonz0w/Aether/issues/366#issuecomment-7816582239)
+for the opt-in base development console. The Rust owner may select one direct,
+generation-bound foreground tool at a time. Only bytecount, wc, grep and cut
+may read inherited terminal input. Retain mode control in Zsh. Allow kernel
+SIGINT delivery only through the admitted supervisor to the exact eligible
+child generation. Start these commands with default, unblocked SIGINT and
+honor their critical sections. Return the real signal status after cleanup.
+
+The framed launcher quotes literal FF bytes and may deliver a distinct hangup
+on operator EOF or SIGHUP. Retire the session, restore the terminal and require
+confirmed export before any media reuse. This grants no arbitrary signals,
+background job control, installed profile change or expanded limits.
+
 ## Shared daemon retry budget
 
 For [#358](https://github.com/gonz0w/Aether/issues/358#issuecomment-7814668890)

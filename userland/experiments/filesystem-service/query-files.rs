@@ -6,6 +6,8 @@
     any(not(fs_development_make), not(fs_development), fs_development_disk)
 ))]
 compile_error!("development cc requires the embedded development Make profile");
+#[cfg(all(fs_development_terminal, any(not(fs_development), fs_development_make)))]
+compile_error!("development terminal requires the base development profile");
 use core::mem::MaybeUninit;
 use filesystem_client::{Client, Handle, Kind, NamespaceMutation};
 pub use filesystem_client::{ConnectFailure, Error};
@@ -263,7 +265,17 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
 }
 #[cfg(fs_development)]
 fn development_requires_stdin(path: &[u8]) -> bool {
-    path != b"/pkg/bytecount" && !(cfg!(fs_development_make) && path == b"/pkg/make")
+    (cfg!(fs_development_terminal) || path != b"/pkg/bytecount")
+        && !(cfg!(fs_development_make) && path == b"/pkg/make")
+}
+
+#[cfg(fs_development_terminal)]
+fn terminal_input(path: &[u8], stdin: Option<u8>, terminal_stdin: bool) -> Result<bool, Error> {
+    if terminal_stdin && (stdin.is_some()
+        || !matches!(path, b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut")) {
+        return Err(Error::Remote(-13));
+    }
+    Ok(terminal_stdin)
 }
 
 #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -1230,12 +1242,16 @@ impl<T: Channel> Files<T> {
         }
     }
 
+    // The terminal flag is supplied by the supervisor after authenticating
+    // the process and validating its inherited stdin binding. A missing file
+    // selector alone never supplies this proof.
     pub fn validate_exec(
         &mut self,
         b: Binding,
         path: &[u8],
         raw: &[u8; ARG_BYTES],
         #[cfg(fs_development)] stdin: Option<u8>,
+        #[cfg(fs_development_terminal)] terminal_stdin: bool,
     ) -> Result<Exec, Error> {
         #[cfg(all(fs_package_import, not(fs_development)))]
         return self.validate_import_exec(b, path, raw);
@@ -1250,6 +1266,8 @@ impl<T: Channel> Files<T> {
                 return Err(Error::Remote(-13));
             }
             let package = development_command(path, &a)?;
+            #[cfg(fs_development_terminal)]
+            let terminal_stdin = terminal_input(path, stdin, terminal_stdin)?;
             #[cfg(fs_development_cc)]
             let (program_index, reads, creates) = if package == source::Package::Runner {
                 runner_options(&a.args[..a.argc])?
@@ -1268,7 +1286,10 @@ impl<T: Channel> Files<T> {
             }
             #[cfg(fs_development_cc)]
             let mut cc_input = None;
-            if development_requires_stdin(path)
+            let needs_file = development_requires_stdin(path);
+            #[cfg(fs_development_terminal)]
+            let needs_file = needs_file && !terminal_stdin;
+            if needs_file
                 && !(cfg!(fs_development_cc)
                     && matches!(path, b"/bin/cc" | b"/bin/run")
                     && a.argc > 1)
@@ -2476,6 +2497,22 @@ mod development_command_tests {
             }
         }
     }
+    #[cfg(fs_development_terminal)]
+    #[test]
+    fn terminal_input_requires_an_explicit_grant_and_no_file_alias() {
+        for path in [b"/pkg/bytecount".as_slice(), b"/pkg/wc", b"/pkg/grep", b"/pkg/cut"] {
+            assert_eq!(terminal_input(path, None, false), Ok(false));
+            assert_eq!(terminal_input(path, None, true), Ok(true));
+            assert!(development_requires_stdin(path));
+            for selector in 0..=u8::MAX {
+                assert_eq!(terminal_input(path, Some(selector), true), Err(Error::Remote(-13)));
+                assert_eq!(terminal_input(path, Some(selector), false), Ok(false));
+            }
+        }
+        for path in [b"/pkg/make".as_slice(), b"/bin/cc", b"/bin/run", b"/home/wc", b"/pkg/wc/", b"wc", b""] {
+            assert_eq!(terminal_input(path, None, true), Err(Error::Remote(-13)));
+        }
+    }
     #[test]
     fn existing_commands_keep_their_arguments_and_input_rules() {
         let mut a = arguments();
@@ -2484,7 +2521,7 @@ mod development_command_tests {
                 b"bytecount".as_slice(),
                 b"--decimal".as_slice(),
                 b"/pkg/bytecount".as_slice(),
-                false,
+                cfg!(fs_development_terminal),
             ),
             (b"wc", b"-l", b"/pkg/wc", true),
             (b"cut", b"-f3", b"/pkg/cut", true),

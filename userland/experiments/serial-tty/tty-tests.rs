@@ -1092,6 +1092,78 @@ mod canonical_cases {
         assert_eq!(io.physical, b"\r");
     }
     #[test]
+    fn hangup_stops_output_even_mid_newline_and_drains_only_input() {
+        for (tx, expected, prefix) in [
+            (&[0i64][..], Err(Error::HungUp), &b""[..]),
+            (&[1, 0][..], Ok(1), &b"\r"[..]),
+        ] {
+            let (mut t, b) = canonical();
+            let mut io = Input::new(b"ab");
+            io.tx.extend(tx);
+            assert_eq!(
+                t.write(CALLER, &b.stderr, b"\nZ", |r, p| io.write(r, p)),
+                expected
+            );
+            assert!(!t.output_pending());
+            assert_eq!(
+                t.write(CALLER, &b.stdout, b"x", |_, _| panic!()),
+                Err(Error::HungUp)
+            );
+            let mut out = [0; 2];
+            assert_eq!(
+                t.read_signalled(CALLER, &b.stdin, &mut out, true, &mut io),
+                Ok(ReadOutcome::Bytes(2))
+            );
+            assert_eq!(out, *b"ab");
+            assert_eq!(
+                t.read_signalled(CALLER, &b.stdin, &mut out, true, &mut io),
+                Ok(ReadOutcome::Eof)
+            );
+            assert_eq!(io.physical, prefix);
+            assert_eq!(io.writes, tx.len());
+        }
+    }
+    #[test]
+    fn owner_disconnect_retires_echo_debt_without_replaying_it() {
+        let (mut t, b) = canonical();
+        let mut io = Input::new(b"x\r");
+        io.tx.push_back(-11);
+        let mut out = [0; 2];
+        assert_eq!(
+            t.read_signalled(CALLER, &b.stdin, &mut out, true, &mut io),
+            Err(Error::WouldBlock)
+        );
+        assert!(t.output_pending());
+        t.disconnect();
+        assert!(!t.output_pending());
+        assert_eq!(
+            t.read_signalled(CALLER, &b.stdin, &mut out, true, &mut io),
+            Ok(ReadOutcome::Bytes(2))
+        );
+        assert_eq!(out, *b"x\n");
+        assert_eq!((io.writes, io.physical.len()), (1, 0));
+    }
+    #[test]
+    fn positive_final_prefix_stops_processed_output_immediately() {
+        let (mut t, b) = canonical();
+        let mut seen = vec![];
+        let result = t.write(CALLER, &b.stdout, b"a\nZ", |role, bytes| {
+            assert_eq!(role, Role::Stdout);
+            seen.push(bytes[0]);
+            Completion {
+                count: 1,
+                stop: if bytes[0] == b'\r' {
+                    Stop::End
+                } else {
+                    Stop::Complete
+                },
+            }
+        });
+        assert_eq!(result, Ok(2));
+        assert_eq!(seen, b"a\r");
+        assert!(!t.output_pending());
+    }
+    #[test]
     fn zle_swap_retained_prefix_and_snapshot_never_replay_history() {
         let (mut t, b) = canonical();
         let mut snapshot = t.snapshot(CALLER, &b.stdin).unwrap();

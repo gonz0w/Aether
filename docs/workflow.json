@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-TERMINAL",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init, kernel and userland #6 #366",
+      "budget_seconds": 720,
+      "command": "Run tests/test_native_foreground_terminal.py, sys-init/tests/test_development_terminal.py and the affected Rust checks. Build --with-terminal. After review run --check terminal and --check hangup on distinct fresh offline pools, 360 seconds each including cleanup. Stop on an unexpected result.",
+      "invariants": "One generation-bound tool group. Shell-only MODE. Escape FF input and close the connection once. Preserve ordinary images and all limits.",
+      "oracle": "Check canonical input and EOF, SIGINT child terminal and wait status, continued shell operation, hangup, restoration, confirmed retirement, export and halt.",
+      "gaps": "No general job control, installed console, login, physical carrier detection or reusable disk."
+    },
+    {
       "id": "AT-DEVELOPMENT-SERIAL-BOOT",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init #16 #364",
