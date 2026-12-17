@@ -9,12 +9,15 @@ from pathlib import Path
 import subprocess
 import sys
 
+import serial_boot
+
 image = importlib.import_module('build-persistent-zsh')
 ROOT = image.ROOT
 HERE = Path(__file__).resolve().parent
 
 
-def assemble(work, tools, engine, shell, owner, role='development', choices=None, engine_loss=False, engine_restart=False):
+def assemble(work, tools, engine, shell, owner, role='development', choices=None, engine_loss=False, engine_restart=False,
+             services=None):
     inputs = work / 'inputs'
     inputs.mkdir(mode=0o700)
     members = {}
@@ -30,6 +33,12 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
     raw = image.pack_envelope(role, members['filesystem.elf'], members, None)
     lock = dict(schema='aether-r1-source-zsh-v1', roles={role: dict(
         envelope=image.digest(raw), members={k: image.digest(v) for k, v in members.items()})})
+    if services is not None:
+        entry = lock['roles'][role]
+        retries = serial_boot.validate(services, entry['members'])
+        if role != 'development' or engine_loss or bool(retries) != engine_restart:
+            raise ValueError('serial boot plan conflicts with development selection')
+        entry['serial_boot'] = services
     if engine_restart:
         if role != 'development' or engine_loss or b'AETHER FS RESTART v=1\n' not in members['owner.bin']:
             raise ValueError('missing dedicated engine restart Owner')
@@ -57,6 +66,8 @@ def main():
     parser.add_argument('--sources', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--services', type=Path, metavar='PLAN',
+                           help='bind the serial service plan to the base image')
     selection.add_argument('--engine-restart', action='store_true',
                            help='test two filesystem replacements after Zsh exits')
     selection.add_argument('--engine-loss', action='store_true',
@@ -84,6 +95,13 @@ def main():
         sys.path.insert(0, str(ROOT / 'pkg-mgr'))
         import development_choices
         choices = development_choices.pins(args.with_make_choices, args.make_choices_sha256)
+    services = None
+    if args.services is not None:
+        try:
+            services = serial_boot.read_plan(args.services)
+        except (ValueError, OSError) as error:
+            parser.error(f'cannot load serial boot plan {ascii(str(error))}')
+        args.engine_restart = bool(services['filesystem']['replacements_after_exit'])
     embedded = args.with_make or args.with_cc
     role = ('development-choices' if choices else 'development-cc' if args.with_cc else 'development-disk' if args.with_package_disk
             else 'development-make' if args.with_make else 'development')
@@ -154,6 +172,8 @@ def main():
     if choices:
         make_args = ('--make-choices', args.with_make_choices.resolve(strict=True),
                      '--make-choices-sha256', args.make_choices_sha256)
+    if services is not None:
+        make_args += ('--serial-boot',)
     engine_role = 'development-disk' if choices else role
     run(ROOT / 'scripts/r1_openzfs_engine.py', engine_role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
@@ -163,7 +183,7 @@ def main():
         '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
     assemble(work, tools, engine, shell, owner, role, choices=choices, engine_loss=args.engine_loss,
-             engine_restart=args.engine_restart)
+             engine_restart=args.engine_restart, services=services)
 
 
 if __name__ == '__main__':

@@ -1,0 +1,14 @@
+{
+  "schema": "aether-serial-boot-v1",
+  "filesystem": {
+    "sha256": "be63b21b6148a29ed202a0ac97aa8b576c27285f545c72c339b0dc5ae3e81a48",
+    "storage": "private-pool",
+    "replacements_after_exit": 2
+  },
+  "zsh": {
+    "sha256": "eaa7f9194849930438a6d35a90520b6732461b6c99f048840cfc8f13680f991c",
+    "requires": "filesystem.ready",
+    "terminal": "serial",
+    "restart": "never"
+  }
+}

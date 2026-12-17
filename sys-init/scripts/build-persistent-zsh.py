@@ -20,6 +20,7 @@ import hash_leaf_payload
 import mawk_leaf_payload
 import package_import_payload
 import package_query_payload
+import serial_boot
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'aether-persistent-zsh-image-v1'
@@ -222,6 +223,16 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         raise ValueError('engine loss Owner and development selection differ')
     if loss and report is not None:
         report.update(role='development-engine-loss')
+    configured = 'serial_boot' in role_lock
+    if configured != (serial_boot.START in payloads['owner.bin']):
+        raise ValueError('serial plan and linked Owner differ')
+    if configured:
+        plan = role_lock['serial_boot']
+        retries = serial_boot.validate(plan, role_lock['members'])
+        if role != 'development' or loss or restart != bool(retries):
+            raise ValueError('serial boot policy and linked role differ')
+        if report is not None:
+            report['serial_boot'] = plan['schema']
     linked = (payloads['owner.bin'], payloads['filesystem.elf'])
     if imports and removal is None and any(b'AERM0001' in binary for binary in linked):
         raise ValueError('removal binaries require explicit selection')
@@ -632,6 +643,11 @@ def build(args, work, report):
             raise ValueError('removal request changed during image build')
     if args.source_inputs is not None and identity(artifact_lock) != report['source_artifact_lock_sha256']:
         raise ValueError('source artifact lock changed during image preparation')
+    if 'serial_boot' in report:
+        raw_lock = read_member(artifact_lock.parent, artifact_lock.name, 8192)
+        if digest(raw_lock) != report['source_artifact_lock_sha256']:
+            raise ValueError('serial boot lock changed during assembly')
+        (work / serial_boot.LOCK).write_bytes(raw_lock)
     iso, kernel = work / 'image/aether.iso', work / 'image/bin/aether'
     if not iso.is_file() or not kernel.is_file():
         raise ValueError('build did not produce the required kernel and ISO')

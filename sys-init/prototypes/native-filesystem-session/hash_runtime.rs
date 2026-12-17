@@ -31,6 +31,8 @@ mod development;
 mod development_restart;
 #[cfg(all(native_engine_restart, any(not(native_base_development), native_engine_loss, native_installed)))]
 compile_error!("filesystem restart requires its own base development image");
+#[cfg(all(native_serial_boot, any(not(native_base_development), native_installed, native_engine_loss)))]
+compile_error!("serial boot requires the base development profile");
 #[cfg(native_installed)]
 #[path = "first_boot.rs"]
 mod first_boot;
@@ -2594,10 +2596,14 @@ impl<K: AppControl> Runtime<K> {
         {
             self.mutations = self.files(|f| f.verify_outcome(work))?;
         }
+        #[cfg(native_serial_boot)]
+        self.emit(&mut { *b"sys-init: Zsh stopped. Terminal restored.\n" })?;
         #[cfg(native_engine_restart)]
         self.exercise_restarts()?;
         self.reclaim_engine()?;
         self.confirm_retired()?;
+        #[cfg(native_serial_boot)]
+        self.emit(&mut { *b"sys-init: Filesystem exported and reclaimed.\n" })?;
         #[cfg(all(not(native_development), not(native_package_removal)))]
         self.oracle(work)?;
         #[cfg(native_package_removal)]
@@ -2779,6 +2785,11 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_package_query)] caches: filesystem_readonly::Caches<'static>,
     ) -> Result<(), i64> {
         let result = (|| {
+            #[cfg(native_serial_boot)]
+            {
+                let mut start = *core::hint::black_box(b"sys-init: Starting filesystem.\n");
+                self.emit(&mut start)?;
+            }
             #[cfg(not(native_package_query))]
             self.provision(work)?;
             #[cfg(native_package_query)]
@@ -2792,6 +2803,10 @@ impl<K: AppControl> Runtime<K> {
                     self.emit(&mut marker)?;
                     zero(self.ctl(0x20007, self.engine, 0)?.0)?;
                 }
+                // The greeting and cache are complete. Recheck liveness after
+                // serial output, immediately before admission.
+                #[cfg(native_serial_boot)]
+                self.emit(&mut { *b"sys-init: Filesystem ready for Zsh.\n" })?;
                 #[cfg(native_base_development)]
                 development::admit_shell(self.ctl(0x20001, self.engine, 0)?)?;
                 self.root(work)?;

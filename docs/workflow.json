@@ -2967,6 +2967,16 @@
       "gaps": "Short-name ar with Aether objects, bounded libc, no crash-atomic replacement, general ELF support, package installation or release qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-SERIAL-BOOT",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init #16 #364",
+      "budget_seconds": 720,
+      "command": "Build --services sys-init/examples/serial-boot.json. After review, run engine-restart then failure on that ISO with separate fresh offline disks, 360 seconds each including cleanup. Stop on the first unexpected result.",
+      "invariants": "Select only the private pool and serial Zsh after readiness. Validate both executable hashes and lock before launch. Use only the existing development policies. No shell restart, additional authority or installed profile change.",
+      "oracle": "The healthy session restores the terminal, permits two orderly replacements, denies exhaustion and halts. Blank storage withholds Zsh and confirms reclaim without export or a clean halt. Inspect native status against the existing machine records.",
+      "gaps": "No active-shell loss recovery, installed service selection, reload, general graphs or signed release."
+    },
+    {
       "id": "AT-DEVELOPMENT-ENGINE-RESTART",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init and kernel #16 #362",

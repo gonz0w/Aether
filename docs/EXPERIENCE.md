@@ -9,6 +9,12 @@ private-input prerequisites. This notice does not replace or relax a standard,
 qualify a historical experiment, or make missing evidence available.
 
 
+The [serial service plan](../sys-init/docs/DEVELOPMENT-IMAGE.md#configure-the-serial-services)
+uses append-only ASCII status from sys-init. The launcher sends operational
+summaries and incomplete-session warnings to stderr. Existing machine rows
+and prompts remain unchanged. Human sentences are for the operator only.
+Keep the builder and runner's internal argparse conventions below.
+
 The [filesystem replacement check](../sys-init/docs/DEVELOPMENT-IMAGE.md#bounded-filesystem-replacement)
 adds private ASCII restart, start and refusal records. The rows distinguish
 unconfirmed cleanup from exhausted retries and report the number used.
