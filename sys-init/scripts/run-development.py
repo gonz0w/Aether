@@ -1411,10 +1411,60 @@ def record_restart(stage, raw, transport, result, disk, identity):
         boot.write_json(stage / 'result.json', result)
 
 
+def verified_selection(args, mode):
+    """Validate the selected image before creating a session or opening media."""
+    import serial_boot
+    image = args.image.resolve(strict=True)
+    report = boot.read_json(image / 'image.json')
+    configured = serial_boot.verify_image(image, report)
+    role = selection(args, mode)
+    if configured is not None:
+        require(mode != 'failure' or args.fixture is None,
+                'configured startup refusal requires blank media')
+        require(type(configured) is int and configured in (0, 2), 'invalid configured retry policy')
+        if configured == 2:
+            require(report['role'] == 'development-engine-restart' and mode in ('engine-restart', 'failure')
+                    and not any((getattr(args, name, None) for name in
+                        ('with_make', 'with_cc', 'with_package_disk', 'with_make_choices',
+                         'package_disk', 'make_choice', 'zlib_archive'))),
+                    'configured restart image requires its scripted check or blank-storage refusal')
+            role = 'development-engine-restart'
+        else:
+            require(role == report['role'] == 'development', 'configured base image requires the base profile')
+    require(report['role'] == role and report['status'] == 'prepared',
+            'expected a prepared development image')
+    return image, report, configured, role
+
+
+def configured_summary(mode, result):
+    if mode == 'manual':
+        return
+    if mode == 'failure':
+        print('Filesystem startup failed. Zsh withheld. Cleanup confirmed. Export unknown.',
+              file=sys.stderr)
+    elif mode == 'engine-restart':
+        print(f"Filesystem used {result['observed']['retries_used']} retries. Shutdown confirmed.", file=sys.stderr)
+    else:
+        print('Serial session completed. Shutdown confirmed.', file=sys.stderr)
+
+
 def run(args):
+    mode = args.check or 'manual'
+    image, report, configured, role = verified_selection(args, mode)
+    try:
+        result = run_selected(args, image, report, configured, role)
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+        if configured is not None:
+            print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
+                  file=sys.stderr)
+        raise
+    if configured is not None:
+        configured_summary(mode, result)
+
+
+def run_selected(args, image, report, configured, role):
     session = args.session.absolute()
     mode = args.check or 'manual'
-    role = selection(args, mode)
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
               'engine-restart': (RESTART_INPUT,)}.get(mode, ())
@@ -1441,10 +1491,6 @@ def run(args):
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW
     with os.fdopen(os.open(session / '.lock', flags, 0o600), 'w') as lock, ExitStack() as handles:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        image = args.image.resolve(strict=True)
-        report = boot.read_json(image / 'image.json')
-        require(report['role'] == role and report['status'] == 'prepared',
-                'expected a prepared development image')
         make_pins = choice_pins(image, report) if role == 'development-choices' else None
         choice = getattr(args, 'make_choice', None)
         choice_pin = make_pins[choice] if make_pins is not None and choice is not None else None
@@ -1554,13 +1600,14 @@ def run(args):
             require(package_identity(package, disk, iso, choice_pin=choice_pin) == package_before,
                     'package media changed during the session')
         if mode in ('failure', 'engine-loss'):
-            record_negative(stage, raw, transport, mode, result, disk, identity, role=role)
+            record_negative(stage, raw, transport, mode, result, disk, identity,
+                            role='development' if configured is not None else role)
             variables.unlink()
-            return
+            return result
         if mode == 'engine-restart':
             record_restart(stage, raw, transport, result, disk, identity)
             variables.unlink()
-            return
+            return result
         check(raw, mode, transport, choice)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']
@@ -1569,6 +1616,7 @@ def run(args):
         result['after'] = boot.written_native_media_snapshot(disk)['sha256']
         boot.write_json(state, result)
         variables.unlink()
+        return result
 
 
 if __name__ == '__main__':

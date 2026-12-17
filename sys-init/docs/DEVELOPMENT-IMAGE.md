@@ -32,6 +32,73 @@ envelope geometry and writes `iso/image.json` and `iso/image/aether.iso`.
 The build machine and pinned tools are trusted. No signing or source authenticity
 claim follows from the local hashes.
 
+## Configure the serial services
+
+To choose the boot policy, copy the [serial plan](../examples/serial-boot.json)
+and edit `filesystem.replacements_after_exit` before building. Keep the plan
+as UTF-8 JSON, at most 4096 bytes. Use the offline inputs from [Build](#build).
+The choice is fixed when the ISO is built.
+
+| Value | Use | After Zsh exits |
+| --- | --- | --- |
+| `0` | Interactive shell | Export the pool, reclaim the filesystem and halt. |
+| `2` | Scripted replacement check only | Reopen the same pool twice after confirmed retirement. Refuse a third replacement, export and halt. |
+
+For an interactive shell, set the value to `0`, build as below and continue
+with [First boot](#first-boot) using this `image`. The sample ships with
+`2` for the supervised check. It never restarts Zsh.
+
+```sh
+plan="$PWD/userland/build/serial-boot.json"
+cp -i sys-init/examples/serial-boot.json "$plan"
+# Choose 0 or 2 in the copy before building.
+image="$PWD/userland/build/serial-services"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --services "$plan" --base "$work" --tools-lock "$work/tools.json" --sources "$sources"
+```
+
+The filesystem must use the private pool. The serial Zsh dependency
+`filesystem.ready` requires the current engine's ready indication and both
+authenticated namespace greetings. Sys-init checks the engine again before
+starting Zsh. The fixed terminal and process services run inside sys-init.
+The plan cannot choose a device, grant permissions, supply shell commands
+or select another package. Unknown fields and duplicate keys are errors.
+
+The SHA-256 pins select the expected filesystem and Zsh ELF bytes. If a pin
+fails, check the source archives and tool lock against the reviewed build.
+Review intentional binary changes before updating the plan. The builder
+records the plan and actual image member hashes, including the sys-init
+Owner and boot data, in `iso/serial-boot.json`. The launcher checks this
+lock and the envelope against `iso/image.json`. Keep these files together.
+Trust the build directory as a unit. These local hashes do not authenticate
+a replacement directory.
+
+For the sample value `2`, use a fresh session for each check. Run the
+following only after reviewing the image and disposable inputs. Check the
+first result and confirmed host stop before starting the blank disk case.
+Stop on an unexpected result.
+
+```sh
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/restart" \
+  --qemu "$qemu" --check engine-restart --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/blank" \
+  --qemu "$qemu" --check failure
+```
+
+On the first run, expect the native startup and ready messages, one shell
+session, terminal restoration and final filesystem export. See
+[Bounded filesystem replacement](#bounded-filesystem-replacement) for the
+two refusals. On the blank disk, filesystem startup fails and Zsh stays
+blocked. A successful refusal check confirms reclaim and unchanged media.
+Export remains unknown. The expected supervisor panic is confined to the
+failure check. Neither scripted case publishes reusable media.
+
+Read `boot-1/result.json` in each session for the captured outcome. If
+capture or cleanup is incomplete, preserve the session, verify host stop
+and investigate the failed step. Never reuse a disk with unknown export.
+Editing the source plan after building does not reconfigure the ISO.
+
 ## First boot
 
 Run from a foreground terminal with the pinned QEMU on PATH.

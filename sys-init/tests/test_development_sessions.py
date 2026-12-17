@@ -2,6 +2,7 @@
 """Compiler interactive deadlines and automated session isolation."""
 from contextlib import nullcontext
 import json
+import io
 import tempfile
 from types import SimpleNamespace
 import importlib
@@ -33,6 +34,85 @@ def restart_uart():
 
 
 class DevelopmentSessions(unittest.TestCase):
+    def test_configured_role_and_check_are_validated_before_media(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            image = root / 'image'
+            image.mkdir()
+            args = SimpleNamespace(image=image, session=root / 'new-session', fixture=None,
+                                   with_make=False, check='failure')
+            report = dict(role='development-engine-restart', status='prepared')
+            (image / 'image.json').write_text(json.dumps(report))
+            verifier = SimpleNamespace(verify_image=lambda _image, _report: 2)
+            with patch.dict(sys.modules, serial_boot=verifier):
+                self.assertEqual(development.verified_selection(args, 'failure')[3], report['role'])
+                args.fixture = root / 'fixture'
+                with self.assertRaisesRegex(ValueError, 'blank media'):
+                    development.verified_selection(args, 'failure')
+                self.assertEqual(development.verified_selection(args, 'engine-restart')[2], 2)
+                args.fixture = None
+                for mode in ('manual', 'first', 'cold', 'engine-loss'):
+                    with self.subTest(mode=mode), self.assertRaises(ValueError):
+                        development.verified_selection(args, mode)
+                args.with_make = True
+                with self.assertRaises(ValueError):
+                    development.verified_selection(args, 'failure')
+                args.with_make = False
+            for configured in (None, 0, True, 1):
+                with patch.dict(sys.modules, serial_boot=SimpleNamespace(verify_image=lambda *_, c=configured: c)), \
+                        self.assertRaises(ValueError):
+                    development.verified_selection(args, 'failure')
+            report['role'] = 'development'
+            (image / 'image.json').write_text(json.dumps(report))
+            with patch.dict(sys.modules, serial_boot=SimpleNamespace(verify_image=lambda *_: 0)):
+                self.assertEqual(development.verified_selection(args, 'failure')[2:], (0, 'development'))
+            with patch.dict(sys.modules, serial_boot=SimpleNamespace(verify_image=lambda *_: 2)), \
+                    self.assertRaises(ValueError):
+                development.verified_selection(args, 'failure')
+            def reject(*_):
+                raise ValueError('plan identity mismatch')
+            with patch.dict(sys.modules, serial_boot=SimpleNamespace(verify_image=reject)), \
+                    patch.object(development, 'run_selected') as run_selected, \
+                    patch.object(development.boot, 'prepare_native_fixture') as prepare, \
+                    patch.object(development.boot, 'failure_disk') as blank, \
+                    self.assertRaisesRegex(ValueError, 'plan identity mismatch'):
+                development.run(args)
+            self.assertFalse(args.session.exists())
+            run_selected.assert_not_called()
+            prepare.assert_not_called()
+            blank.assert_not_called()
+
+    def test_configured_summary_uses_verified_completion_and_stderr_only(self):
+        args = SimpleNamespace(check='engine-restart')
+        complete = dict(observed=dict(retries_used=2))
+        for mode, expected in [('engine-restart', '2 retries. Shutdown confirmed'),
+                               ('failure', 'Filesystem startup failed. Zsh withheld.'), ('manual', '')]:
+            args.check = mode
+            with patch.object(development, 'verified_selection', return_value=(None, {}, 2, 'development-engine-restart')), \
+                    patch.object(development, 'run_selected', return_value=complete), \
+                    patch('sys.stdout', new_callable=io.StringIO) as stdout, \
+                    patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                development.run(args)
+            self.assertEqual(stdout.getvalue(), '')
+            if expected:
+                self.assertIn(expected, stderr.getvalue())
+                if mode == 'failure':
+                    self.assertIn('Export unknown.', stderr.getvalue())
+            else:
+                self.assertEqual(stderr.getvalue(), '')
+        with patch.object(development, 'verified_selection', return_value=(None, {}, 2, 'development-engine-restart')), \
+                patch.object(development, 'run_selected', side_effect=ValueError('incomplete capture')), \
+                patch('sys.stderr', new_callable=io.StringIO) as stderr, self.assertRaises(ValueError):
+            development.run(args)
+        self.assertIn('[WARN]', stderr.getvalue())
+        self.assertNotIn('Shutdown confirmed', stderr.getvalue())
+        self.assertNotIn('cleanup confirmed', stderr.getvalue())
+        with patch.object(development, 'verified_selection', return_value=(None, {}, None, 'development')), \
+                patch.object(development, 'run_selected', return_value=complete), \
+                patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            development.run(args)
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_restart_requires_the_complete_session_and_retirement_sequence(self):
         raw = restart_uart()
         host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=len(development.RESTART_INPUT))

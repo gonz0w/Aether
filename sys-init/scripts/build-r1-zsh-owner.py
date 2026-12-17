@@ -202,6 +202,9 @@ def build(args, *, installed=None):
         raise ValueError('installed build requires the original three-row service')
     loss = getattr(args, 'engine_loss', False)
     restart = getattr(args, 'engine_restart', False)
+    configured = getattr(args, 'serial_boot', False)
+    if configured and (loss or args.role != 'development' or installed is not None):
+        raise ValueError('serial boot requires the base development Owner')
     if restart and (loss or args.role != 'development' or installed is not None):
         raise ValueError('engine restart requires the base development test image')
     if loss and (args.role != 'development' or installed is not None):
@@ -315,6 +318,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if configured and name == 'native_app_runtime':
+            cfg = [*cfg, 'native_serial_boot']
         if restart and name == 'native_app_runtime':
             cfg = [*cfg, 'native_engine_restart']
         if loss and name == 'native_app_runtime':
@@ -368,6 +373,10 @@ pub static LAYOUT: [u64; 2] =
     runtime, alignment = struct.unpack('<QQ', layout_bytes.read_bytes())
     if not 0 < runtime <= (32768 if hash_leaf else 4096) or alignment != 8:
         raise ValueError('Owner Runtime layout exceeds its workspace')
+    if configured:
+        import serial_boot
+        if serial_boot.START not in image:
+            raise ValueError('missing serial boot Owner marker')
     if restart != (b'AETHER FS RESTART v=1\n' in image):
         raise ValueError('engine restart marker does not match Owner selection')
     if loss != (b'AETHER FS STOP\n' in image):
@@ -644,6 +653,8 @@ def main():
     parser.add_argument('--installed-settings', type=Path,
                         help='80-byte expected input for installed Runtime host controls only')
     trial = parser.add_mutually_exclusive_group()
+    parser.add_argument('--serial-boot', action='store_true',
+                        help='use the configured serial development lifecycle')
     trial.add_argument('--engine-restart', action='store_true',
                        help='test only, restart the filesystem after Zsh exits')
     trial.add_argument('--engine-loss', action='store_true',
@@ -665,6 +676,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.serial_boot and (args.role != 'development' or args.runtime_host_tests or args.host_tests or args.engine_loss):
+            parser.error('--serial-boot requires a base development image build')
         if args.engine_restart and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
             parser.error('--engine-restart requires a base development image build')
         if args.engine_loss and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
