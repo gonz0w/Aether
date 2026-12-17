@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from test_fs_owner_data import ROOT, run as run_original
-from test_native_cleanup import block, af09_prelude, af09_command
+from test_native_cleanup import block, af09_prelude, af09_command, restart_prelude
 
 def run(command, *args, **kwargs):
     return run_original(af09_command(command), *args, **kwargs)
@@ -127,7 +127,8 @@ pub fn main()void{launchCase();execCase();copyCase();std.debug.print("APPLICATIO
 
 BINDING_SCAFFOLD = r'''
 const std=@import("std");const memory=@import("memory");const Page=memory.Page;const FsRoles=@import("roles");
-const make_development=false;
+const cc_development=false;const make_development=false;
+const block_closed = @compileError("OFFLINE_FS_BLOCK");
 const service_memory=true;const service_workers=false;const external_backing=true;const combined_profile=true;const combined_application_profile=true;
 const Reset=struct{value:usize=9,fn reset(s:*@This())void{s.value=0;}};
 const State=struct{
@@ -263,7 +264,7 @@ class ApplicationProfile(unittest.TestCase):
                     text=text.replace(reset,reset.replace('bindRecords(state);',''))
                 if mode=='omit-last-page-clear':
                     operation=operation.replace('for (s.payload()) |*page| {','for (s.payload()[0..s.payload().len-1]) |*page| {')
-                (out/'main.zig').write_text(BINDING_SCAFFOLD+af09_prelude(native)+declarations+text+operation+BINDING_CASES)
+                (out/'main.zig').write_text(BINDING_SCAFFOLD+restart_prelude(native)+af09_prelude(native)+declarations+text+operation+BINDING_CASES)
                 (out/'options.zig').write_text('pub const native_service_workers_skip_rebind=false;pub const native_skip_zero=false;pub const native_signal_actions=false;')
                 binary=out/'actual'
                 run(['zig','build-exe','-OReleaseSafe','--cache-dir',out/'cache','--global-cache-dir',out/'global',
