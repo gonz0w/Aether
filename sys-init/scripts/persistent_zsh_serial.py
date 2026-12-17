@@ -36,6 +36,23 @@ TERMINAL_INPUTS = (
 )
 TERMINAL_MARKERS = (PROMPT, PROMPT, TTY_FOREGROUND, PROMPT, TTY_FOREGROUND, PROMPT)
 
+PIPELINE_READY = b'AETHER TTY PIPELINE v=1\n'
+PIPELINE_INPUTS = (
+    b'pkg import; pkg import wc; print "PIMPORT $?"\r',
+    b'print -r -- alpha beta > a; print "PSEED $?"\r',
+    b'/pkg/bytecount --decimal < a | /pkg/wc -l > b\r',
+    b'print "PIPE $?"; cat b; print "PREAD $?"\r',
+    b'v=$(/pkg/bytecount --decimal < a); print "SUB $v $?"\r',
+    b'/pkg/bytecount --decimal < a | /pkg/wc -c\r',
+    b'print "BAD $?"; cat b; print "PKEEP $?"\r',
+    b'/pkg/bytecount --decimal | /pkg/wc -l\r',
+    b'\x03',
+    b'print "PINT $?"; print "AFTER $v"\r',
+    b'/pkg/bytecount --decimal < a; print "PFOLLOW $?"\r',
+    b'print -u2 PERR; exit 0\r',
+)
+PIPELINE_MARKERS = (PROMPT,) * 8 + (PIPELINE_READY,) + (PROMPT,) * 3
+
 
 def frame_input(data):
     return data.replace(b'\xff', b'\xff\xff')
@@ -275,7 +292,8 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
         if not transfer.sources or exited(transfer.child):
             raise RuntimeError('emulator exited before terminal marker')
 
-        marker = TERMINAL_MARKERS[stage] if terminal_check == 'terminal' and stage < len(inputs) else ready_marker
+        markers = PIPELINE_MARKERS if terminal_check == 'pipeline' else TERMINAL_MARKERS
+        marker = markers[stage] if terminal_check in ('terminal', 'pipeline') and stage < len(inputs) else ready_marker
         prompt = raw.find(marker, prompt_cursor)
         if prompt >= 0:
             if failure:
@@ -342,11 +360,12 @@ def stop(child, transfer, record, owned, deadline):
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
             stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None):
     """Run one reviewed command. Return observed UART and host transport facts."""
-    if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup'):
+    if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup', 'pipeline'):
         raise ValueError('invalid framed terminal selection')
     if terminal_check is not None and (not framed or manual or failure):
         raise ValueError('terminal checks require scripted framed input')
-    if terminal_check == 'terminal' and inputs != TERMINAL_INPUTS or terminal_check == 'hangup' and inputs != (TTY_HANGUP,):
+    expected = {'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}
+    if terminal_check is not None and inputs != expected[terminal_check]:
         raise ValueError('unexpected terminal check input')
     if type(stdout_limit) is not int or stdout_limit not in (LIMITS['stdout'], 128 * 1024, 512 * 1024):
         raise ValueError('invalid serial stdout limit')

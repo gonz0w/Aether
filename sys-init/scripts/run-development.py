@@ -16,7 +16,7 @@ import sys
 import tarfile
 import time
 
-from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP
+from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP, PIPELINE_INPUTS
 
 boot = importlib.import_module('run-persistent-zsh')
 require = boot.require
@@ -1179,31 +1179,57 @@ def check_terminal(raw, mode, transport, *, scripted=True):
     require(transport['terminal'] == 'halt', 'terminal session did not halt')
     cleanups = re.findall(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=7 [^\n]+', raw)
     admitted = re.findall(rb'NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+', raw)
-    require(len(admitted) == len(set(admitted)) and set(admitted) == set(cleanups),
+    endings = list(re.finditer(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', raw))
+    denied = writer = None
+    if mode == 'pipeline':
+        refused = [m for m in endings if m.group(1, 2) not in set(admitted)
+                   and m.group(3, 4) == (b'1', b'127') and m.group(1) not in (b'0', b'1')]
+        require(len(refused) == 1, 'expected one refused pipeline copy without an executable admission')
+        denied = refused[0]
+        substitution = re.search(rb'\nSUB 11 0\r?\n', raw)
+        refusal = re.search(rb'\nBAD 127\r?\n', raw)
+        require(substitution is not None and refusal is not None
+                and substitution.end() <= denied.start() < refusal.start(),
+                'refused pipeline stage out of order')
+        # The writer may finish before the denied reader exits. If it loses
+        # that race, bytecount returns 1 and reports the failed write on
+        # stderr (the serial transport can accept a 16-byte prefix).
+        upstream = [m for m in endings if m is not denied
+                    and substitution.end() <= m.start() < refusal.start()]
+        require(len(upstream) == 1, 'missing or extra writer in refused pipeline')
+        writer = upstream[0]
+        require(writer.group(1) not in (b'0', b'1') and writer.group(3) == b'1'
+                and (writer.group(4) == b'0' or
+                     writer.group(4) == b'1' and denied.start() < writer.start()
+                     and b'bytecount: I/O f' in raw[denied.end():writer.start()]),
+                'unexpected writer outcome in refused pipeline')
+    expected = set(admitted) | ({denied.group(1, 2)} if denied is not None else set())
+    require(len(admitted) == len(set(admitted)) and expected == set(cleanups),
             'terminal generations were not all reclaimed')
     require(len(cleanups) == len(set(cleanups)) and len(cleanups) >= 2, 'missing terminal reclamation')
     require(re.search(rb'reclaimed=' + str(len(cleanups)).encode() + rb'\nAETHER NATIVE BLOCK PASS\n\Z', raw),
             'terminal final reclaim count differs')
-    endings = list(re.finditer(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', raw))
-    require(len(endings) == len(admitted) and len({m.group(1, 2) for m in endings}) == len(endings)
-            and {m.group(1, 2) for m in endings} == set(admitted), 'terminal outcome identities differ')
+    require(len(endings) == len(expected) and len({m.group(1, 2) for m in endings}) == len(endings)
+            and {m.group(1, 2) for m in endings} == expected, 'terminal outcome identities differ')
     receipt_offset = raw.find(b'AETHER TTY HANGUP v=1' if mode == 'hangup' else b'AETHER DEVELOPMENT OWNER v=1')
     for ending in endings:
         slot, generation, kind, detail = ending.groups()
         identity = rb'slot=' + slot + rb' generation=' + generation + rb' '
         admission = re.search(rb'NATIVE MEMORY admitted ' + identity, raw)
         reclaim = re.search(rb'NATIVE CLEANUP v=1 ' + identity + rb'phase=7 ', raw)
-        require(admission.start() < ending.start() < reclaim.start() < receipt_offset,
+        require((admission is not None and admission.start() < ending.start() or ending is denied)
+                and ending.start() < reclaim.start() < receipt_offset,
                 'terminal observation or reclamation out of order')
         if mode == 'hangup':
             require((kind, detail) == ((b'1', b'0') if slot == b'0' else (b'3', b'143')),
                     'hangup did not stop the admitted process')
-        elif kind != b'1' or detail != b'0':
+        elif ending is not denied and ending is not writer and (kind != b'1' or detail != b'0'):
             require(slot not in (b'0', b'1') and (kind, detail) == (b'4', b'2'),
                     'terminal child did not terminate with SIGINT')
-    if mode == 'terminal':
+    if mode in ('terminal', 'pipeline'):
         signalled = [m for m in endings if m.group(3, 4) == (b'4', b'2')]
-        require(len(signalled) == 1 and signalled[0].start() < raw.find(b'AETHER TTY SIGINT v=1\n'),
+        require(len(signalled) == (2 if mode == 'pipeline' else 1)
+                and all(m.start() < raw.rfind(b'AETHER TTY SIGINT v=1\n') for m in signalled),
                 'missing native SIGINT termination')
     if mode == 'hangup':
         receipt = b'AETHER TTY HANGUP v=1 mode_cleanup=0 export=confirmed\n'
@@ -1213,6 +1239,8 @@ def check_terminal(raw, mode, transport, *, scripted=True):
                 'hangup cleanup or export unconfirmed')
         require(not scripted or raw.count(PROMPT) == 1 and raw.count(b'AETHER TTY FOREGROUND v=1\n') == 0,
                 'hangup admitted an unexpected command')
+    elif mode == 'pipeline':
+        return check_pipeline(text, endings, cleanups)
     else:
         receipt = OWNER.findall(raw)
         require(len(receipt) == 1 and int(receipt[0][1]) == 2,
@@ -1228,11 +1256,43 @@ def check_terminal(raw, mode, transport, *, scripted=True):
     return dict(mode_cleanup=0, export='confirmed', clean_halt=True, reclaims=len(cleanups))
 
 
+def check_pipeline(text, endings, cleanups):
+    receipt = OWNER.findall(text)
+    require(len(receipt) == 1 and int(receipt[0][1]) == 8 and len(cleanups) == 10,
+            'pipeline child settlement missing')
+    require(text.count(b'AETHER TTY SIGINT v=1\n') == 2
+            and b'AETHER TTY PIPELINE v=1\n' in text, 'pipeline interruption missing')
+    for line in (b'PIMPORT 0', b'PSEED 0', b'PIPE 0', b'PREAD 0', b'SUB 11 0',
+                 b'PKEEP 0', b'PINT 130', b'AFTER 11', b'PFOLLOW 0', b'PERR'):
+        require(text.count(b'\n' + line + b'\n') == 1, 'missing pipeline result ' + str(line))
+    for label in (b'PREAD', b'PKEEP'):
+        require(re.search(rb'(?m)^1\n(?:NATIVE [^\n]*\n)*' + label + rb' 0\n', text),
+                'pipeline file result changed ' + str(label))
+    require(re.search(rb'(?m)^11\n(?:NATIVE [^\n]*\n)*PFOLLOW 0\n', text),
+            'pipeline follow-up input changed')
+    require(text.count(b'\nBAD 127\n') == 1,
+            'denied pipeline returned success')
+    require(sum(m.group(3, 4) == (b'1', b'127') for m in endings) == 1,
+            'missing failed stage terminal outcome')
+    pipeline_at = text.rfind(b'AETHER TTY PIPELINE v=1\n')
+    signals = list(re.finditer(rb'AETHER TTY SIGINT v=1\n', text))
+    signal_at = signals[0].start()
+    native_signals = list(re.finditer(rb'NATIVE terminal slot=\d+ generation=\d+ kind=4 detail=2\n', text))
+    require(all(pipeline_at < m.start() for m in native_signals)
+            and all(pipeline_at < m.start() < text.find(b'\nPINT 130\n') for m in signals),
+            'signals preceded the active pipeline')
+    require(pipeline_at < signal_at < text.find(b'\nPINT 130\n')
+            < text.find(b'\nAFTER 11\n') < text.find(b'\nPFOLLOW 0\n'),
+            'pipeline interruption or follow-up out of order')
+    return dict(mode_cleanup=0, export='confirmed', clean_halt=True, reclaims=len(cleanups),
+                interrupted=2, failed_stage=True)
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
-    if mode in ('terminal', 'hangup'):
+    if mode in ('terminal', 'hangup', 'pipeline'):
         return check_terminal(raw, mode, transport)
     if mode == 'engine-restart':
         return check_restart(raw, transport)
@@ -1307,10 +1367,10 @@ def selection(args, mode):
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
-    if terminal_profile or mode in ('terminal', 'hangup'):
+    if terminal_profile or mode in ('terminal', 'hangup', 'pipeline'):
         require(terminal_profile and not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                                               getattr(args, 'zlib_archive', None)))
-                and mode in ('terminal', 'hangup', 'manual')
+                and mode in ('terminal', 'hangup', 'pipeline', 'manual')
                 and args.fixture is not None, 'terminal checks require a fresh framed terminal image')
         return 'development-terminal'
     if mode in ('engine-loss', 'engine-restart'):
@@ -1556,7 +1616,7 @@ def run_selected(args, image, report, configured, role):
     mode = args.check or 'manual'
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
-              'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,)}.get(mode, ())
+              'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
@@ -1678,7 +1738,7 @@ def run_selected(args, image, report, configured, role):
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  failure=mode in ('failure', 'engine-loss'), ready_marker=PROMPT,
                                  inputs=inputs, framed=role == 'development-terminal',
-                                 terminal_check=mode if mode in ('terminal', 'hangup') else None)
+                                 terminal_check=mode if mode in ('terminal', 'hangup', 'pipeline') else None)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
@@ -1728,13 +1788,13 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
-        parser.error('first, engine-loss, engine-restart, terminal, hangup and seed checks require --fixture')
+    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

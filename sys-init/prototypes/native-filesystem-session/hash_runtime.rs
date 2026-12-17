@@ -1632,6 +1632,7 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_package_import)]
         {
             self.tree.forker(expected.identity)?;
+            #[cfg(not(native_development_terminal))]
             self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
         }
         #[cfg(not(native_package_import))]
@@ -1646,6 +1647,18 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_development)]
         if self.trace_events as usize > TRACE_EVENTS - 3 {
             return self.development_refuse_fork(i, sequence, freeze, -28);
+        }
+        #[cfg(native_development_terminal)]
+        {
+            // A capacity refusal consumes only this validated fork.
+            if self.console.interrupted || !self.tree.foreground_capacity(expected.identity) {
+                return self.development_refuse_fork(i, sequence, freeze, -11);
+            }
+            match self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation))) {
+                Ok(()) => (),
+                Err(-11) => return self.development_refuse_fork(i, sequence, freeze, -11),
+                Err(code) => return Err(code),
+            }
         }
         if self.budget.left < 40 || self.requests > self.request_limit() - SHUTDOWN_REQUESTS {
             return Err(-28);
@@ -1790,6 +1803,8 @@ impl<K: AppControl> Runtime<K> {
                 development::stdin_file(stdin),
                 #[cfg(native_development_terminal)]
                 development_terminal::terminal_stdin(stdin),
+                #[cfg(native_development_terminal)]
+                development_terminal::pipe_stdin(stdin),
             )
         })
     }
@@ -1845,7 +1860,9 @@ impl<K: AppControl> Runtime<K> {
             Err(code) => return self.refuse_exec(i, sequence, freeze, before, code),
         };
         #[cfg(native_development_terminal)]
-        if self.console.group.is_some() || e.parent != self.id(0)?.pid
+        let member = development_terminal::Member::from_plan(e.identity, &plan);
+        #[cfg(native_development_terminal)]
+        if !self.console.can_join(member) || e.parent != self.id(0)?.pid
             || !matches!(exec, filesystem_readonly::Exec::Tool { .. })
         {
             return self.refuse_exec(i, sequence, freeze, before, -13);
@@ -1960,16 +1977,15 @@ impl<K: AppControl> Runtime<K> {
             (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&plan, role, raw)?;
         #[cfg(native_development_terminal)]
-        {
-            self.console.group = Some(e.identity);
-            self.console.input = development_terminal::terminal_stdin(plan.bindings[0]);
-        }
+        self.console.joined(member);
         self.budget.before(&mut self.kernel)?;
         zero(self.kernel.publish(e.identity.handle, freeze))?;
         self.io(i, raw, true)?;
         #[cfg(native_development_terminal)]
-        if self.console.input {
-            self.emit(&mut { *b"AETHER TTY FOREGROUND v=1\n" })?;
+        {
+            if self.console.reader(e.identity) {
+                self.emit(&mut { *b"AETHER TTY FOREGROUND v=1\n" })?;
+            }
         }
         self.saved.fill(0);
         self.arguments.fill(0);
@@ -2106,11 +2122,15 @@ impl<K: AppControl> Runtime<K> {
             if actual.1 > 1 || actual.2 != 0 {
                 return Err(-5);
             }
+            #[cfg(native_development_terminal)]
+            if actual.1 == 1 && self.console.ready(id) {
+                self.emit(&mut { *b"AETHER TTY PIPELINE v=1\n" })?;
+            }
             return Ok(false);
         }
         #[cfg(native_development_terminal)]
         let forced = self.console.closed && actual.2 == 3 && actual.0 == 144
-            || self.console.group == Some(id) && self.console.interrupted && actual.2 == 4 && actual.0 == 3;
+            || self.console.contains(id) && self.console.interrupted && actual.2 == 4 && actual.0 == 3;
         #[cfg(not(native_development_terminal))]
         let forced = false;
         if !forced && (actual.2 != 1 || self.peers[i].at != 0 && !self.peers[i].pending) {

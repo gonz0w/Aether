@@ -4329,9 +4329,11 @@ fn ttySignalOperation(f: *const Frame) *const Frame {
         return select();
     }
     const foreground_child = terminalForegroundChild(slot);
+    // Foreground children already passed the import profile's binding check.
+    // Only the original shell relationship uses the smaller legacy geometry.
     if (!processSlot(slot) or threadedSlot(slot) or
-        (!foreground_child and target.tty_signal_owner_generation != caller.generation) or
-        !target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock))
+        (!foreground_child and (target.tty_signal_owner_generation != caller.generation or
+            !target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock))))
     {
         result(caller, -13);
         return select();

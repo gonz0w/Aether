@@ -123,11 +123,31 @@ time. It does not publish a disk for a later session.
 
 Bytecount, wc, grep and cut can read the terminal after import. Existing
 file redirection still selects the file. The Rust owner hands the terminal
-to one committed tool at a time and checks its exact generation before
-signalling it. Only Zsh changes modes. The kernel records a real signal
+to the foreground reader. With two concurrent tools it checks that their
+pipe ends match, then checks both generations before signalling them. Only Zsh changes modes. The kernel records a real signal
 termination and the shell receives the wait result after cleanup. Zsh
 continues to use `+m`. There are no background jobs, stop/continue, or
 general process-group controls in this profile.
+
+To try a pipeline, import both tools and use an ordinary home file.
+
+```sh
+pkg import
+pkg import wc
+print -r -- alpha beta > a
+/pkg/bytecount --decimal < a | /pkg/wc -l > b
+cat b
+v=$(/pkg/bytecount --decimal < a)
+print "$v"
+```
+
+Expect one line in the count output (`1`) and an input length of `11`.
+Start `/pkg/bytecount --decimal | /pkg/wc -l` and press Ctrl-C once
+both stages are ready. Check `print $?` for `130`. The pipeline and
+substitution examples use separate commands. Nested forks and a third
+concurrent child are refused. For the combined offline check, use
+`--check pipeline` with a fresh path. It also checks a rejected second
+stage and continued use of the original file and variable.
 
 The launcher sends FF FF for a literal byte FF and FF 00 on host input
 loss or SIGHUP. Ctrl-D stays input. Hangup ends the session, discards
@@ -260,17 +280,20 @@ The vanilla fit remains available for comparison.
   The compiler image allows 192 mutations, 16384 requests and 40 observed objects.
   Cleanup and startup consume some of these budgets. Closing files releases
   handles. Deletion frees provenance slots. Generation and mutation counters
-  never rewind in a live session. The shell admits one foreground child at
-  a time. The eight reusable child slots have 48 generations each (96 on
+  never rewind in a live session. The shell normally admits one foreground
+  child at a time. The opt-in terminal profile admits two direct children
+  for a pipeline. The eight reusable child slots have 48 generations each (96 on
   the compiler image) and the seven
   synchronization pipes have 64 generations each. The session also ends
   at 4 million scan and transfer credits or 64 KiB of UART output. Other
   deadlines and limits may stop it sooner. Kernel lifecycle messages appear
   between external command output and the next prompt.
 - Alongside the two commands above, use `/pkg/bytecount --decimal` and `/pkg/wc -l`.
-  Use home input redirection. For wc, a readable home file on stdin is
-  required. Other wc flags and filename operands are denied. No pipelines, background jobs, service activation, package
-  removal, fetching or general storage recovery are supported.
+  Use home input redirection. Outside the opt-in terminal profile, wc
+  requires a readable home file on stdin. Other wc flags and filename
+  operands are denied. Only the [foreground console](#foreground-command-input-and-disconnect)
+  supports two-stage pipelines. Background job control, service activation,
+  package removal, fetching and general storage recovery remain unsupported.
 - The image attaches three ordered local bundles in one read-only reference
   to the Owner. The development limits are 48 KiB for bytecount, 100 KiB
   for wc, 196 KiB for toybox-dev and 344 KiB together. The development
