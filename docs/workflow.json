@@ -2862,6 +2862,16 @@
       "gaps": "Private object format, bounded relocations, one stdout artifact per invocation and no general package publication."
     },
     {
+      "id": "AT-SESSION-RUNTIME-PACKAGE",
+      "reference": "pkg-mgr/docs/SESSION-PACKAGE.md",
+      "owner": "Aether/userland/pkg-mgr",
+      "budget_seconds": 300,
+      "command": "From pkg-mgr run python3 -I -B mk/session_package.py CANDIDATE SDK_BUNDLE session24-example --zig ZIG with the selected offline inputs.",
+      "invariants": "Keep SDK identity, profile, source and prebuilt inputs separate. Register once in a fresh root. No native execution.",
+      "oracle": "Check SDK import, nine runtime objects, exact dependency and static binding, parent and helper hashes, loader acceptance and truncated header rejection.",
+      "gaps": "Requires private ABI24 archive, SDK and selected tools. No source-only dash or libc build, native or release claim."
+    },
+    {
       "id": "AT-SDK-REBUILD-CONSUMER",
       "reference": "userland/experiments/sdk-consumer/REBUILD-PLAN.md",
       "owner": "Aether/userland/pkg-mgr",
