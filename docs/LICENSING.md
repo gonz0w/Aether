@@ -36,6 +36,10 @@ input digest, applicable license, local changes and required notices. For a mixe
 binary or image, include the first-party license and the applicable third-party
 notices. Do not describe the whole artifact as relicensed under BSD-2-Clause.
 
+For the internal R1 compiler and terminal image, consult the
+[dependency review and notice inventory](../sys-init/docs/R1-CANDIDATE.md#review-the-source-and-notice-boundaries)
+and [source delivery requirements](../sys-init/docs/R1-CANDIDATE.md#corresponding-source-and-redistribution).
+
 ## Source snapshot and later distribution
 
 The public source snapshot excludes local SDK and generated image bundles.

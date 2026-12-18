@@ -16,6 +16,9 @@ inputs, patches, C and shell flags. The source decision still applies.
 
 ## Combined candidate inputs
 
+For the reviewed storage, boot, compiler, Make and toolchain inputs
+and the two-operator procedure, see the [internal candidate](R1-CANDIDATE.md).
+
 [Cam's separate decision](../../PROJECT.md#combined-candidate-inputs) applies
 only to the [combined compiler and terminal](DEVELOPMENT-IMAGE.md#compiler-and-foreground-tools-on-one-image).
 It replaces the two development-only source decisions for this build.

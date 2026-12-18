@@ -45,6 +45,15 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Internal R1 candidate reproduction
+
+For [#386](https://github.com/gonz0w/Aether/issues/386#issuecomment-7840100270),
+Cam approved the [frozen combined system](sys-init/docs/R1-CANDIDATE.md)
+for offline reproduction by two operators on the same host. Bind the
+separate notices and corresponding-source inventory to the ISO. Preserve
+all release blocks, advisory follow-up, specialist and publication decisions.
+This approval grants no new guest execution or redistribution.
+
 ## Combined candidate inputs
 
 For [#384](https://github.com/gonz0w/Aether/issues/384#issuecomment-7839030620)
