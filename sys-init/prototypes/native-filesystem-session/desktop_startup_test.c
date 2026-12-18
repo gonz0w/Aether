@@ -64,15 +64,16 @@ static int64_t call(void *owner, uint64_t op, uint64_t cap, uint64_t a,
     return (int64_t)count;
 }
 static void check(const unsigned char raw[AEFD_STARTUP_BYTES], size_t chunk,
-                   unsigned wrong)
+                  unsigned wrong)
 {
     /* Inject observed slot2 generation1 memory/PID/PPID and a matching-shaped
      * Owner RPC pair. These are host observations, not native delegation. */
-    struct fixture f = {
-        .observed = {UINT64_C(0x40000103), UINT64_C(0xd1020101),
-                     UINT64_C(0xd1030102)},
-        .chunk = chunk, .pid = 10, .parent = 9, .again = 1
-    };
+    struct fixture f = {.observed = {UINT64_C(0x40000103), UINT64_C(0xd1020101),
+                                     UINT64_C(0xd1030102)},
+                        .chunk = chunk,
+                        .pid = 10,
+                        .parent = 9,
+                        .again = 1};
     memcpy(f.raw, raw, sizeof(f.raw));
     if (wrong == 1)
         f.observed.memory = UINT64_C(0x40000203);
@@ -99,8 +100,8 @@ static void check(const unsigned char raw[AEFD_STARTUP_BYTES], size_t chunk,
     for (int fd = 0; fd < 16; ++fd) {
         struct aefd_binding binding = {0};
         unsigned rights = 99;
-        int64_t result = aefd_context_describe(&f.boot.context, fd, &binding,
-                                               &rights);
+        int64_t result =
+            aefd_context_describe(&f.boot.context, fd, &binding, &rights);
         if (fd == 4 || fd == 5) {
             assert(result == 0 && binding.kind == AEFD_BIND_PIPE);
             assert(binding.selector == (unsigned)fd && !binding.cloexec);
@@ -125,6 +126,7 @@ int main(int argc, char **argv)
     for (size_t chunk = 1; chunk <= 16; ++chunk)
         for (unsigned wrong = 0; wrong <= 4; ++wrong)
             check(raw, chunk, wrong);
-    puts("PASS: 80 actual default304 C startup consumer cases; host calls, no IPC");
+    puts("PASS: 80 actual default304 C startup consumer cases; host calls, no "
+         "IPC");
     return 0;
 }
