@@ -2987,13 +2987,23 @@
       "gaps": "No arbitrary resizing, atomic truncate plus write, independent recovery from an interrupted shrink or installed image qualification."
     },
     {
+      "id": "AT-DEVELOPMENT-RECOVERY-INSTALL",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "sys-init and package integration #396",
+      "budget_seconds": 480,
+      "command": "Only after approval use --with-cc --with-terminal --check recovery-install --checkpoint SEED SHA256 on a fresh sibling session.",
+      "invariants": "Frozen combined ISO, exact framed import script and untouched stopped seed. Only this installation uses 450 seconds plus bounded cleanup within 480. No retries.",
+      "oracle": "Require Make installation, verification, saved files, guest cleanup and a clean export before cold verification at 330/360.",
+      "gaps": "No recovery of later edits, uncertain copies or physical media."
+    },
+    {
       "id": "AT-DEVELOPMENT-CC-TERMINAL",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init, kernel and userland #382 and #384",
       "budget_seconds": 360,
-      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions. For #384 select the corrected SDK, support and runtime and --candidate-inputs per R1-SOURCE-REVIEW.md. Check candidate.json and standalone wc. Only after approval run cc-seed, cc-build, cc-rebuild and pipeline on a single fresh pool. For the separately reviewed blank-storage check use --with-cc --with-terminal --check failure on a fresh session without a fixture.",
-      "invariants": "One offline compiler image. Only bytecount and wc have foreground terminal and pipeline access. Keep compiler, program and Make permissions. Each launch has 330 seconds plus bounded cleanup within 360 seconds. Stop on failure.",
-      "oracle": "Verify the typed image and reference, foreground input, status and refusals, native build and package lifecycle, latest clean export and readbacks. Hangup or uncertain cleanup prevents reuse. Blank storage must withhold Zsh, show engine exit 5 and seven cleanup phases, leave the entire disk unchanged and publish no export.",
+      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions. For #384 select the corrected SDK, support and runtime and --candidate-inputs per R1-SOURCE-REVIEW.md. Check candidate.json and standalone wc. Only after approval run cc-seed, cc-build, cc-rebuild and pipeline on a single fresh pool. Run sys-init/tests/test_development_recovery.py and sys-init/tests/test_recovery_workload.py. For #396 after approval use recovery-seed, recovery-damage, recovery-cut, recovery-install and recovery-cold per the isolated checkpoint procedure. For the separately reviewed blank-storage check use --with-cc --with-terminal --check failure on a fresh session without a fixture.",
+      "invariants": "One offline compiler image. Only bytecount and wc have foreground terminal and pipeline access. Keep compiler, program and Make permissions. Except for AT-DEVELOPMENT-RECOVERY-INSTALL each launch has 330 seconds plus bounded cleanup within 360 seconds. Stop on failure.",
+      "oracle": "Verify the typed image and reference, foreground input, status and refusals, native build and package lifecycle, latest clean export and readbacks. Hangup or uncertain cleanup prevents reuse. Preserve the seed, require the exact four-label projection, no reusable damaged or interrupted export and native readback before and after cold Make verification. Blank storage must withhold Zsh, show engine exit 5 and seven cleanup phases, leave the entire disk unchanged and publish no export.",
       "gaps": "No release eligibility, installed console, extra source images, general job control or restart plan."
     },
     {
