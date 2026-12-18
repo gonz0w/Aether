@@ -190,6 +190,136 @@ for `--check terminal` and `--check hangup` since the former imports
 bytecount too and the latter ends the session without a reusable export.
 Stop on the first unexpected result.
 
+### Preserve a pool after a failed start or import
+
+Stop using the session if startup fails, a disk digest changes or an
+import ends without a complete success line. Do not run another import
+to find out what happened. Keep the original disk and the attempt
+directory together until the outcome is known. Never replace the disk
+with a blank fixture, edit a receipt or move a prior export back into
+place.
+
+1. Confirm that QEMU stopped and its process group is gone. If either
+   fact is uncertain, leave the media alone. An unanswered request may
+   have reached storage.
+2. Check the latest `boot-N/result.json` and `boot-N/uart.bin` for a
+   scripted run. Missing evidence means the outcome is unknown. A
+   startup refusal with no shell and complete cleanup still gives you
+   no usable export. Matching before and after hashes only show that
+   this attempt left the disk unchanged.
+3. For Make, a partial progress line means publication is unconfirmed.
+   Closing the import early can leave `make-candidate` private. A later
+   import cannot replace it. `pkg recover` only finishes removal of a
+   local program. It cannot clear an interrupted Make import.
+4. Preserve any newer user work. An earlier verified export can only
+   account for the files it contains. If the affected disk may hold
+   newer work, keep it isolated for separate recovery. Never roll user
+   data back to make a package check pass.
+
+### Recover from an isolated checkpoint
+
+This procedure is for the [frozen combined image](R1-CANDIDATE.md#frozen-outputs)
+on private disposable QEMU media. It keeps a verified clean export while
+testing installations on separate working copies. Recovery starts a new
+copy from that export. It cannot salvage a damaged pool without a good
+checkpoint or preserve edits made only on a discarded copy.
+
+Obtain separate execution approval and review the build and scripts first.
+Use absolute paths. Set `image` to the combined build directory, `qemu`
+to the pinned executable, `fixture` to the pinned pool archive and `work`
+to a new private directory. Run one command at a time. Stop on any
+unexpected result. Confirm complete capture, host stop, absent process
+group and the indicated result in each `boot-N/result.json` before
+continuing. Never reuse a failed session or change a receipt.
+
+```sh
+run_check() {
+    python3 -B sys-init/scripts/run-development.py "$image/iso" "$@" \
+      --with-cc --with-terminal --qemu "$qemu"
+}
+run_check "$work/seed" --check recovery-seed --fixture "$fixture"
+```
+
+Confirm the native reader succeeded and Make is absent. Verify the
+stopped disk SHA-256 against `after`, compare `export.json` with the
+first boot result and retain its digest separately. Keep that original
+digest for all three copies. Do not refresh it after a change.
+
+```sh
+cmp "$work/seed/boot-1/result.json" "$work/seed/export.json"
+shasum -a 256 "$work/seed/native-namespace.raw" "$work/seed/export.json"
+```
+
+Set `pin` to the retained **export.json** SHA-256. Each new session
+takes a lock on the seed and checks its identity, latest clean export,
+image and whole disk. Keep the seed and all sessions in the same private
+parent. The launcher refuses existing destinations.
+
+```sh
+run_check "$work/damaged" --check recovery-damage --checkpoint "$work/seed" "$pin"
+```
+
+Expect the same startup refusal and cleanup as the
+[blank test](#check-refusal-on-blank-storage) with a populated disk
+missing only the four label configurations. Require unchanged damaged
+bytes and no export. Leave the failed copy isolated.
+
+```sh
+run_check "$work/cut" --check recovery-cut --checkpoint "$work/seed" "$pin"
+```
+
+Zsh closes the import after the first two progress bytes. Require
+`CUT 0 i`, refused Make verification and `READ 0`. This is a controlled
+interruption before publication, followed by clean shutdown. No reusable
+export is issued for the interrupted copy. Leave it untouched.
+
+```sh
+run_check "$work/restored" --check recovery-install --checkpoint "$work/seed" "$pin"
+```
+
+Only this scripted Make import has a 450-second workload budget and a
+480-second overall ceiling. The other checks keep 330 and 360 seconds.
+The transport reserves the last nine workload seconds for stopping.
+If it reaches the deadline, keep the copy isolated even if disk writes
+continued until the stop. No cold verification or automatic retry follows.
+
+Require successful installation, verification and file readback on this
+new copy. Confirm the clean export and check the disk digest before
+reopening that session.
+
+```sh
+run_check "$work/restored" --check recovery-cold
+```
+
+Require the second boot to verify Make, run GNU Make 4.4.1 and return
+`READ 0` again. Check the seed digest and identity remain unchanged.
+The reader is a separate program compiled on Aether. It shares the
+guest filesystem service and does not independently parse raw ZFS blocks.
+These checks give no assurance about sudden power loss or in-place repair.
+
+### Check recovery evidence without booting
+
+Run `python3 -B sys-init/tests/test_development_recovery.py` and
+`python3 -B sys-init/tests/test_recovery_workload.py` from the repository root. These host controls need a C compiler. They create
+temporary test files and never attach a disk.
+
+The [label check](../scripts/run-development.py) reads a stopped export
+and computes the expected whole-disk SHA-256 for loss of all four pool
+configurations. It requires the original export digest, both guards and
+the original pool name in each configuration. Each label is 256 KiB.
+Only bytes 16384 through 131071 inclusive in each label are projected as
+zero. Compare the result with the independently measured digest of the
+fault fixture. A mismatch means stop. A match says nothing about whether
+a guest can reopen the pool.
+
+The [separate file reader](../tests/recovery-files.c) expects `notes` to
+contain `keep my notes` and one newline, and `draft` to contain
+`chapter two` without a newline. It reads through EOF, checks for
+I/O errors and requires a successful close. Status 41 identifies a
+failure on `notes` and 42 a failure on `draft`. Only zero confirms both
+files. This check covers those two files, independent of package status.
+It cannot establish the contents of other files or recover newer edits.
+
 ### Check refusal on blank storage
 
 Use this check only after separate review and approval. Set `$image` to
@@ -206,7 +336,7 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$blank" \
 The check succeeds only if storage startup fails before Zsh starts. Expect
 the filesystem engine to exit with status 5, all seven cleanup phases,
 a readiness failure and the supervisor panic. This panic is expected only
-in this check. The combined profile uses the kernel cleanup records to
+in the scripted storage refusal checks. The combined profile uses the kernel cleanup records to
 confirm reclaim. The base profile's separate `FS RECLAIMED` marker does
 not apply here.
 

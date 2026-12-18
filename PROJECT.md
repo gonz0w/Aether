@@ -45,6 +45,25 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Frozen R1 isolated recovery
+
+For [#396](https://github.com/gonz0w/Aether/issues/396#issuecomment-7848341205),
+Cam approved [isolated recovery](sys-init/docs/DEVELOPMENT-IMAGE.md#recover-from-an-isolated-checkpoint)
+and one independently reviewed sequence of at most five offline boots.
+Keep the checked seed unchanged. Lose only the four label configurations
+on one new copy and interrupt Make before publication on another.
+Install from the same verified export on a third copy, then cold verify
+and read both saved files. Stop on the first unexpected result. No retries,
+in-place repair, newer data rollback, physical disks, network, host mounts
+or publication. Keep the 330-second workload and 360-second total limits.
+
+After the fourth launch reached the serial deadline, Cam approved
+[one revised installation and cold verification](https://github.com/gonz0w/Aether/issues/396#issuecomment-7848730486).
+Isolate the failed copy. Use one new copy of the unchanged seed and
+450 seconds for work, 480 total, only for the frozen scripted Make
+installation. Require clean export before the cold check at 330/360.
+This replaces the unused fifth launch. No further attempts.
+
 ## Frozen R1 blank storage check
 
 For [#392](https://github.com/gonz0w/Aether/issues/392#issuecomment-7842151840),
