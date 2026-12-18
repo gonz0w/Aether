@@ -34,6 +34,12 @@ class ConstantEdges(unittest.TestCase):
         with self.assertRaises(owner_stack.StackLimit):
             owner_stack.inspect(wide, stack_bytes=12288)
         self.assertEqual(owner_stack.inspect(wide, stack_bytes=16384)['usable_stack_bytes'], 16376)
+        desktop = assembly.replace('0xf00', '0x7f80')
+        with self.assertRaises(ValueError):
+            owner_stack.inspect(desktop, stack_bytes=16384)
+        self.assertEqual(owner_stack.inspect(desktop, stack_bytes=65536)['usable_stack_bytes'], 65528)
+        with self.assertRaises(owner_stack.StackLimit):
+            owner_stack.inspect(assembly.replace('0xf00', '0xff80'), stack_bytes=65536)
         for size in (0,4088,6000,20480,True,8192.0):
             with self.assertRaisesRegex(ValueError,'unknown owner stack profile'):
                 owner_stack.inspect(assembly,stack_bytes=size)

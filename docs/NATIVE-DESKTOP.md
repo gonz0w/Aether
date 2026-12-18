@@ -40,6 +40,32 @@ mapping demand remain unmeasured. Admission requires a file of at most
 5 MiB, at most 1,280 pages including stack and load segments within
 `[0x200000, 0x800000)`.
 
+## Stack reservations and first access
+
+The desktop filesystem supervisor (Owner) has 16 zeroed, writable,
+non-executable pages in its existing partition. The 64 KiB stack spans
+`[0x7f2000, 0x802000)` with an unmapped page on each side. The ABI31
+entry pointer stays at `0x802000 - 8`. The stack is resident from startup.
+
+Each application has a private 8 MiB virtual stack range, including the
+existing 64 KiB startup mapping at `[0x08000000, 0x08010000)`. The initial
+stack pointer stays at `0x0800c000`. The lower portion starts empty. Only a
+user read or write to an absent page in `[0x07810000, 0x08000000)` can
+grow it. The local kernel checks the live process and its memory grant,
+reserves a free backing slot and leaf table, clears one 4 KiB page and
+maps it writable and non-executable. Reloading CR3 resumes the faulting
+instruction. Protection, instruction fetch, guard and out-of-range faults
+or exhausted resources follow the existing terminal fault path.
+
+The kernel still reserves a physical pool for each process at boot. Stack
+growth shares its 1,536 pages with the image, heap, TLS and other mappings.
+An 8 MiB reservation does not guarantee that much resident memory. The
+initial mapping remains eager, as do ordinary anonymous mmap requests.
+Kernel copies require already resident user buffers. Fork copies resident
+pages privately. Exec retires the old mappings and starts with an empty
+extension. General VM objects and copy-on-write are tracked in
+[VM-01](https://github.com/gonz0w/Aether/issues/31).
+
 ## Launch contract
 
 The `AENFS020` envelope contains the engine and an `AENMX013` payload.
@@ -98,10 +124,26 @@ The host supplies kernel control results and channel observations.
 To retain the checked ABI31 code separately, run
 `python3 -B sys-init/scripts/measure-desktop-owner.py --output NEW_FILE`.
 The cross-link used 47,608 of 49,152 code bytes and 3,656 of 4,096 runtime
-bytes. The conservative stack estimate was 8,032 of 8,184 usable bytes.
+bytes. The conservative stack estimate was 8,032 of 65,528 usable bytes, leaving 57,496 bytes.
 Measure stack use again with any compiler or profile change.
 
+The loader check calls the real fault handler with synthetic fault addresses
+and error codes. It checks sparse allocation, zeroing, guards, denial without
+partial updates, private copies and clean replacement. To verify the memory
+planner, startup contract, Owner mapping and stack inspector separately, run
+
+```sh
+zig test kernel/native_memory.zig
+zig test kernel/native_launch.zig
+python3 -B -m unittest discover -s tests -p test_fs_owner_stack.py
+python3 -B -m unittest discover -s tests -p test_owner_stack_constants.py
+```
+
 ## Remaining integration
+
+A guest must still demonstrate hardware fault delivery, instruction retry,
+translation invalidation, isolation, exhaustion and safe reuse after exit.
+The static Owner estimate also needs a guest high-water measurement.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def harness():
     native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
     functions = '''
-        addPage byte readUserBytes copy word load imagePreflight copyPreflight
+        addPage byte desktopStackFault readUserBytes copy word load imagePreflight copyPreflight
         processSlot threadedSlot handle lookup ownedChannel desktopOperationAllowed
         launchOperation copyOperation execOperation launchStack
         importEnabled queryEnabled hashLastSlot

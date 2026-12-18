@@ -61,13 +61,55 @@ test "guarded stack and data use exactly existing owner backing" {
                     (out/'options.zig').write_text('pub const selected=true;')
                     scaffold=SCAFFOLD.replace('const combined_owner_stack=false;',
                         'const combined_owner_stack='+str(selected).lower()+';')
-                    (out/'test.zig').write_text(scaffold+body)
+                    (out/'test.zig').write_text(scaffold+'const combined_application_profile=false;'+body)
                     log=run(['zig','test','--cache-dir',out/'cache','--global-cache-dir',out/'global',
-                        '--dep','roles','--dep','options','-Mroot='+str(out/'test.zig'),
+                        '--dep','roles','--dep','build_options','-Mroot='+str(out/'test.zig'),
                         '-Mroles='+str(ROOT/'kernel/arch/x86_64/native_fs_roles.zig'),
-                        '-Moptions='+str(out/'options.zig')],out,0 if name in ('selected','old')else 1)
+                        '-Mbuild_options='+str(out/'options.zig')],out,0 if name in ('selected','old')else 1)
                     self.assertNotRegex(log,r':\d+:\d+: error:')
                     if name not in ('selected','old'):self.assertIn('FAIL',log)
+
+    def test_desktop_owner_64k_stack_keeps_top_and_guard_pages(self):
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        source = '\n'.join(block(native, name) for name in (
+            'fn addPage(', 'fn byte(', 'fn mapOwnerStack(', 'fn mapOwnerData(',
+            'fn ownerDataStartup(', 'fn auditOwnerStack('))
+        scaffold = SCAFFOLD.replace('const combined_owner_stack=false;',
+                                  'const combined_owner_stack=true;')
+        source = scaffold + 'const combined_application_profile=true;' + source
+        source += r'''
+test "desktop stack is private zeroed RW NX and bounded by guards" {
+ states=@splat(.{});const s=&states[6];
+ for(0..12)|i|addPage(s,0x400000+i*4096,5);
+ mapOwnerStack(s);mapOwnerData(s);ownerDataStartup(&s.context().frame);
+ try std.testing.expectEqual(@as(usize,16),FsRoles.desktop_owner_stack_pages);
+ try std.testing.expectEqual(@as(usize,30),s.count);
+ for(0..16)|i|{
+  const a=FsRoles.desktop_owner_stack_base+i*4096;
+  try std.testing.expectEqual(backingFrame(s,12+i)|7|nx,pte(s,a));
+  try std.testing.expect(byte(s,a,true)!=null);
+  for(s.backing[12+i])|v|try std.testing.expectEqual(@as(u8,0),v);
+ }
+ try std.testing.expectEqual(@as(u64,0),pte(s,FsRoles.desktop_owner_stack_base-4096));
+ try std.testing.expectEqual(@as(u64,0),pte(s,0x802000));
+ try std.testing.expect(byte(s,FsRoles.desktop_owner_stack_base-1,false)==null);
+ try std.testing.expect(byte(s,0x802000,false)==null);
+ try std.testing.expectEqual(@as(u64,0x802000-8),s.context().frame.rsp);
+ try std.testing.expectEqual(@as(u64,31),s.context().frame.rdi);
+ for(states[0..6])|*peer|try std.testing.expectEqual(@as(usize,0),peer.count);
+ try std.testing.expectEqual(@as(u64,0),s.memory_cap);
+ auditOwnerStack(s,12);
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='aether-desktop-owner-stack-') as folder:
+            out = Path(folder)
+            (out / 'test.zig').write_text(source)
+            (out / 'options.zig').write_text('pub const selected=true;pub const native_desktop=true;')
+            run(['zig', 'test', '--cache-dir', out / 'cache', '--global-cache-dir',
+                 out / 'global', '--dep', 'roles', '--dep',
+                 'build_options', '-Mroot=' + str(out / 'test.zig'),
+                 '-Mroles=' + str(ROOT / 'kernel/arch/x86_64/native_fs_roles.zig'),
+                 '-Mbuild_options=' + str(out / 'options.zig')], out)
 
     def test_actual_boot_frame_is_consumed_by_rust_validator(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()

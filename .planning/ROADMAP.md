@@ -11,12 +11,13 @@ is locally actionable. Aether-standards remains separate. Repository consolidati
 is not a release milestone or a replacement for the persistent Zsh acceptance below.
 
 
-Updated: 2026-10-19. Current progress is recorded only in [STATE](STATE.md).
+[GitHub Issues](https://github.com/gonz0w/Aether/issues) track current progress.
 
-The first public release now ends at R1: boot to a serial shell with runner,
-persistent filesystem and native package management. M1–M4 are foundations; M5–M6
-remain optional later graphics work. This supersedes the earlier M4-only public
-release boundary. Each milestone must produce executable evidence.
+[R1](https://github.com/gonz0w/Aether/issues/5) requires persistent serial Zsh,
+a runner, native package management and interactive Aether Desktop on the boot
+framebuffer. Develop the [application runtime](#production-application-runtime)
+alongside Go and X.Org. Physical GPU support remains separate. Each milestone
+requires executable evidence.
 
 ## Filesystem service lifetime acceptance — 2026-10-20
 
@@ -1109,24 +1110,51 @@ including required heap behavior,
 calibrated monotonic/UTC, then measured native engine startup/fini/restart. Keep supervisor domains
 small; retained pool size is not an observed engine budget.
 
+## Production application runtime
+
+[VM-01 issue #31](https://github.com/gonz0w/Aether/issues/31) coordinates
+the memory foundation. [Issue #421](https://github.com/gonz0w/Aether/issues/421)
+starts with a larger guarded desktop supervisor stack and bounded demand-zero
+application stack growth. The desktop integration remains under
+[issue #244](https://github.com/gonz0w/Aether/issues/244). GitHub Issues own
+work selection, dependencies and status.
+
+Use real application workloads to verify each capability.
+
+1. Give supervisors and applications guarded stacks with enough usable space.
+   Reserve virtual address ranges independently from physical commitment, then
+   clear and map anonymous pages on first access with bounded accounting.
+2. Provide dynamically allocated processes and threads, general authorized
+   executable loading, and copy-on-write fork with correct ownership and cleanup.
+3. Add configurable resource quotas and reclamation, with explicit exhaustion,
+   isolation, teardown and reuse behavior. Preserve existing constrained profiles
+   for regression and retain frozen qualification inputs and their results.
+4. Verify the enabled runtime on Aether with the window manager, terminal and
+   editor as their dependencies become available. A browser is a longer-term
+   workload for validating the broader runtime and its other dependencies.
+
+Each slice requires native execution evidence for its granted behavior and failure
+paths. Host checks do not establish guest acceptance. The existing R1 desktop and
+persistent serial-shell gates continue to apply. Browser support and the complete
+runtime are not new R1 gates.
+
 ## Core-kernel memory backlog
 
 ### VM-01 — VM objects, address-space mappings and pmap
 
 Added 2026-10-04 at the maintainer's request.
-**Status: accepted architectural direction; implementation queued.**
+**Accepted architectural direction.**
 Owner: Aether kernel; userland owns POSIX translation, filesystem/device services
 retain backing policy, and sys-init retains admission/supervision policy. See the
 [accepted design](../docs/VIRTUAL-MEMORY.md) and
 [architecture contract](../docs/ARCHITECTURE.md#accepted-virtual-memory-direction).
-Progress and executable evidence belong in [STATE](STATE.md).
+Track progress and evidence in [#31](https://github.com/gonz0w/Aether/issues/31).
 
-Priority: core-kernel memory foundation, after protection/capability and explicit
-backing-ownership prerequisites, before general mmap/file/shared/device mapping,
-COW fork and Xorg/Mesa/GPU userspace integration. Preserve the current bounded
-shell/storage order; schedule the smallest VM slice when its concrete consumer
-needs it. This is accepted design, not optional later research or a new desktop
-requirement for R1.
+Prioritize the production application runtime alongside Go and X.Org. Build on
+protection/capability and explicit backing-ownership prerequisites before general
+mmap, file/shared/device mapping and COW fork. Select finite slices against
+concrete consumers while preserving the persistent shell and storage gates. The
+complete VM architecture is not an additional R1 desktop prerequisite.
 
 Dependencies and consumers:
 
@@ -1229,7 +1257,9 @@ qualification, not kernel-owned shell or filesystem policy.
 
 Maintainer direction, 2026-09-06: boot into an interactive serial console is
 acceptable; shell, runner, filesystem and package management are mandatory.
-Native NVIDIA, desktop and network package fetching are not prerequisites.
+The [R1 desktop decision](https://github.com/gonz0w/Aether/issues/5#issuecomment-7850067389)
+adds the [interactive framebuffer session](https://github.com/gonz0w/Aether/issues/244)
+to those requirements. Native NVIDIA and network package fetching remain separate.
 
 | Workstream | Required outcome and owner boundary |
 | --- | --- |
