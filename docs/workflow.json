@@ -373,7 +373,7 @@
     "scripts/build-package-removal-observer.py": {
       "reference": "sys-init/docs/PACKAGE-IMPORT-FIT.md",
       "manual": "excluded-internal",
-      "reason": "Independent read-only OpenZFS observer for the private scripted removal trial."
+      "reason": "Independent read-only OpenZFS observer for private removal trials and the frozen development candidate documented in sys-init/docs/R1-CANDIDATE.md."
     },
     "scripts/r1_openzfs_engine.py": {
       "reference": "sys-init/docs/R1-ZSH-SOURCE.md",

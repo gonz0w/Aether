@@ -21,6 +21,8 @@ from bounded_tools import run_tool
 RECORD = '9ec88bfcd7032d5d61e608b38c3893007d6401e3d17682774bec44feb4c9dfbf'
 BINARY = '186e9a58ec814d85a70b6decbf2086f6dcab93bba80c75e6dc0390710e318d93'
 LICENSE = '904f4df177e4f135c1c39893a81db4c5199909a3bd9a2f5ad7c449fab7e92c1c'
+FROZEN_OUTPUTS = Path('sys-init/docs/r1-combined-outputs.json')
+FROZEN_OUTPUTS_SHA256 = '2c75752f30058625142fa050b1e6bd08f1841a7be9609750dc2c0d228e7a7620'
 
 
 def digest(path):
@@ -31,6 +33,35 @@ def pin(value):
     if not re.fullmatch('[0-9a-f]{64}', value) or value == '0'*64:
         raise argparse.ArgumentTypeError('expected nonzero lowercase SHA256')
     return value
+
+
+def verify_inputs(args, sdk, support, base):
+    if not args.frozen_candidate:
+        import runpy
+        engine = runpy.run_path(str(ROOT/'scripts/r1_openzfs_engine.py'))
+        if digest(sdk/'lib/libc.a') != engine['SDK_SHA']:
+            raise ValueError('SDK archive pin mismatch')
+        if digest(support/'support.json') != engine['SUPPORT_SHA']:
+            raise ValueError('support receipt pin mismatch')
+        return None
+    if not args.development or args.runtime is None:
+        raise ValueError('frozen candidate requires development and runtime')
+    record = ROOT/FROZEN_OUTPUTS
+    if record.is_symlink() or digest(record) != FROZEN_OUTPUTS_SHA256:
+        raise ValueError('frozen candidate output record differs')
+    expected = json.loads(record.read_bytes())
+    root = base.parent.parent
+    if (base != root/'combined/engine' or sdk != root/'sdk/stage/usr'
+            or support != root/'support'
+            or args.runtime.resolve(strict=True) != root/'runtime'):
+        raise ValueError('frozen candidate input layout differs')
+    if args.operation != expected['artifacts']['combined/iso/image/aether.iso']:
+        raise ValueError('frozen candidate operation differs')
+    for name, value in expected['artifacts'].items():
+        path = root/name
+        if path.is_symlink() or not path.is_file() or digest(path) != value:
+            raise ValueError('frozen candidate artifact differs '+name)
+    return FROZEN_OUTPUTS_SHA256
 
 
 def build(args):
@@ -44,18 +75,13 @@ def build(args):
     for name in ('clang', 'nm'):
         if digest(Path(tools[name]['path'])) != tools[name]['sha256']:
             raise ValueError('tool pin mismatch '+name)
+    candidate_pin = verify_inputs(args, sdk, support, base)
     args.work.mkdir(mode=0o700)
     work = args.work.resolve(strict=True)
     config = support/'include/zfs_config.h'
     receipt = json.loads((support/'support.json').read_text())
     if receipt['config_sha256']['zfs_config.h'] != digest(config):
         raise ValueError('support configuration differs')
-    import runpy
-    engine = runpy.run_path(str(ROOT/'scripts/r1_openzfs_engine.py'))
-    if digest(sdk/'lib/libc.a') != engine['SDK_SHA']:
-        raise ValueError('SDK archive pin mismatch')
-    if digest(support/'support.json') != engine['SUPPORT_SHA']:
-        raise ValueError('support receipt pin mismatch')
     header = '#ifndef AETHER_PACKAGE_REMOVAL_PINS_H\n#define AETHER_PACKAGE_REMOVAL_PINS_H\n'
     header += f'#define REMOVAL_CHECKPOINT {args.checkpoint}U\n'
     header += f'#define REMOVAL_DEVELOPMENT {int(args.development)}\n'
@@ -88,6 +114,8 @@ def build(args):
         source_sha256=digest(source),pins_sha256=digest(work/'package-removal-pins.h'),
         tools_lock_sha256=digest(args.tools_lock),elapsed_seconds=time.monotonic()-started,
         returncode=0, readonly=True, guest_qualified=False)
+    if candidate_pin is not None:
+        report['frozen_candidate_outputs_sha256'] = candidate_pin
     if args.development:
         report['development_source_sha256'] = digest(ROOT/'user/storage/openzfs-volume/development-removal-readback.inc')
     symbols = run_tool([tools['nm']['path'], str(output)], env, work / 'symbols.txt', timeout=10)
@@ -111,12 +139,16 @@ def main():
     for name in ('work','base-engine','support','sdk','tools-lock'):
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--runtime',type=Path)
+    parser.add_argument('--frozen-candidate', action='store_true',
+                        help='use only the recorded frozen R1 development inputs')
     parser.add_argument('--development',action='store_true',help='read compiler ALP1 exports at checkpoints 0, 1 and 2')
     parser.add_argument('--checkpoint',type=int,choices=range(14),required=True)
     parser.add_argument('--section', choices=('original', 'tools'), required=True)
     parser.add_argument('--intent',type=pin)
     parser.add_argument('--operation',type=pin,required=True)
     args = parser.parse_args()
+    if args.frozen_candidate and (not args.development or args.runtime is None):
+        parser.error('frozen candidate requires --development and --runtime')
     if args.development and (args.checkpoint not in (0,1,2) or args.intent is not None):
         parser.error('development requires checkpoint 0, 1 or 2 and no intent')
     if not args.development and bool(args.checkpoint)!=(args.intent is not None):
