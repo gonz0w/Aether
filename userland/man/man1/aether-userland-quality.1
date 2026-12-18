@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd September 6, 2026
+.Dd December 18, 2026
 .Dt AETHER-USERLAND-QUALITY 1
 .Os Aether-userland experimental
 .Sh NAME
@@ -15,12 +15,22 @@
 .Sh DESCRIPTION
 This page describes the existing quality 0.1.0 contributor checker.
 The manual name is a lookup label, not an installed executable.
-Run the command from the Aether-userland checkout root.
+In the system repository, change to
+.Pa userland
+before running the examples.
+All checkout-relative paths on this page start there.
 The declared interpreter requirement is Python 3.10 or later;
 validation records identify the interpreter actually tested.
 No native Aether Python runtime or target installation is implied.
 .Pp
-With no options, the checker verifies the approved-draft manifest pin
+The public checkout omits private pins, review snapshots and wrappers.
+Help, version and usage handling work without them.
+A normal or release check in that checkout fails at the missing
+.Pa docs/quality/drafts.sha256
+before it can assess documentation coverage.
+.Pp
+With private inputs present, the checker verifies the approved-draft manifest
+pin
 and its complete file inventory before loading its validator.
 It runs the private integrity controls, checks the pinned Foundations,
 Distribution and Experience copies, then validates the local documentation
@@ -29,7 +39,8 @@ The repository root is derived from the checker file location.
 .Pp
 A successful check establishes only the named integrity and structural results.
 It does not establish source authenticity, complete documentation,
-independent review, native execution, POSIX conformance or release authorization.
+independent review, native execution, POSIX conformance or release
+authorization.
 Reference checkers execute trusted local Python code after byte verification.
 .Sh OPTIONS
 .Bl -tag -width Ds
@@ -82,7 +93,8 @@ Use
 .Fl B
 as shown to suppress bytecode output in the parent as well.
 Use a trusted interpreter, checkout and environment.
-There is no dedicated environment variable for choosing a different standards pin.
+There is no dedicated environment variable for choosing a different standards
+pin.
 No network provisioning or target installation is performed by this workflow.
 .Sh FILES
 All paths below are relative to the checkout root.
@@ -139,7 +151,10 @@ python3 -B docs/quality/check.py --version
 .Pp
 Both commands return 0; the second prints
 .Dq quality 0.1.0 .
-Run the local gate:
+An unknown option such as
+.Fl -invalid
+prints usage and returns 64.
+Run the local gate with the provisioned private inputs.
 .Bd -literal
 python3 -B docs/quality/check.py
 .Ed
@@ -151,7 +166,7 @@ Check publication completeness:
 python3 -B docs/quality/check.py --release
 .Ed
 .Pp
-The current experimental inventory returns 1 with
+When the private checks pass, the experimental inventory returns 1 with
 .Dq FAILED: incomplete release entry .
 This is an open documentation gate, not permission to remove draft entries.
 .Sh DIAGNOSTICS
@@ -164,11 +179,11 @@ For an incomplete release entry, finish the named surface's documentation,
 exact revision, evidence and required reviews.
 Consult
 .Pa docs/quality/PROCESS.md
-and
-.Pa .planning/BACKLOG.md
-for the UL-061 through UL-063 migration work.
+for procedures and the project issue tracker for current work.
 For a child failure, retain both output streams and the actual exit status;
 do not report a timeout or missing tool as semantic rejection.
+Keep failure receipts.
+Once all children have stopped, retire only your own generated outputs.
 .Sh SEE ALSO
 .Pa CONTRIBUTING.md ,
 .Pa docs/quality/PROCESS.md ,

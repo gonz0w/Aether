@@ -1,0 +1,141 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 18, 2026
+.Dt PKG 1
+.Os Aether development
+.Sh NAME
+.Nm pkg
+.Nd manage programs in the compiler image's private package root
+.Sh SYNOPSIS
+.Nm
+.Cm import
+.Op Ar embedded
+.Nm
+.Cm list
+.Op Ar embedded
+.Nm
+.Cm verify
+.Op Ar name
+.Nm
+.Cm install | remove | recover
+.Ar name
+.Nm
+.Cm run
+.Op Fl -read Ns = Ns Ar inputs
+.Op Fl -create Ns = Ns Ar outputs
+.Ar name
+.Op Ar argument ...
+.Sh DESCRIPTION
+This Zsh function operates on one persistent root in the compiler
+development image.
+The image fixes the root at startup.
+No option or environment variable redirects it.
+The host tool
+.Xr pkg-mgr 1
+uses a different record format.
+.Bl -tag -width "recover"
+.It Cm import
+Import an embedded package.
+Choose bytecount, wc or make.
+Omitting the name selects bytecount.
+.It Cm list
+List installed packages and pending removals.
+An optional embedded name restricts the query to that package.
+.It Cm verify
+Check the named embedded or local installation.
+The default is bytecount.
+A digest detects damage but does not authenticate the author.
+.It Cm install
+Snapshot a closed program built at
+.Pa /home/name
+on this image.
+The program can occupy up to 64 KiB.
+Installation refuses replacement and never starts a service.
+.It Cm run
+Run the checked local copy with inherited streams.
+There is no PATH search.
+Ordinary arguments grant no file access.
+.It Cm remove
+Withdraw a verified local program and delete its rechecked pending record.
+This permanently removes only the installed copy.
+.It Cm recover
+Finish deletion after a confirmed withdrawal.
+This cannot restore the program or repair a failed installation.
+.El
+.Pp
+Use 1 to 24 ASCII bytes for a local name.
+Start with a lowercase letter and continue with lowercase letters,
+digits or hyphens.
+Reserved names are bytecount, wc, make, toybox-dev, cc, run, grep and cut.
+Up to eight local programs, including pending removals, share the root.
+.Sh FILE ACCESS
+For one launch, name up to two readable files and up to three new
+outputs, as separate comma-delimited lists in the order shown.
+Each option word may occupy at most 159 bytes.
+Use distinct relative paths under
+.Pa /home
+of at most 63 bytes, with at most one project directory.
+Do not include spaces or empty entries.
+The alternative
+.Fl -read Ar file
+grants one input without creation.
+Each option word or operand before the name uses one of seven available
+argument slots.
+Pass filenames again as program arguments if needed.
+Each output allows one exclusive creation attempt.
+On failure, check for empty or partial output before choosing new names.
+.Sh EXIT STATUS
+Management commands return 0 on success.
+Usage errors can return 64.
+A failed operation returns nonzero.
+A successful launch passes through the program's exit status.
+Check standard error as well as the status.
+A status alone does not establish that the program ran.
+.Sh EXAMPLES
+At the compiler image prompt in
+.Pa /home ,
+start with a working home program named demo as built in
+.Xr aether-run 1
+and no installation of that name.
+.Bd -literal -offset indent
+pkg install demo
+pkg list
+pkg verify demo
+pkg run demo
+print $?
+.Ed
+.Pp
+Expect a line reading
+.Dq demo local
+and program status 42.
+A second install must fail without replacing the program.
+.Pp
+To permanently remove this example installation, run the following.
+Verification should then fail.
+The home copy remains available.
+.Bd -literal -offset indent
+pkg remove demo
+pkg verify demo
+print $?
+.Ed
+.Sh RECOVERY
+After a clean export and restart, inspect
+.Cm pkg list .
+Only if it shows
+.Dq demo pending
+and you intend to finish deletion, run
+.Bd -literal -offset indent
+pkg recover demo
+.Ed
+.Pp
+Pending entries block launch and reinstallation.
+An absent name cannot confirm an earlier outcome.
+If listing fails, state conflicts or shutdown is uncertain,
+preserve the disk and stop.
+Do not retry blindly or manipulate the private records.
+.Sh SEE ALSO
+.Xr aether-run 1 ,
+.Xr pkg-mgr 1
+.Pp
+See
+.Pa sys-init/docs/DEVELOPMENT-IMAGE.md
+in the source tree for boot and export instructions.

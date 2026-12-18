@@ -8,15 +8,18 @@ audit and fails on missing bundle members. Root `make check-init` uses `--curren
 so ordinary development does not require retained binary test archives. Root
 DEVELOPMENT's compact retention policy applies; do not regenerate historical pins.
 
-Run from any directory with a POSIX host, Python 3.10 or later, and installed
-Rust 1.98.0 (discoverable through rustup):
+From `sys-init/`, use a POSIX host, Python 3.10 or later and Rust 1.98.0
+(discoverable through rustup). Both selections require the private
+[standards inputs](../../docs/PUBLIC-SOURCE.md). In a public checkout,
+inspect `python3 -B scripts/check-all.py --help` or use the
+[focused controls](../../docs/MANUALS.md#check-the-implementation-behind-a-page).
+With all inputs available, run the full historical check below.
 
 ```sh
 python3 scripts/check-all.py
 ```
 
-The relative example assumes the repository root; an absolute script path also
-works. No third-party Python packages, container daemon, network fetch or sibling
+An absolute script path also works from another directory. No third-party Python packages, container daemon, network fetch or sibling
 checkout is needed. Python remains a development dependency, not the selected
 production init language. The existing host adapter requires POSIX process and
 descriptor facilities; native Aether checks remain separate.
@@ -25,7 +28,7 @@ Each invocation creates a private `out/checks/run-*` directory. Use
 `--output-root PATH` to select another parent. Existing evidence is never reused
 as this run's result. The directory contains `results.json`, per-check stdout and
 stderr logs, and `model.json` when the model ran. The host JSON is `host.stdout`.
-Retain the entire directory as a CI artifact, including failed runs.
+Retain compact results and failure diagnostics under the [system retention rules](../../docs/DEVELOPMENT.md#evidence-and-failures).
 
 Order: verify pinned Foundations, Experience and Distribution; audit the pinned
 quality review snapshot and local coverage records with

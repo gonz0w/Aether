@@ -1,0 +1,85 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.Dd December 18, 2026
+.Dt AETHER-RUN 1
+.Os Aether development
+.Sh NAME
+.Nm aether-run
+.Nd run one compiled program from the home directory
+.Sh SYNOPSIS
+.Nm
+.Op Fl -
+.Ar name
+.Op Ar argument ...
+.Nm
+.Fl -help
+.Nm
+.Fl -version
+.Sh DESCRIPTION
+This Zsh builtin is available on the compiler development image.
+It executes a checked snapshot of
+.Pa /home/name
+in the foreground and waits for the result.
+It does not search PATH.
+Use
+.Xr pkg 1
+to select an installed copy instead.
+.Pp
+Use one filename of ASCII letters, digits, underscores, dots or hyphens.
+Do not start with a dot or hyphen or use consecutive dots.
+The name and each of up to three arguments may contain at most 31 bytes.
+The optional
+.Fl -
+ends option parsing.
+After the name, even an empty argument or
+.Fl -help
+is passed to the program.
+Use
+.Fl -help
+or
+.Fl -version
+alone to print usage or the experimental version.
+.Sh ENVIRONMENT
+The image supplies a fixed service environment.
+The child inherits standard input, output and error, including shell
+redirections.
+Arguments do not grant access to named files.
+Diagnostics go to standard error.
+.Sh EXIT STATUS
+Normal execution returns the program's exit status.
+Help and version return 0 on successful delivery.
+The builtin reports 64 for usage, 2 for an unavailable command or
+known selection refusal, and 1 for I/O or result errors.
+A program may return those same values.
+Check diagnostics before deciding whether another launch is safe.
+.Sh EXAMPLES
+At the compiler image prompt in
+.Pa /home ,
+use a fresh directory state with both example names free.
+Run each step only if the previous command succeeded.
+.Bd -literal -offset indent
+print 'int main(void){return 42;}' > demo.c
+/bin/cc demo.c -o demo
+aether-run -- demo
+print $?
+.Ed
+.Pp
+Expect 42.
+The following usage error returns 64 before launch.
+.Bd -literal -offset indent
+aether-run ./demo
+print $?
+.Ed
+.Pp
+After collecting the result, remove only the example files you created.
+.Bd -literal -offset indent
+rm demo demo.c
+.Ed
+.Pp
+If the result is uncertain, preserve the session for inspection.
+Do not repeat a program that may have changed data.
+.Sh SEE ALSO
+.Xr pkg 1
+.Pp
+See
+.Pa userland/docs/AETHER-RUN.md
+in the source tree for the startup and cleanup contract.

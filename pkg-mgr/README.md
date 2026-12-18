@@ -19,11 +19,14 @@ private inputs. Aggregates that require those inputs remain blocked without them
 
 An experimental source-and-binary package manager for Aether, with host tooling for development. The design starts with readable recipes, shell, make, and plain records; complexity must earn its place through working evidence.
 
-**Current status:** pinned static zlib and a dependent compression utility build, test, stage, and register on the host, then export/import into a fresh private root without rebuilding. Plain package records, editable roots, inspection, and verification work. A separate boot-artifact handoff passes Aether’s two-CPU smoke test. Retained replacement now works in private roots. Live installation, payload deletion, and sys-init activation remain unimplemented.
+**Current status:** pinned static zlib and a dependent compression utility build, test, stage, and register on the host, then export/import into a fresh private root without rebuilding. Plain package records, editable roots, inspection, and verification work. A separate boot-artifact handoff passes Aether’s two-CPU smoke test. Retained replacement works in private roots. The host tool does not provide live-prefix installation, payload deletion, or sys-init activation.
 
-**Release target:** Aether only. Host checks are development evidence; native
-package-manager execution and storage acceptance remain unproven. Cam owns the
-pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
+**Release target:** Aether only. The compiler development image supports a separate
+[local program lifecycle](../sys-init/docs/DEVELOPMENT-IMAGE.md#install-a-local-program),
+including installation, execution, removal, and explicit recovery of local ALP1
+programs. See the [guest pkg manual](../userland/man/man1/pkg.1). Host checks and
+this scoped native workflow do not establish general package-manager or release
+acceptance. Cam owns the pending reviews. See [Aether release acceptance](docs/AETHER-RELEASE.md).
 
 The [ABI24 package workflow](docs/SESSION-PACKAGE.md) registers the
 session runtime against an unchanged musl SDK and relinks its parent and

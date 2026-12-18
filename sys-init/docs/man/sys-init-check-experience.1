@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd September 6, 2026
+.Dd December 18, 2026
 .Dt SYS-INIT-CHECK-EXPERIENCE 1
 .Os sys-init experimental
 .Sh NAME
@@ -8,9 +8,12 @@
 .Sh SYNOPSIS
 .Nm python3 docs/check-experience.py
 .Sh DESCRIPTION
-This is a developer command in the sys-init source checkout, not an installed
-operator executable.
-Run with Python 3.10 or newer from the repository root.
+This manual records a historical developer command.
+The wrapper and its private standards inputs are absent from the public source
+checkout.
+The command cannot run there.
+When the exact reviewed inputs are provisioned, run it from the sys-init
+component directory with Python 3.10 or newer.
 Inputs are resolved relative to the wrapper's location.
 It reads the local
 experience.lock, verifies selected vendored release bytes and then executes
@@ -150,7 +153,8 @@ Escaped descendants and abrupt outer termination remain outside this guarantee.
 Decision 0124 maps active main-thread capture SIGTERM to interruption,
 with owned-group cleanup and direct-child reaping.
 The CLI prints reference check interrupted on stderr and exits 130.
-The previous handler is restored before output replay and staged-tree unwinding;
+The previous handler is restored before output replay and staged-tree
+unwinding;
 background-thread calls do not change handlers.
 Startup, staging, postchecks and repeated signals after restoration remain
 outside this termination scope.

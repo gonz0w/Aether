@@ -7,6 +7,15 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Local manual review
+
+For [#25](https://github.com/gonz0w/Aether/issues/25#issuecomment-7837742434)
+Cam selected uncoached peer-agent walkthroughs and host section lookup for
+the local development checkpoint. Keep technical review separate. Human
+reader acceptance and packaged Aether lookup remain required in
+[#29](https://github.com/gonz0w/Aether/issues/29) before publication.
+This decision changes no release gate.
+
 ## Interactive local package removal
 
 For [#379](https://github.com/gonz0w/Aether/issues/379) Cam approved

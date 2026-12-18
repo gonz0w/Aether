@@ -43,7 +43,8 @@ unchanged. Full version-bound publication inventory remains incomplete.
    until the actual reviewer supplies a decision.
 
 Retain logs, skipped/blocked steps, corrected revision, reviewer identity, scope,
-observations and decision/date. Link the real record from STATE and the candidate.
+observations and decision/date. Link the real record from the owning GitHub issue
+and the candidate.
 Cam's assignment and authorization to improve the project are not completed review.
 
 Inventory any diagrams in release scope before publication. Each needs canonical

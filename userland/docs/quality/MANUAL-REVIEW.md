@@ -1,8 +1,13 @@
 # Manual review handoff: quality checker and documentation
 
+For the current public checkout, use the [system index](../../../docs/MANUALS.md)
+and [host lookup instructions](../../man/README.md). The packet below
+predates source consolidation. Its component commits and some private
+inputs are unavailable here. The original approval does not cover the
+revised manual or an installed target.
+
 The project maintainer approved this review packet with no findings on 2026-09-06.
-The [approval record](../evidence/source-inventory-2026-09-06/maintainer-review.json)
-binds the unchanged source/manual bytes and preserves the scope of that statement.
+The private approval record binds the original source and manual bytes and preserves the scope of that statement.
 No detailed execution/visual logs were supplied; packaged lookup remains open.
 The checklist below is retained as the reviewed scope and for later re-review.
 Review the implementation at commit `152af26f`, and the current manual's matching

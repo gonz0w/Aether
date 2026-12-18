@@ -456,12 +456,42 @@
       "exclusion": null
     },
     {
+      "id": "UD-compiler-pkg",
+      "surface": "Manage checked local programs in compiler image Zsh",
+      "kind": "command",
+      "owner": "Aether-userland",
+      "status": "draft",
+      "revision": "sha256:45f6e162f6c1caf2a08b2f7b04bd114870deb372c92607288d0f621aee046939",
+      "documents": [
+        "man/man1/pkg.1",
+        "man/README.md"
+      ],
+      "evidence": [],
+      "reviewer": null,
+      "exclusion": null
+    },
+    {
+      "id": "UD-compiler-aether-run",
+      "surface": "Run one home program in compiler image Zsh",
+      "kind": "command",
+      "owner": "Aether-userland",
+      "status": "draft",
+      "revision": "sha256:1659d764f7ed02fecb2aa372447cd3fd5c610db726a4aee63e7b8edd1b67334d",
+      "documents": [
+        "man/man1/aether-run.1",
+        "man/README.md"
+      ],
+      "evidence": [],
+      "reviewer": null,
+      "exclusion": null
+    },
+    {
       "id": "UD-quality-command",
       "surface": "quality 0.1.0 host contributor checker",
       "kind": "command",
       "owner": "Aether-userland",
-      "status": "draft",
-      "revision": "sha256:706b8e67854b04286854c3151b0f01adf3dfc006a9dd12954570bf0740ef635f",
+      "status": "blocked",
+      "revision": "sha256:7eccb484cc7d194b8090630ae173b152cd55fbc4bcf1d2faee13ade4d291deee",
       "documents": [
         "man/man1/aether-userland-quality.1",
         "man/README.md",
@@ -470,10 +500,9 @@
       ],
       "evidence": [
         "docs/evidence/quality-manual-2026-09-06/README.md",
-        "docs/evidence/quality-process-2026-09-06/README.md",
-        "docs/evidence/source-inventory-2026-09-06/maintainer-review.json"
+        "docs/evidence/quality-process-2026-09-06/README.md"
       ],
-      "reviewer": "Project maintainer; approved review packet 2026-09-06",
+      "reviewer": null,
       "exclusion": null
     },
     {

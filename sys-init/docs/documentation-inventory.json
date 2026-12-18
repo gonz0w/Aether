@@ -142,18 +142,22 @@
     },
     {
       "source": "scripts/check-all.py",
-      "sha256": "86eef32acdc1a3df49781810b4ea4d677a8415652d3648acd9653090c136f074",
+      "sha256": "bcb817255b9f76e044f719213209e01ac6b4b889a936fe15464927f739f8fea7",
       "reference": "docs/DEVELOPMENT-CHECKS.md",
       "owner": "sys-init maintainer",
       "scope": "developer/experimental; not installed operator command",
-      "coverage": "Decision 0145: bounded snapshots, atomic reports, startup and broken-pipe outcomes; fatal/repeated signals, blocked I/O and independent review remain; decision 0167 captures private Rust reservation inputs without CLI changes",
+      "coverage": "Decision 0145: bounded snapshots, atomic reports, startup and broken-pipe outcomes; fatal/repeated signals, blocked I/O and independent review remain; decision 0167 captures private Rust reservation inputs without CLI changes; --current skips historical native replay and retains remaining input requirements",
       "arguments": [
         {
-          "line": 309,
+          "line": 310,
           "declaration": "parser.add_argument('--version', action='version', version='sys-init development checks 1')"
         },
         {
-          "line": 310,
+          "line": 311,
+          "declaration": "parser.add_argument('--current', action='store_true',\n                        help='check current sources/host behavior without historical native bundle replay; not release evidence')"
+        },
+        {
+          "line": 313,
           "declaration": "parser.add_argument('--output-root', type=Path, default=ROOT / 'out/checks',\n                        help='parent for a newly created private run directory')"
         }
       ],

@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd September 6, 2026
+.Dd December 18, 2026
 .Dt SYS-INIT-CHECKS 1
 .Os sys-init experimental
 .Sh NAME
@@ -7,6 +7,7 @@
 .Nd run offline development checks from a sys-init checkout
 .Sh SYNOPSIS
 .Nm python3 scripts/check-all.py
+.Op Fl Fl current
 .Op Fl Fl output-root Ar directory
 .Nm python3 scripts/check-all.py
 .Fl Fl help
@@ -16,14 +17,16 @@
 This manual describes the Python command in the source checkout.
 There is no installed executable named
 .Nm .
-Run from the repository root with POSIX Python 3.10 or newer and the
+Run from the sys-init component directory with POSIX Python 3.10 or newer and
+the
 separately provisioned Rust 1.98.0 toolchain.
 The static gate also requires rustfmt and Clippy whose executable identities
 match docs/static-tools.json on a reviewed host.
 The currently pinned static-tool host is macOS arm64.
 A missing or unsupported required tool cannot count as a passing check.
 .Pp
-The command creates a private run directory and runs ten required gates:
+By default, the command creates a private run directory and runs ten required
+gates:
 standards, experience, distribution, quality-process, static,
 native-evidence, evidence, sample-receipts, model and host.
 Each gate has a 60-second watchdog.
@@ -37,9 +40,15 @@ Historical native evidence is checked offline; it does not replace a fresh
 consuming target witness for native behavior changes.
 .Sh OPTIONS
 .Bl -tag -width Ds
+.It Fl Fl current
+Skip historical native bundle replay and check current sources and host
+behavior.
+The skipped replay is reported as not run and this option supplies no native or
+release evidence.
+Other selected gates still require their inputs.
 .It Fl Fl output-root Ar directory
 Parent for a new private run directory named run-*.
-The default is out/checks under the repository root.
+The default is out/checks under the sys-init component directory.
 Missing parent directories are created.
 Existing runs are not reused or deleted.
 Choose a writable development directory; no root privileges are required.
@@ -97,7 +106,8 @@ Offline shared-standard pins.
 .El
 .Pp
 Some gates also create private artifacts under other out subdirectories.
-The output-root option relocates the aggregate report, not every child artifact.
+The output-root option relocates the aggregate report, not every child
+artifact.
 .Sh EXIT STATUS
 .Bl -tag -width Ds
 .It 0
@@ -122,15 +132,19 @@ Background-thread calls do not install process-global signal handlers.
 Other abrupt termination is not guaranteed to produce a final report.
 .El
 .Sh EXAMPLES
-From the sys-init repository root, with tools already provisioned:
+From the sys-init component directory, with tools already provisioned:
 .Bd -literal -offset indent
 python3 scripts/check-all.py --help
-python3 scripts/check-all.py
+python3 scripts/check-all.py --current
 .Ed
 .Pp
 The first command exits zero and prints usage.
-A successful second command prints ten passing gate results on standard error,
-then a JSON summary on standard output, and exits zero.
+The second command reports historical native bundle replay as not run.
+With its required inputs available, it runs the remaining nine gates,
+prints a JSON summary on standard output and exits zero.
+The public source checkout omits private standards inputs and historical
+bundles.
+A missing required input is a failed or unavailable check, not a pass.
 On failure, retain the reported directory and diagnose the first failed gate
 before retrying; a retry does not erase earlier evidence.
 .Pp
