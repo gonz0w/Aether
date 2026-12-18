@@ -58,7 +58,7 @@ def main():
                        '--crate-name=' + name, *deps, source, '-o', obj])
             deps += ['--extern', name + '=' + str(obj)]
         result = measure(root, work, rust, tools, run, deps, [],
-                         guarded_stack=True, extra_cfg=cfg)
+                         guarded_stack=True, extra_cfg=cfg, desktop_stack=True)
         result['scope'] = 'Desktop Owner with native controls, cross-linked only.'
         print(json.dumps({k: result[k] for k in (
             'raw_sha256', 'code_bytes', 'code_budget', 'runtime_bytes', 'stack',

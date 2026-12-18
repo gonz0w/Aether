@@ -1216,6 +1216,13 @@ pub fn exception(frame: *const Frame) *const Frame {
         rotate();
         return select();
     }
+    if (desktop_profile and frame.vector == 14) {
+        const fault = asm volatile ("mov %%cr2, %[address]"
+            : [address] "=r" (-> usize),
+        );
+        // select reloads CR3 and resumes at the saved faulting instruction.
+        if (desktopStackFault(frame.error_code, fault)) return select();
+    }
     if (frame.vector != 129) {
         var b: [128]u8 = undefined;
         serial.write(std.fmt.bufPrint(&b, "NATIVE fault vector={d} rip={x} error={x}\n", .{ frame.vector, frame.rip, frame.error_code }) catch "native fault\n");
@@ -2378,14 +2385,18 @@ fn supervisedEnvelopeValid(envelope: []const u8) bool {
 fn mapOwnerStack(s: *State) void {
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
     const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
+    const desktop = @hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop;
+    if (desktop) require(combined_application_profile and combined_owner_stack and !external and !import_profile);
     if (external) require(combined_application_profile and combined_owner_stack);
-    const pages: usize = if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else if (combined_owner_stack) 2 else 1;
+    const pages: usize = if (desktop) FsRoles.desktop_owner_stack_pages else if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else if (combined_owner_stack) 2 else 1;
     for (0..pages) |i| {
         if (combined_owner_stack) {
             require(combined_owner_data and s == &states[supervisorSlot()] and s.count < s.backing.len);
             @memset(&s.backing[s.count], 0);
         }
-        if (import_profile) {
+        if (desktop) {
+            addPage(s, FsRoles.desktop_owner_stack_base + i * 4096, 7 | nx);
+        } else if (import_profile) {
             addPage(s, FsRoles.owner_stack_base + i * 4096, 7 | nx);
         } else if (external) {
             addPage(s, FsRoles.zsh_external_owner_stack_base + i * 4096, 7 | nx);
@@ -2419,8 +2430,9 @@ fn auditOwnerStack(s: *State, code_pages: usize) void {
     if (!combined_owner_stack) return;
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
     const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
-    const pages: usize = if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else 2;
-    const base: usize = if (import_profile) FsRoles.owner_stack_base else if (external) FsRoles.zsh_external_owner_stack_base else 0x800000;
+    const desktop = @hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop;
+    const pages: usize = if (desktop) FsRoles.desktop_owner_stack_pages else if (import_profile) FsRoles.owner_stack_pages else if (external) FsRoles.zsh_external_owner_stack_pages else 2;
+    const base: usize = if (desktop) FsRoles.desktop_owner_stack_base else if (import_profile) FsRoles.owner_stack_base else if (external) FsRoles.zsh_external_owner_stack_base else 0x800000;
     require(s == &states[supervisorSlot()] and s.count == code_pages + pages + 2);
     for (0..pages) |i| {
         const page = s.pages[code_pages + i];
@@ -2661,7 +2673,7 @@ fn startSupervised(envelope: []const u8) noreturn {
             for (&states) |*mapping| require(backingAliasEntry(mapping, s, i) == backingFrame(s, i) | 1 | nx);
         }
         const import_profile = @hasDecl(@import("build_options"), "native_package_import") and @import("build_options").native_package_import;
-        const stack_base: usize = if (import_profile) FsRoles.owner_stack_base else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsRoles.zsh_external_owner_stack_base else 0x800000;
+        const stack_base: usize = if (desktop_profile) FsRoles.desktop_owner_stack_base else if (import_profile) FsRoles.owner_stack_base else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsRoles.zsh_external_owner_stack_base else 0x800000;
         require(s.pages[code_pages].address == stack_base and s.pages[code_pages].flags == 7 | nx);
         for (supervisor_code.len..code_pages * 4096) |i| if (s.backing[i / 4096][i % 4096] != 0) {
             @panic("native init code tail not zeroed");
@@ -3423,6 +3435,42 @@ fn flushMemory() void {
         : [p] "r" (phys(&states[active].root)),
         : .{ .memory = true });
 }
+// The desktop loader confines ELF segments below 8 MiB and mmap starts at
+// 256 MiB. The stack reservation between them belongs to this image alone.
+// IF=0 and one local CPU keep the current generation stable through commit.
+fn desktopStackFault(code: u64, fault: usize) bool {
+    // Only non-present user data reads and writes. Deny protection, fetch,
+    // reserved-bit and all other faults through the normal terminal path.
+    if (!desktop_profile or (code != 4 and code != 6) or !FsRoles.process(active)) return false;
+    const s = &states[active];
+    if (!s.admitted or s.terminal or s.frozen or s.image_commit.pending or s.generation == 0 or
+        s.memory_cap != 0x40000000 | (s.generation << 8) | (active + 1)) return false;
+
+    const page = memory.demandZero(s.records(), launch.desktop_stack_low, launch.desktop_stack_start, fault) catch return false;
+    const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, page.address, 1, true) catch return false;
+    const entry = tables.entries[0];
+    const leaf = &s.pts[entry.slot];
+    const index = page.address / memory.page_size % 512;
+    if (entry.fresh) {
+        if (s.pd[entry.directory] != 0) return false;
+    } else if (leaf[index] != 0) return false;
+
+    // Free backing is writable on initial admission and after unmap. No
+    // recoverable operation follows. The ordinary ledger makes these pages
+    // private on copy and retires them with the image, outside mmap control.
+    @memset(&s.backing[page.slot], 0);
+    if (entry.fresh) {
+        @memset(leaf, 0);
+        s.pt_index[entry.slot] = entry.directory;
+        s.pt_count = @max(s.pt_count, entry.slot + 1);
+        s.pd[entry.directory] = phys(leaf) | 7;
+    }
+    s.pages[page.slot] = .{ .address = page.address, .flags = 7 | nx };
+    s.count = @max(s.count, page.slot + 1);
+    leaf[index] = backingFrame(s, page.slot) | 7 | nx;
+    return true;
+}
+
 fn memoryOperation(f: *const Frame) *const Frame {
     const s = &states[active];
     if (!s.admitted or s.terminal or s.memory_cap == 0 or f.rdi != s.memory_cap or (supervised and active == supervisorSlot()))

@@ -114,6 +114,10 @@ pub fn importArguments(raw: *const [import_record_size]u8) Error!ImportArguments
     if (next != used) return error.InvalidLaunch;
     return result;
 }
+// The desktop retains the startup mapping and its packed entry ABI. Only
+// the lower part of this private 8 MiB reservation faults in on demand.
+pub const desktop_stack_start = 0x08000000;
+pub const desktop_stack_low = desktop_stack_start + 16 * 4096 - 8 * 1024 * 1024;
 pub const launch_stack_pointer = 0x0800c000;
 pub const launch_data_address = 0x0800e000;
 pub const launch_strings_address = launch_data_address + 256;

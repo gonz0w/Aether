@@ -613,9 +613,9 @@
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel, sys-init and userland",
       "budget_seconds": 300,
-      "command": "Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL on matched process images. This includes tests/check_desktop_traffic.py, sys-init/scripts/check-desktop-owner.py and sys-init/scripts/measure-desktop-owner.py. Run sys-init/scripts/check-desktop-exec.py separately for the original startup consumer. Select -Dnative-desktop=true for kernel-check.",
-      "invariants": "Private loader limits, ABI31 Owner fit, first manager, authenticated copy and replacement, two inherited nonblocking pipe ends and queued startup before publication.",
-      "oracle": "Replay C requests and Rust replies in both directions. Check actual loaded segments, stacks, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
+      "command": "Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL on matched process images. This includes tests/check_desktop_traffic.py, sys-init/scripts/check-desktop-owner.py and sys-init/scripts/measure-desktop-owner.py. Run sys-init/scripts/check-desktop-exec.py separately for the original startup consumer. Select -Dnative-desktop=true for kernel-check. Run the focused native_memory, native_launch, test_fs_owner_stack and test_owner_stack_constants checks in docs/NATIVE-DESKTOP.md.",
+      "invariants": "Private loader limits, guarded 64 KiB ABI31 Owner, demand-zero desktop stack extension, first manager, authenticated copy and replacement, two inherited nonblocking pipe ends and queued startup before publication.",
+      "oracle": "Replay C requests and Rust replies in both directions. Check actual loaded segments, sparse zeroed stack growth, guards, exhaustion, private fork and clean exec, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
     {

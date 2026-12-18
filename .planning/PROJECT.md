@@ -35,10 +35,10 @@ Aether's swarm is a collection of kernel instances on CPU cores or hardware thre
 | Service I/O and device control | Accepted capability-authorized resource services, explicit completion/buffer lifetime and typed device control through the musl backend. [Design](../docs/SERVICE-IO.md); [UP-03](ROADMAP.md#up-03--service-io-completion-and-typed-device-control) tracks required slices |
 | Descriptor ownership | Accepted per-process userland FD tables, shared open-file descriptions with one user-space owner, and capability-enforced native references. [Design](../docs/FILE-DESCRIPTORS.md); existing [UP-01](ROADMAP.md#up-01--inherited-file-ownership-and-composable-processfile-capacity) tracks implementation |
 | C runtime and mapping backend | Accepted small musl port with an Aether-native OS backend; direct anonymous VM operations and service-authorized file/device backing. [Design](../docs/MUSL-VM-BACKEND.md); [VM-02](ROADMAP.md#vm-02--native-mapping-contract-and-musl-backend) follows the required VM-01 slice |
-| Virtual memory | Accepted VM object/internal mapping/pmap separation; VM-object handles, balanced range tree, 4 KiB demand-zero and COW/shared/device backing. [Design](../docs/VIRTUAL-MEMORY.md); implementation queued as [VM-01](ROADMAP.md#vm-01--vm-objects-address-space-mappings-and-pmap) |
+| Virtual memory | Accepted VM object/internal mapping/pmap separation; VM-object handles, balanced range tree, 4 KiB demand-zero and COW/shared/device backing. [Design](../docs/VIRTUAL-MEMORY.md); prioritize the [production application runtime](ROADMAP.md#production-application-runtime) through [VM-01](ROADMAP.md#vm-01--vm-objects-address-space-mappings-and-pmap) |
 | Development machine model | QEMU q35 using software emulation as the reproducible baseline |
 | Boot path | UEFI/OVMF in QEMU with Limine; versions pinned and validated during M1 |
-| First public release | Boot through sys-init into interactive Zsh on the serial console, with a working runner, native package management and persistent OpenZFS filesystem |
+| First public release | Boot through sys-init into interactive Zsh on the serial console, with a working runner, native package management, persistent OpenZFS and interactive Aether Desktop on the boot framebuffer |
 | Physical graphics target | NVIDIA RTX 3060 in an x86_64 UEFI system |
 | Graphics sequence | Boot framebuffer, user-space display service, physical framebuffer validation, then native NVIDIA display investigation |
 | AI/compute | Later than graphics/display; no early CUDA compatibility promise |
@@ -66,7 +66,11 @@ RAM-only shell image replaces the persistent target. Aether-userland owns Zsh an
 its TTY/ncurses/startup integration (UL-008/009). Existing dash process/system-shell
 evidence remains useful but cannot qualify interactive Zsh. Snapshot/rollback
 stays post-R1 under the prior decision. Local package media/bundles suffice; networking is not a prerequisite.
-A desktop, accelerated graphics, native NVIDIA modesetting, AI, dynamic membership,
+[R1](https://github.com/gonz0w/Aether/issues/5) also requires interactive
+[Aether Desktop](https://github.com/gonz0w/Aether/issues/244) on the boot framebuffer.
+Prioritize the application runtime alongside Go and X.Org while keeping the
+existing constrained profiles for regression tests.
+Accelerated graphics, native NVIDIA modesetting, AI, dynamic membership,
 live migration, SMT, gang/deadline scheduling and full-kernel formal verification
 remain outside this release. RTX 3060 work remains a later direction.
 

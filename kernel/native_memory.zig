@@ -9,6 +9,24 @@ pub const Error = error{ Invalid, Denied, Exhausted };
 pub const leaf_span = 512 * page_size;
 pub const table_capacity = 32;
 pub const vacant_table = std.math.maxInt(usize);
+pub const DemandPage = struct { address: usize, slot: usize };
+
+// A caller-owned private reservation needs no per-page record until first
+// touch. The owner serializes this read-only plan through pmap publication.
+pub fn demandZero(pages: []const Page, low: usize, high: usize, fault: usize) Error!DemandPage {
+    if (low == 0 or low >= high or low % page_size != 0 or high % page_size != 0)
+        return error.Invalid;
+    if (fault < low or fault >= high) return error.Denied;
+    const address = fault & ~@as(usize, page_size - 1);
+    var free: ?usize = null;
+    for (pages, 0..) |page, i| {
+        // A non-present PTE can also represent an existing protected page.
+        if (page.address == address) return error.Denied;
+        if (free == null and page.address == 0) free = i;
+    }
+    return .{ .address = address, .slot = free orelse return error.Exhausted };
+}
+
 pub const TableReservation = struct { directory: usize, slot: usize, fresh: bool };
 pub const TablePlan = struct {
     count: usize = 0,
@@ -569,4 +587,25 @@ test "640-record application view clamps defaults exhaustion ranges and pins" {
     try std.testing.expectError(error.Denied, Service.range(&pages, base, page_size, 0, base + 16));
     try std.testing.expectError(error.Denied, Service.range(&pages, 0x200000, page_size, 0, 0));
     try std.testing.expectError(error.Denied, Service.map(&pages, page_size, 7, .{}));
+}
+
+test "demand-zero preflight reserves only the touched page and reuses holes" {
+    const start = 0x07810000;
+    const limit = 0x08000000;
+    var pages = [_]Page{ .{ .address = base }, .{}, .{ .address = limit } };
+    const before = pages;
+    const plan = try demandZero(&pages, start, limit, start + 7);
+    try std.testing.expectEqual(start, plan.address);
+    try std.testing.expectEqual(1, plan.slot);
+    try std.testing.expectEqual(limit - page_size, (try demandZero(&pages, start, limit, limit - 1)).address);
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, start - 1));
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, limit));
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, std.math.maxInt(usize)));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, start + 1, limit, start + 1));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, start, limit - 1, start));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, limit, start, limit));
+    try std.testing.expectEqualDeep(before, pages);
+    pages[1] = .{ .address = start };
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, start));
+    try std.testing.expectError(error.Exhausted, demandZero(&pages, start, limit, start + page_size));
 }

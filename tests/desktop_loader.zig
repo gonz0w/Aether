@@ -13,6 +13,7 @@ const nx = memory.nx;
 const combined_profile = true;
 const combined_application_profile = true;
 const program_profile = true;
+const desktop_profile = @import("build_options").native_desktop;
 const make_development = false;
 const disk_development = false;
 const external_backing = false;
@@ -168,7 +169,7 @@ fn checkFork(parent: *State, child: *State) void {
     require(regs.rdi == child.memory_cap and regs.rsi == child.channel_cap and regs.rdx == child.channel_reply_cap);
     require(regs.rdi != parent.memory_cap and regs.rsi != parent.channel_cap and regs.rdx != parent.channel_reply_cap);
 }
-fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image) !void {
+fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image, growth: usize) !void {
     const args = try launch.queryArguments(raw);
     const expected = try launch.queryStack(&args, image, .{ .memory = s.memory_cap, .reader = s.channel_cap, .writer = s.channel_reply_cap });
     require(s.execution.frame.rip == image.entry and s.execution.frame.rsp == launch.launch_stack_pointer);
@@ -176,7 +177,7 @@ fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image) !void {
     var strings: [384]u8 = undefined;
     require(readUserBytes(s, launch.package_launch_strings_address, &strings));
     require(std.mem.eql(u8, &strings, &args.strings));
-    require(s.count == try launch.backingPages(image));
+    require(s.count == (try launch.backingPages(image)) + growth);
     for (image.segments[0..image.count]) |segment| {
         const original = if (image == &service_image) service_bytes else second_bytes;
         var at: usize = 0;
@@ -191,6 +192,68 @@ fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image) !void {
         }
     }
 }
+const first_touch = launch.desktop_stack_start - 1;
+fn checkGrowth(parent: *State) void {
+    const low = launch.desktop_stack_low;
+    const before = parent.count;
+    const tables = parent.pt_count;
+    const saved = active;
+    defer active = saved;
+    require(!desktopStackFault(6, first_touch)); // supervisor
+    active = 0;
+    require(!desktopStackFault(6, first_touch)); // engine
+    active = 1;
+    require(byte(parent, first_touch, false) == null and byte(parent, low, false) == null);
+    @memset(&parent.backing[before], 0xa5);
+    for ([_]u64{ 0, 2, 5, 7, 12, 20, 36, 68 }) |code| require(!desktopStackFault(code, first_touch));
+    for ([_]usize{ low - 1, launch.desktop_stack_start, 0x08010000, memory.base, 0 }) |addr|
+        require(!desktopStackFault(6, addr));
+    parent.frozen = true;
+    require(!desktopStackFault(6, first_touch));
+    parent.frozen = false;
+    parent.terminal = true;
+    require(!desktopStackFault(6, first_touch));
+    parent.terminal = false;
+    parent.admitted = false;
+    require(!desktopStackFault(6, first_touch));
+    parent.admitted = true;
+    parent.generation += 1;
+    require(!desktopStackFault(6, first_touch));
+    parent.generation -= 1;
+
+    // Simulate no spare backing, then no spare leaf table. Denials must
+    // leave the candidate backing and directory untouched.
+    const slots = parent.pages;
+    parent.pages = slots[0..before];
+    require(!desktopStackFault(6, first_touch));
+    parent.pages = slots;
+    const indices = parent.pt_index;
+    for (tables..indices.len) |i| parent.pt_index[i] = 200 + i;
+    parent.pt_count = indices.len;
+    require(!desktopStackFault(6, first_touch));
+    parent.pt_index = indices;
+    parent.pt_count = tables;
+    require(parent.count == before and parent.pd[first_touch / memory.leaf_span] == 0);
+    require(std.mem.allEqual(u8, &parent.backing[before], 0xa5));
+
+    // Write and read faults, sparse access, fresh and existing directories.
+    for ([_]usize{ first_touch, first_touch - 4096, low }, 0..) |addr, i| {
+        const slot = before + i;
+        require(desktopStackFault(if (i == 0) 6 else 4, addr));
+        require(parent.count == slot + 1 and arena.used(parent.records()) == slot + 1);
+        require(std.mem.allEqual(u8, &parent.backing[slot], 0));
+        const page = parent.pages[slot];
+        require(!page.anonymous and page.flags == 7 | nx);
+        const plan = memory.tables(parent.pt_index[0..parent.pt_count], parent.pts.len, page.address, 1, false) catch unreachable;
+        const t = plan.slot(page.address);
+        require(parent.pd[addr / memory.leaf_span] == phys(&parent.pts[t]) | 7);
+        require(parent.pts[t][addr / 4096 % 512] == backingFrame(parent, slot) | 7 | nx);
+        byte(parent, addr, true).?.* = 0x5a;
+        require(!desktopStackFault(6, addr) and byte(parent, addr, false).?.* == 0x5a);
+    }
+    require(parent.pt_count == tables + 2 and byte(parent, low + 4096, false) == null);
+}
+
 fn arguments(init: std.process.Init, name: []const u8) ![512]u8 {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, name, init.arena.allocator(), .limited(513));
     require(bytes.len == 512);
@@ -244,7 +307,8 @@ pub fn main(init: std.process.Init) !void {
     copy(owner, 0x1000, &manager);
     _ = launchOperation(&start);
     require(response == handle(1) and parent.admitted and !desktopOperationAllowed(&start));
-    try checkStack(parent, &manager, &service_image);
+    try checkStack(parent, &manager, &service_image, 0);
+    checkGrowth(parent);
     parent.frozen = true;
     parent.freeze_sequence = 1;
     const fork = Frame{ .rax = 0x23006, .rdi = 0xa001, .rsi = handle(1), .rdx = 2, .r10 = 1, .r8 = channels[2].cap(0), .r9 = channels[3].cap(1) };
@@ -268,10 +332,16 @@ pub fn main(init: std.process.Init) !void {
     _ = execOperation(&invalid);
     require(response == -9 and child.frozen and child.image_commit.sequence == 0);
     checkFork(parent, child);
+    byte(child, first_touch, true).?.* = 0x99;
+    require(byte(parent, first_touch, false).?.* == 0x5a);
     _ = execOperation(&exec);
     require(response == 0 and child.frozen and !desktopOperationAllowed(&exec));
-    try checkStack(child, &module, &second_image);
-    try checkStack(parent, &manager, &service_image);
+    try checkStack(child, &module, &second_image, 0);
+    try checkStack(parent, &manager, &service_image, 3);
+    require(byte(child, first_touch, false) == null and byte(parent, first_touch, false).?.* == 0x5a);
+    active = 2;
+    require(!desktopStackFault(6, first_touch));
+    active = 6;
     const receipt = Frame{ .rax = 0x23008, .rdi = 0xa001, .rsi = handle(2) };
     require(desktopOperationAllowed(&receipt));
     _ = execOperation(&receipt);
@@ -280,5 +350,9 @@ pub fn main(init: std.process.Init) !void {
     require(desktopOperationAllowed(&publish));
     _ = execOperation(&publish);
     require(response == 0 and !child.frozen and !child.image_commit.pending and !desktopOperationAllowed(&publish));
+    active = 2;
+    require(desktopStackFault(4, first_touch));
+    require(byte(child, first_touch, false).?.* == 0 and byte(parent, first_touch, false).?.* == 0x5a);
+    std.debug.print("PASS demand-zero stack, guards, quotas, private fork and clean exec\n", .{});
     std.debug.print("PASS desktop launch, private copy, module exec, image bytes, stacks, receipt and publish\n", .{});
 }
