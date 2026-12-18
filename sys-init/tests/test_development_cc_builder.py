@@ -167,6 +167,33 @@ int main(void) {
             result = subprocess.run([root / 'runner'], capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_pkg_removal_requires_both_receipts(self):
+        startup = (builder.SOURCE / 'development-cc.zshrc').read_text()
+        with tempfile.TemporaryDirectory() as root:
+            for action in ('remove', 'recover'):
+                (Path(root) / action).mkdir()
+            script = startup.replace('/dev/pkg/', root + '/') + '\npkg "$@"\n'
+
+            def invoke(*args):
+                return subprocess.run(['/bin/zsh', '-f', '-c', script, 'control', *args],
+                                      capture_output=True, timeout=10)
+
+            first = Path(root) / 'remove/freq'
+            last = Path(root) / 'recover/freq'
+            first.write_bytes(b'pending\n')
+            self.assertNotEqual(invoke('remove', 'freq').returncode, 0)
+            last.write_bytes(b'removed\n')
+            for action in ('remove', 'recover'):
+                result = invoke(action, 'freq')
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (0, b'removed freq local\n', b''))
+                for names in [[], ['freq', 'other'], ['../freq'], [''], ['.hidden']]:
+                    self.assertEqual(invoke(action, *names).returncode, 64)
+            first.write_bytes(b'other\n')
+            self.assertNotEqual(invoke('remove', 'freq').returncode, 0)
+            last.write_bytes(b'pending\n')
+            self.assertNotEqual(invoke('recover', 'freq').returncode, 0)
+
     def test_pkg_run_preserves_leading_grants_and_program_arguments(self):
         startup = (builder.SOURCE / 'development-cc.zshrc').read_text().replace('/bin/run', 'capture_run')
         source = startup + '\ncapture_run() { print -rl -- "$@"; }\npkg run "$@"\n'

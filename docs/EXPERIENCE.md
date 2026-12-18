@@ -28,6 +28,11 @@ keeps the original private UART failure row. Optional plain ASCII
 existing internal builder and runner conventions, including argparse exit 2
 and no separate version flag. The interactive prompt is unchanged.
 
+The [local program commands](../sys-init/docs/DEVELOPMENT-IMAGE.md#remove-a-local-program)
+use the existing plain ASCII package listing and success output. Usage,
+failed opens and unconfirmed cleanup diagnostics go to stderr. The developer
+readback option retains the private argparse and UART conventions below.
+
 The [private removal trial](../sys-init/docs/PACKAGE-IMPORT-FIT.md#sealed-removal)
 uses plain ASCII results and escaped errors on stderr. An unconfirmed guest
 result warns that publication and cleanup are unknown. Keep the existing

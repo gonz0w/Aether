@@ -23,6 +23,26 @@ class Readback(unittest.TestCase):
         lines.extend(['NATIVE supervisor result=100 reclaimed=3', 'AETHER NATIVE BLOCK PASS', ''])
         self.raw = '\n'.join(lines).encode()
 
+    def test_development_parent_requires_matching_stopped_export(self):
+        identity = [3, 41]
+        result = dict(mode='local-withdraw', disk=identity, after='a'*64,
+                      status='passed', observed=dict(export='confirmed'),
+                      transport=self.transport | dict(input_bytes=92))
+        reader.development_parent(result, 'local-withdraw', identity)
+        for key, value in [('mode','local-cold'), ('disk',[3,42]),
+                           ('status','failed'), ('observed',dict(export='unknown'))]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                reader.development_parent(result | {key:value}, 'local-withdraw', identity)
+        for key in ('host_stop_confirmed','group_absent','capture_complete',
+                    'stdout_eof','stderr_eof'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                reader.development_parent(result | dict(transport=result['transport'] | {key:False}),
+                                          'local-withdraw', identity)
+        for key, value in [('status','incomplete'), ('terminal','timeout')]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                reader.development_parent(result | dict(transport=result['transport'] | {key:value}),
+                                          'local-withdraw', identity)
+
     def test_complete_readback(self):
         self.assertEqual(reader.observe(self.raw, self.transport), bytes(range(32)).hex())
 

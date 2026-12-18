@@ -16,6 +16,7 @@ struct removal_reader {
     unsigned char progress[41];
     SHA2_CTX observed, preserved;
 };
+#if !REMOVAL_DEVELOPMENT
 static const unsigned parents[NODE_COUNT] = {
     22, 0, 0, 2, 2, 0, 0, 0, 3, 5, 9, 10, 11, 11, 13, 14, 12, 15, 0, 0, 19, 19};
 static const char *const names[NODE_COUNT] = {
@@ -36,11 +37,13 @@ static uint64_t reader_u64(const unsigned char *p)
         value |= (uint64_t)p[i] << (8 * i);
     return value;
 }
+#endif
 static void reader_put(unsigned char *p, uint64_t value)
 {
     for (unsigned i = 0; i < 8; ++i)
         p[i] = (unsigned char)(value >> (8 * i));
 }
+#if !REMOVAL_DEVELOPMENT
 static int reader_bytes(aether_zpl_view *view, aether_zpl_node node,
                         unsigned char *buffer, size_t size)
 {
@@ -56,6 +59,7 @@ static int reader_bytes(aether_zpl_view *view, aether_zpl_node node,
         error = home_eof(view, node, size, &eof);
     return error;
 }
+#endif
 /* The SPA is exclusively read-only. The caller has already looked up and
  * validated this file. Hash each range directly through the original DMU
  * instead of reopening its SA handle for every 4 KiB page. Revalidate the
@@ -93,6 +97,7 @@ static int reader_hash(aether_zpl_view *view, aether_zpl_node node,
         home_hash_blob(observed, digest, 32);
     return error;
 }
+#if !REMOVAL_DEVELOPMENT
 struct preserved_names {
     char names[16][256];
 };
@@ -174,6 +179,10 @@ static int reader_preserve(aether_zpl_view *view, aether_zpl_node node,
     kmem_free(nameset, sizeof(*nameset));
     return error;
 }
+#endif
+#if REMOVAL_DEVELOPMENT
+#include "development-removal-readback.inc"
+#else
 int aether_package_removal_readback(
     spa_t *spa, struct aether_package_removal_observation *out)
 {
@@ -394,3 +403,5 @@ int aether_package_removal_readback(
     kmem_free(w, sizeof(*w));
     return error;
 }
+
+#endif

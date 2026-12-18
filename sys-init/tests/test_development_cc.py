@@ -353,6 +353,11 @@ class Compiler(unittest.TestCase):
              b'DUP 1\nBAD 1\nBUILTIN 1\nverified freq local\nCHECK 0\nREMOVE 0\nGONE 0\n'),
             ('local-cold', 3, b'\nGONE 0\nmake 4.4.1\nbc local\nfreq local\nLIST 0\nverified freq local\nFV 0\n'
              b'verified bc local\nBV 0\nRUN 0\n  3 red\n  2 blue\nFILTER 0\nBC 0\n17\nCOUNT 0\nUSAGE 64\n'),
+            ('local-withdraw', 0, b'\nBUILTIN 1\nLIVE 1\nCUT 0 pending\nmake 4.4.1\nbc local\nfreq pending\nLIST 0\n'),
+            ('local-recover', 1, b'\nmake 4.4.1\nfreq pending\nbc local\nLIST 0\nRELINK 0\nBLOCK 1\n'
+             b'removed freq local\nRECOVER 0\nAGAIN 1\ninstalled freq local\nREINSTALL 0\nremoved freq local\nREMOVE 0\n'),
+            ('local-absent', 3, b'\nmake 4.4.1\nbc local\nLIST 0\nABSENT 1\nDENIED 127\nverified bc local\nBV 0\n'
+             b'BC 0\n28\nCOUNT 0\nHOME 0\n  3 red\n  2 blue\nWORDS 0\n'),
             ('library-seed', 0, b'\ninstalled make 4.4.1\nMADD 0\n'),
             ('library-source', 0, b'\nverified make 4.4.1\nMV 0\nFILE Makefile 0 248\nFILE main.c 0 403\n'
              b'FILE map.c 0 210\nFILE mode.h 0 64\n'),
@@ -431,6 +436,11 @@ class Compiler(unittest.TestCase):
                 'project-rebuild': [(project, project * 2), (b'REMOVE 0', b'REMOVE 1')],
                 'local-build': [(b'25673', b'16384'), (b'25673', b'32769'), (b'-ar', b'-c')],
                 'local-install': [(label + b' 1', label + b' 0') for label in (b'DUP', b'BUILTIN', b'BAD')],
+                'local-withdraw': [(b'CUT 0 pending', b'CUT 0 removed'), (b'LIVE 1', b'LIVE 0')],
+                'local-recover': [(b'freq pending', b'freq local'), (b'BLOCK 1', b'BLOCK 0'),
+                                  (b'AGAIN 1', b'AGAIN 0'), (b'RECOVER 0', b'RECOVER 1')],
+                'local-absent': [(b'bc local', b'freq local'), (b'DENIED 127', b'DENIED 0'),
+                                 (b'28\n', b'29\n'), (b'HOME 0', b'HOME 1')],
                 'local-cold': [(b'bc local\nfreq local', b'freq local\nfreq local'), (b'GONE 0', b'GONE 1')],
             }
             for field, bad in failures.get(mode, ()):

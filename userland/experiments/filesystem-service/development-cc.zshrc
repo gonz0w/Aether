@@ -29,11 +29,26 @@ pkg() {
         return $?
     fi
     if (( $# < 1 || $# > 2 )); then
-        print -u2 -r -- 'usage: pkg import|list|verify [name], pkg install name, pkg run [--read=a,b] [--create=x,y,z] name [args]'
+        print -u2 -r -- 'usage: pkg import|list|verify [name], pkg install|remove|recover name, pkg run [--read=a,b] [--create=x,y,z] name [args]'
         return 64
     fi
     operation=$1
     package=${2-bytecount}
+    if [[ $operation == remove || $operation == recover ]]; then
+        if (( $# != 2 )) || [[ $package != [a-z]* || $package == *[^a-z0-9-]* || ${#package} -gt 24 ]]; then
+            print -u2 -r -- "usage: pkg $operation name"
+            return 64
+        fi
+        if [[ $operation == remove ]]; then
+            IFS= read -r result < "/dev/pkg/remove/$package" && [[ $result == pending ]] || return 1
+        fi
+        if ! IFS= read -r result < "/dev/pkg/recover/$package" || [[ $result != removed ]]; then
+            print -u2 -r -- "pkg: removal unconfirmed. Check pkg list before recovery."
+            return 1
+        fi
+        print -r -- "$result $package local"
+        return $?
+    fi
     if [[ $operation == install || ( $operation == verify && $package != bytecount && $package != wc && $package != make ) ]]; then
         (( $# == 2 )) || return 64
         [[ -n $package && $package != *[^a-z0-9-]* ]] || return 64

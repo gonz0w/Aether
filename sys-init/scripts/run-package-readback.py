@@ -22,6 +22,7 @@ serial = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(serial)
 serial.HALT = re.compile(rb'^NATIVE supervisor result=100 reclaimed=3\nAETHER NATIVE BLOCK PASS\n', re.M)
 ROW = rb'^NATIVE observation slot=0 generation=(\d+) offset=(\d+) byte=(\d+)$'
+DEVELOPMENT_STAGES = ('local-cold', 'local-withdraw', 'local-absent')
 STAGES = ('reboot-import-run', *removal.STAGES)
 
 
@@ -47,7 +48,74 @@ def observe(raw, transport):
     return preserved.hex()
 
 
+def development_parent(result, mode, disk):
+    host = result.get('transport', {})
+    require(result.get('mode') == mode and result.get('status') == 'passed'
+            and result.get('disk') == disk
+            and result.get('observed', {}).get('export') == 'confirmed'
+            and host.get('status') == 'complete' and host.get('terminal') == 'halt'
+            and all(host.get(k) for k in ('host_stop_confirmed', 'group_absent',
+                    'stdout_eof', 'stderr_eof', 'capture_complete')),
+            'unconfirmed development parent export')
+
+
+def development_run(args):
+    session = args.session.absolute()
+    require(not session.is_symlink() and session.is_dir() and session.stat().st_uid == os.getuid()
+            and session.stat().st_mode & 0o077 == 0, 'expected private owned session')
+    with recipe.regular(session / '.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        disk = session / 'native-namespace.raw'
+        identity = recipe.identity(disk)
+        result = recipe.read_json(recipe.checked(session / 'export.json', args.parent_sha256))
+        development_parent(result, args.after, identity)
+        checkpoint = DEVELOPMENT_STAGES.index(args.after)
+        image = recipe.read_json(recipe.checked(args.image / 'observer.json', args.image_report_sha256))
+        require(image.get('development') is True and image['readonly'] is True
+                and image['status'] == 'prepared' and image['checkpoint'] == checkpoint
+                and image['section'] == args.section, 'wrong development reader')
+        reference = None
+        if args.after != 'local-cold' and not (args.section == 'tools' and checkpoint == 2):
+            baseline = recipe.read_json(recipe.regular(session / ('read-' + args.section + '-local-cold') / 'result.json'))
+            require(baseline['status'] == 'passed' and baseline['development'] is True
+                    and baseline['disk_identity'] == identity and baseline['operation'] == image['operation']
+                    and baseline['section'] == args.section, 'missing matching development baseline')
+            reference = baseline['preserved_sha256']
+        iso = recipe.checked(args.image / 'aether.iso', image['iso_sha256'])
+        firmware = recipe.read_json(recipe.ROOT / 'boot/dependencies.json')['firmware']
+        code = recipe.checked(args.firmware / 'code.fd', firmware['code']['unpacked_sha256'])
+        variables = recipe.checked(args.firmware / 'vars.fd', firmware['vars']['unpacked_sha256'])
+        qemu = recipe.checked(args.qemu, result['qemu'])
+        before = recipe.written_native_media_snapshot(disk, expected_sha256=result['after'])
+        stage = session / ('read-' + args.section + '-' + args.after)
+        stage.mkdir(mode=0o700)
+        shutil.copyfile(variables, stage / 'vars.fd')
+        argv = recipe.command(qemu, iso, code, stage / 'vars.fd', disk)
+        row = dict(command=argv, disk_before=before, disk_identity=identity, status='failed',
+                   section=args.section, development=True, checkpoint=checkpoint,
+                   operation=image['operation'], image_report_sha256=args.image_report_sha256,
+                   parent_sha256=args.parent_sha256)
+        recipe.write_json(stage / 'attempt.json', row)
+        raw, transport = serial.capture(argv, file_limit=recipe.FIXTURE_BYTES + 8192,
+                                       ready_marker=b'NATIVE MEMORY admitted slot=0 generation=1 ')
+        (stage / 'uart.bin').write_bytes(raw)
+        row.update(transport=transport, uart_sha256=hashlib.sha256(raw).hexdigest())
+        try:
+            preserved = observe(raw, transport)
+            require(recipe.identity(disk) == identity, 'disk replaced')
+            row['disk_after'] = recipe.written_native_media_snapshot(disk, expected_sha256=before['sha256'])
+            require(reference is None or reference == preserved, 'development preservation digest changed')
+            row.update(preserved_sha256=preserved, status='passed')
+        finally:
+            recipe.write_json(stage / 'result.json', row)
+        print(args.after, 'development readback passed', preserved)
+
+
 def run(args):
+    if args.development:
+        require(args.after in DEVELOPMENT_STAGES, 'wrong development export')
+        return development_run(args)
+    require(args.after in STAGES, 'wrong scripted export')
     session = args.session.absolute()
     require(not session.is_symlink() and session.is_dir() and session.stat().st_uid == os.getuid()
             and session.stat().st_mode & 0o077 == 0, 'expected private owned session')
@@ -115,7 +183,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('after', choices=STAGES)
+    parser.add_argument('after', choices=(*STAGES, *DEVELOPMENT_STAGES))
+    parser.add_argument('--development', action='store_true', help='observe a confirmed compiler image export')
     parser.add_argument('session', type=Path)
     for name in ('image', 'qemu', 'firmware'):
         parser.add_argument('--' + name, type=Path, required=True)
