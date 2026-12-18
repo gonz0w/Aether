@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import subprocess
 import tempfile
+import time
 
 from test_native_cleanup import block
 
@@ -50,6 +51,7 @@ def main():
     parser.add_argument('manager', type=Path)
     parser.add_argument('module', type=Path)
     args = parser.parse_args()
+    deadline = time.monotonic() + 300
     with tempfile.TemporaryDirectory(prefix='aether-desktop-') as directory:
         work = Path(directory)
         subprocess.run(['python3', ROOT / 'sys-init/scripts/check-desktop-exec.py',
@@ -70,7 +72,8 @@ def main():
         env.setdefault('ZIG_GLOBAL_CACHE_DIR', str(work / 'global'))
         subprocess.run(['zig', 'run', '-OReleaseSafe', '--dep', 'build_options',
                         '-Mroot=host.zig', '-Mbuild_options=options.zig'],
-                       cwd=work, env=env, check=True, timeout=180)
+                       cwd=work, env=env, check=True,
+                       timeout=min(180, deadline - time.monotonic()))
 
 
 if __name__ == '__main__':

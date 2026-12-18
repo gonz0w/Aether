@@ -34,7 +34,7 @@ def main():
         remaining = 300 - (time.monotonic() - started)
         if remaining <= 0:
             raise SystemExit("failed: overall deadline")
-        result = subprocess.run(command, cwd=root, env=env, timeout=remaining,
+        result = subprocess.run(command, cwd=root, env=env, timeout=min(180, remaining),
                                 capture_output=True, text=True)
         print(result.stdout, end="")
         print(result.stderr, end="")
