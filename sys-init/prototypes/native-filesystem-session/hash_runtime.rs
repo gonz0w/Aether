@@ -29,7 +29,16 @@ mod removal_client;
 mod development;
 #[cfg(native_development_terminal)]
 mod development_terminal;
-#[cfg(all(native_development_terminal, any(not(native_base_development), native_installed, native_engine_loss, native_engine_restart, native_serial_boot)))]
+#[cfg(all(
+    native_development_terminal,
+    any(
+        all(not(native_base_development), not(fs_development_cc)),
+        native_installed,
+        native_engine_loss,
+        native_engine_restart,
+        native_serial_boot
+    )
+))]
 compile_error!("framed terminal requires a dedicated development image");
 #[cfg(any(native_engine_restart, all(test, native_base_development)))]
 mod development_restart;
@@ -1636,9 +1645,13 @@ impl<K: AppControl> Runtime<K> {
         )?;
         #[cfg(native_package_import)]
         {
-            self.tree.forker(expected.identity)?;
+            #[cfg(native_development_terminal)]
+            self.tree.fork_request(expected.identity)?;
             #[cfg(not(native_development_terminal))]
-            self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
+            {
+                self.tree.forker(expected.identity)?;
+                self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
+            }
         }
         #[cfg(not(native_package_import))]
         self.tree.shell(expected.identity)?;
@@ -1656,7 +1669,14 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_development_terminal)]
         {
             // A capacity refusal consumes only this validated fork.
-            if self.console.interrupted || !self.tree.foreground_capacity(expected.identity) {
+            let capacity = self.tree.foreground_capacity(expected.identity)
+                || cfg!(fs_development_cc)
+                    && expected.identity != self.id(0)?
+                    && !self.console.active();
+            if self.console.interrupted
+                || !capacity
+                || self.tree.forker(expected.identity) == Err(-11)
+            {
                 return self.development_refuse_fork(i, sequence, freeze, -11);
             }
             match self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation))) {
@@ -1867,10 +1887,35 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_development_terminal)]
         let member = development_terminal::Member::from_plan(e.identity, &plan);
         #[cfg(native_development_terminal)]
-        if !self.console.can_join(member) || e.parent != self.id(0)?.pid
-            || !matches!(exec, filesystem_readonly::Exec::Tool { .. })
+        let foreground = !cfg!(fs_development_cc)
+            || e.parent == self.id(0)?.pid && development_terminal::command(&path[..n]);
+        #[cfg(native_development_terminal)]
         {
-            return self.refuse_exec(i, sequence, freeze, before, -13);
+            let allowed = if foreground {
+                self.console.can_join(member)
+                    && e.parent == self.id(0)?.pid
+                    && matches!(exec, filesystem_readonly::Exec::Tool { .. })
+                    && (!cfg!(fs_development_cc)
+                        || (1..PEER_COUNT).all(|index| {
+                            self.tree.at(index).is_none_or(|p| {
+                                p.identity == Some(e.identity)
+                                    || p.parent == e.parent
+                                        && (p.role == Role::Shell || p.foreground)
+                            })
+                        }))
+            } else {
+                !self.console.active()
+                    && development_terminal::ordinary_streams(&plan)
+                    && (1..PEER_COUNT).all(|index| {
+                        self.tree.at(index).is_none_or(|p| {
+                            p.identity == Some(e.identity)
+                                || p.identity.is_some_and(|id| id.pid == e.parent)
+                        })
+                    })
+            };
+            if !allowed {
+                return self.refuse_exec(i, sequence, freeze, before, -13);
+            }
         }
         #[cfg(native_package_import)]
         if e.role == Role::Find
@@ -1982,7 +2027,10 @@ impl<K: AppControl> Runtime<K> {
             (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
         hash_frames::encode(&plan, role, raw)?;
         #[cfg(native_development_terminal)]
-        self.console.joined(member);
+        if foreground {
+            self.tree.foreground_committed(e.identity)?;
+            self.console.joined(member);
+        }
         self.budget.before(&mut self.kernel)?;
         zero(self.kernel.publish(e.identity.handle, freeze))?;
         self.io(i, raw, true)?;

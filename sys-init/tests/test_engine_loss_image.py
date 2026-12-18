@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Post-readiness stop and replacement require distinct private images."""
+import contextlib
 import importlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -11,6 +13,53 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 image = importlib.import_module('build-persistent-zsh')
 owner = importlib.import_module('build-r1-zsh-owner')
+
+
+class CombinedImage(unittest.TestCase):
+    def test_builder_refuses_mixed_terminal_selections_before_io(self):
+        builder = importlib.import_module('build-development')
+        for extra in [('--with-make',), ('--services', 'plan'), ('--engine-restart',),
+                      ('--engine-loss',), ('--with-package-disk',), ('--with-make-choices', 'pins'),
+                      ('--with-cc', '--with-puff'), ('--with-cc', '--with-zpipe')]:
+            args = ['build-development', 'out', '--with-terminal', '--base', 'base',
+                    '--tools-lock', 'tools', '--sources', 'sources', *extra]
+            with self.subTest(extra=extra), patch.object(sys, 'argv', args), \
+                    contextlib.redirect_stderr(io.StringIO()) as diagnostic:
+                with self.assertRaises(SystemExit) as caught:
+                    builder.main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn('--with-terminal requires', diagnostic.getvalue())
+
+    def test_terminal_compiler_lock_matches_owner_and_plain_reference(self):
+        sys.path.insert(0, str(image.ROOT / 'pkg-mgr'))
+        import development_bundle
+        reference = bytes(development_bundle.HEADER.size + 1)
+        marker = b'AETHER TTY SESSION v=1\n'
+        mode = 'development-cc-terminal'
+        role = 'development-cc'
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(image, 'pack_envelope', return_value=b'envelope'), \
+                patch.object(development_bundle, 'development_rows', return_value=[(b'frame', 1)]):
+            root = Path(folder).resolve()
+
+            def prepare(tag=mode, prefix=marker, data=reference, pin=None):
+                owner_bytes = prefix + (pin or bytes.fromhex(image.digest(data)))
+                files = {'owner.bin': owner_bytes, 'zsh.elf': b'zsh', 'helper.elf': b'zsh',
+                         'filesystem.elf': b'fs', 'boot-data.bin': data}
+                for name, value in files.items():
+                    (root / name).write_bytes(value)
+                entry = dict(mode=tag, envelope='a' * 64, members={k: image.digest(v) for k, v in files.items()})
+                lock = json.dumps(dict(schema='aether-r1-source-zsh-v1', roles={role: entry})).encode()
+                (root / 'artifacts.json').write_bytes(lock)
+                report = dict(role=role)
+                image.source_envelope(role, root, lock_sha256=image.digest(lock), report=report)
+                return report['role']
+
+            self.assertEqual(prepare(), mode)
+            for change in [dict(tag='development-terminal'), dict(tag=None),
+                           dict(prefix=b''), dict(pin=bytes(32)), dict(data=reference + b'suffix')]:
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'terminal'):
+                    prepare(**change)
 
 
 class EngineLossImage(unittest.TestCase):

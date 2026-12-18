@@ -516,6 +516,7 @@ const State = struct {
         sequence: u64 = 0,
         image: u64 = 0,
         pending: bool = false,
+        terminal_tool: bool = false,
     } else void = if (@import("build_options").native_process_exec) .{} else {},
     suspend_mask: if (@import("build_options").native_signal_suspend) ?u64 else void = if (@import("build_options").native_signal_suspend) null else {},
     import_find: bool = false,
@@ -4081,6 +4082,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -14);
         return select();
     }
+    var terminal_tool = !cc_development;
     if (make_development) {
         // The reference's RO/NX pages and kernel aliases cannot be changed by
         // the Owner. Derive this pointer after backing-view rebinding; it spans
@@ -4090,10 +4092,11 @@ fn fileExecOperation(f: *const Frame) *const Frame {
             args.role == 0 and FsQuery.matchesChoiceExecutable(pinned[0..make_reference_length], bytes)
         else if (disk_development)
             args.role == 0 and FsQuery.matchesDiskExecutable(pinned[0..make_reference_length], bytes)
-        else if (cc_development)
-            FsQuery.matchesCcRole(pinned[0..make_reference_length], bytes, &args, s.import_callback)
-        else
-            FsQuery.matchesMakeRole(pinned[0..make_reference_length], bytes, args.role, s.import_callback);
+        else if (cc_development) cc: {
+            const kind = FsQuery.ccLaunch(pinned[0..make_reference_length], bytes, &args, s.import_callback) orelse break :cc false;
+            terminal_tool = kind == .direct_tool;
+            break :cc true;
+        } else FsQuery.matchesMakeRole(pinned[0..make_reference_length], bytes, args.role, s.import_callback);
         if (!matched) {
             result(caller, -13);
             return select();
@@ -4125,7 +4128,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     if (@import("build_options").native_signal_actions) s.signal_actions = s.signal_actions.forImage();
     load(s, bytes, &image, &bootstrap, slot);
     s.execution = next;
-    if (@hasDecl(@import("build_options"), "native_development_terminal") and @import("build_options").native_development_terminal) {
+    if (@hasDecl(@import("build_options"), "native_development_terminal") and @import("build_options").native_development_terminal and terminal_tool) {
         // The selected direct-tool launch policy starts SIGINT with its default
         // disposition and unblocked. Later transaction masks remain authoritative.
         _ = s.signal_actions.install(2, .default) catch unreachable;
@@ -4135,7 +4138,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     s.ready = false;
     s.import_find = if (comptime importEnabled()) args.role == 3 else false;
     s.import_callback = false;
-    s.image_commit = .{ .sequence = f.r10, .image = if (s.import_find) @as(u64, 0xc005) else 0xc004, .pending = true };
+    s.image_commit = .{ .sequence = f.r10, .image = if (s.import_find) @as(u64, 0xc005) else 0xc004, .pending = true, .terminal_tool = terminal_tool };
     s.frozen = true;
     for (&states) |*owner| aliases(owner, false);
     if (af09_enabled and af09.engine_bound) af09Fail(slot, -6);
@@ -4262,7 +4265,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
     return select();
 }
 
-// Only the opt-in base console may target a committed direct child. The
+// Only the opt-in development console may target a committed direct child. The
 // authenticated Rust owner holds foreground policy, never a numeric group ID.
 fn terminalForegroundChild(slot: usize) bool {
     if (!@hasDecl(@import("build_options"), "native_development_terminal") or !@import("build_options").native_development_terminal) return false;
@@ -4274,7 +4277,7 @@ fn terminalForegroundChild(slot: usize) bool {
         child.tty_signal_owner_generation == null and
         appBindingValid(&child.app_binding, slot, child.generation, child.admitted, child.terminal, child.app_binding.clock) and
         child.app_binding.reader == root.app_binding.reader and child.app_binding.writer == root.app_binding.writer and child.app_binding.epoch == root.app_binding.epoch and
-        child.image_commit.sequence != 0 and child.image_commit.image == 0xc004 and !child.image_commit.pending;
+        child.image_commit.sequence != 0 and child.image_commit.image == 0xc004 and child.image_commit.terminal_tool and !child.image_commit.pending;
 }
 
 // Completes only the checked foreground child. Pending signal state and

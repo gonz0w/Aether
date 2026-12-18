@@ -235,12 +235,88 @@ class DevelopmentTerminal(unittest.TestCase):
     def test_check_selection_rejects_existing_images_and_resume(self):
         args = SimpleNamespace(with_terminal=True, with_make=False, fixture=Path('fresh'))
         self.assertEqual(development.selection(args, 'terminal'), 'development-terminal')
-        for key, value in [('fixture', None), ('with_cc', True), ('package_disk', Path('disk'))]:
+        for key, value in [('fixture', None), ('with_make', True), ('package_disk', Path('disk'))]:
             with patch.object(args, key, value, create=True), self.assertRaises(ValueError):
                 development.selection(args, 'terminal')
         args.with_terminal = False
         with self.assertRaises(ValueError):
             development.selection(args, 'hangup')
+
+    def test_combined_selection_supports_clean_cold_workflows_only(self):
+        args = SimpleNamespace(with_terminal=True, with_cc=True, with_make=False, fixture=None)
+        for mode in ('terminal', 'pipeline', 'hangup', 'manual',
+                     *(m for m in development.CC_INPUTS
+                       if m not in (*development.ZPIPE_STAGES, *development.PUFF_STAGES, *development.WRITER_STAGES))):
+            with self.subTest(mode=mode):
+                self.assertEqual(development.selection(args, mode), 'development-cc-terminal')
+        for mode in ('first', 'failure', 'engine-loss', 'engine-restart', 'truncate', 'recipe-seed',
+                     *development.ZPIPE_STAGES, *development.PUFF_STAGES, *development.WRITER_STAGES):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                development.selection(args, mode)
+        for key, value in [('with_make', True), ('with_package_disk', True),
+                           ('with_make_choices', True), ('package_disk', Path('disk')),
+                           ('make_choice', 'lean'), ('zlib_archive', Path('source'))]:
+            with patch.object(args, key, value, create=True), self.assertRaises(ValueError):
+                development.selection(args, 'manual')
+
+    def test_combined_export_requires_full_settlement_and_no_hangup(self):
+        host = dict(status='complete', host_stop_confirmed=True, group_absent=True,
+                    capture_complete=True, terminal='halt')
+        observed = development.check_combined(uart(), 'manual', host)
+        self.assertEqual(observed['export'], 'confirmed')
+        for old, new in [(b'phase=7', b'phase=6'), (b'mode_cleanup=0', b'mode_cleanup=1'),
+                         (b'reclaimed=4\nAETHER', b'reclaimed=3\nAETHER'),
+                         (b'descendants=2', b'descendants=1'),
+                         (b'AETHER TTY SESSION v=1\n', b''),
+                         (b'slot=3 generation=1 kind=4', b'slot=3 generation=2 kind=4')]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                development.check_combined(uart().replace(old, new), 'manual', host)
+        with self.assertRaisesRegex(ValueError, 'hangup'):
+            development.check_combined(uart(), 'manual', host | dict(hangup_sent=True))
+
+    def test_combined_continuity_requires_confirmed_clean_export(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory).resolve() / 'disk'
+            disk.write_bytes(b'disk')
+            prior = dict(role='development-cc-terminal', iso='iso', disk=development.boot.identity(disk),
+                         status='passed', after='digest', observed=dict(export='confirmed', clean_halt=True),
+                         transport=dict(status='complete', host_stop_confirmed=True, group_absent=True,
+                                        capture_complete=True, terminal='halt'))
+            stage = disk.parent / 'boot-1'
+            stage.mkdir()
+            development.boot.write_json(stage / 'result.json', prior)
+            with patch.object(development.boot, 'written_native_media_snapshot', return_value='snapshot') as snap:
+                self.assertEqual(development.combined_continuity(prior, dict(iso_sha256='iso'), disk), 'snapshot')
+                snap.assert_called_once_with(disk, 'digest')
+                for key, value in [('role', 'development-cc'), ('status', 'failed'), ('iso', 'other'),
+                                   ('disk', [0, 0]), ('observed', dict(export='unknown'))]:
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        changed = prior | {key: value}
+                        (stage / 'result.json').write_text(json.dumps(changed))
+                        development.combined_continuity(changed, dict(iso_sha256='iso'), disk)
+                for key, value in [('host_stop_confirmed', False), ('group_absent', False),
+                                   ('capture_complete', False), ('terminal', 'timeout'), ('hangup_sent', True)]:
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        changed = prior | dict(transport=prior['transport'] | {key: value})
+                        (stage / 'result.json').write_text(json.dumps(changed))
+                        development.combined_continuity(changed, dict(iso_sha256='iso'), disk)
+                snap.assert_called_once()
+
+    def test_combined_stale_export_cannot_resume_after_a_new_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            disk = Path(directory).resolve() / 'disk'
+            disk.touch()
+            old = dict(status='passed')
+            first = disk.parent / 'boot-1'
+            first.mkdir()
+            development.boot.write_json(first / 'result.json', old)
+            latest = disk.parent / 'boot-2'
+            latest.mkdir()
+            with self.assertRaisesRegex(ValueError, 'expected regular file'):
+                development.combined_continuity(old, {}, disk)
+            development.boot.write_json(latest / 'result.json', dict(status='failed'))
+            with self.assertRaisesRegex(ValueError, 'older'):
+                development.combined_continuity(old, {}, disk)
 
     def test_marker_lock_and_owner_must_agree(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -1558,6 +1558,29 @@ mod development_metadata_tests {
         raw
     }
     #[cfg(fs_development_cc)]
+    impl Files<Wire> {
+        // The file fixtures have neither a foreground grant nor a pipe.
+        fn validate_file_exec(
+            &mut self,
+            b: Binding,
+            path: &[u8],
+            args: &[u8; ARG_BYTES],
+            stdin: Option<u8>,
+        ) -> Result<Exec, Error> {
+            self.validate_exec(
+                b,
+                path,
+                args,
+                stdin,
+                #[cfg(fs_development_terminal)]
+                false,
+                #[cfg(fs_development_terminal)]
+                false,
+            )
+        }
+    }
+
+    #[cfg(fs_development_cc)]
     fn runner_files() -> (Files<Wire>, Rc<RefCell<Disk>>, Binding, u8) {
         let (mut source, disk, input) = runner_source();
         source.payload.tools_image = &[0xaa, 0xbb];
@@ -1597,7 +1620,7 @@ mod development_metadata_tests {
         let (mut files, disk, b, fd) = runner_files();
         let code = disk.borrow().code.clone();
         let exec = files
-            .validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd))
+            .validate_file_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd))
             .unwrap();
         assert!(matches!(exec, Exec::Tool { length: 65600, .. }));
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
@@ -1613,19 +1636,19 @@ mod development_metadata_tests {
         files.shell[1] = false;
         files.recipe_copy = Some(b);
         assert_eq!(
-            files.validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd)),
+            files.validate_file_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd)),
             Err(Error::Remote(-13))
         );
         assert!(disk.borrow().offsets.is_empty());
         assert!(matches!(
-            files.validate_exec(b, b"/bin/cc", &command(b"/bin/cc"), Some(fd)),
+            files.validate_file_exec(b, b"/bin/cc", &command(b"/bin/cc"), Some(fd)),
             Ok(Exec::Tool { length: 2, .. })
         ));
         files.exec_refused(b).unwrap();
         files.shell[1] = true;
         files.recipe_copy = None;
         assert_eq!(
-            files.validate_exec(b, b"/bin/run", &command(b"/bin/run"), None),
+            files.validate_file_exec(b, b"/bin/run", &command(b"/bin/run"), None),
             Err(Error::Remote(-13))
         );
         files
@@ -1633,7 +1656,7 @@ mod development_metadata_tests {
             .set_close_on_exec_in(1, i32::from(fd), true)
             .unwrap();
         assert_eq!(
-            files.validate_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd)),
+            files.validate_file_exec(b, b"/bin/run", &command(b"/bin/run"), Some(fd)),
             Err(Error::Remote(-13))
         );
         assert!(disk.borrow().offsets.is_empty());
@@ -1644,7 +1667,7 @@ mod development_metadata_tests {
         let (mut files, disk, b, fd) = runner_files();
         let code = disk.borrow().code.clone();
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/run",
                 &command_arguments(&[b"/bin/run", b"a.c", b"--decimal"]),
@@ -1663,7 +1686,9 @@ mod development_metadata_tests {
     fn named_runner_rejected_commit_preserves_the_pending_snapshot_and_description() {
         let (mut files, disk, b, fd) = runner_files();
         let args = command_arguments(&[b"/bin/run", b"a.c"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let snapshot = files.descriptions.source.image.to_vec();
         let operations = disk.borrow().operations.clone();
         let handle = files
@@ -1711,12 +1736,14 @@ mod development_metadata_tests {
     fn named_runner_ticket_uses_owned_bytes_and_only_one_matching_commit() {
         let (mut files, disk, b, fd) = runner_files();
         let args = command_arguments(&[b"/bin/run", b"a.c"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let snapshot = files.descriptions.source.image.to_vec();
         let operations = disk.borrow().operations.clone();
         disk.borrow_mut().code.fill(0);
         assert_eq!(
-            files.validate_exec(b, b"/bin/run", &args, None),
+            files.validate_file_exec(b, b"/bin/run", &args, None),
             Err(Error::Remote(-13))
         );
         assert_eq!(files.descriptions.source.image, snapshot.as_slice());
@@ -1758,14 +1785,20 @@ mod development_metadata_tests {
     fn named_runner_refusal_rereads_changed_storage_without_stale_authorization() {
         let (mut files, disk, b, fd) = runner_files();
         let args = command_arguments(&[b"/bin/run", b"a.c"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let original = disk.borrow().code.clone();
         let snapshot = files.descriptions.source.image.to_vec();
         disk.borrow_mut().code[16] ^= 1;
         assert_eq!(files.ticket, Some((b, exec)));
         assert_eq!(files.descriptions.source.image, snapshot.as_slice());
         files.exec_refused(b).unwrap();
-        assert!(files.validate_exec(b, b"/bin/run", &args, None).is_err());
+        assert!(
+            files
+                .validate_file_exec(b, b"/bin/run", &args, None)
+                .is_err()
+        );
         assert!(files.ticket.is_none());
         assert!(
             files
@@ -1798,7 +1831,9 @@ mod development_metadata_tests {
             disk.code.clone()
         };
         assert_ne!(changed, original);
-        let current = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let current = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         assert_eq!(&files.descriptions.source.image[61504..61521], changed);
         assert_ne!(files.descriptions.source.image, snapshot.as_slice());
         assert_eq!(files.ticket, Some((b, current)));
@@ -1931,13 +1966,17 @@ mod development_metadata_tests {
     fn runner_named_read_requires_an_explicit_committed_grant() {
         let args = command_arguments(&[b"/bin/run", b"--read", b"input", b"a.c", b"-w", b"input"]);
         let (mut files, disk, b, _) = runner_files();
-        files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let pending = files.compiler.as_ref().unwrap();
         assert!(!pending.permits(b, PM, 16, 16, 1, b"input"));
         files.exec_refused(b).unwrap();
         assert!(files.compiler.is_none());
 
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let next = files.exec_committed(b, 2, exec).unwrap();
         let grant = files.compiler.as_ref().unwrap();
         assert!(!grant.permits(b, PM, 16, 16, 1, b"input"));
@@ -1969,7 +2008,9 @@ mod development_metadata_tests {
 
         let (mut files, _, b, _) = runner_files();
         let plain = command_arguments(&[b"/bin/run", b"a.c", b"input"]);
-        let exec = files.validate_exec(b, b"/bin/run", &plain, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &plain, None)
+            .unwrap();
         let next = files.exec_committed(b, 2, exec).unwrap();
         assert!(files.compiler.is_none());
         assert_eq!(file_request(&mut files, next, 16, 16, 1, b"input"), -13);
@@ -1979,9 +2020,24 @@ mod development_metadata_tests {
     #[test]
     fn runner_lists_grant_two_reads_and_three_exclusive_outputs_through_file_requests() {
         let (mut files, disk, b, _) = runner_files();
-        let args = command_arguments(&[b"/bin/run", b"--read=left,right", b"--create=x,y,z", b"a.c", b"left", b"right"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
-        assert!(!files.compiler.as_ref().unwrap().permits(b, PM, 16, 16, 1, b"left"));
+        let args = command_arguments(&[
+            b"/bin/run",
+            b"--read=left,right",
+            b"--create=x,y,z",
+            b"a.c",
+            b"left",
+            b"right",
+        ]);
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
+        assert!(
+            !files
+                .compiler
+                .as_ref()
+                .unwrap()
+                .permits(b, PM, 16, 16, 1, b"left")
+        );
         let next = files.exec_committed(b, 2, exec).unwrap();
         let grant = files.compiler.as_ref().unwrap();
         assert!(grant.runner);
@@ -2022,8 +2078,15 @@ mod development_metadata_tests {
     #[test]
     fn runner_output_denials_precede_storage_and_failed_creates_cannot_replay() {
         let (mut files, disk, b, _) = runner_files();
-        let args = command_arguments(&[b"/bin/run", b"--read=input", b"--create=output,other", b"a.c"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let args = command_arguments(&[
+            b"/bin/run",
+            b"--read=input",
+            b"--create=output,other",
+            b"a.c",
+        ]);
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let next = files.exec_committed(b, 2, exec).unwrap();
         let flags = 30 | (0o600 << 16);
         let before = disk.borrow().operations.len();
@@ -2077,12 +2140,18 @@ mod development_metadata_tests {
             let mut args = vec![b"/bin/run".as_slice()];
             args.extend(options);
             args.push(b"a.c");
-            assert!(files.validate_exec(b, b"/bin/run", &command_arguments(&args), None).is_err());
+            assert!(
+                files
+                    .validate_file_exec(b, b"/bin/run", &command_arguments(&args), None)
+                    .is_err()
+            );
             assert!(files.compiler.is_none() && files.ticket.is_none());
         }
         assert_eq!(disk.borrow().operations.len(), before);
         let args = command_arguments(&[b"/bin/run", b"--create=output", b"a.c"]);
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let next = files.exec_committed(b, 2, exec).unwrap();
         disk.borrow_mut().expected_name = b"output";
         disk.borrow_mut().close_error = -5;
@@ -2110,7 +2179,9 @@ mod development_metadata_tests {
         let args = command_arguments(&[b"/bin/run", b"--read=input", b"--create=output", b"a.c"]);
         for outcome in 0..3 {
             let (mut files, disk, b, _) = runner_files();
-            let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+            let exec = files
+                .validate_file_exec(b, b"/bin/run", &args, None)
+                .unwrap();
             if outcome == 0 {
                 files.exec_refused(b).unwrap();
             } else {
@@ -2126,7 +2197,9 @@ mod development_metadata_tests {
             assert!(files.compiler.is_none());
         }
         let (mut files, disk, b, _) = runner_files();
-        let exec = files.validate_exec(b, b"/bin/run", &args, None).unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/bin/run", &args, None)
+            .unwrap();
         let next = files.exec_committed(b, 2, exec).unwrap();
         files.settle(next).unwrap();
         let reused = Binding { process_generation: 2, handle: 0xb0000203, map_generation: 3, ..b };
@@ -2152,7 +2225,7 @@ mod development_metadata_tests {
     fn compiler_file_grant_requires_committed_identity_and_exact_read_only_names() {
         let (mut files, disk, b, _) = runner_files();
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"a.c", b"defs.h"]),
@@ -2195,7 +2268,7 @@ mod development_metadata_tests {
     fn compile_only_grants_inputs_without_granting_the_flag_or_output_name() {
         let (mut files, disk, b, _) = runner_files();
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"-c", b"a.c", b"defs.h"]),
@@ -2217,7 +2290,7 @@ mod development_metadata_tests {
     fn compiler_output_grant_is_exact_and_consumed_before_replacement_validation() {
         let (mut files, disk, b, _) = runner_files();
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"one.c", b"-o", b"app"]),
@@ -2291,7 +2364,7 @@ mod development_metadata_tests {
                 disk.size = code.len() as u64;
             }
             let exec = files
-                .validate_exec(
+                .validate_file_exec(
                     b,
                     b"/bin/cc",
                     &command_arguments(&[b"/bin/cc", b"-c", b"a.c", b"-o", b"one.o"]),
@@ -2403,7 +2476,7 @@ mod development_metadata_tests {
     fn compiler_grant_is_erased_after_refused_exec_and_never_shared_by_slot_reuse() {
         let (mut files, _, b, _) = runner_files();
         files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"a.c"]),
@@ -2413,7 +2486,7 @@ mod development_metadata_tests {
         files.exec_refused(b).unwrap();
         assert!(files.compiler.is_none());
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"a.c"]),
@@ -2432,7 +2505,7 @@ mod development_metadata_tests {
     fn compiler_grant_cannot_open_directories_and_retires_before_uncertain_settlement() {
         let (mut files, disk, b, _) = runner_files();
         let exec = files
-            .validate_exec(
+            .validate_file_exec(
                 b,
                 b"/bin/cc",
                 &command_arguments(&[b"/bin/cc", b"a.c"]),

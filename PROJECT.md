@@ -7,6 +7,21 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Combined development image
+
+For [#382](https://github.com/gonz0w/Aether/issues/382#issuecomment-7838092029)
+Cam approved combining the offline compiler and framed development terminal
+for implementation and host fit. Limit foreground terminal input, Ctrl-C
+and two-stage pipelines to bytecount and wc. Preserve existing compiler,
+Make and program grants, normal clean export and confirmed cold reopen.
+Keep all limits and the release block.
+
+Cam approved [one reviewed offline sequence](https://github.com/gonz0w/Aether/issues/382#issuecomment-7838331600)
+of at most 19 boots. Use the eleven local package stages and five stopped
+readbacks, then a pipeline on the same disposable pool. Use two fresh
+pools for terminal input and hangup. Verify each stop and export before
+reuse. Stop at the first unexpected outcome. No retries or physical disks.
+
 ## Local manual review
 
 For [#25](https://github.com/gonz0w/Aether/issues/25#issuecomment-7837742434)

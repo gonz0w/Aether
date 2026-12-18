@@ -66,9 +66,18 @@ class DevelopmentPipeline(unittest.TestCase):
     def test_pipeline_requires_fresh_terminal_image(self):
         args = SimpleNamespace(with_terminal=True, with_make=False, fixture=Path('fixture'))
         self.assertEqual(development.selection(args, 'pipeline'), 'development-terminal')
-        for changed in ({'fixture': None}, {'with_terminal': False}, {'with_cc': True}):
+        for changed in ({'fixture': None}, {'with_terminal': False}, {'with_make': True}):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 development.selection(SimpleNamespace(**(vars(args) | changed)), 'pipeline')
+
+    def test_combined_pipeline_retains_lifecycle_and_refusal_checks(self):
+        args = SimpleNamespace(with_terminal=True, with_cc=True, with_make=False, fixture=None)
+        self.assertEqual(development.selection(args, 'pipeline'), 'development-cc-terminal')
+        host = dict(status='complete', host_stop_confirmed=True, group_absent=True,
+                    capture_complete=True, terminal='halt')
+        self.assertEqual(development.check_combined(pipeline_uart(), 'pipeline', host)['export'], 'confirmed')
+        with self.assertRaises(ValueError):
+            development.check_combined(pipeline_uart().replace(b'BAD 127', b'BAD 0'), 'pipeline', host)
 
     def test_capture_rejects_unreviewed_pipeline_input_before_launch(self):
         with patch.object(serial.subprocess, 'Popen') as launch:

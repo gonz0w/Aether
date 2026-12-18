@@ -11,6 +11,13 @@ pub(super) struct Member {
     read: u32,
     write: u32,
 }
+pub(super) fn command(path: &[u8]) -> bool {
+    matches!(path, b"/pkg/bytecount" | b"/pkg/wc")
+        || !cfg!(fs_development_cc) && matches!(path, b"/pkg/grep" | b"/pkg/cut")
+}
+pub(super) fn ordinary_streams(plan: &Plan) -> bool {
+    plan.bindings[..3].iter().all(|b| b.kind != 2)
+}
 pub(super) fn pipe_stdin(b: Binding) -> bool {
     b.kind == 2 && b.selector >= 3 && b.selector % 2 == 1 && b.cloexec == 0
 }
@@ -189,21 +196,24 @@ impl<K: AppControl> Runtime<K> {
         if self.console.closed {
             self.tty.as_mut().ok_or(-9)?.0.disconnect();
             // Confirm stop, settlement and stale handles before retirement.
-            for i in (0..PEER_COUNT).rev() {
-                let Some(p) = self.tree.at(i) else { continue };
-                let id = p.identity.ok_or(-9)?;
+            let root = self.id(0)?;
+            for _ in 0..PEER_COUNT {
+                let (id, parent) = self.tree.disconnect_next(root)?;
+                let i = id.slot as usize - 1;
+                let p = self.tree.peer(id)?;
                 if p.phase != Phase::Settled {
                     zero(self.ctl(0x20007, id.handle, 0)?.0)?;
                     if !self.terminal(i)? {
                         return Err(-5);
                     }
                 }
-                if i != 0 {
-                    self.tree.reaped(self.id(0)?, id)?;
-                    self.peers[i] = Peer::EMPTY;
-                }
+                let Some(parent) = parent else {
+                    return Ok(true);
+                };
+                self.tree.reaped(parent, id)?;
+                self.peers[i] = Peer::EMPTY;
             }
-            return Ok(true);
+            return Err(-5);
         }
         if !self.console.active()
             || self.console.interrupted
@@ -288,6 +298,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ordinary_build_commands_cannot_inherit_pipeline_stdio() {
+        let mut plan = Plan {
+            identity: Identity::admitted(1, 1, 0xb0000102).unwrap(),
+            shell: 0,
+            parent: 0,
+            generation: 1,
+            bindings: [Binding::default(); 16],
+            sources: [Source::default(); SOURCE_COUNT],
+            history: [0; PIPE_COUNT],
+        };
+        assert!(ordinary_streams(&plan));
+        for index in 0..3 {
+            plan.bindings[index].kind = 2;
+            assert!(!ordinary_streams(&plan));
+            plan.bindings[index].kind = 3;
+            assert!(ordinary_streams(&plan));
+        }
+        // Zsh synchronization pipe aliases outside stdio remain usable.
+        plan.bindings[3].kind = 2;
+        assert!(ordinary_streams(&plan));
+    }
+    #[test]
+    fn development_terminal_commands_preserve_compiler_scope() {
+        for path in [b"/pkg/bytecount".as_slice(), b"/pkg/wc"] {
+            assert!(command(path));
+        }
+        for path in [b"/pkg/grep".as_slice(), b"/pkg/cut"] {
+            assert_eq!(command(path), !cfg!(fs_development_cc));
+        }
+        for path in [
+            b"/bin/cc".as_slice(),
+            b"/pkg/make",
+            b"/bin/run",
+            b"/home/wc",
+        ] {
+            assert!(!command(path));
+        }
+    }
     #[test]
     fn development_pipeline_requires_opposite_current_ends_and_reclaims_in_either_order() {
         let mut c = Console::NEW;

@@ -130,6 +130,63 @@ capture or cleanup is incomplete, preserve the session, verify host stop
 and investigate the failed step. Never reuse a disk with unknown export.
 Editing the source plan after building does not reconfigure the ISO.
 
+## Compiler and foreground tools on one image
+
+Use both flags to select the private `development-cc-terminal` image.
+The compiler's four package frames include bytecount, wc, TinyCC with
+the runner, and Make. The combined profile excludes grep, cut, optional
+source archives, external package disks and service restart plans. The
+[development source restrictions](R1-SOURCE-REVIEW.md) still apply.
+
+Build from the [offline prerequisites](#build) in a fresh directory.
+
+```sh
+image="$PWD/userland/build/combined"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --with-cc --with-terminal --base "$work" \
+  --tools-lock "$work/tools.json" --sources "$sources"
+```
+
+For host checks, use the compiler's `development-cc --runtime-host-tests`
+command with `--with-terminal`. Check the image and Owner reports for
+`development-cc-terminal`. The artifact lock carries that mode under
+`development-cc`. The envelope remains AENFS018. Check the exact ISO,
+reference, Owner, stack and kernel flags before proposing a boot.
+
+After separate review and execution approval, pass **both flags** to
+`run-development.py` on every launch. For a fresh manual session use
+
+```sh
+session="$image/session"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --with-cc --with-terminal --qemu "$qemu" \
+  --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+Use `pkg import` and `pkg import wc` once to enable the two
+[foreground tools](#foreground-command-input-and-disconnect).
+Only direct invocations of those tools can read the terminal, join
+a pipeline or receive group Ctrl-C. Make still runs one recipe at a
+time. Use explicit inputs or file redirection for compiler and program
+work. See [local installation](#install-a-local-program) and
+[removal](#remove-a-local-program). The framed console keeps its
+330-second session and 360-second total limits, including manual use.
+
+Exit with `exit 0`. For a cold session, omit `--fixture` and keep
+the same image and session path. The launcher matches the latest boot
+result to the confirmed export, ISO, disk identity and stopped disk
+digest. A disconnect, newer incomplete attempt or uncertain host stop
+blocks reuse. Preserve failed sessions for diagnosis.
+
+For the scripted check, start separately with a new disposable pool.
+Follow the [local package sequence](#offline-local-package-check) and
+its stopped readbacks with both flags on each development launch.
+After `local-absent`, use `--check pipeline` on that same session.
+This last stage imports bytecount and wc. Use separate fresh sessions
+for `--check terminal` and `--check hangup` since the former imports
+bytecount too and the latter ends the session without a reusable export.
+Stop on the first unexpected result.
+
 ## Foreground command input and disconnect
 
 For one private serial session, build the opt-in terminal image using

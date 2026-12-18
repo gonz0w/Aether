@@ -246,29 +246,38 @@ fn generatedSlot(slot: []const u8, data_delta: usize) bool {
 // A compiler cannot turn its inherited input into an implicit command. The
 // explicit runner selects a checked immutable snapshot with the ordinary tool
 // role and receives no process or additional filesystem authority.
-pub fn matchesCcRole(reference: []const u8, bytes: []const u8, args: *const @import("native_launch.zig").ImportArguments, callback: bool) bool {
-    const selected = parseCcDevelopment(reference) catch return false;
-    if (args.role != 0 and args.role != 3 or callback and args.role != 0) return false;
+pub const CcLaunch = enum { ordinary, direct_tool };
+
+// Classify by the checked image bytes. Only a direct bytecount or wc launch
+// from Zsh may enter a foreground group, never a Make recipe.
+pub fn ccLaunch(reference: []const u8, bytes: []const u8, args: *const @import("native_launch.zig").ImportArguments, callback: bool) ?CcLaunch {
+    const selected = parseCcDevelopment(reference) catch return null;
+    if (args.role != 0 and args.role != 3 or callback and args.role != 0) return null;
     // importArguments checked each string. FILE enforces names and rights.
-    if (args.argc == 0) return false;
+    if (args.argc == 0) return null;
     const command = std.mem.sliceTo(args.strings[args.offsets[0]..args.used], 0);
     const compiler = selected.development_members[2];
     if (bytes.len == compiler.length and std.mem.eql(u8, bytes, reference[compiler.offset..][0..compiler.length]))
-        return args.role == 0 and args.argc <= 10 and std.mem.eql(u8, command, "/bin/cc");
+        return if (args.role == 0 and args.argc <= 10 and std.mem.eql(u8, command, "/bin/cc")) .ordinary else null;
     const runner = reference[selected.runner.offset..][0..selected.runner.length];
     const slot = selected.runner_slot;
     if (bytes.len == runner.len and args.role == 0 and args.argc <= 9 and !callback and
         std.mem.eql(u8, command, "/bin/run") and
         std.mem.eql(u8, bytes[0..slot], runner[0..slot]) and
         std.mem.eql(u8, bytes[slot + cc_slot_bytes ..], runner[slot + cc_slot_bytes ..]) and
-        generatedSlot(bytes[slot..][0..cc_slot_bytes], selected.runner_data_delta)) return true;
+        generatedSlot(bytes[slot..][0..cc_slot_bytes], selected.runner_data_delta)) return .ordinary;
     for ([_]usize{ 0, 1, 3 }) |i| {
         if (args.role == 3 and i != 3 or callback and i == 3) continue;
         const member = selected.development_members[i];
-        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length])) return true;
+        if (bytes.len == member.length and std.mem.eql(u8, bytes, reference[member.offset..][0..member.length]))
+            return if (i < 2 and !callback) .direct_tool else .ordinary;
     }
-    return false;
+    return null;
 }
+pub fn matchesCcRole(reference: []const u8, bytes: []const u8, args: *const @import("native_launch.zig").ImportArguments, callback: bool) bool {
+    return ccLaunch(reference, bytes, args, callback) != null;
+}
+
 // The sealed reference is kernel-held boot input, independent of writable Owner
 // staging. Equal lengths or an untrusted path never select another executable.
 pub fn matchesMakeExecutable(reference: []const u8, bytes: []const u8) bool {
@@ -527,7 +536,13 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     args.used = 8;
     @memcpy(args.strings[0..8], "/bin/cc\x00");
     const compiler = raw[cc + 64 ..][0..64];
-    try std.testing.expect(matchesCcRole(raw, compiler, &args, false));
+    try std.testing.expectEqual(CcLaunch.ordinary, ccLaunch(raw, compiler, &args, false).?);
+    for (offsets[0..2]) |at| {
+        const tool = raw[at + 64 ..][0..64];
+        try std.testing.expectEqual(CcLaunch.direct_tool, ccLaunch(raw, tool, &args, false).?);
+        try std.testing.expectEqual(CcLaunch.ordinary, ccLaunch(raw, tool, &args, true).?);
+    }
+    try std.testing.expectEqual(CcLaunch.ordinary, ccLaunch(raw, raw[offsets[3] + 64 ..][0..64], &args, false).?);
     try std.testing.expect(matchesCcRole(raw, compiler, &args, true));
     args.role = 3;
     try std.testing.expect(!matchesCcRole(raw, compiler, &args, false));
@@ -554,7 +569,7 @@ test "compiler profile parses only its sealed rows and checks runner snapshots" 
     try std.testing.expect(matchesCcRole(raw, snapshot, &args, false));
     slot[7] = '2';
     args.argc = 9;
-    try std.testing.expect(matchesCcRole(raw, snapshot, &args, false));
+    try std.testing.expectEqual(CcLaunch.ordinary, ccLaunch(raw, snapshot, &args, false).?);
     try std.testing.expect(!matchesCcRole(raw, snapshot, &args, true));
     args.argc = 10;
     try std.testing.expect(!matchesCcRole(raw, snapshot, &args, false));

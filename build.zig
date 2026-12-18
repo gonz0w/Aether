@@ -80,9 +80,9 @@ pub fn build(b: *std.Build) void {
     if (development_restart and (!live or !native_fs_session or !native_fs_application_profile or installed != null or development_make or development_disk or development_cc or choice_encoded != null or release_artifact))
         @panic("filesystem replacement requires the private base development profile");
     options.addOption(bool, "native_development_restart", development_restart);
-    const development_terminal = b.option(bool, "native-development-terminal", "Private base development foreground terminal") orelse false;
-    if (development_terminal and (!live or !native_fs_session or !native_fs_application_profile or installed != null or development_make or development_disk or development_cc or choice_encoded != null or development_restart or release_artifact))
-        @panic("foreground terminal requires the private base development profile");
+    const development_terminal = b.option(bool, "native-development-terminal", "Private base or compiler development foreground terminal") orelse false;
+    if (development_terminal and (!live or !native_fs_session or !native_fs_application_profile or installed != null or (development_make and !development_cc) or development_disk or choice_encoded != null or development_restart or release_artifact))
+        @panic("foreground terminal requires the private base or compiler development profile");
     options.addOption(bool, "native_development_terminal", development_terminal);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);

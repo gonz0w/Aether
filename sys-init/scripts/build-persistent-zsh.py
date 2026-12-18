@@ -213,11 +213,23 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
         if digest(raw) != role_lock['members'][name]:
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
-    terminal = role_lock.get('mode') == 'development-terminal'
-    if terminal != (b'AETHER TTY SESSION v=1\n' in payloads['owner.bin']) or (terminal and role != 'development'):
+    mode = role_lock.get('mode')
+    terminal = mode in ('development-terminal', 'development-cc-terminal')
+    if terminal != (b'AETHER TTY SESSION v=1\n' in payloads['owner.bin']) or (
+            terminal and (mode != role + '-terminal' or 'serial_boot' in role_lock)):
         raise ValueError('terminal Owner and development selection differ')
+    if mode == 'development-cc-terminal':
+        # Only the four compiler frames, without an optional source suffix.
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        from development_bundle import HEADER, development_rows
+        reference = payloads['boot-data.bin']
+        if bytes.fromhex(digest(reference)) not in payloads['owner.bin']:
+            raise ValueError('terminal Owner and compiler reference differ')
+        rows = development_rows(reference, True, cc=True)
+        if len(reference) != sum(HEADER.size + sum(row[1:]) for row in rows):
+            raise ValueError('terminal compiler requires the plain compiler reference')
     if terminal and report is not None:
-        report.update(role='development-terminal')
+        report.update(role=mode)
     restart = role_lock.get('mode') == 'development-engine-restart'
     if restart != (b'AETHER FS RESTART v=1\n' in payloads['owner.bin']) or (restart and role != 'development'):
         raise ValueError('engine restart Owner and development selection differ')
@@ -623,7 +635,7 @@ def build(args, work, report):
         command.append('-Dnative-package-import=true')
     if args.role in DEVELOPMENT:
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
-    if report['role'] == 'development-terminal':
+    if report['role'] in ('development-terminal', 'development-cc-terminal'):
         command.append('-Dnative-development-terminal=true')
     if report['role'] == 'development-engine-restart':
         command.append('-Dnative-development-restart=true')

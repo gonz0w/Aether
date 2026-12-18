@@ -3,7 +3,7 @@
     "pkg-mgr/development_bundle.py": "269f6eec805f19b1471ff6802e320d7d3374f7331034d0489b7f21b1446c5b0a",
     "pkg-mgr/recipes/toybox-dev/gpl-2.0.txt": "59e059925b76ca8d2052ce840c56b19e1f574bf871af4c6a9a4999a743c0615b",
     "pkg-mgr/recipes/wc/LICENSE": "948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d",
-    "sys-init/scripts/build-development.py": "d6dd312ede1bb18e46467e5def8707fb87078c045bcd7ef6349ff43a5c5e23ac",
+    "sys-init/scripts/build-development.py": "8989241c8187f2ec9a5a3a84ba17cfd8a6c53cc675ce51ba69feddacbbad36d2",
     "sys-init/scripts/build-r1-zsh-assets.py": "89cd152fc9fd63664855ae9f986b57050bd2b9be0596546d85e8abee1a1495dc",
     "sys-init/scripts/fetch-r1-zsh-sources.py": "a1d01ba5ebd1bdb89971569b1e4f4763f37b03832464ed4c9743c33108696f26",
     "userland/docs/research/musl-1.2.6-evidence.json": "d8ff67770c11b6fe7b1fc49e21739b806d2710b83cd1d36304b2cedb15b37152",
