@@ -190,6 +190,33 @@ for `--check terminal` and `--check hangup` since the former imports
 bytecount too and the latter ends the session without a reusable export.
 Stop on the first unexpected result.
 
+### Check refusal on blank storage
+
+Use this check only after separate review and approval. Set `$image` to
+the combined build directory and `$blank` to a new session path in a
+private directory. Use absolute paths. Omit `--fixture`. The launcher
+creates a disposable blank disk with guards at both ends. It refuses an
+existing session directory.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$blank" \
+  --with-cc --with-terminal --check failure --qemu "$qemu"
+```
+
+The check succeeds only if storage startup fails before Zsh starts. Expect
+the filesystem engine to exit with status 5, all seven cleanup phases,
+a readiness failure and the supervisor panic. This panic is expected only
+in this check. The combined profile uses the kernel cleanup records to
+confirm reclaim. The base profile's separate `FS RECLAIMED` marker does
+not apply here.
+
+Inspect `$blank/boot-1/result.json`. Require complete capture and host
+stop, no shell admission, no operator input, matching before and after
+disk hashes and no `export.json`. The filesystem export remains unverified.
+Never resume this session. For a normal boot, use a separate new session
+and the reviewed pool fixture. Preserve any unexpected outcome and stop.
+This check covers missing pool data. It does not repair damaged storage.
+
 ## Foreground command input and disconnect
 
 For one private serial session, build the opt-in terminal image using

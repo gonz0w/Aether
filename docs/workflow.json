@@ -2991,9 +2991,9 @@
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "sys-init, kernel and userland #382 and #384",
       "budget_seconds": 360,
-      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions. For #384 select the corrected SDK, support and runtime and --candidate-inputs per R1-SOURCE-REVIEW.md. Check candidate.json and standalone wc. Only after approval run cc-seed, cc-build, cc-rebuild and pipeline on a single fresh pool.",
+      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions. For #384 select the corrected SDK, support and runtime and --candidate-inputs per R1-SOURCE-REVIEW.md. Check candidate.json and standalone wc. Only after approval run cc-seed, cc-build, cc-rebuild and pipeline on a single fresh pool. For the separately reviewed blank-storage check use --with-cc --with-terminal --check failure on a fresh session without a fixture.",
       "invariants": "One offline compiler image. Only bytecount and wc have foreground terminal and pipeline access. Keep compiler, program and Make permissions. Each launch has 330 seconds plus bounded cleanup within 360 seconds. Stop on failure.",
-      "oracle": "Verify the typed image and reference, foreground input, status and refusals, native build and package lifecycle, latest clean export and readbacks. Hangup or uncertain cleanup prevents reuse.",
+      "oracle": "Verify the typed image and reference, foreground input, status and refusals, native build and package lifecycle, latest clean export and readbacks. Hangup or uncertain cleanup prevents reuse. Blank storage must withhold Zsh, show engine exit 5 and seven cleanup phases, leave the entire disk unchanged and publish no export.",
       "gaps": "No release eligibility, installed console, extra source images, general job control or restart plan."
     },
     {

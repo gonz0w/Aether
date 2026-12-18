@@ -1625,6 +1625,30 @@ def runner_continuity(previous, report, disk, *, combined=False):
     return boot.written_native_media_snapshot(disk, previous['after'])
 
 
+def check_combined_failure(raw, transport):
+    """Blank media must fail before terminal or shell admission, with full engine reclaim."""
+    observed = boot.observe(raw, transport, 'failure', False)
+    text = raw.replace(b'\r\n', b'\n')
+    require(not transport.get('hangup_sent') and not any(marker in text for marker in
+            (b'AETHER TTY ', b'AETHER DEVELOPMENT OWNER', b'FS UNCERTAIN', b'NATIVE fault ')),
+            'unexpected session or fault during blank storage startup')
+    admission = re.search(rb'(?m)^NATIVE MEMORY admitted slot=0 generation=1 used=(\d+) remaining=(\d+)$', text)
+    require(admission and int(admission[1]) > 0 and int(admission[1]) + int(admission[2]) == 8192,
+            'wrong engine admission on blank storage')
+    # The combined Owner omits the base-only FS RECLAIMED line. Check the
+    # kernel's seven ordered boundaries before accepting the ready failure.
+    terminal = text.index(b'NATIVE terminal ')
+    panic = text.index(b'AETHER PANIC:')
+    cleanup = b''.join(
+        b'NATIVE CLEANUP v=1 slot=0 generation=1 phase=%d selected=%d pages=8192 reclaimed=%d\n'
+        % (phase, 0 if phase == 1 else 10, phase == 7) for phase in range(1, 8))
+    failure = re.search(rb'(?m)^AETHER HASH FAIL v=1 c=-5 p=ready t=\d+ n=0 b=\d+$', text)
+    require(text.count(b'NATIVE CLEANUP') == 7 and text.count(b'AETHER HASH FAIL') == 1
+            and failure and failure.end() < panic and cleanup in text[terminal:failure.start()],
+            'expected complete engine cleanup and storage readiness failure')
+    return observed
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
@@ -1637,6 +1661,8 @@ def check(raw, mode, transport, make_choice=None, *, role='development'):
         return check_terminal(raw, mode, transport)
     if mode == 'engine-restart':
         return check_restart(raw, transport)
+    if mode == 'failure' and role == 'development-cc-terminal':
+        return check_combined_failure(raw, transport)
     if mode in ('failure', 'engine-loss'):
         return boot.observe(raw, transport, 'engine-loss' if mode == 'engine-loss' else
                             'development-failure' if role == 'development' else 'failure', False)
@@ -1719,7 +1745,8 @@ def selection(args, mode):
     if terminal_profile and compiler:
         require(not any((disk_profile, args.with_make, choices_profile, package, choice,
                          getattr(args, 'zlib_archive', None)))
-                and mode in (*CC_INPUTS, 'terminal', 'hangup', 'pipeline', 'manual')
+                and (mode in (*CC_INPUTS, 'terminal', 'hangup', 'pipeline', 'manual')
+                     or (mode == 'failure' and args.fixture is None))
                 and mode not in (*ZPIPE_STAGES, *PUFF_STAGES, *WRITER_STAGES),
                 'combined terminal checks require the compiler profile without other selections')
         return 'development-cc-terminal'
@@ -2021,7 +2048,7 @@ def run(args):
             print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
                   file=sys.stderr)
         raise
-    if configured is not None:
+    if configured is not None or (role == 'development-cc-terminal' and mode == 'failure'):
         configured_summary(mode, result)
     elif role in ('development-terminal', 'development-cc-terminal'):
         print('Terminal session ended. Cleanup and export confirmed.', file=sys.stderr)
@@ -2170,6 +2197,10 @@ def run_selected(args, image, report, configured, role):
         result['transport'] = transport
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
+        if role == 'development-cc-terminal' and mode == 'failure':
+            record_negative(stage, raw, transport, mode, result, disk, identity, role=role)
+            variables.unlink()
+            return result
         if role == 'development-terminal' or (role == 'development-cc-terminal'
                 and (mode == 'hangup' or transport.get('hangup_sent'))):
             record_terminal(stage, raw, mode, result, disk, identity)
