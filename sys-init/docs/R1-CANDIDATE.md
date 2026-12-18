@@ -1,0 +1,223 @@
+# Reproduce the internal R1 candidate
+
+**Distribution is blocked.** This [review decision](https://github.com/gonz0w/Aether/issues/386#issuecomment-7840100270)
+covers offline engineering work on the combined compiler and terminal image.
+It does not approve a release, change trusted signers, select new versions,
+or authorize guest execution. Keep [#29](https://github.com/gonz0w/Aether/issues/29)
+open for qualification of the complete system.
+
+## Identify the candidate
+
+Use the [frozen system commit](https://github.com/gonz0w/Aether/tree/970cf280f694574f345a4163ec152c7a6f00346c)
+and [input lock](../scripts/r1-combined-lock.json). The system source tree
+is `0c517046f49c07f739cb7de50107deca3a32c17f`. The [freeze record](https://github.com/gonz0w/Aether/issues/386#issuecomment-7840171672)
+supplies the independent lock digest. Review tools live outside the system
+checkout. Building a later main revision with the same flags changes the
+source selection.
+
+The lock covers the working files and executable bits, original source
+archives, signature material, boot files, installed tool lock and auxiliary
+inputs. The tool lock includes absolute paths. Its exact byte hash enters
+package records. Use the same installed tools and paths on this host.
+The script also checks Rust target libraries, the Zig library tree,
+clang resource headers, host generator SDK settings and helper executables.
+This does not attest the entire host, operating system or SDK.
+
+## Frozen outputs
+
+The two operators independently reproduced the [output record](r1-combined-outputs.json)
+with SHA-256 `2c75752f30058625142fa050b1e6bd08f1841a7be9609750dc2c0d228e7a7620`.
+Each ISO has SHA-256
+`4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da`.
+That matches [the four-boot image](https://github.com/gonz0w/Aether/issues/384#issuecomment-7839516656).
+This is a host reproduction. No new guest runs were performed. Earlier
+guest evidence remains subject to the [freshness rule](../../docs/DEVELOPMENT.md)
+and applies only to its tested cases.
+
+## Prepare two builds
+
+Use the tools in the [source instructions](R1-ZSH-SOURCE.md). Supply a
+trusted offline input directory as `$inputs`. Reuse only original inputs and
+the reviewed tools. Preserve the exact relative filenames in the lock.
+
+- Put the ten archives from `archive_origins` in `source-inputs/` and
+  `source384/` as listed. Include the [candidate descriptors, keys and
+  signatures](R1-SOURCE-REVIEW.md#combined-candidate-inputs). Skip the old
+  Toybox 0.8.14 archive and legacy musl signature.
+- Provide `source-tools.json` from the selected host. The
+  [tool preparation script](../scripts/prepare-r1-zsh-toolchain.py)
+  explains its format. A regenerated lock must match the frozen digest.
+- Include the [prepared boot files](../../boot/DEPENDENCIES.md) under
+  `limine/` and `firmware/` plus their `manifest.json`. The latter
+  firmware directory is a host prerequisite and stays outside the ISO.
+
+Each operator uses a **different new directory** as `$checkout`. Use
+absolute paths without spaces. Run from the review checkout. Set `$repo`
+to a trusted local clone of the public repository with the frozen commit.
+Do not copy an existing work tree, build outputs, caches or an SDK.
+
+```sh
+pin=6258be1c6e6fa488c645fef2af080ad245ebbce886315bd07f2ee593a11f5c2b
+git clone --no-hardlinks --no-checkout "$repo" "$checkout" &&
+  git -C "$checkout" switch --detach 970cf280f694574f345a4163ec152c7a6f00346c &&
+  python3 -B sys-init/scripts/r1_candidate.py build "$checkout" \
+    --inputs "$inputs" --lock-sha256 "$pin"
+```
+
+The optional `check` action in place of `build` checks the fresh checkout
+and input hashes without compiling. The full build also verifies signatures.
+It constructs the SDK, service runtime, OpenZFS support and combined image
+in order. Source verification has 90 seconds. Each existing build aggregate
+has 300 seconds and 4 MiB of captured output. Each operator keeps the
+command and result for each phase. On failure, stop, preserve the first
+failure and inspect the phase log under `userland/build/r1/`. Never reuse
+an incomplete tree. The review tool cannot run a guest or publish an image.
+
+Only after both operators finish, set `$first` and `$second` to their
+checkout paths. Keep the same input directory and reviewed pin.
+
+```sh
+python3 -B sys-init/scripts/r1_candidate.py compare "$first" \
+  --other "$second" --inputs "$inputs" --lock-sha256 "$pin" &&
+  cmp sys-init/docs/r1-combined-outputs.json "$first/userland/build/r1/candidate-record.json"
+```
+
+Expect 18 matching products and identical companion notices, followed by
+a silent match against the frozen output record. Two matching builds alone
+could still differ from the selected candidate. The check
+reads both sets of files again, rejects shared product files and compares
+the SDK receipt, libc, runtime, support receipt, VT100 data, shell,
+bytecount, wc, compiler, runner, Make, filesystem engine, Owner, reference,
+artifact lock, envelope, kernel and ISO. A mismatch stops the comparison.
+Operator separation and new checkout creation require separate review.
+Hashes alone cannot prove independent execution. Logs and command receipts
+can contain distinct work paths and are outside the binary comparison.
+
+In each output directory, `candidate-record.json` binds the ISO and other
+outputs to the input lock and the entire `notices/` directory. Use
+`notices/index.json` to look up original archive and member names, notice
+text files and hashes. Files ending in `.txt` preserve the original bytes,
+including the Rust library copyright document in HTML. Inspect them as
+data. The index identifies 1,306 records and has SHA-256
+`cd083f102ae2668d4df4b1b915687b65f6d005c85e1387d82d35cdb3ae803d4d`.
+The collector includes license files and selected source comments
+from the build areas, including possible discarded code. It cannot decide
+which legal terms apply or establish final linked coverage. Retain compact
+hashes, commands, results and failure records. Retire owned generated
+trees and disposable outputs after verification under the retention policy.
+
+## Review the source and notice boundaries
+
+The following review concerns this exact profile. The archive digests and
+supplier URLs are in the lock. The [build entry point](../scripts/build-development.py)
+selects the compiler and terminal together. Preserve the entire original
+archives, complete source checkout and build instructions for any source
+delivery. The lock is an inventory. It does not supply source by itself.
+
+| Material | How it reaches the image | Terms and required follow-up |
+| --- | --- | --- |
+| Aether and Limine 12.7.0 | Kernel, services, boot applications, EFI loader and UEFI CD image | Keep each BSD-2-Clause notice. The ISO carries both in `/boot`. Preserve the 0BSD Limine protocol notice. [Boot pins](../../boot/dependencies.json) identify the binary release and header revision. |
+| Zig 0.16.0 and Rust 1.98.0 | Generated code and runtime libraries including Rust core, alloc and compiler builtins | Preserve Zig's MIT text and the full Rust library attribution including third-party exceptions. Check final retained code against these documents. Host executables do not ship. |
+| musl 1.2.6 with selected Debian corrections | Guarded static libc, native transport and checked functions | Keep complete COPYRIGHT and component exceptions, the three correction authors, [correction lock](../../userland/experiments/native-c/candidate-musl.lock.json), native changes and build logic. |
+| Zsh 5.9.2 and ncurses 6.6 | Patched shell and providers, linked tinfo and compiled VT100 data | Preserve LICENCE, COPYING, per-file notices and the terminfo source header. Keep [the shell recipe](../../userland/experiments/filesystem-service/r1-zsh-source.py) and referenced patches. |
+| Toybox 0.8.15+dfsg | Standalone wc, no multiplexer or other applets | Keep the upstream 0BSD LICENSE, [wc configuration](../../userland/experiments/toybox-reference/miniconfig-wc), provider code and candidate recipe. The frame includes the original notice. |
+| GNU Make 4.4.1 | Static Make with Aether providers and musl | Retain GPL-3.0-or-later COPYING and file-level terms including LGPL code in fnmatch. Include [generated configuration and link procedure](../scripts/build-development-make.py), providers and library sources. |
+| TinyCC 0.9.27 at 62c30a4a | Compiler includes libtcc directly, plus a separate Aether runner | Keep LGPL 2.1 COPYING, LGPL-2.0-or-later libtcc source notices and individual notices. The incomplete relicensing record grants no blanket MIT choice. Provide [adapter and build logic](../scripts/build-development-cc.py), headers, full source and a tested modification and relink route. The build does not ship libtcc1.a. |
+| OpenZFS 71a9f9578616a90c3c14bb59629fb4d31bfd68d1 | Private filesystem engine with [Aether overlays](../../user/storage/openzfs-volume/r1-source-overlays/inputs.json) | Keep CDDL, COPYRIGHT, NOTICE, contributor and third-party terms. Identify all modified files and make the exact source, patches, generators and overlay inputs available. |
+| zlib 1.3.2 and libtirpc 1.3.6 | [Storage support](../../scripts/r1_openzfs_support.py) compiles eleven zlib units and six XDR units | Retain zlib's license and mark changes. Keep libtirpc COPYING plus the separate Sun BSD notices in XDR source and headers. |
+
+The frozen filesystem link map (`combined/engine/launch/launch.map`) retains
+symbols from Lua, LZ4, CityHash, Skein, Edon-R, BLAKE3,
+Unicode handling, zstd, zlib, XDR and crypto code. The compiler, runner
+and wc maps also show static musl objects. None of these three maps
+references libtcc1.a. Inspect the per-file terms alongside
+the [OpenZFS license guidance](https://openzfs.github.io/openzfs-docs/License.html).
+Preserve the BSD option for zstd 1.4.5, the applicable permissive alternatives
+for Fletcher code and the separate Gladman, OpenSSL, BoringSSL and Cryptogams
+notices. These are build inputs. Section garbage collection may remove code.
+The notice collector reads the [compile list](../../scripts/r1-openzfs-compile.json),
+overlay originals, support selections and associated headers. Keep the complete
+sources available to resolve attribution questions that comment extraction
+cannot answer.
+
+The boot tools, QEMU, the external test pool, OVMF, GnuPG, host SDK,
+build-time Python and GNU sed are outside the shipped image. The ISO carries
+Aether and Limine licenses. The Make, TinyCC and wc frames carry their own
+notices. The companion covers additional static dependencies without
+changing the boot filesystem or adding host access to the guest.
+
+## Corresponding source and redistribution
+
+Use the following delivery plan for review before any distribution.
+
+1. Make the complete frozen system source available with its named
+   contributors, adapters, generator inputs, patch files and exact build
+   and link commands. Include the review helpers separately. Match the
+   ten original archives and the descriptor and signature files to the
+   lock. An upstream download link alone cannot supply local modifications.
+2. Supply the source and build scripts for the exact Make executable
+   and linked components. Preserve modification notices and applicable
+   installation information. Check [GPLv3 sections 5 and 6](https://gcc.gnu.org/onlinedocs/libstdc++/manual/appendix_gpl.html)
+   against the chosen delivery method. The Make source includes library
+   components with their own licenses.
+3. Identify TinyCC prominently and retain the original LGPL terms and
+   disclaimer. Test rebuilding and relinking with a modified library using
+   the corresponding application source or suitable linkable objects.
+   The locked verification path intentionally rejects changed inputs.
+   Provide separate modification instructions and review the terms for
+   debugging modifications under [LGPL section 6](https://opensource.org/license/lgpl-2-1).
+4. Identify modified OpenZFS files and contributors. Supply original
+   sources, all nine overlay inputs, generated changes and the executable
+   source retrieval route under [CDDL sections 3.1–3.3](https://opensource.org/license/cddl-1-0).
+   Review component boundaries and any other linked terms with a specialist.
+5. Verify the delivered archive, actual retained code, notices, modified
+   source and relink procedure before sign-off. No distribution site,
+   written offer, installed notice lookup or legal clearance is established
+   by the internal build.
+
+## Published advisory review
+
+This is a dated intake review for the frozen selection on 2026-12-18.
+The owner accepted these inputs for offline reproduction only. Continue
+to use [private reporting](../../SECURITY.md) for new reports. Do not
+infer safety from a version string, missing reports or a passing build.
+
+- **musl and wc.** Keep the [reviewed corrections and signed source selection](R1-SOURCE-REVIEW.md#combined-candidate-inputs).
+  Recheck signer currency and upstream changes before distribution.
+- **Zsh and ncurses.** The [trap discussion](https://www.zsh.org/mla/workers/2026/msg01017.html)
+  and [ncurses updates](https://invisible-island.net/ncurses/NEWS.html)
+  remain open release decisions. A fixed VT100 entry and tested foreground
+  commands cover only part of the shell and terminal behavior.
+- **TinyCC and Make.** [Debian tracks open findings in TinyCC](https://security-tracker.debian.org/tracker/source-package/tcc)
+  for the selected source family. Restrict evaluation to the reviewed
+  offline workload. Decide on remediation before accepting untrusted builds.
+  The Make archive is byte-pinned. A separate signature is available from
+  [GNU](https://ftp.gnu.org/gnu/make/). This review does not authenticate
+  that signature or establish complete Make advisory coverage.
+- **Storage.** [OpenZFS's published Linux ioctl issue](https://security-tracker.debian.org/tracker/CVE-2026-79619)
+  concerns a Linux authorization path outside this Aether user-space engine.
+  [zlib's gzwrite fix](https://www.zlib.net/) concerns a source file absent
+  from the selected support list. The [libtirpc tracker](https://security-tracker.debian.org/tracker/source-package/libtirpc)
+  lists unresolved issues. The selection compiles XDR without network
+  service code. Keep [CVE-2026-141999](https://security-tracker.debian.org/tracker/CVE-2026-141999)
+  open for applicability review because the tracker entry alone is insufficient.
+- **Toolchain and boot.** [Rust 1.98.1](https://blog.rust-lang.org/releases/1.98.1/)
+  corrects a vtable miscompilation after the pinned compiler. Matching builds
+  cannot rule out a common compiler defect. Reassess Rust, Zig/LLVM runtime
+  terms and the [Limine advisory feed](https://github.com/Limine-Bootloader/Limine/security/advisories)
+  at the release decision. No release signer or toolchain upgrade is selected.
+
+## Focused controls
+
+Run from the review checkout with Python 3.14.
+
+```sh
+python3 -B sys-init/tests/test_r1_candidate.py
+python3 -B sys-init/tests/test_r1_notices.py
+```
+
+These checks cover bounded archive and notice handling, changed files,
+wrong selection, incomplete evidence, altered products and invalid comparison
+requests. They do not run an image. The broader [R1 gates](../../.planning/ROADMAP.md)
+still require target workflows, recovery, independent readback, supported
+manual lookup, reader and specialist review and operational readiness.
