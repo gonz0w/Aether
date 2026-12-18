@@ -2973,7 +2973,7 @@
       "budget_seconds": 720,
       "command": "Run sys-init/tests/test_development_runner.py, userland/experiments/filesystem-service/check-development-engine.py --development-cc and the command, FILE and owner controls. After review use --with-cc --check runner-seed on a fresh offline pool and --with-cc --check runner-cold on its verified export.",
       "invariants": "Compiler image only. One flat home program through the checked snapshot with inherited streams. No implicit grant, package selection, PATH lookup or replay. Each boot includes cleanup within 360 seconds.",
-      "oracle": "Local usage, help, version and rejection, native compile, redirected arguments and input, missing and malformed files, replacement, statuses 23 and 126, exact child settlement and cold readback.",
+      "oracle": "Local usage, help, version and rejection, native compile, redirected arguments and input, missing and malformed files, replacement, statuses 23 and 126, exact slots, generations, page totals, seven cleanup phases, final halt and cold readback. See docs/R1-EXTENDED-CHECKS.md for the separate host controls.",
       "gaps": "No installed image, arbitrary ELF, concurrent jobs, crash recovery or general shell environment."
     },
     {
