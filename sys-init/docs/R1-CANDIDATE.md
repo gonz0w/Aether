@@ -207,6 +207,52 @@ infer safety from a version string, missing reports or a passing build.
   terms and the [Limine advisory feed](https://github.com/Limine-Bootloader/Limine/security/advisories)
   at the release decision. No release signer or toolchain upgrade is selected.
 
+## Check package recovery on the frozen image
+
+Use a fresh build as above. From the review checkout compare the complete
+record before preparing any readers. Keep the candidate build intact.
+Create a separate private directory `$work` for the five readers and three
+disposable sessions. Use absolute paths.
+
+```sh
+base="$checkout/userland/build/r1"
+image="$base/combined"
+operation=4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da
+cmp sys-init/docs/r1-combined-outputs.json "$base/candidate-record.json" || exit 1
+mkdir -m 700 "$work" || exit 1
+for pair in 0original 0tools 1original 1tools 2original
+do
+  python3 -B scripts/build-package-removal-observer.py \
+    --development --frozen-candidate --operation "$operation" \
+    --checkpoint "${pair%%[a-z]*}" --section "${pair#?}" \
+    --work "$work/obs$pair" --base-engine "$image/engine" \
+    --support "$base/support" --sdk "$base/sdk/stage/usr" \
+    --runtime "$base/runtime" --tools-lock "$inputs/source-tools.json" || exit 1
+done
+```
+
+The opt-in reader checks the pinned output record, common build layout,
+18 artifact hashes and operation. The default reader retains its original
+SDK and support checks. Verify the tool lock against the frozen inputs.
+Check each reader's linked inputs, prepared status, section, checkpoint,
+read-only flag and image hashes. Preserve the five report digests before
+boot. The observers use their own images. Their operation must match the
+parent's ISO hash.
+
+Guest runs require separate approval and independent review. Follow the
+[combined image procedure](DEVELOPMENT-IMAGE.md#compiler-and-foreground-tools-on-one-image)
+with both launch flags and the [eleven package stages](DEVELOPMENT-IMAGE.md#offline-local-package-check).
+Use the five stopped readbacks at the indicated checkpoints. Bind each to
+its reviewed report digest and the confirmed parent export. Require identical
+disk bytes across each readback. The interruption is a clean exit after
+withdrawal and before deletion. This does not test sudden power loss.
+
+Run the pipeline on that pool last. Use fresh separate pools for terminal
+input and hangup. Hangup must confirm cleanup without a reusable export.
+Stop at the first unexpected result. Record outcomes and review in
+[#388](https://github.com/gonz0w/Aether/issues/388). This scope excludes
+publication and installed-system qualification.
+
 ## Focused controls
 
 Run from the review checkout with Python 3.14.
@@ -214,6 +260,7 @@ Run from the review checkout with Python 3.14.
 ```sh
 python3 -B sys-init/tests/test_r1_candidate.py
 python3 -B sys-init/tests/test_r1_notices.py
+python3 -B sys-init/tests/test_package_removal_observer.py
 ```
 
 These checks cover bounded archive and notice handling, changed files,

@@ -45,6 +45,18 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Frozen R1 workflow qualification
+
+For [#388](https://github.com/gonz0w/Aether/issues/388#issuecomment-7840554442),
+Cam approved one independently reviewed offline sequence on the
+[frozen image](sys-init/docs/R1-CANDIDATE.md#check-package-recovery-on-the-frozen-image).
+Use at most 19 QEMU boots. Run eleven package stages, five stopped
+readbacks and the final pipeline on one fresh disposable pool. Use
+separate fresh pools for terminal input and hangup. Require confirmed
+export before reuse. Keep the 330-second workload and 360-second total
+limits per boot. Stop on the first unexpected result. No retries,
+physical disks, host mounts or publication.
+
 ## Internal R1 candidate reproduction
 
 For [#386](https://github.com/gonz0w/Aether/issues/386#issuecomment-7840100270),
