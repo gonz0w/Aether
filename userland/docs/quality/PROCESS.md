@@ -5,7 +5,11 @@ in this experimental checkout. First read the pinned [method](../../../.agent-te
 root [engineering policy](../../../PROJECT.md) and root [work selection](../../../.planning/STATE.md).
 The selected bounded record owns scope and continuation; UL records retain component
 detail. Root [test cadence and retention](../../../docs/DEVELOPMENT.md) apply.
-Run commands from `userland/` with Python 3.10 or later. No target installation
+Run commands from `userland/` with Python 3.10 or later.
+In the [public checkout](../../../docs/PUBLIC-SOURCE.md), the private
+draft snapshots, wrappers and pins are absent. Use the
+[offline manuals](../../man/README.md) for available CLI checks.
+The complete local gate and historical vendor links below require those inputs. No target installation
 or network access is required for the local gate. Missing native SDKs and tools block the affected test stage.
 
 ## Adoption and authority
@@ -104,7 +108,7 @@ bounded isolation/reclaim oracles; this is not a native sanitizer port.
 
 | Gap | Scope, risk and required follow-up |
 | --- | --- |
-| UL-061 | Complete documentation/test case inventory, exact revisions and reader review; current records are draft. Expand subsystem entries into all supported public surfaces before publication. Bytecount is experimental; public aether-run, shell/TTY, configuration/package/service workflows are not yet shipped. Add actual manuals and offline target checks before shipping commands. |
+| UL-061 | Complete documentation/test case inventory, exact revisions and reader review; current records are draft. Expand subsystem entries into all supported public surfaces before publication. The compiler image has development-only [runner and package commands](../../man/README.md). No supported release is available. Add actual manuals and offline target checks before shipping commands. |
 | UL-062 | Parser sweep/replay/minimization, host static/RSS/concurrency/transport, pinned-ASan diagnosis, family/stage matrix and native compensation limits now exist. Remaining: ASan on a compatible pinned toolchain/OS, kernel RSS enforcement, broader corpora/schedules, independent review. Finish before a candidate. |
 | UL-063 | Audit existing first-party C/Python boundaries and formatting, starting with command-runner before UL-058 behavior changes. Review dense code and subprocess cleanup; preserve source-pinned historical runs. No security defect is waived by this migration. |
 

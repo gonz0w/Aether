@@ -1,7 +1,9 @@
 # Documentation coverage and publication work
 
-This BG-056 record inventories 18 explicit developer entry points: eleven scripts,
-three top-level offline standard checkers and four native test runners. The accompanying [JSON inventory](documentation-inventory.json)
+This BG-056 record inventories 21 explicit developer entry points.
+The three recorded offline standard checkers are historical sys-init inputs.
+Their source files and private standards inputs are absent from this public checkout.
+Their recorded hashes describe the earlier source and do not verify current files. The accompanying [JSON inventory](documentation-inventory.json)
 records each source hash, literal argparse declarations and existing narrative
 reference. It reads source syntax without importing or running builders. Hidden
 worker arguments stay visible in the inventory but are not operator APIs.
@@ -10,6 +12,12 @@ The scope is developer tooling and experiments. There is no installed production
 init command or selected production service-file language. A manual cannot create
 those interfaces. Unit-test modules, internal helpers, vendored releases, archives
 and retained evidence are excluded from individual command manuals.
+
+For the current section index, source identity and lookup procedure, see the
+[system manuals](../../docs/MANUALS.md). The [command list](documentation-inventory.json)
+maps all 21 entries to source manuals and includes the current aggregate
+selection. The following table and numbered decisions describe the earlier
+migration stages. Run host commands from `sys-init/`.
 
 ## Entry-point coverage
 
@@ -54,8 +62,9 @@ exit paths, environment, side effects, failure artifacts and examples against
 source before claiming the manual complete. Do not run arbitrary documentation
 code blocks. Manually selected examples must use the checkout or an owned private
 output directory. The quality inventory records the relevant guide/manual links.
-This inventory is a reviewed snapshot; source-drift enforcement is not yet an
-aggregate gate for documentation.
+The check-all entry records the current source digest and --current declaration.
+Other entries retain their existing snapshots. Source-drift enforcement is not yet
+an aggregate gate for documentation.
 
 Decision 0099 retains lint, terminal rendering at 78 and 60 columns, HTML output,
 selected CLI probes and aggregate checks. The local author inspected the terminal

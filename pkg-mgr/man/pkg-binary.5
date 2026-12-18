@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd September 7, 2026
+.Dd December 18, 2026
 .Dt PKG-BINARY 5
 .Os "pkg-mgr 0.1.0 experimental"
 .Sh NAME
@@ -8,12 +8,15 @@
 .Sh DESCRIPTION
 A local-binary-directory-v2 bundle transports one registered host package into
 another initialized private root.
-It is a directory of ordinary files, not an archive or a production store format.
+It is a directory of ordinary files, not an archive or a production store
+format.
 It provides byte-identity checks, not remote publisher authentication.
-The caller supplies the absolute bundle path, descriptor SHA-256 pin and expected
+The caller supplies the absolute bundle path, descriptor SHA-256 pin and
+expected
 compiler target.
 .Pp
-The bundle and destination must remain under caller control with a single writer.
+The bundle and destination must remain under caller control with a single
+writer.
 Imported executable content and build recipes remain trusted by the caller.
 No native Aether ABI, service activation, installation to a live prefix or
 power-loss durability is implied.
@@ -39,11 +42,13 @@ Repeated content shares one blob within this bundle.
 Unreferenced blobs are rejected.
 .El
 .Pp
-Links, hard-linked files and special entries are rejected before content is consumed.
+Links, hard-linked files and special entries are rejected before content is
+consumed.
 Unknown top-level entries are rejected.
 All five metadata tables must be readable regular files.
 .Sh ARTIFACT DESCRIPTOR
-The descriptor has these key=value lines in exact order, each ending in newline.
+The descriptor has these key=value lines in exact order, each ending in
+newline.
 There are no comments, blank lines, duplicate keys or optional keys.
 The four digest values are 64 lowercase hexadecimal characters.
 .Bl -tag -width Ds
@@ -65,7 +70,8 @@ Must be unsupported.
 .Pp
 The caller's descriptor pin binds artifact.kv itself.
 A locally calculated pin demonstrates integrity for one's own build.
-A pin delivered beside an untrusted download does not authenticate that download.
+A pin delivered beside an untrusted download does not authenticate that
+download.
 .Sh TARGET RECORD
 The target record has these key=value lines in exact order:
 .Bl -tag -width Ds
@@ -81,7 +87,8 @@ Must match the caller's explicit expected target.
 Must be recorded-0000-0777.
 .El
 .Pp
-These comparisons do not prove minimum OS version, CPU features, ABI compatibility
+These comparisons do not prove minimum OS version, CPU features, ABI
+compatibility
 or native Aether support.
 The package must contain a manifest-bound host observation at
 .Pa usr/local/share/pkg-mgr/NAME/host.kv .
@@ -92,55 +99,35 @@ Metadata observations do not grant authority.
 Modes are exactly four octal digits from 0000 through 0777 and must equal the
 package record's modes, in the same file order.
 Set-ID and sticky bits are rejected.
-File sizes, content hashes and paths are checked through candidate state validation.
-The directory does not preserve ownership, timestamps, ACLs, extended attributes,
+File sizes, content hashes and paths are checked through candidate state
+validation.
+The directory does not preserve ownership, timestamps, ACLs, extended
+attributes,
 directory modes or empty directories.
 .Pp
 Dependency fingerprints must match already registered records and the package's
 bound host observations.
-Import dependencies explicitly before dependents; no resolver or version substitution
+Import dependencies explicitly before dependents; no resolver or version
+substitution
 is implemented.
 Neither import nor export edits world.
 .Sh VALIDATION AND PUBLICATION
 Export first verifies registered state and refuses an occupied binaries/NAME.
-Import verifies existing state, descriptor binding, schema, host identity, modes,
+Import verifies existing state, descriptor binding, schema, host identity,
+modes,
 dependency fingerprints and blob content, then constructs a private candidate.
-Existing state validation checks candidate sizes, evidence and ownership conflicts.
+Existing state validation checks candidate sizes, evidence and ownership
+conflicts.
 The stage and record are published in separate renames.
 .Pp
 An ordinary failure between publication renames cleans only this invocation's
 newly published, unregistered stage.
-A crash can leave an occupied unregistered stage; import refuses to overwrite it.
+A crash can leave an occupied unregistered stage; import refuses to overwrite
+it.
 Recover can publish the missing record only after validating the existing stage
 against the exact pinned bundle.
 It does not repair mismatched content.
 There is no automatic recovery, package deletion or crash-atomic transaction.
-.Sh COMPATIBILITY
-V2 transport requires permission-tracked pkg-state-v2 records.
-Earlier local-binary-directory-v1 bundles are rejected.
-Rebuild and register into a fresh private root; no automatic migration rewrites
-historical records, bundles or evidence.
-.Sh EXAMPLES
-From the checkout, with a host C compiler, Python 3, GNU Make, sh and a SHA-256 tool,
-run the real bytecount lifecycle fixture:
-.Bd -literal -offset indent
-sh tests/bytecount-integration.sh
-.Ed
-.Pp
-It rejects corrupted source, builds and registers the command, exports a local
-bundle, imports it into a fresh private root and checks imported execution.
-A PASS line and retained_root identify successful evidence and the private output.
-It does not download sources or write to a live prefix.
-The compiler target is a host observation for this experiment, not a compatibility
-policy for arbitrary downloaded software.
-.Pp
-For a previously exported bundle, inspect the descriptor as data:
-.Bd -literal -offset indent
-cat "$bundle/artifact.kv"
-.Ed
-.Pp
-Here bundle is the absolute path to binaries/bytecount beneath the retained root.
-Never source a metadata file as shell code.
 .Sh FILES
 .Bl -tag -width Ds
 .It Pa ROOT/binaries/NAME
@@ -150,6 +137,36 @@ Imported staged payload.
 .It Pa ROOT/state/packages/NAME.tsv
 Imported package record.
 .El
+.Sh EXAMPLES
+From the checkout, with a host C compiler, Python 3, GNU Make, sh and a
+SHA-256 tool,
+run the real bytecount lifecycle fixture:
+.Bd -literal -offset indent
+sh tests/bytecount-integration.sh
+.Ed
+.Pp
+It rejects corrupted source, builds and registers the command, exports a local
+bundle, imports it into a fresh private root and checks imported execution.
+A PASS line and retained_root identify successful evidence and the private
+output.
+It does not download sources or write to a live prefix.
+The compiler target is a host observation for this experiment, not a
+compatibility
+policy for arbitrary downloaded software.
+.Pp
+For a previously exported bundle, inspect the descriptor as data:
+.Bd -literal -offset indent
+cat "$bundle/artifact.kv"
+.Ed
+.Pp
+Here bundle is the absolute path to binaries/bytecount beneath the retained
+root.
+Never source a metadata file as shell code.
+.Sh COMPATIBILITY
+V2 transport requires permission-tracked pkg-state-v2 records.
+Earlier local-binary-directory-v1 bundles are rejected.
+Rebuild and register into a fresh private root; no automatic migration rewrites
+historical records, bundles or evidence.
 .Sh SEE ALSO
 .Xr pkg-mgr 1 ,
 .Xr pkg-state 5

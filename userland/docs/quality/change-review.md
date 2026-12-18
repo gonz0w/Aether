@@ -1,5 +1,15 @@
 # Change review outline
 
+2026-12-18 [#25](https://github.com/gonz0w/Aether/issues/25) covers the
+compiler image's Zsh runner and package commands and the host quality
+manual. Keep each command's mdoc authoritative for lookup. Distinguish a
+home program from an installed copy, a pending removal from an absent
+name, and unavailable private inputs from a failed inventory. Check CLI
+results, source identity, examples, rendering and section lookup. Separate
+uncoached peer walkthroughs from technical review. Record observations
+in the issue. Human and installed-target review remain with #29. No
+change to implementation, authority, unsafe code, resources or pins.
+
 2026-12-16 [#22](https://github.com/gonz0w/Aether/issues/22), delivered with
 [#353](https://github.com/gonz0w/Aether/issues/353). The
 [SDK plan consumer](../../experiments/sdk-consumer/REBUILD-PLAN.md) verifies

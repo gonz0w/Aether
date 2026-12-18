@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.Dd September 7, 2026
+.Dd December 18, 2026
 .Dt SYS-INIT-TEST-NATIVE-INIT 1
 .Os sys-init experimental
 .Sh NAME
@@ -60,7 +60,8 @@ The default remains AENIN001/ABI 6 with a 4096-byte supervisor bound.
 The explicit large profile uses AENIN002/ABI 15 and an 8192-byte bound, with
 archived pinned boot dependencies.
 The mutually exclusive composed profile uses AENIN003/ABI 16, a 16384-byte
-code bound and the unchanged 4096-byte stack. Its consumer-owned intake summary
+code bound and the unchanged 4096-byte stack.
+Its consumer-owned intake summary
 binds the original producer archive/report/envelope and packet provenance.
 It includes generated-dependent Terminal, issued-reclaim and Cleaned probes.
 The three Cleaned and four complete-pair cases explicitly add fat LTO and one
@@ -92,7 +93,8 @@ Select ABI 15 explicitly.
 The producer must match; this does not convert ABI 6.
 .It Fl Fl init-composed
 Select ABI 16 explicitly using a reviewed sys-init-init-composed-intake-v1
-summary. It cannot be combined with --init-large.
+summary.
+It cannot be combined with --init-large.
 .It Fl Fl deps Ar directory
 Required for ABI 6, copied as boot dependencies.
 Forbidden with --init-large or --init-composed,

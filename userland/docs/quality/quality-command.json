@@ -1,7 +1,7 @@
 {
   "schema": "userland-command-documentation-v1",
   "id": "UD-quality-command",
-  "scope": "Experimental host tool; manual label does not allocate an installed command",
+  "scope": "Experimental host tool. The historical case results below require the private inputs of their recorded revisions. Public help, version and usage work. Normal and release checks stop at the missing private pin.",
   "command": [
     "python3",
     "-B",
@@ -208,7 +208,7 @@
   "missing": [
     "independent technical/reader review",
     "packaged target lookup",
-    "HTML browser visual inspection blocked by browser file URL policy"
+    "publication review against a release candidate"
   ],
   "follow_ons": [
     "UL-061",

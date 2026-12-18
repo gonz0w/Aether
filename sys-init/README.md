@@ -1,12 +1,13 @@
 # sys-init
 
+[Choose a developer check](docs/DEVELOPMENT-CHECKS.md) · [Contribute](CONTRIBUTING.md) · [System manual index](../docs/MANUALS.md)
+
 This component lives in the Aether system repository. Commands here run from
 this directory unless stated otherwise. Start with the pinned [Agent Temper
 method](../.agent-temper/METHOD.md), root [engineering policy](../PROJECT.md) and
 [public work navigation](../.planning/STATE.md#system-work-index). Under
 [root PROJECT cutover policy](../PROJECT.md#public-onboarding-cutover), GitHub
-Issues own live work only after verified onboarding/migration. Until then only
-the approved bootstrap record owns onboarding. STATE is navigation; component
+Issues own live work. STATE is navigation. Component
 snapshots and all dated next actions below are read-only historical context.
 Local qualification receipts/SDK bundles are excluded from the public snapshot;
 a summary is not a public replay or a fresh validation. See the

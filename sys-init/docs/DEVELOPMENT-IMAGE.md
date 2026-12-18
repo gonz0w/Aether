@@ -7,6 +7,11 @@ checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189) and
 [#222](https://github.com/gonz0w/Aether/issues/222) and [#253](https://github.com/gonz0w/Aether/issues/253).
 Full integration qualification remains under [#141](https://github.com/gonz0w/Aether/issues/141).
 
+For offline command lookup, see [the system manual index](../../docs/MANUALS.md).
+Use the [compiler image](#build-and-run-native-c) for `aether-run` and
+local `pkg install`, `pkg remove` and `pkg recover`. The default image
+uses embedded imports.
+
 For installer media, [first-boot settings](FIRST-BOOT.md) describe the
 offline target handoff. This interactive live image keeps its own defaults.
 
@@ -336,8 +341,10 @@ The vanilla fit remains available for comparison.
   Use home input redirection. Outside the opt-in terminal profile, wc
   requires a readable home file on stdin. Other wc flags and filename
   operands are denied. Only the [foreground console](#foreground-command-input-and-disconnect)
-  supports two-stage pipelines. Background job control, service activation,
-  package removal, fetching and general storage recovery remain unsupported.
+  supports two-stage pipelines. Only the compiler image supports
+  [removing local installations](#remove-a-local-program). Embedded
+  packages cannot be removed. Background job control, service activation,
+  fetching and general storage recovery remain unsupported.
 - The image attaches three ordered local bundles in one read-only reference
   to the Owner. The development limits are 48 KiB for bytecount, 100 KiB
   for wc, 196 KiB for toybox-dev and 344 KiB together. The development

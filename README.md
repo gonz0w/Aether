@@ -11,6 +11,7 @@ serial console. Save a file on **OpenZFS**, install a native program, then
 reboot and use both again.
 
 [Build and boot Aether](sys-init/docs/DEVELOPMENT-IMAGE.md) ·
+[Read the command manuals](docs/MANUALS.md) ·
 [Explore the architecture](docs/ARCHITECTURE.md) ·
 [Compare Aether with Linux and FreeBSD](docs/FAQ.md) ·
 [See the QEMU results](https://github.com/gonz0w/Aether/issues/189#issuecomment-7676925678)
@@ -76,15 +77,20 @@ checks the installed bytes on disk before each execution.
 
 ### Current limits
 
-The development image runs on **one virtual CPU with 256 MiB of RAM**.
+The default development image runs on **one virtual CPU with 256 MiB of RAM**.
 It supports files up to **4 KiB** in a single home directory. Use Zsh
 patterns such as `*.c` to [list source files and count them](sys-init/docs/DEVELOPMENT-IMAGE.md#list-source-files).
 The default bundles provide restricted forms of `bytecount`, `wc`, `grep`
 and `cut`. See the
 [full limits](sys-init/docs/DEVELOPMENT-IMAGE.md#boundaries) before experimenting.
 
-The image has no networking, graphical desktop, package removal or background
-jobs. In a [separate QEMU demo](docs/NATIVE-NETWORK-DEMO.md), one native
+The default image cannot remove embedded packages. The optional
+[compiler image](sys-init/docs/DEVELOPMENT-IMAGE.md#build-and-run-native-c)
+supports 64 KiB files, one level of project directories, native C builds
+and [removal and recovery of local programs](docs/MANUALS.md#try-a-local-installation).
+Both images lack networking, a graphical desktop and background jobs.
+
+In a [separate QEMU demo](docs/NATIVE-NETWORK-DEMO.md), one native
 Rust client exchanges UDP datagrams while a TCP connection stays open.
 The peer is isolated from external networks. Other experiments demonstrate
 two-core messaging, framebuffer graphics and supervised replacement of a failed worker. The
