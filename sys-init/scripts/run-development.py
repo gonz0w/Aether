@@ -352,7 +352,7 @@ def file_inputs(directory, pins, parts):
 LIBRARY_STAGES = ('library-seed', 'library-source', 'library-first', 'library-last',
                   'library-build', 'library-rebuild')
 LOCAL_STAGES = ('local-seed', 'local-source', 'local-words', 'local-first', 'local-last',
-                'local-build', 'local-install', 'local-cold')
+                'local-build', 'local-install', 'local-cold', 'local-withdraw', 'local-recover', 'local-absent')
 PROJECT_STAGES = ('project-seed', 'project-source', 'project-data', 'project-build',
                   'project-rebuild', 'project-cold')
 XXD_STAGES = (*XXD_PARTS, 'xxd-build', 'xxd-cold')
@@ -693,6 +693,38 @@ CC_INPUTS = {
         b'pkg run bc --decimal < result > size; print "BC $?"\r',
         b'cat size; print "COUNT $?"\r',
         b'pkg run freq 0 < input; print "USAGE $?"\r',
+        b'exit 0\r',
+    ),
+    # Use precisely the first request of pkg remove and export before cleanup.
+    'local-withdraw': (
+        READ_CLOCK,
+        b'pkg remove make; print "BUILTIN $?"\r',
+        b'pkg recover freq; print "LIVE $?"\r',
+        b'IFS= read -r r < /dev/pkg/remove/freq; print "CUT $? $r"\r',
+        b'pkg list; print "LIST $?"\r',
+        b'exit 0\r',
+    ),
+    'local-recover': (
+        READ_CLOCK,
+        b'pkg list; print "LIST $?"\r',
+        b'/bin/cc freq.o libwords.a -o freq; print "RELINK $?"\r',
+        b'pkg install freq; print "BLOCK $?"\r',
+        b'pkg recover freq; print "RECOVER $?"\r',
+        b'pkg recover freq; print "AGAIN $?"\r',
+        b'pkg install freq; print "REINSTALL $?"\r',
+        b'pkg remove freq; print "REMOVE $?"\r',
+        b'exit 0\r',
+    ),
+    'local-absent': (
+        READ_CLOCK,
+        b'pkg list; print "LIST $?"\r',
+        b'pkg verify freq; print "ABSENT $?"\r',
+        b'pkg run freq < input; print "DENIED $?"\r',
+        b'pkg verify bc; print "BV $?"\r',
+        b'pkg run bc --decimal < input > size; print "BC $?"\r',
+        b'cat size; print "COUNT $?"\r',
+        b'aether-run freq 2 < input > proof; print "HOME $?"\r',
+        b'cat proof; print "WORDS $?"\r',
         b'exit 0\r',
     ),
     'library-seed': (b'pkg import make; print "MADD $?"\r', READ_CLOCK, b'exit 0\r'),
@@ -1037,6 +1069,23 @@ def check_cc(text, mode, descendants):
                 'unexpected installed packages')
         markers = (b'GONE 0', b'verified freq local\nFV 0', b'verified bc local\nBV 0',
                    b'RUN 0', b'  3 red\n  2 blue\nFILTER 0', b'BC 0', b'17\nCOUNT 0', b'USAGE 64')
+    elif mode in ('local-withdraw', 'local-recover'):
+        listings = re.findall(rb'(?m)^make 4\.4\.1\n((?:[a-z]+ (?:local|pending)\n){2})LIST 0$', text)
+        require(len(listings) == 1 and sorted(listings[0].splitlines()) == [b'bc local', b'freq pending'],
+                'unexpected pending packages')
+        if mode == 'local-withdraw':
+            children = 0
+            markers = (b'BUILTIN 1', b'LIVE 1', b'CUT 0 pending', b'LIST 0')
+        else:
+            children = 1
+            markers = (b'LIST 0', b'RELINK 0', b'BLOCK 1', b'removed freq local\nRECOVER 0',
+                       b'AGAIN 1', b'installed freq local\nREINSTALL 0', b'removed freq local\nREMOVE 0')
+    elif mode == 'local-absent':
+        children = 3
+        denied = re.findall(rb'(?m)^DENIED (?:126|127)$', text)
+        require(len(denied) == 1, 'expected removed package refusal')
+        markers = (b'make 4.4.1\nbc local\nLIST 0', b'ABSENT 1', denied[0], b'verified bc local\nBV 0',
+                   b'BC 0', b'28\nCOUNT 0', b'HOME 0', b'  3 red\n  2 blue\nWORDS 0')
     elif mode == 'library-source':
         children = 0
         markers = (b'verified make 4.4.1\nMV 0', b'FILE Makefile 0 248', b'FILE main.c 0 403',
@@ -1110,12 +1159,20 @@ def check_cc(text, mode, descendants):
         require(len(re.findall(rb'(?m)^REFUSED (?:126|127)$', text)) == 1,
                 'expected invalid executable refusal')
     require(descendants == children, 'unexpected compiler process count')
-    installing = (*CC_SEEDS, 'zpipe-config', 'project-rebuild', 'writer-build', 'puff-build', 'comm-build', 'xxd-build')
+    installing = (*CC_SEEDS, 'local-recover', 'zpipe-config', 'project-rebuild', 'writer-build', 'puff-build', 'comm-build', 'xxd-build')
     installs = 2 if mode == 'local-install' else int(mode in installing)
     require(text.count(b'\ninstalled ') == installs, 'unexpected install count')
     require(b'Timestamp out of range' not in text and b'clock skew' not in text.lower()
             and b'in the future' not in text, 'invalid compiler build time')
+    if mode in LOCAL_STAGES:
+        require(text.count(b'\nremoved ') == (2 if mode == 'local-recover' else 0),
+                'unexpected removal count')
+    cursor = 0
     for marker in markers:
+        if mode in LOCAL_STAGES[-3:]:
+            position = text.find(b'\n' + marker + b'\n', cursor)
+            require(position >= 0, 'missing or out of order removal result')
+            cursor = position + len(marker) + 1
         require(text.count(b'\n' + marker + b'\n') == 1, f'missing compiler result {marker!r}')
 
 
@@ -1461,6 +1518,12 @@ def check_runner(raw, mode, transport):
         expected = runner_markers(mode).count(marker)
         require(len(re.findall(rb'(?m)^' + re.escape(marker) + rb'\n', text)) == expected,
                 'duplicate runner result ' + str(marker))
+    check_serial_children(text, results, refusals, statuses, positions, cursor)
+    return dict(export='confirmed', clean_halt=True, reclaims=len(results) + 2,
+                descendants=len(statuses), last_status=126, output=RUNNER_TEXT.decode())
+
+
+def check_serial_children(text, results, refusals, statuses, positions, cursor):
     admits = list(re.finditer(rb'(?m)^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) '
                               rb'used=(\d+) remaining=(\d+)\n', text))
     ends = list(re.finditer(rb'(?m)^NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', text))
@@ -1473,7 +1536,7 @@ def check_runner(raw, mode, transport):
             and len(owner) == text.count(b'AETHER DEVELOPMENT OWNER') == 1,
             'runner process or cleanup count differs')
     identities = [m.group(1, 2) for m in ends]
-    # Both scripts start fresh and use fewer than eight children. Tree.stage
+    # These scripts start fresh and use fewer than eight children. Tree.stage
     # takes the lowest unused slot, even for a copy whose exec is refused.
     children = [(str(i).encode(), b'1') for i in range(2, 2 + len(results))]
     roots = [(b'0', b'1'), (b'1', b'1')]
@@ -1516,8 +1579,30 @@ def check_runner(raw, mode, transport):
             and halt is not None and halt.end() == len(text)
             and text.endswith(b'reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % len(ends)),
             'runner final result or halt differs')
-    return dict(export='confirmed', clean_halt=True, reclaims=len(ends),
-                descendants=len(statuses), last_status=126, output=RUNNER_TEXT.decode())
+
+
+def check_local(text, mode, transport, children):
+    inputs = CC_INPUTS[mode]
+    if mode in LOCAL_STAGES[1:5]:
+        inputs += example_inputs(mode)
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and transport.get('input_bytes') == sum(map(len, inputs))
+            and text.endswith(b'reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % (children + 2))
+            and not any(marker in text for marker in
+                        (b'AETHER PANIC:', b'NATIVE fault ', b'AETHER HASH FAIL', b'FS UNCERTAIN')),
+            'local session incomplete')
+    if mode in LOCAL_STAGES[-4:]:
+        results = {'local-cold': [b'RUN 0', b'BC 0', b'USAGE 64'], 'local-withdraw': [],
+                   'local-recover': [b'RELINK 0'], 'local-absent': [b'DENIED 126', b'BC 0', b'HOME 0']}[mode]
+        if mode == 'local-absent' and b'\nDENIED 127\n' in text:
+            results[0] = b'DENIED 127'
+        positions = {line: text.index(b'\n' + line + b'\n') + 1 for line in results}
+        final = {'local-cold': b'USAGE 64', 'local-withdraw': b'LIST 0',
+                 'local-recover': b'REMOVE 0', 'local-absent': b'WORDS 0'}[mode]
+        check_serial_children(text, results, {b'DENIED 126', b'DENIED 127'},
+                              [int(line.split()[1]) for line in results], positions,
+                              text.index(b'\n' + final + b'\n') + len(final) + 2)
+    return dict(export='confirmed', clean_halt=True, reclaims=children + 2, descendants=children)
 
 
 def runner_continuity(previous, report, disk):
@@ -1555,6 +1640,8 @@ def check(raw, mode, transport, make_choice=None, *, role='development'):
     text = raw.replace(b'\r', b'')
     if mode in CC_INPUTS:
         check_cc(text, mode, int(receipt[0][1]))
+        if mode in LOCAL_STAGES:
+            return check_local(text, mode, transport, int(receipt[0][1]))
         return
     if mode in RECIPE_INPUTS:
         check_recipe(text, mode, int(receipt[0][1]))
@@ -1957,7 +2044,11 @@ def run_selected(args, image, report, configured, role):
                     and (mode not in PROJECT_STAGES[1:]
                          or previous['mode'] == PROJECT_STAGES[PROJECT_STAGES.index(mode) - 1])
                     and (mode not in LOCAL_STAGES[1:]
-                         or previous['mode'] == LOCAL_STAGES[LOCAL_STAGES.index(mode) - 1])
+                         or (previous['mode'] == LOCAL_STAGES[LOCAL_STAGES.index(mode) - 1]
+                             and previous.get('status') == 'passed'
+                             and previous.get('observed', {}).get('export') == 'confirmed'
+                             and previous['transport']['host_stop_confirmed']
+                             and previous['transport']['group_absent']))
                     and (mode not in LIBRARY_STAGES[1:]
                          or previous['mode'] == LIBRARY_STAGES[LIBRARY_STAGES.index(mode) - 1])
                     and (mode != 'object-prepare' or previous['mode'] == 'object-seed')
@@ -2022,7 +2113,7 @@ def run_selected(args, image, report, configured, role):
             variables.unlink()
             return result
         observed = check(raw, mode, transport, choice)
-        if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES):
+        if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES, *LOCAL_STAGES):
             result.update(status='passed', observed=observed)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             prior = None if mode in ('recipe-seed', *CC_SEEDS) else previous['guest_utc']

@@ -7,6 +7,20 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## Interactive local package removal
+
+For [#379](https://github.com/gonz0w/Aether/issues/379) Cam approved
+`pkg remove NAME` and `pkg recover NAME` for checked local ALP1 programs
+on the compiler development image. Withdraw one verified record by held
+rename to the same package root's private pending name. Block reinstallation
+until explicitly finished. Recheck before deleting only that pending record.
+No built-in, home file, general deletion or service authority follows.
+
+Use one disposable offline pool for freq and bc after separate source
+and fit review. Include a deliberate stop after confirmed withdrawal,
+cold recovery and independent readback. Keep current ceilings and stop
+on the first unexpected result. No physical media or host mounts.
+
 ## R1 source eligibility
 
 For [#28](https://github.com/gonz0w/Aether/issues/28), Cam approved keeping

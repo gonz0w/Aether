@@ -48,10 +48,14 @@ const LOCAL_VERIFY: u8 = 27;
 #[cfg(fs_development_cc)]
 const PUFF_OFFSETS: [usize; 4] = [0, 37891, 39306, 44300];
 #[cfg(fs_development_cc)]
-const PUFF: u8 = 28;
+const LOCAL_WITHDRAW: u8 = 28;
+#[cfg(fs_development_cc)]
+const LOCAL_RECOVER: u8 = 29;
+#[cfg(fs_development_cc)]
+const PUFF: u8 = 30;
 #[cfg(fs_development_cc)]
 const ZLIB: u8 = PUFF + 3;
-const PROJECT: u8 = if cfg!(fs_development_cc) { 44 } else { 28 };
+const PROJECT: u8 = if cfg!(fs_development_cc) { 46 } else { 28 };
 const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
 const BASE: u8 = if cfg!(fs_development_cc) {
     PROJECT + PROJECTS as u8
@@ -353,6 +357,10 @@ fn contents(node: u8) -> &'static [u8] {
         LOCAL_INSTALL => b"installed\n",
         #[cfg(fs_development_cc)]
         LOCAL_VERIFY => b"verified\n",
+        #[cfg(fs_development_cc)]
+        LOCAL_WITHDRAW => b"pending\n",
+        #[cfg(fs_development_cc)]
+        LOCAL_RECOVER => b"removed\n",
         IMPORT => b"installed bytecount 0.1\n",
         LIST => b"bytecount 0.1\n",
         VERIFY => b"verified bytecount 0.1\n",
@@ -567,6 +575,20 @@ impl<T: Channel> Source<T> {
             _ if path.strip_prefix(b"/dev/pkg/install/").is_some_and(local_name) => Ok(LOCAL_INSTALL),
             #[cfg(fs_development_cc)]
             _ if path.strip_prefix(b"/dev/pkg/verify/").is_some_and(local_name) => Ok(LOCAL_VERIFY),
+            #[cfg(fs_development_cc)]
+            _ if path
+                .strip_prefix(b"/dev/pkg/remove/")
+                .is_some_and(local_name) =>
+            {
+                Ok(LOCAL_WITHDRAW)
+            }
+            #[cfg(fs_development_cc)]
+            _ if path
+                .strip_prefix(b"/dev/pkg/recover/")
+                .is_some_and(local_name) =>
+            {
+                Ok(LOCAL_RECOVER)
+            }
             b"/dev/pkg/import" => Ok(IMPORT),
             b"/dev/pkg/list" => Ok(ALL_LIST),
             b"/dev/pkg/bytecount/list" => Ok(LIST),
@@ -823,16 +845,18 @@ impl<T: Channel> Source<T> {
         } else {
             match node {
                 #[cfg(fs_development_cc)]
-                LOCAL_INSTALL | LOCAL_VERIFY => {
+                LOCAL_INSTALL | LOCAL_VERIFY | LOCAL_WITHDRAW | LOCAL_RECOVER => {
                     if flags & !64 != 1 || self.install_next.is_some() {
                         return Err(-13);
                     }
                     let name = path.rsplit(|&b| b == b'/').next().ok_or(-13i64)?;
-                    if node == LOCAL_INSTALL {
-                        self.install_local(name).map_err(error)?;
-                    } else {
-                        self.verify_local(name).map_err(error)?;
+                    match node {
+                        LOCAL_INSTALL => self.install_local(name),
+                        LOCAL_WITHDRAW => self.withdraw_local(name),
+                        LOCAL_RECOVER => self.recover_local(name),
+                        _ => self.verify_local(name),
                     }
+                    .map_err(error)?;
                 }
                 IMPORT => self.install_bytecount().map_err(error)?,
                 node if import_node(node) => {
@@ -2425,14 +2449,37 @@ mod development_metadata_tests {
     }
     #[cfg(fs_development_cc)]
     #[test]
+    fn removal_controls_are_unavailable_to_children() {
+        let (mut files, disk, child, _) = runner_files();
+        let before = disk.borrow().operations.len();
+        for path in [b"/dev/pkg/remove/freq".as_slice(), b"/dev/pkg/recover/freq"] {
+            assert_eq!(file_request(&mut files, child, 1, 0, 0, path), -13);
+            assert_eq!(file_request(&mut files, child, 16, 16, 1, path), -13);
+        }
+        assert_eq!(disk.borrow().operations.len(), before);
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
     fn compiler_tools_are_virtual_and_toybox_controls_are_hidden() {
         let (mut source, disk) = source();
         assert_eq!(source.resolve(PM, b"/bin/cc"), Ok(CC_COMMAND));
         assert_eq!(source.resolve(PM, b"/bin/run"), Ok(RUN_COMMAND));
+        for (path, node) in [
+            (b"/dev/pkg/remove/freq".as_slice(), LOCAL_WITHDRAW),
+            (b"/dev/pkg/recover/freq", LOCAL_RECOVER),
+        ] {
+            assert_eq!(source.resolve(PM, path), Ok(node));
+            assert!(matches!(source.open(PM, path, 2, 0), Err(-13)));
+            assert!(matches!(source.open(PM, path, 129, 0), Err(-20)));
+        }
         for path in [
             b"/dev/pkg/toybox-dev/import".as_slice(),
             b"/dev/pkg/toybox-dev/list",
             b"/dev/pkg/toybox-dev/verify",
+            b"/dev/pkg/remove/bytecount",
+            b"/dev/pkg/recover/make",
+            b"/dev/pkg/remove/../name",
+            b"/dev/pkg/recover/",
             b"/pkg/grep",
             b"/pkg/cut",
         ] {

@@ -58,6 +58,7 @@ def build(args):
         raise ValueError('support receipt pin mismatch')
     header = '#ifndef AETHER_PACKAGE_REMOVAL_PINS_H\n#define AETHER_PACKAGE_REMOVAL_PINS_H\n'
     header += f'#define REMOVAL_CHECKPOINT {args.checkpoint}U\n'
+    header += f'#define REMOVAL_DEVELOPMENT {int(args.development)}\n'
     header += f'#define REMOVAL_TOOLS {int(args.section == "tools")}\n'
     pins = dict(RECORD=RECORD, BINARY=BINARY, LICENSE=LICENSE,
                 ZSTD='cc9bfddedd664b9a5334581af786516d149c3fbd2c7e65735985acf17bce5935',
@@ -83,9 +84,12 @@ def build(args):
     run_tool(command, env, work / 'compile.log', timeout=180, cwd=ROOT)
     report = dict(schema='aether-package-removal-observer-object-v1',checkpoint=args.checkpoint,
         intent_sha256=args.intent,operation=args.operation,command=command,section=args.section,
+        development=args.development,
         source_sha256=digest(source),pins_sha256=digest(work/'package-removal-pins.h'),
         tools_lock_sha256=digest(args.tools_lock),elapsed_seconds=time.monotonic()-started,
         returncode=0, readonly=True, guest_qualified=False)
+    if args.development:
+        report['development_source_sha256'] = digest(ROOT/'user/storage/openzfs-volume/development-removal-readback.inc')
     symbols = run_tool([tools['nm']['path'], str(output)], env, work / 'symbols.txt', timeout=10)
     report.update(object_sha256=digest(output), bytes=output.stat().st_size)
     exported = [line.split()[-1] for line in symbols.decode().splitlines()
@@ -107,12 +111,15 @@ def main():
     for name in ('work','base-engine','support','sdk','tools-lock'):
         parser.add_argument('--'+name,type=Path,required=True)
     parser.add_argument('--runtime',type=Path)
+    parser.add_argument('--development',action='store_true',help='read compiler ALP1 exports at checkpoints 0, 1 and 2')
     parser.add_argument('--checkpoint',type=int,choices=range(14),required=True)
     parser.add_argument('--section', choices=('original', 'tools'), required=True)
     parser.add_argument('--intent',type=pin)
     parser.add_argument('--operation',type=pin,required=True)
     args = parser.parse_args()
-    if bool(args.checkpoint)!=(args.intent is not None):
+    if args.development and (args.checkpoint not in (0,1,2) or args.intent is not None):
+        parser.error('development requires checkpoint 0, 1 or 2 and no intent')
+    if not args.development and bool(args.checkpoint)!=(args.intent is not None):
         parser.error('recovery requires an intent pin, initial readback omits it')
     return build(args)
 

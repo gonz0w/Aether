@@ -1403,8 +1403,32 @@ rereads the staged record, publishes it by held rename without replacement,
 then rereads the published bytes. Listing, verification and launch recheck
 the digest and executable. This detects corruption and does not authenticate
 the author. An interrupted install can leave a hidden stage blocking reuse
-or a published record. Check the result before proceeding. Updates, removal
-and automatic recovery are outside this profile.
+or a published record. Check the result before proceeding. Updates and automatic
+recovery are outside this profile.
+
+### Remove a local program
+
+On the compiler development image, use `pkg remove freq` to remove the
+installed copy. A successful command prints `removed freq local` and returns
+zero. Run `pkg list` to check the remaining packages. The home program, if
+present, stays runnable with `aether-run freq`. Embedded packages such as
+Make cannot be removed. This command never stops or activates a service.
+
+Removal first verifies the installation in the private `/pkg` root and
+moves `local-freq` to `purge-freq` without replacement. The filesystem owner
+checks the held identity. After durable withdrawal, the entry appears as
+`freq pending` and still counts toward the eight programs. Launch, verification
+and reinstallation are blocked. The second step verifies the pending record
+again, removes only that object and confirms absence.
+
+If interrupted, check `pkg list` on the confirmed export. For `freq pending`,
+run `pkg recover freq` to finish deletion. Recovery cannot restore the
+program. For `freq local`, verify the program before deciding to start a new
+removal. An absent name gives no receipt for a past operation. Both commands
+return nonzero on failure, including an absent target. Never replay an
+uncertain change. If listing fails, records conflict, or export or shutdown
+is uncertain, stop and preserve the disk for inspection. There is no forced
+cleanup, stage repair or power-loss guarantee.
 
 ### Compiler and runner contract
 
@@ -1590,6 +1614,42 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
    reserved name refusals, verifies freq and removes both home executables.
 8. `local-cold` confirms their absence, lists and verifies the packages,
    runs both, checks the filtered output length and rejects threshold zero.
+9. `local-withdraw` rejects removal of Make and recovery of a live package.
+   It sends just the first request of `pkg remove freq`, checks the pending
+   listing and exits cleanly before deletion.
+10. `local-recover` checks the cold pending listing, relinks the home program,
+    rejects reinstallation and finishes removal with `pkg recover freq`.
+    It rejects repeat recovery, reinstalls and runs `pkg remove freq`.
+11. `local-absent` checks the cold listing, rejects verification and launch
+    of the removed program and runs both installed bc and home freq.
+
+For #379, use separate read-only observations between stages. Before any
+boot, build the five readers below with the same pinned tools and the
+compiler image's engine. Set `operation` to the compiler ISO SHA-256. Use
+checkpoint 0 after `local-cold`, 1 after `local-withdraw` and 2 after
+`local-absent`. Use section `original` at each and `tools` at 0 and 1.
+
+```sh
+reader="$work/obs$checkpoint$section"
+python3 -B scripts/build-package-removal-observer.py --development \
+  --checkpoint "$checkpoint" --section "$section" --operation "$operation" \
+  --work "$reader" --base-engine "$image/engine" --support "$base/support" \
+  --sdk "$base/sdk/stage/usr" --runtime "$base/runtime" --tools-lock "$tools"
+```
+
+After each indicated export, set `parent` to the reviewed SHA-256 of
+`$session/export.json` and `report` to that of `$reader/observer.json`.
+
+```sh
+python3 -B sys-init/scripts/run-package-readback.py --development "$stage" \
+  "$session" --image "$reader" --qemu "$qemu" --firmware "$firmware" \
+  --image-report-sha256 "$report" --parent-sha256 "$parent" --section "$section"
+```
+
+Each reader uses the READ1 grant and requires an unchanged whole disk after
+shutdown. The original projection binds the root, bc record, input and
+freq.c bytes. The tools projection compares the complete freq record across
+withdrawal. Both check names and record hashes. Stop on any disagreement.
 
 Use `--zig "$zig"` with the development-cc Owner runtime host checks to
 exercise the linked SHA-256 implementation. The compiler engine controls

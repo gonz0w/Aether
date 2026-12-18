@@ -205,6 +205,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             if !file.valid() || file.kind != expected_kind {
                 return Err(Error::InvalidMetadata);
             }
+            #[cfg(all(fs_development, fs_development_cc))]
+            if removing {
+                self.local_removal_current(parent.node, source, file)?;
+            }
             if removing
                 && self
                     .handles

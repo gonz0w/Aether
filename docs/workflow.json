@@ -2950,11 +2950,11 @@
       "id": "AT-DEVELOPMENT-LOCAL-PACKAGES",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",
-      "budget_seconds": 2880,
-      "command": "Build --with-cc. Run compiler, package, FILE, engine and launcher controls. Review local-seed, local-source, local-words, local-first, local-last, local-build, local-install and local-cold separately before each offline boot. Stop on failure. Each boot allows 360 seconds including cleanup.",
-      "invariants": "Only development-cc has 32 KiB builds and private data, local packages, a 416 KiB compiler row, 896 KiB reference and 360 Owner pages. Preserve the stopped export chain. No replacement, PATH execution or activation.",
-      "oracle": "Use Make to build freq above 16 KiB plus bytecount. Check formatted results, install both, reject duplicate, malformed and reserved inputs and remove home outputs. After restart list, verify, run, filter and measure their results. Require clean halt.",
-      "gaps": "Up to eight single-program local packages, no signatures, general distribution, updates, interruption recovery or release qualification."
+      "budget_seconds": 5760,
+      "command": "Build --with-cc and five --development observers. Run compiler, package, FILE, engine, launcher and readback controls. Review the eleven local stages and five reader boots in the documented order on one disposable offline pool. Stop on failure. Each boot allows 330 seconds and 360 including cleanup.",
+      "invariants": "Use one unchanged development-cc image and root. Preserve the stopped export chain and existing limits. Withdraw only verified local programs and unlink only rechecked pending records. No replacement, PATH execution or activation.",
+      "oracle": "Build, install and run freq and bc. Export after withdrawal, recover cold, reinstall and remove freq. Check cold refusal, bc and the home program. Compare independent record and home digests and require unchanged media across each readback.",
+      "gaps": "Up to eight single-program local packages. No power-loss recovery, signatures, general distribution, updates or release qualification."
     },
     {
       "id": "AT-DEVELOPMENT-LIBRARIES",

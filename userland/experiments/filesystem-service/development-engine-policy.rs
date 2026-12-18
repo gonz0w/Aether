@@ -97,7 +97,8 @@ impl Guard {
                     && (candidate_limit(name).is_some()
                         || matches!(name, b"bytecount" | b"wc" | b"toybox-dev")
                         || cfg!(fs_development_make) && name == b"make"
-                        || local_record(name, b"local-"))
+                        || local_record(name, b"local-")
+                        || local_record(name, b"purge-"))
                 || parent.identity() == self.root.identity() && matches!(name, b"home" | b"pkg"))
     }
     fn observe(&mut self, parent: Node, name: &[u8], node: Node) -> Result<(), Error> {
@@ -245,7 +246,9 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                     && (self.import_guard.home_directory(parent)
                         && (!self.import_guard.project(parent) || project_name(name))
                         || Guard::same(self.import_guard.package, parent)
-                            && candidate_limit(name).is_some())
+                            && (candidate_limit(name).is_some()
+                                || matches!(operation, Mutation::Remove(_))
+                                    && local_record(name, b"purge-")))
             }
             // The extended rename operation binds the held child and updates provenance.
             Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
@@ -279,6 +282,70 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             }
         }
         Ok(())
+    }
+    /// A pending removal must refer to the exact record previously observed by
+    /// this session. The caller closes that handle before unlinking, so bind
+    /// the fresh lookup to the retained lease before any provider effect.
+    #[cfg(fs_development_cc)]
+    pub(super) fn local_removal_current(
+        &mut self,
+        parent: Node,
+        name: &[u8],
+        file: Node,
+    ) -> Result<(), Error> {
+        if !Guard::same(self.import_guard.package, parent) || !local_record(name, b"purge-") {
+            return Ok(());
+        }
+        self.local_record_current(parent, name, file)?;
+        self.local_removal_absent(parent, b"local-", &name[6..])?;
+        self.local_removal_absent(parent, b"stage-", &name[6..])
+    }
+    #[cfg(fs_development_cc)]
+    fn local_record_current(&mut self, parent: Node, name: &[u8], file: Node) -> Result<(), Error> {
+        let lease = self.import_guard.lease(file)?;
+        let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+        let actual = backend.lookup(parent, name)?;
+        let metadata = backend.metadata(actual)?;
+        if actual.identity() != file.identity()
+            || actual.size != file.size
+            || actual.kind != Kind::File
+            || lease.parent.identity() != parent.identity()
+            || lease.name() != name
+            || lease.node.size != file.size
+            || lease.node.kind != Kind::File
+            || metadata.node.object != file.object
+            || metadata.node.generation != file.generation
+            || metadata.node.size != file.size
+            || metadata.parent != parent.object
+            || metadata.uid != 1000
+            || metadata.gid != 1000
+            || metadata.links != 1
+            || !(89..=65600).contains(&file.size)
+        {
+            return Err(Error::Stale);
+        }
+        Ok(())
+    }
+    #[cfg(fs_development_cc)]
+    fn local_removal_absent(
+        &mut self,
+        parent: Node,
+        prefix: &[u8; 6],
+        name: &[u8],
+    ) -> Result<(), Error> {
+        let mut physical = [0; 30];
+        physical[..6].copy_from_slice(prefix);
+        physical[6..6 + name.len()].copy_from_slice(name);
+        match self
+            .backend
+            .as_mut()
+            .ok_or(Error::Closed)?
+            .lookup(parent, &physical[..6 + name.len()])
+        {
+            Err(Error::Backend(2)) => Ok(()),
+            Ok(_) => Err(Error::Backend(17)),
+            Err(error) => Err(error),
+        }
     }
     pub(super) fn hash_write(
         &mut self,
@@ -474,6 +541,9 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let file = self.handles[self.open(peer, session, child)?].ok_or(Error::Stale)?;
         let lease = self.import_guard.lease(file.node)?;
         let required = Rights::new(9)?;
+        let withdraw = Guard::same(self.import_guard.package, source.node)
+            && local_record(from, b"local-")
+            && to.strip_prefix(b"purge-") == Some(&from[6..]);
         let publish = Guard::same(self.import_guard.package, source.node)
             && (matches!(
                 (from, to),
@@ -491,10 +561,25 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || lease.parent.identity() != source.node.identity()
             || lease.name() != from
             || file.node.kind != Kind::File
-            || !(self.import_guard.home_directory(source.node) || publish)
+            || !(self.import_guard.home_directory(source.node) || publish || withdraw)
             || self.import_guard.project(source.node) && (!project_name(from) || !project_name(to))
         {
             return Err(Error::Denied);
+        }
+        #[cfg(fs_development_cc)]
+        if withdraw {
+            if self
+                .handles
+                .iter()
+                .flatten()
+                .filter(|open| open.node.identity() == file.node.identity())
+                .count()
+                != 1
+            {
+                return Err(Error::Denied);
+            }
+            self.local_record_current(source.node, from, file.node)?;
+            self.local_removal_absent(source.node, b"stage-", &from[6..])?;
         }
         self.current(lease)?;
         match self
@@ -584,6 +669,11 @@ mod development_tests {
         project_renamed: bool,
         project_exists: bool,
         size: u64,
+        local_state: u8,
+        local_size: u64,
+        local_object: u64,
+        local_links: u64,
+        local_stage: bool,
         publication: Option<Rc<Cell<Publication>>>,
         publication_fault: PublicationFault,
     }
@@ -633,6 +723,13 @@ mod development_tests {
                 (2, b"make-candidate") if !self.make_published => Ok(node(9, 0)),
                 (2, b"make") if self.make_published => Ok(node(9, 0)),
                 (2, b"make") if self.make_occupied => Ok(node(10, 0)),
+                (2, b"local-freq") if self.local_state == 0 => {
+                    Ok(node(self.local_object, self.local_size))
+                }
+                (2, b"purge-freq") if self.local_state == 1 => {
+                    Ok(node(self.local_object, self.local_size))
+                }
+                (2, b"stage-freq") if self.local_stage => Ok(node(14, 89)),
                 (3, b"src") if self.project_exists => Ok(node(11, 1)),
                 (11, b"unit.c") if !self.project_renamed => Ok(node(12, self.size)),
                 (11, b"saved.c") if self.project_renamed => Ok(node(12, self.size)),
@@ -657,12 +754,16 @@ mod development_tests {
                     },
                 },
                 parent: match n.object {
-                    4 | 6 | 7 | 8 | 9 | 10 => 2,
+                    4 | 6 | 7 | 8 | 9 | 10 | 13 | 14 => 2,
                     5 | 11 => 3,
                     12 => 11,
                     _ => 1,
                 },
-                links: 1,
+                links: if n.object == self.local_object {
+                    self.local_links
+                } else {
+                    1
+                },
                 uid: 1000,
                 gid: 1000,
                 ..Metadata::default()
@@ -693,6 +794,23 @@ mod development_tests {
             })
         }
         fn mutate(&mut self, parent: Node, operation: Namespace<'_>, _: Utc) -> Result<Completion, Lost> {
+            if parent.object == 2 {
+                assert!(
+                    matches!(operation, Namespace::Remove { name: b"purge-freq", file }
+                    if file.identity() == (13, 1) && file.size == 89)
+                );
+                self.effects += 1;
+                self.local_state = 2;
+                if self.fail {
+                    return Err(Lost);
+                }
+                return Ok(Completion {
+                    error: 0,
+                    txg: 1,
+                    bytes_staged: 0,
+                    state: 2,
+                });
+            }
             assert_eq!(parent.object, 3);
             assert!(matches!(operation, Namespace::MakeDirectory { name: b"src", uid: 1000, gid: 1000 }));
             self.effects += 1;
@@ -735,7 +853,9 @@ mod development_tests {
                     }
                 }
                 ImportMutation::Rename { child, .. } => {
-                    if child.object == 4 {
+                    if child.object == 13 {
+                        self.local_state = 1;
+                    } else if child.object == 4 {
                         self.published = true;
                     } else if child.object == 6 {
                         self.wc_published = true;
@@ -785,6 +905,11 @@ mod development_tests {
                 project_renamed: false,
                 project_exists: true,
                 size: 0,
+                local_state: 0,
+                local_size: 89,
+                local_object: 13,
+                local_links: 1,
+                local_stage: false,
                 publication: None,
                 publication_fault: PublicationFault::None,
             },
@@ -1142,6 +1267,26 @@ mod development_tests {
                      b"stage-wc", b"stage-Upper", b"stage-012", b"stage-abcdefghijklmnopqrstuvwxy"] {
             assert_eq!(candidate_limit(name), None);
         }
+        for name in [
+            b"purge-make".as_slice(),
+            b"purge-../freq",
+            b"purge-Upper",
+            b"purge-012",
+        ] {
+            assert_eq!(owner.hash_lookup(parent, name), Err(Error::Denied));
+        }
+        assert_eq!(
+            owner.hash_lookup(parent, b"purge-freq").is_ok(),
+            cfg!(fs_development_cc)
+        );
+        assert_eq!(
+            owner.hash_namespace(parent, &Mutation::Create(b"purge-freq")),
+            Err(Error::Denied)
+        );
+        assert_eq!(
+            owner.hash_namespace(parent, &Mutation::Remove(b"local-freq")),
+            Err(Error::Denied)
+        );
         let stage = b"stage-freq";
         assert_eq!(owner.hash_lookup(parent, b"local-freq").is_ok(), cfg!(fs_development_cc));
         assert_eq!(candidate_limit(stage), cfg!(fs_development_cc).then_some(65600));
@@ -1153,6 +1298,186 @@ mod development_tests {
             owner.writes -= 1;
             assert_eq!(owner.hash_namespace(parent, &Mutation::Create(stage)), Ok(()));
         }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_local_removal_requires_exact_withdrawal_and_closed_verified_lease() {
+        let (mut owner, admin, pkg, home) = setup();
+        let lookup = |owner: &mut Owner<Storage, Time>, name: &[u8]| {
+            owner.lookup(1, admin.session, pkg.handle, name, Rights::new(18).unwrap())
+        };
+        let child = lookup(&mut owner, b"local-freq").unwrap();
+        for (from, to, destination) in [
+            (b"local-freq".as_slice(), b"purge-bc".as_slice(), pkg.handle),
+            (b"local-freq", b"purge-freq", home.handle),
+            (b"local-freq", b"stage-freq", pkg.handle),
+        ] {
+            assert!(
+                owner
+                    .import_rename(
+                        1,
+                        admin.session,
+                        (pkg.handle, destination),
+                        child.handle,
+                        from,
+                        to
+                    )
+                    .is_err()
+            );
+        }
+        owner.backend.as_mut().unwrap().local_size += 1;
+        assert!(
+            owner
+                .import_rename(
+                    1,
+                    admin.session,
+                    (pkg.handle, pkg.handle),
+                    child.handle,
+                    b"local-freq",
+                    b"purge-freq"
+                )
+                .is_err()
+        );
+        owner.backend.as_mut().unwrap().local_size -= 1;
+        owner.backend.as_mut().unwrap().local_stage = true;
+        assert!(
+            owner
+                .import_rename(
+                    1,
+                    admin.session,
+                    (pkg.handle, pkg.handle),
+                    child.handle,
+                    b"local-freq",
+                    b"purge-freq"
+                )
+                .is_err()
+        );
+        owner.backend.as_mut().unwrap().local_stage = false;
+        let alias = lookup(&mut owner, b"local-freq").unwrap();
+        assert!(
+            owner
+                .import_rename(
+                    1,
+                    admin.session,
+                    (pkg.handle, pkg.handle),
+                    child.handle,
+                    b"local-freq",
+                    b"purge-freq"
+                )
+                .is_err()
+        );
+        owner.close(1, admin.session, alias.handle).unwrap();
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        owner
+            .import_rename(
+                1,
+                admin.session,
+                (pkg.handle, pkg.handle),
+                child.handle,
+                b"local-freq",
+                b"purge-freq",
+            )
+            .unwrap();
+        assert!(
+            owner
+                .namespace(
+                    1,
+                    admin.session,
+                    pkg.handle,
+                    Mutation::Remove(b"purge-freq")
+                )
+                .is_err()
+        );
+        owner.close(1, admin.session, child.handle).unwrap();
+        owner
+            .namespace(
+                1,
+                admin.session,
+                pkg.handle,
+                Mutation::Remove(b"purge-freq"),
+            )
+            .unwrap();
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+        assert!(lookup(&mut owner, b"purge-freq").is_err());
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_local_removal_denies_unobserved_and_changed_pending_objects() {
+        for fault in 0..6 {
+            let (mut owner, admin, pkg, _) = setup();
+            owner.backend.as_mut().unwrap().local_state = 1;
+            if fault != 0 {
+                let child = owner
+                    .lookup(
+                        1,
+                        admin.session,
+                        pkg.handle,
+                        b"purge-freq",
+                        Rights::new(18).unwrap(),
+                    )
+                    .unwrap();
+                owner.close(1, admin.session, child.handle).unwrap();
+            }
+            let backend = owner.backend.as_mut().unwrap();
+            match fault {
+                1 => backend.local_size += 1,
+                2 => backend.local_object = 14,
+                3 => backend.local_links = 2,
+                4 => backend.local_stage = true,
+                5 => backend.local_state = 0,
+                _ => (),
+            }
+            assert!(
+                owner
+                    .namespace(
+                        1,
+                        admin.session,
+                        pkg.handle,
+                        Mutation::Remove(b"purge-freq")
+                    )
+                    .is_err(),
+                "fault {fault}"
+            );
+            assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        }
+    }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn development_local_removal_lost_confirmation_retires_without_replay() {
+        let (mut owner, admin, pkg, _) = setup();
+        owner.backend.as_mut().unwrap().local_state = 1;
+        let child = owner
+            .lookup(
+                1,
+                admin.session,
+                pkg.handle,
+                b"purge-freq",
+                Rights::new(18).unwrap(),
+            )
+            .unwrap();
+        owner.close(1, admin.session, child.handle).unwrap();
+        owner.backend.as_mut().unwrap().fail = true;
+        assert_eq!(
+            owner.namespace(
+                1,
+                admin.session,
+                pkg.handle,
+                Mutation::Remove(b"purge-freq")
+            ),
+            Err(Error::Uncertain)
+        );
+        assert!(owner.poisoned && owner.backend.is_none());
+        assert!(
+            owner
+                .namespace(
+                    1,
+                    admin.session,
+                    pkg.handle,
+                    Mutation::Remove(b"purge-freq")
+                )
+                .is_err()
+        );
+        assert_eq!(owner.writes, 1);
     }
     #[test]
     fn development_package_publication_is_confined_and_installed_write_denied() {
