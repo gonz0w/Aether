@@ -2,7 +2,8 @@
 
 The opt-in desktop profile provides loader capacity for the real `fvwm3` and
 `FvwmMFL` images, packed startup arguments and two inherited module pipes.
-Ordinary profiles retain their existing limits. Only host checks and kernel compilation are covered here.
+Ordinary profiles retain their existing limits. This checkpoint covers host
+checks and kernel compilation.
 
 ## Profile and capacity
 
@@ -62,6 +63,13 @@ record. Publish via `0x23009` only after queuing succeeds. Contain the
 session on ambiguous replacement or a later failure.
 
 ## Host checks
+
+The checks use Python 3, Zig 0.16.0, Rust 1.98.0 via rustup and Homebrew
+Clang 21.1.8 with the macOS SDK selected by `xcrun`. The Rust host build
+selects `--cfg native_package_hash` for the two-pipe stream implementation
+and its factory retirement operation. This is local to the Rust test.
+The desktop kernel excludes the package hash profile. A live Owner must
+select matching stream support separately.
 
 From the repository root, use the actual binaries from
 [gonz0w/aether-desktop#506](https://github.com/gonz0w/aether-desktop/pull/506).

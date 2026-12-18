@@ -609,6 +609,16 @@
   },
   "test_groups": [
     {
+      "id": "AT-DESKTOP-LOADER",
+      "reference": "docs/NATIVE-DESKTOP.md",
+      "owner": "kernel and sys-init",
+      "budget_seconds": 420,
+      "command": "Select -Dnative-desktop=true with the documented kernel-check flags. Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL which includes python3 -B sys-init/scripts/check-desktop-exec.py.",
+      "invariants": "Private desktop limits, first manager, copied child, authenticated replacement receipt and exactly two inherited pipe ends before publication.",
+      "oracle": "Check loaded segments, zero fill, private backing, argv, stack, surviving descriptor rights and EOF. Reject wrong roles, stale identities, unrelated descriptors, malformed records and premature publication.",
+      "gaps": "Host observations and kernel compilation only. Matched client runtime, live Owner, authenticated IPC, guest memory demand and X.Org remain open."
+    },
+    {
       "id": "AT-INSTALLED-PARTITION",
       "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
       "owner": "kernel and sys-init",
