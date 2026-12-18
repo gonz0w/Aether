@@ -44,6 +44,10 @@ pub fn firstPage(slot: usize) Error!usize {
 // One selected composition, not a global ordinary-process quota change.
 pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
+// Keep fork slots equal so a copy can reserve the entire parent before
+// publishing a child. The 256-page margin is shared by heap, TLS and mappings.
+pub const desktop_pages = 1536;
+pub const desktop_backing_pages = 8192 + process_count * desktop_pages + 128;
 pub const mawk_owner_pages = 192;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {

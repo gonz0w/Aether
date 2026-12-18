@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-DESKTOP.md": {
+      "status": "experimental-reference",
+      "validation": "Run the focused desktop loader and Owner host checks with the actual fvwm3 and FvwmMFL images.",
+      "gap": "Guest Owner loop, matched runtime integration, installation and target qualification remain open."
+    },
     "docs/NATIVE-OFFLINE-INSTALL.md": {
       "status": "experimental-reference",
       "validation": "Pair inventory with a confirmed GPT claim on the same target. Require verified root creation, cold read, EFI stage, installed save and disk-only readback.",

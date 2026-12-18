@@ -14,6 +14,7 @@ pub const init_magic = "AENFS003";
 pub const owner_data_magic = "AENFS004";
 pub const owner_stack_magic = "AENFS005";
 pub const application_magic = "AENFS006";
+pub const desktop_magic = "AENFS020";
 pub const operator_note_magic = "AENFS007";
 pub const bytecount_magic = "AENFS008";
 pub const hash_magic = "AENFS009";
@@ -36,6 +37,8 @@ pub const mawk_application_envelope_limit: u64 = 64 + elf.large_limits.file_byte
 // Outer/header + existing engine + three selected apps + existing ABI31 Owner.
 pub const application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.owner_stack_code_limit;
+pub const desktop_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
+    3 * elf.desktop_limits.file_bytes + roles.owner_stack_code_limit;
 pub const external_application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.zsh_external_owner_code_limit;
 pub const home_redirection_application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
@@ -66,6 +69,9 @@ pub fn parseOwnerStack(raw: []const u8) Error!Bundle {
 }
 pub fn parseApplication(raw: []const u8) Error!Bundle {
     return parseSelected(raw, .application);
+}
+pub fn parseDesktop(raw: []const u8) Error!Bundle {
+    return parseSelected(raw, .desktop);
 }
 // The input magic cannot select its own larger Owner allowance.
 pub fn parseExternalApplication(raw: []const u8) Error!Bundle {
@@ -160,12 +166,13 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
     _ = (if (profile == .choice_development) import_reference.parseChoiceDevelopment else if (profile == .disk_development) import_reference.parseDiskDevelopment else if (profile == .cc_development) import_reference.parseCcDevelopment else if (profile == .make_development) import_reference.parseMakeDevelopment else if (profile == .development) import_reference.parseDevelopment else reference_contract.parse)(reference) catch return error.InvalidComposition;
     return .{ .engine = engine_bytes, .engine_entropy = raw[24..56], .session = bundle, .boot_reference = reference };
 }
-const Profile = enum { conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };
+const Profile = enum { desktop, conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };
 fn parseSelected(raw: []const u8, comptime profile: Profile) Error!Bundle {
     const init_owner = profile != .conformance;
     const application = profile == .bytecount_application or profile == .application or profile == .external_application or profile == .home_redirection_application or profile == .operator_note_application;
-    const limit: usize = if (profile == .bytecount_application) roles.bytecount_owner_code_limit else if (profile == .operator_note_application) roles.zsh_operator_note_owner_code_limit else if (profile == .home_redirection_application) roles.zsh_home_redirection_owner_code_limit else if (profile == .external_application) roles.zsh_external_owner_code_limit else if (profile == .owner_stack or profile == .application) roles.owner_stack_code_limit else if (init_owner) 16384 else roles.controller_limit;
+    const limit: usize = if (profile == .bytecount_application) roles.bytecount_owner_code_limit else if (profile == .operator_note_application) roles.zsh_operator_note_owner_code_limit else if (profile == .home_redirection_application) roles.zsh_home_redirection_owner_code_limit else if (profile == .external_application) roles.zsh_external_owner_code_limit else if (profile == .owner_stack or profile == .application or profile == .desktop) roles.owner_stack_code_limit else if (init_owner) 16384 else roles.controller_limit;
     const selected_magic = switch (profile) {
+        .desktop => desktop_magic,
         .conformance => magic,
         .init => init_magic,
         .owner_data => owner_data_magic,
@@ -177,7 +184,7 @@ fn parseSelected(raw: []const u8, comptime profile: Profile) Error!Bundle {
     if (raw.len < 48 or !std.mem.eql(u8, raw[0..8], selected_magic)) return error.InvalidComposition;
     const engine: usize = std.mem.readInt(u32, raw[8..12], .little);
     const session: usize = std.mem.readInt(u32, raw[12..16], .little);
-    const image_limit: usize = if (application) elf.application_limits.file_bytes else 1024 * 1024;
+    const image_limit: usize = if (profile == .desktop) elf.desktop_limits.file_bytes else if (application) elf.application_limits.file_bytes else 1024 * 1024;
     if (engine == 0 or engine > elf.large_limits.file_bytes or
         session < 112 or session > 112 + 3 * image_limit + limit or
         raw.len != 48 + engine + session) return error.InvalidComposition;
@@ -185,11 +192,11 @@ fn parseSelected(raw: []const u8, comptime profile: Profile) Error!Bundle {
     const image = elf.parseWithLimits(bytes, elf.large_limits) catch return error.InvalidComposition;
     launch.layout(&image) catch return error.InvalidComposition;
     const nested = raw[48 + engine ..];
-    if (!std.mem.eql(u8, nested[0..8], if (application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009")) return error.InvalidComposition;
-    const bundle = (if (profile == .bytecount_application) launch.bytecountApplicationBundle(nested) else if (profile == .operator_note_application) launch.operatorNoteApplicationBundle(nested) else if (profile == .home_redirection_application) launch.homeRedirectionApplicationBundle(nested) else if (profile == .external_application) launch.externalApplicationBundle(nested) else if (profile == .application) launch.applicationBundle(nested) else if (profile == .owner_stack) launch.ownerStackBundle(nested) else launch.pipelineBundle(nested)) catch return error.InvalidComposition;
+    if (!std.mem.eql(u8, nested[0..8], if (profile == .desktop) "AENMX013" else if (application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009")) return error.InvalidComposition;
+    const bundle = (if (profile == .desktop) launch.desktopBundle(nested) else if (profile == .bytecount_application) launch.bytecountApplicationBundle(nested) else if (profile == .operator_note_application) launch.operatorNoteApplicationBundle(nested) else if (profile == .home_redirection_application) launch.homeRedirectionApplicationBundle(nested) else if (profile == .external_application) launch.externalApplicationBundle(nested) else if (profile == .application) launch.applicationBundle(nested) else if (profile == .owner_stack) launch.ownerStackBundle(nested) else launch.pipelineBundle(nested)) catch return error.InvalidComposition;
     if (bundle.supervisor.len > limit) return error.InvalidComposition;
     for (bundle.images) |process_bytes| {
-        const process_image = (if (application) elf.parseApplication(process_bytes) else elf.parse(process_bytes)) catch return error.InvalidComposition;
+        const process_image = (if (profile == .desktop) elf.parseDesktop(process_bytes) else if (application) elf.parseApplication(process_bytes) else elf.parse(process_bytes)) catch return error.InvalidComposition;
         launch.layout(&process_image) catch return error.InvalidComposition;
     }
     return .{ .engine = bytes, .engine_entropy = raw[16..48], .session = bundle };
@@ -570,4 +577,109 @@ test "Make application envelope uses its own version and exact complete four-row
     _ = try parseDevelopmentApplication(disk);
     try std.testing.expectError(error.InvalidComposition, parseInstalledApplication(disk));
     try std.testing.expectError(error.InvalidComposition, parseDiskApplication(disk));
+}
+
+test "desktop outer selection validates every cache and unchanged engine framing" {
+    const Fixture = struct {
+        fn image(address: u64, memsz: u64) [4096]u8 {
+            var bytes = [_]u8{0} ** 4096;
+            @memcpy(bytes[0..8], "\x7fELF\x02\x01\x01\x00");
+            std.mem.writeInt(u16, bytes[16..18], 2, .little);
+            std.mem.writeInt(u16, bytes[18..20], 62, .little);
+            std.mem.writeInt(u32, bytes[20..24], 1, .little);
+            std.mem.writeInt(u64, bytes[24..32], address + 512, .little);
+            std.mem.writeInt(u64, bytes[32..40], 64, .little);
+            std.mem.writeInt(u16, bytes[52..54], 64, .little);
+            std.mem.writeInt(u16, bytes[54..56], 56, .little);
+            std.mem.writeInt(u16, bytes[56..58], 4, .little);
+            const headers = [_][8]u64{
+                .{ 6, 4, 64, address + 64, address + 64, 224, 224, 8 },
+                .{ 1, 5, 0, address, address, 4096, memsz, 4096 },
+                .{ 7, 4, 768, address + 768, address + 768, 4, 4, 4 },
+                .{ 0x6474e551, 6, 0, 0, 0, 0, 0, 16 },
+            };
+            for (headers, 0..) |header, i| {
+                const offset = 64 + i * 56;
+                std.mem.writeInt(u32, bytes[offset..][0..4], @intCast(header[0]), .little);
+                std.mem.writeInt(u32, bytes[offset + 4 ..][0..4], @intCast(header[1]), .little);
+                for (header[2..], 0..) |value, j| std.mem.writeInt(u64, bytes[offset + 8 + j * 8 ..][0..8], value, .little);
+            }
+            return bytes;
+        }
+    };
+    var raw = [_]u8{0} ** (48 + 4096 + 112 + 3 * 4096 + 1);
+    @memcpy(raw[0..8], desktop_magic);
+    std.mem.writeInt(u32, raw[8..12], 4096, .little);
+    std.mem.writeInt(u32, raw[12..16], 112 + 3 * 4096 + 1, .little);
+    @memset(raw[16..48], 0x21);
+    const small = Fixture.image(0x200000, 4096);
+    @memcpy(raw[48..][0..4096], &small);
+    const nested = raw[48 + 4096 ..];
+    @memcpy(nested[0..8], "AENMX013");
+    for (0..3) |i| std.mem.writeInt(u32, nested[8 + i * 4 ..][0..4], 4096, .little);
+    nested[20] = 1;
+    @memset(nested[32..112], 0x42);
+    for (0..3) |i| @memcpy(nested[112 + i * 4096 ..][0..4096], &small);
+    const parsed = try parseDesktop(&raw);
+    try std.testing.expectEqualSlices(u8, raw[16..48], parsed.engine_entropy);
+    try std.testing.expectEqualSlices(u8, nested[32..112], parsed.session.entropy);
+    try std.testing.expectEqual(@as(u64, 48 + elf.large_limits.file_bytes + 112 + 3 * elf.desktop_limits.file_bytes + roles.owner_stack_code_limit), desktop_envelope_limit);
+    try std.testing.expectError(error.InvalidComposition, parseApplication(&raw));
+    try std.testing.expectError(error.InvalidComposition, parseOwnerStack(&raw));
+    try std.testing.expectError(error.InvalidComposition, parse(&raw));
+    for (0..3) |i| {
+        const bytes = nested[112 + i * 4096 ..][0..4096];
+        @memcpy(bytes, &Fixture.image(0x200000, 1264 * 4096));
+        _ = try parseDesktop(&raw);
+        @memcpy(bytes, &Fixture.image(0x200000, 1265 * 4096));
+        try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+        @memcpy(bytes, &Fixture.image(0x7ff000, 4096));
+        _ = try parseDesktop(&raw);
+        @memcpy(bytes, &Fixture.image(0x7ff000, 4097));
+        try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+        @memcpy(bytes, &small);
+        bytes[124] = 7;
+        try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+        @memcpy(bytes, &small);
+    }
+    for ([_][]const u8{ "AENMX010", "AENMX011", "AENMX012" }) |tag| {
+        @memcpy(nested[0..8], tag);
+        try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+    }
+    @memcpy(nested[0..8], "AENMX013");
+    for ([_][]const u8{ owner_stack_magic, application_magic, import_magic }) |tag| {
+        @memcpy(raw[0..8], tag);
+        try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+    }
+    @memcpy(raw[0..8], desktop_magic);
+    raw[48] = 0;
+    try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+    @memcpy(raw[48..][0..4096], &Fixture.image(0x10000000, 4096));
+    try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+    @memcpy(raw[48..][0..4096], &small);
+    for ([_]usize{ 8, 12 }) |at| {
+        const saved = std.mem.readInt(u32, raw[at..][0..4], .little);
+        for ([_]u32{ 0, std.math.maxInt(u32) }) |length| {
+            std.mem.writeInt(u32, raw[at..][0..4], length, .little);
+            try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+        }
+        std.mem.writeInt(u32, raw[at..][0..4], saved, .little);
+    }
+    for (0..48) |length| try std.testing.expectError(error.InvalidComposition, parseDesktop(raw[0..length]));
+    try std.testing.expectError(error.InvalidComposition, parseDesktop(raw[0 .. raw.len - 1]));
+    nested[24] = 1;
+    try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
+    nested[24] = 0;
+    // A desktop selector does not inherit later, larger Owner code allowances.
+    const larger = try std.testing.allocator.alloc(u8, raw.len - 1 + roles.owner_stack_code_limit + 1);
+    defer std.testing.allocator.free(larger);
+    @memset(larger, 0);
+    @memcpy(larger[0..raw.len], &raw);
+    const exact = larger[0 .. larger.len - 1];
+    std.mem.writeInt(u32, exact[12..16], @intCast(exact.len - 48 - 4096), .little);
+    std.mem.writeInt(u32, exact[48 + 4096 + 20 ..][0..4], roles.owner_stack_code_limit, .little);
+    _ = try parseDesktop(exact);
+    std.mem.writeInt(u32, larger[12..16], @intCast(larger.len - 48 - 4096), .little);
+    std.mem.writeInt(u32, larger[48 + 4096 + 20 ..][0..4], roles.owner_stack_code_limit + 1, .little);
+    try std.testing.expectError(error.InvalidComposition, parseDesktop(larger));
 }
