@@ -45,6 +45,16 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Frozen R1 public runner
+
+For [#390](https://github.com/gonz0w/Aether/issues/390#issuecomment-7841957770),
+Cam approved the [two reviewed offline runner boots](sys-init/docs/R1-CANDIDATE.md#check-the-public-runner-on-the-frozen-image).
+Use one fresh disposable QEMU pool for `runner-seed` and `runner-cold`.
+Check the stopped writer export and bind its digest before reuse. Keep
+the 330-second workload and 360-second total limits per boot. Stop at the
+first unexpected result. No retries, physical disks, host mounts, network
+or publication.
+
 ## Frozen R1 workflow qualification
 
 For [#388](https://github.com/gonz0w/Aether/issues/388#issuecomment-7840554442),

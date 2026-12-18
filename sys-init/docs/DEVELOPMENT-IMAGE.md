@@ -811,6 +811,11 @@ python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
   --with-cc --qemu "$qemu" --check runner-cold
 ```
 
+For the [combined frozen candidate](R1-CANDIDATE.md#check-the-public-runner-on-the-frozen-image),
+pass both `--with-cc` and `--with-terminal` on both boots. The last clean
+export must be the matching `runner-seed` result. A manual session or a
+package check cannot supply it.
+
 The [extended runner checks](../../docs/R1-EXTENDED-CHECKS.md) describe
 the expected slot order, memory accounting and cleanup records for these
 two scripts. If verification fails, keep the first failure and stop before

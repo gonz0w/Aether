@@ -2,6 +2,7 @@
 """Public home runner results, exact child lifecycle and stopped disk continuity."""
 import copy
 import importlib
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -145,6 +146,66 @@ class DevelopmentRunner(unittest.TestCase):
         self.assertIn('runner-seed', runner.CC_SEEDS)
         self.assertNotIn('runner-cold', runner.CC_SEEDS)
         self.assertFalse(any(b'pkg import' in s for s in runner.CC_INPUTS['runner-seed']))
+
+    def test_combined_cold_dispatch_requires_the_checked_runner_seed(self):
+        class SnapshotReached(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            session = root / 'session'
+            session.mkdir(mode=0o700)
+            latest = session / 'boot-1'
+            latest.mkdir()
+            disk = session / 'native-namespace.raw'
+            disk.write_bytes(b'disk')
+            image = root / 'image'
+            image.mkdir()
+            (image / 'envelope.bin').write_bytes(b'AENFS018')
+            qemu = root / 'qemu'
+            qemu.write_bytes(b'tool')
+            report = dict(iso_sha256='a'*64, envelope_sha256='c'*64)
+            args = SimpleNamespace(session=session, check='runner-cold', fixture=None,
+                                   qemu=qemu)
+            raw = b'AETHER TTY SESSION v=1\n' + uart('runner-seed')
+            observed = runner.check_combined(raw, 'runner-seed', host('runner-seed'))
+            prior = dict(mode='runner-seed', role='development-cc-terminal', status='passed',
+                         iso='a'*64, disk=runner.boot.identity(disk), after='b'*64,
+                         observed=observed, transport=host('runner-seed'))
+            version = runner.boot.read_json(runner.ROOT / 'boot/dependencies.json')['qemu']
+            cases = [('matching', prior)]
+            for key, value in [('mode', 'local-cold'), ('status', 'failed'),
+                               ('iso', 'd'*64), ('disk', [0, 0])]:
+                cases.append((key, prior | {key: value}))
+            for key, value in [('reclaims', 8), ('descendants', 6), ('last_status', 23),
+                               ('output', 'wrong'), ('mode_cleanup', 1), ('clean_halt', False)]:
+                cases.append((key, prior | dict(observed=prior['observed'] | {key: value})))
+            cases.append(('missing detail', prior | dict(observed={k: v for k, v in observed.items()
+                                                                   if k != 'mode_cleanup'})))
+            cases.append(('stale latest', prior))
+            for key in ('group_absent', 'capture_complete', 'host_stop_confirmed', 'stdout_eof', 'stderr_eof'):
+                cases.append((key, prior | dict(transport=prior['transport'] | {key: False})))
+            for name, previous in cases:
+                with self.subTest(name=name):
+                    encoded = json.dumps(previous).encode()
+                    (session / 'export.json').write_bytes(encoded)
+                    (latest / 'result.json').write_bytes(b'{}' if name == 'stale latest' else encoded)
+                    with patch.object(runner.boot, 'checked', side_effect=lambda path, pin: path), \
+                            patch.object(runner.subprocess, 'check_output',
+                                         return_value=('QEMU emulator version ' + version).encode()), \
+                            patch.object(runner.boot, 'written_native_media_snapshot',
+                                         side_effect=SnapshotReached) as snap, \
+                            patch.object(runner, 'capture') as capture:
+                        with self.assertRaises(SnapshotReached if name == 'matching' else ValueError):
+                            runner.run_selected(args, image, report, None, 'development-cc-terminal')
+                        if name == 'matching':
+                            snap.assert_called_once_with(disk, 'b'*64)
+                        else:
+                            snap.assert_not_called()
+                        capture.assert_not_called()
+                    self.assertEqual((session / 'export.json').read_bytes(), encoded)
+                    self.assertEqual(disk.read_bytes(), b'disk')
+                    self.assertFalse((session / 'boot-2').exists())
 
     def test_cold_requires_passed_matching_writer_and_known_stop(self):
         with tempfile.TemporaryDirectory() as folder:
