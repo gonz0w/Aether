@@ -207,6 +207,49 @@ infer safety from a version string, missing reports or a passing build.
   terms and the [Limine advisory feed](https://github.com/Limine-Bootloader/Limine/security/advisories)
   at the release decision. No release signer or toolchain upgrade is selected.
 
+## Check the public runner on the frozen image
+
+Use the launcher from the review checkout with the [frozen build](#prepare-two-builds).
+The host launcher validates the previous session. It is separate from the
+system checkout that supplies the ISO. Keep both revisions in the evidence.
+
+Use absolute paths. Set `$qemu` to the reviewed executable and `$session` to
+a new private session path under an existing private directory. Use the
+review checkout's pinned firmware. Verify the fixture digest, interpreter,
+launcher, image report and ISO against the reviewed plan before boot.
+These commands require separate approval and independent review.
+
+```sh
+base="$checkout/userland/build/r1"
+cmp sys-init/docs/r1-combined-outputs.json "$base/candidate-record.json" || exit 1
+python3 -B sys-init/scripts/run-development.py "$base/combined/iso" "$session" \
+  --with-cc --with-terminal --check runner-seed --qemu "$qemu" \
+  --fixture "$inputs/source-inputs/testpool_zstd.tar.gz"
+```
+
+Stop if the writer fails. Verify that the latest result and `export.json`
+agree on the runner seed, ISO, disk identity, stopped disk digest and clean
+shutdown. Require a complete capture, a confirmed host stop, no remaining
+process group and no hangup. The seed must report seven descendants, nine
+reclaims, the expected output and final status 126. Only then use the same
+session without a fixture.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$base/combined/iso" "$session" \
+  --with-cc --with-terminal --check runner-cold --qemu "$qemu"
+```
+
+The seed checks help, version, usage and selection errors. It compiles a
+program that reads standard input and returns 23, rejects missing and
+malformed programs, then replaces the program with one that returns 126.
+The cold check must run the saved program twice, with and without `--`.
+Both invocations must print `runner arguments and input` through redirected
+output and preserve exit status 126. Four processes must be reclaimed.
+Check all seven [cleanup phases](../../docs/R1-EXTENDED-CHECKS.md) per
+process on both boots. A status alone cannot distinguish a program exit
+from a launch failure. Keep the existing per-boot limits of 330 seconds
+for work and 360 seconds overall. Stop on any mismatch.
+
 ## Check package recovery on the frozen image
 
 Use a fresh build as above. From the review checkout compare the complete

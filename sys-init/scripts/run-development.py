@@ -1605,13 +1605,20 @@ def check_local(text, mode, transport, children):
     return dict(export='confirmed', clean_halt=True, reclaims=children + 2, descendants=children)
 
 
-def runner_continuity(previous, report, disk):
-    require(previous.get('mode') == 'runner-seed' and previous.get('status') == 'passed'
-            and previous.get('iso') == report['iso_sha256'] and previous.get('disk') == boot.identity(disk)
-            and previous.get('observed') == dict(export='confirmed', clean_halt=True, reclaims=9,
-                descendants=7, last_status=126, output=RUNNER_TEXT.decode()),
-            'runner cold requires the checked writer export')
+def runner_continuity(previous, report, disk, *, combined=False):
+    observed = dict(export='confirmed', clean_halt=True, reclaims=9,
+                    descendants=7, last_status=126, output=RUNNER_TEXT.decode())
     transport = previous.get('transport', {})
+    if combined:
+        observed['mode_cleanup'] = 0
+    require(previous.get('mode') == 'runner-seed' and previous.get('observed') == observed,
+            'runner cold requires the checked writer export')
+    if combined:
+        require(transport.get('stdout_eof') and transport.get('stderr_eof'),
+                'runner writer capture incomplete')
+        return combined_continuity(previous, report, disk)
+    require(previous.get('status') == 'passed' and previous.get('iso') == report['iso_sha256']
+            and previous.get('disk') == boot.identity(disk), 'runner cold requires the checked writer export')
     require(transport.get('status') == 'complete' and transport.get('host_stop_confirmed')
             and transport.get('group_absent') and transport.get('capture_complete')
             and transport.get('terminal') == 'halt', 'runner writer cleanup unconfirmed')
@@ -2124,8 +2131,9 @@ def run_selected(args, image, report, configured, role):
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
-            before = (combined_continuity(previous, report, disk) if role == 'development-cc-terminal' else
-                      runner_continuity(previous, report, disk) if mode == 'runner-cold' else
+            before = (runner_continuity(previous, report, disk,
+                                        combined=role == 'development-cc-terminal') if mode == 'runner-cold' else
+                      combined_continuity(previous, report, disk) if role == 'development-cc-terminal' else
                       truncate_continuity(previous, report, disk) if mode == 'truncate-cold' else
                       boot.written_native_media_snapshot(disk, previous['after']))
         if make_pins is not None:
