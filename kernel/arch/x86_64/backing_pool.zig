@@ -258,7 +258,7 @@ test "desktop reserves only service partitions alongside the shared pool" {
     const engine = try Partition.filesystemDesktop(0, 7);
     const owner = try Partition.filesystemDesktop(6, 7);
     try std.testing.expectEqual(shared.first, engine.first + engine.count);
-    try std.testing.expectEqual(shared.first + shared.capacity, owner.first);
+    try std.testing.expectEqual(shared.first + shared.initial, owner.first);
     try std.testing.expectEqual(geometry.pages, owner.first + owner.count);
     for (1..6) |slot| try std.testing.expectEqual(0, (try Partition.filesystemDesktop(slot, 7)).count);
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(7, 7));

@@ -31,14 +31,21 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
   -Dnative-fs-application-profile=true -Dnative-desktop=true
 ```
 
-The 16,384-page boot pool reserves 8,192 pages for the engine and 128
-for the Owner. All five application slots draw from the remaining 8,064
-frames (31.5 MiB). Each application can use the available pool, including
-capacity left idle by other slots. No application has a guaranteed share.
+The kernel validates the complete boot memory map and selects the largest
+page-aligned usable extent between 1 MiB and 4 GiB. It needs at least
+64 MiB contiguous. It adds half the surplus in whole pages, up to the
+capacity of the kernel's sparse mappings. Fragmented and high RAM do not
+contribute to this pool.
 
-The checked manager used 994 pages, leaving 7,070 free. After three more
-stack pages and replacement of the private child with the 93-page module,
-6,974 remained. Both image counts include a 16-page startup stack.
+The engine keeps 8,192 frames and the Owner keeps 128 in the original
+64 MiB. Five application slots draw from the other 8,064 frames plus the
+extension. This provides 31.5 to 160 MiB (40,960 frames) for applications.
+All slots can use idle capacity. No slot has a guaranteed share.
+
+The host loader uses a 12,160-frame example. The manager used 994 pages.
+After three stack faults, two anonymous pages and replacement of a private
+child with the 93-page module, 11,068 pages remained available. Each
+image count includes a 16-page startup stack.
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
 Page tables, virtual ranges and process slots remain bounded.
@@ -63,14 +70,30 @@ or exhausted resources follow the existing terminal fault path.
 Image, heap, TLS, stack and other resident application pages all use
 the shared pool. The kernel tracks private frames through sparse kernel
 mappings for each slot. The single CPU serializes admission with allocation.
-The free count is a snapshot. Fork needs room for a private copy of all
-resident pages. Exec can reuse the outgoing image's frames after detaching
-it. Unmap, replacement and reclamation clear and verify pages and invalidate
-translations before reuse.
+The initial stack is eager. Its 8 MiB virtual range does not guarantee
+8 MiB of physical memory.
 
-The initial stack and ordinary anonymous mmap remain eager. Kernel copies
-require resident user buffers. An 8 MiB stack reservation does not guarantee
-8 MiB of physical memory. General VM objects and copy-on-write remain under
+## Anonymous mappings
+
+A desktop application reserves virtual addresses, page-table space and
+one unit of capacity per page at mmap time. Query `0x22000` reports
+unreserved capacity in RAX. This equals free physical frames minus
+untouched reservations. The total in R8 is the boot-sized application
+pool. Other mappings or processes can consume the remaining capacity
+between calls. Over-budget requests return ENOMEM without publication.
+
+The first permitted user data access takes a private 4 KiB frame, clears
+it and retries the instruction. A write to a read-only page, instruction
+fetch or access to PROT_NONE cannot allocate a frame. Protection can
+change before or after first access. Kernel copies require resident user
+buffers, so callers must touch new buffers before passing them to syscalls.
+
+Fork reserves the child's full commitment before publication. It copies
+resident data privately and leaves untouched pages absent in the child.
+Exec can reuse the outgoing image's capacity after detachment. Unmap,
+replacement and reclamation cancel unused reservations and scrub and
+verify resident pages before returning their frames. Translation flushes
+precede reuse. General VM objects and copy-on-write remain under
 [VM-01](https://github.com/gonz0w/Aether/issues/31).
 
 ## Launch contract
@@ -140,6 +163,7 @@ partial updates, private copies and clean replacement. To verify the memory
 planner, startup contract, Owner mapping and stack inspector separately, run
 
 ```sh
+zig test kernel/boot_backing.zig
 zig test kernel/arch/x86_64/backing_pool.zig
 zig test kernel/native_memory.zig
 zig test kernel/native_launch.zig
@@ -151,35 +175,43 @@ python3 -B -m unittest discover -s tests -p test_owner_stack_constants.py
 
 Use the [freestanding probe](../tests/desktop_vm/README.md) with the
 pinned boot dependencies, Zig, xorriso, QEMU and Homebrew LLVM and LLD 21.
-Prepare in a fresh ignored directory with other source writers stopped.
-Review the manifest, probe, kernel and launch settings before passing the
-reviewed SHA-256 of `candidate.json` to the one-shot boot command.
+Prepare fresh ignored directories with other source writers stopped.
+Review both manifests, the probe, kernel and launch settings. Set
+`small_digest` and `large_digest` to the independently reviewed SHA-256
+values of the respective `candidate.json` files. Each boot consumes its
+candidate. Stop on any unexpected result before the next boot.
 
 ```sh
 PYTHONPATH=tests python3 -B -m unittest test_desktop_vm
 mkdir -p .tmp
-python3 -B tests/check_desktop_vm.py --prepare .tmp/desktop-vm
-python3 -B tests/check_desktop_vm.py --boot .tmp/desktop-vm --sha256 "$digest"
+python3 -B tests/check_desktop_vm.py --prepare .tmp/vm-small --ram-mib 256
+python3 -B tests/check_desktop_vm.py --prepare .tmp/vm-large --ram-mib 512
+python3 -B tests/check_desktop_vm.py --boot .tmp/vm-small --sha256 "$small_digest"
+python3 -B tests/check_desktop_vm.py --boot .tmp/vm-large --sha256 "$large_digest"
+python3 -B tests/check_desktop_vm.py --compare .tmp/vm-small .tmp/vm-large
 ```
 
 The probe selects `-Dnative-desktop-vm-probe=true` with the desktop profile.
-It runs a minimal supervisor and application on one TCG CPU with 256 MiB,
-disposable firmware variables, no network and no data disk. The harness
-allows 60 seconds and retains the command, serial output and result.
-The guest must resume two non-present stack reads, verify writes, map and
-touch 8 MiB, reject an oversized request, unmap and read zeroed pages on
-reuse. A deliberate guard read must terminate the process with status 142.
-The supervisor must reclaim it and reject the stale handle. The kernel
-requires all 8,064 frames back before reporting `AETHER DESKTOP VM PASS`.
+Each boot uses one TCG CPU, disposable firmware variables, no network and
+no data disk. The harness allows 60 seconds per boot. It requires the
+same kernel and workload with higher application capacity on the larger
+guest. The two processes run concurrently on the single CPU.
+
+The probe checks stack faults, sparse first access, refusal, unmap and
+zeroed reuse. After private copy the supervisor must see both parent and
+child parked after writing the same virtual addresses. They check their
+distinct data after thaw. A guard read and a protected read must each
+terminate with status 142. The supervisor checks both stale handles.
+The kernel requires every frame and reservation returned before reporting
+`AETHER DESKTOP VM PASS`.
 
 ## Remaining integration
 
-Guest verification of concurrent applications, private fork and exec under
-pressure, the real Owner stack high-water mark and live desktop memory
-demand remains open. The boot pool still needs to scale with system memory.
+Guest exec under pressure, measurement of the real Owner stack high-water
+mark and live desktop memory demand remain open.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
 describes descriptor admission and the closed exec request. Live engine
-and IPC scheduling, display and socket descriptors, guest execution of the manager and module, X.Org,
-Go, installation and release qualification remain open.
+and IPC scheduling, display and socket descriptors, guest execution of the
+manager and module, X.Org, Go, installation and release qualification remain open.

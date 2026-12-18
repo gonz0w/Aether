@@ -623,9 +623,9 @@
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel",
       "budget_seconds": 300,
-      "command": "Run zig test kernel/arch/x86_64/backing_pool.zig. Prepare a new candidate with python3 -B tests/check_desktop_vm.py --prepare NEW_DIR and independently review it before --boot NEW_DIR --sha256 DIGEST. One offline QEMU boot, 60 seconds.",
-      "invariants": "Private desktop probe, single CPU, guarded stack, shared frame accounting, zeroed reuse and terminal reclamation.",
-      "oracle": "Require ordered stack faults and application observations, 8 MiB mapping, atomic refusal, unmap and zeroed remap, expected guard fault, stale handle refusal and all 8,064 frames free before kernel completion.",
+      "command": "Run the boot_backing, backing_pool and native_memory Zig tests and test_desktop_vm host controls. Follow docs/NATIVE-DESKTOP.md for tests/check_desktop_vm.py --prepare NEW_DIR --ram-mib SIZE at 256 and 512 MiB. Review both candidates before --boot DIR --sha256 DIGEST. Allow 60 seconds each, then --compare SMALL_DIR LARGE_DIR.",
+      "invariants": "Private desktop probe, single CPU, guarded stack, RAM-sized backing, guaranteed anonymous reservations, private first touch and full reclamation.",
+      "oracle": "Require capacity growth on matched boots, sparse 8 MiB mapping, atomic refusal, zeroed remap, concurrent private writes verified after thaw, expected guard and PROT_NONE faults, stale handle refusal and all frames and reservations returned.",
       "gaps": "Dedicated freestanding supervisor and application. Guest execution of the real desktop and physical hardware qualification remain open."
     },
     {
