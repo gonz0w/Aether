@@ -332,7 +332,7 @@ class ApplicationProfile(unittest.TestCase):
 const std=@import("std");const FsSession=@import("composition");const Map=struct{};
 const combined_profile=true;const combined_application_profile=true;const combined_owner_stack=true;const combined_owner_data=true;const combined_init=true;
 const service_memory=true;const external_backing=true;const pipeline_capacity=true;const combined_operator_note=false;
-const mktemp_reader=false;
+const mktemp_reader=false;const vm_probe=false;
 const loopback=false;const virtio_net=false;const socket_link=false;const firewall=false;const firewall_restart=false;
 const installed_profile=false;const partition_profile=false;const development=false;
 const choice_development=false;const cc_development=false;const disk_development=false;const make_development=false;

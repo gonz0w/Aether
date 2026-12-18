@@ -24,6 +24,7 @@ def harness():
         importEnabled queryEnabled hashLastSlot
     '''.split()
     source = (ROOT / 'tests/desktop_loader.zig').read_text()
+    source = source.replace('// RELEASE_IMAGE', block(native, 'fn releaseImage('))
     source += '\n'.join(block(native, 'fn ' + name + '(') for name in functions)
     return source.replace('@import("../../native_channel.zig")',
                           '@import("kernel/native_channel.zig")')

@@ -31,13 +31,11 @@ pub const Partition = struct {
     }
     pub fn filesystemDesktop(owner: usize, owners: usize) geometry.Error!Partition {
         const roles = @import("native_fs_roles.zig");
-        comptime std.debug.assert(roles.desktop_backing_pages <= geometry.pages);
         if (owners != roles.domain_count or owner >= owners) return error.Invalid;
         if (owner == roles.engine_slot) return filesystemSession(owner, owners);
-        return .{
-            .first = 8192 + (owner - 1) * roles.desktop_pages,
-            .count = if (owner == roles.owner_slot) 128 else roles.desktop_pages,
-        };
+        if (owner == roles.owner_slot) return .{ .first = geometry.pages - 128, .count = 128 };
+        // No private physical extent. Applications have sparse aliases.
+        return .{ .first = 0, .count = 0 };
     }
     pub fn filesystemPackageMawk(owner: usize, owners: usize) geometry.Error!Partition {
         const roles = @import("native_fs_roles.zig");
@@ -255,16 +253,14 @@ test "compiler partition extends only the selected Owner within the fixed pool" 
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(0, 7));
 }
 
-test "desktop gives all five fork peers equal private backing inside the existing pool" {
-    var next: usize = 0;
-    for (0..7) |owner| {
-        const partition = try Partition.filesystemDesktop(owner, 7);
-        try std.testing.expectEqual(next, partition.first);
-        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 6) 128 else 1536), partition.count);
-        next += partition.count;
-    }
-    try std.testing.expectEqual(@as(usize, 16000), next);
-    try std.testing.expectEqual(@as(usize, 384), geometry.pages - next);
+test "desktop reserves only service partitions alongside the shared pool" {
+    const shared = @import("desktop_frames.zig");
+    const engine = try Partition.filesystemDesktop(0, 7);
+    const owner = try Partition.filesystemDesktop(6, 7);
+    try std.testing.expectEqual(shared.first, engine.first + engine.count);
+    try std.testing.expectEqual(shared.first + shared.capacity, owner.first);
+    try std.testing.expectEqual(geometry.pages, owner.first + owner.count);
+    for (1..6) |slot| try std.testing.expectEqual(0, (try Partition.filesystemDesktop(slot, 7)).count);
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(7, 7));
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(1, 11));
 }

@@ -9,6 +9,10 @@ const Channel = @import("kernel/native_channel.zig").Channel;
 const memory = @import("kernel/native_memory.zig");
 const FsRoles = @import("kernel/arch/x86_64/native_fs_roles.zig");
 const arena = memory.Arena(8192);
+const Desktop = @import("kernel/arch/x86_64/desktop_frames.zig");
+const pool_plan = @import("kernel/arch/x86_64/backing_geometry.zig").Plan{ .physical = 0x100000 };
+var frames: Desktop.Frames = .{};
+const vm_probe = false;
 const nx = memory.nx;
 const combined_profile = true;
 const combined_application_profile = true;
@@ -86,6 +90,22 @@ const State = struct {
     import_find: bool = false,
     image_commit: struct { sequence: u64 = 0, image: u64 = 0, pending: bool = false } = .{},
     app_binding: App.Binding = .{},
+    fn shared(s: *const State) bool {
+        return FsRoles.process(backingOwner(s));
+    }
+    fn resident(s: *const State) usize {
+        return arena.used(s.pages);
+    }
+    fn available(_: *const State) usize {
+        return frames.free;
+    }
+    fn claim(s: *State, slot: usize) void {
+        if (s.shared()) frames.claim(pool_plan, backingOwner(s), slot);
+    }
+    fn release(s: *State, slot: usize) void {
+        frames.release(pool_plan, backingOwner(s), slot);
+    }
+    // RELEASE_IMAGE
     fn records(s: *State) []memory.Page {
         return s.pages;
     }
@@ -260,6 +280,7 @@ fn arguments(init: std.process.Init, name: []const u8) ![512]u8 {
     return bytes[0..512].*;
 }
 pub fn main(init: std.process.Init) !void {
+    frames.init();
     const alloc = init.arena.allocator();
     const bundle = try std.Io.Dir.cwd().readFileAlloc(init.io, "test-envelope", alloc, .limited(session.desktop_envelope_limit));
     const parsed = try session.parseDesktop(bundle);
@@ -313,7 +334,14 @@ pub fn main(init: std.process.Init) !void {
     parent.freeze_sequence = 1;
     const fork = Frame{ .rax = 0x23006, .rdi = 0xa001, .rsi = handle(1), .rdx = 2, .r10 = 1, .r8 = channels[2].cap(0), .r9 = channels[3].cap(1) };
     require(desktopOperationAllowed(&fork));
+    const remaining = frames.free;
+    frames.free = parent.count - 1;
     _ = copyOperation(&fork);
+    require(response == -12 and !child.admitted and child.generation == 0 and parent.frozen);
+    require(frames.free == parent.count - 1);
+    frames.free = remaining;
+    _ = copyOperation(&fork);
+    require(frames.free == remaining - parent.count);
     require(response == handle(2) and child.admitted and !parent.frozen);
     checkFork(parent, child);
     child.frozen = true;
@@ -336,6 +364,7 @@ pub fn main(init: std.process.Init) !void {
     require(byte(parent, first_touch, false).?.* == 0x5a);
     _ = execOperation(&exec);
     require(response == 0 and child.frozen and !desktopOperationAllowed(&exec));
+    require(frames.free == remaining - child.count);
     try checkStack(child, &module, &second_image, 0);
     try checkStack(parent, &manager, &service_image, 3);
     require(byte(child, first_touch, false) == null and byte(parent, first_touch, false).?.* == 0x5a);
@@ -353,6 +382,11 @@ pub fn main(init: std.process.Init) !void {
     active = 2;
     require(desktopStackFault(4, first_touch));
     require(byte(child, first_touch, false).?.* == 0 and byte(parent, first_touch, false).?.* == 0x5a);
+    require(frames.free == remaining - child.count);
+    child.releaseImage();
+    require(frames.free == remaining);
+    parent.releaseImage();
+    require(frames.free == Desktop.capacity);
     std.debug.print("PASS demand-zero stack, guards, quotas, private fork and clean exec\n", .{});
     std.debug.print("PASS desktop launch, private copy, module exec, image bytes, stacks, receipt and publish\n", .{});
 }

@@ -440,6 +440,9 @@ const combined_init = @hasDecl(@import("build_options"), "native_fs_session_init
 const combined_owner_data = @hasDecl(@import("build_options"), "native_fs_owner_data") and @import("build_options").native_fs_owner_data;
 const combined_owner_stack = @hasDecl(@import("build_options"), "native_fs_owner_stack") and @import("build_options").native_fs_owner_stack;
 const combined_operator_note = @hasDecl(@import("build_options"), "native_zsh_operator_note") and @import("build_options").native_zsh_operator_note;
+const Desktop = @import("desktop_frames.zig");
+const vm_probe = @hasDecl(@import("build_options"), "native_desktop_vm_probe") and @import("build_options").native_desktop_vm_probe;
+var frames: if (desktop_profile) Desktop.Frames else void = if (desktop_profile) .{} else {};
 const desktop_profile = @hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop;
 comptime {
     if (desktop_profile) {
@@ -543,6 +546,51 @@ const State = struct {
     generation: u64 = 0,
     status: u64 = 0,
     terminal_kind: u64 = 0,
+    fn shared(s: *const State) bool {
+        return desktop_profile and FsRoles.process(backingOwner(s));
+    }
+    fn bindWindow(s: *State) void {
+        const pointer: [*]align(4096) [4096]u8 = @ptrFromInt(Desktop.alias(backingOwner(s)));
+        s.backing = pointer[0..Desktop.capacity];
+    }
+    fn resident(s: *const State) usize {
+        return arena.used(if (service_memory) s.pages else &s.pages);
+    }
+    fn available(s: *const State) usize {
+        if (desktop_profile and s.shared()) return frames.free;
+        return s.pages.len - s.resident();
+    }
+    fn claim(s: *State, slot: usize) void {
+        if (!desktop_profile or !s.shared()) return;
+        frames.claim(backing_pool.plan, backingOwner(s), slot);
+        invalidate(&s.backing[slot]);
+    }
+    fn invalidate(page: *[4096]u8) void {
+        asm volatile ("invlpg (%[page])"
+            :
+            : [page] "r" (page),
+            : .{ .memory = true });
+    }
+    fn release(s: *State, slot: usize) void {
+        if (!desktop_profile or !s.shared()) return;
+        frames.release(backing_pool.plan, backingOwner(s), slot);
+        invalidate(&s.backing[slot]);
+    }
+    // Caller detached this image and flushed the local translations.
+    // Only resident ledger entries have kernel aliases in this profile.
+    fn releaseImage(s: *State) void {
+        require(s.shared());
+        for (s.pages[0..s.count], 0..) |page, i| {
+            if (page.address == 0) continue;
+            @memset(&s.backing[i], 0);
+            require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, &s.backing[i]), 0));
+            s.release(i);
+        }
+        if (vm_probe) {
+            var note: [96]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE VM release slot={d} free={d}\n", .{ backingOwner(s), frames.free }) catch unreachable);
+        }
+    }
     fn payload(s: *State) (if (service_memory) []align(4096) [4096]u8 else *align(4096) Payload) {
         return if (external_backing) s.backing else &s.backing;
     }
@@ -601,11 +649,17 @@ fn bindRecords(state: *State) void {
     if (!service_memory) return;
     const owner = backingOwner(state);
     state.pages = if (owner == 0) &service_records else if (combined_application_profile and FsRoles.process(owner)) &application_records[owner - 1] else &small_records[if (combined_application_profile) 0 else owner - 1];
-    require(state.pages.len == backing_partitions[owner].count);
+    if (@hasDecl(State, "shared") and @hasDecl(FsRoles, "desktop_pages") and state.shared()) {
+        require(state.pages.len == FsRoles.desktop_pages and backing_partitions[owner].count == 0);
+    } else require(state.pages.len == backing_partitions[owner].count);
 }
 fn bindPayload(state: *State, address: usize) void {
     if (!external_backing) return;
     if (service_memory) {
+        if (@hasDecl(State, "shared") and state.shared()) {
+            state.bindWindow();
+            return;
+        }
         const pointer: [*]align(4096) [4096]u8 = @ptrFromInt(address);
         state.backing = pointer[0..backing_partitions[backingOwner(state)].count];
     } else state.backing = @ptrFromInt(address);
@@ -634,6 +688,16 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
     }
     backing_pool.initialize(plan, physical);
+    if (desktop_profile) {
+        frames.init();
+        // Remove direct writable aliases before loading any process.
+        for (Desktop.first..Desktop.first + Desktop.capacity) |i| backing_pool.pts[i / 512][i % 512] = 0;
+        var directory: usize = geometry.leaves;
+        for (&frames.leaves) |*window| for (window) |*table| {
+            backing_pool.pd[directory] = phys(table) | 3;
+            directory += 1;
+        };
+    }
     const bytes: [*]u8 = @ptrFromInt(backing_boot_alias);
     @memset(bytes[0..geometry.bytes], 0xa5);
     @memset(bytes[0..geometry.bytes], 0);
@@ -671,12 +735,19 @@ fn resetState(state: *State) void {
     }
 }
 fn backingFrame(state: *const State, index: usize) u64 {
+    if (desktop_profile and state.shared()) return frames.frame(backingOwner(state), index);
     if (!external_backing) return phys(&state.backing[index]);
     return backing_partitions[backingOwner(state)].frame(backing_pool.plan, index) catch @panic("native backing frame outside owner");
 }
 fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool) void {
     if (external_backing) {
         if (!writable and @import("build_options").native_backing_skip_alias_ro) return;
+        if (desktop_profile and owner.shared()) {
+            const pte = frames.entry(backingOwner(owner), index);
+            require(pte.* & 1 != 0);
+            pte.* = if (writable) pte.* | 2 else pte.* & ~@as(u64, 2);
+            return;
+        }
         const partition = backing_partitions[backingOwner(owner)];
         require(index < partition.count);
         backing_pool.writable(partition.first + index, writable);
@@ -686,6 +757,7 @@ fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool)
     }
 }
 fn backingAliasEntry(mapping: *const State, owner: *const State, index: usize) u64 {
+    if (desktop_profile and owner.shared()) return frames.entry(backingOwner(owner), index).*;
     if (external_backing) {
         const partition = backing_partitions[backingOwner(owner)];
         require(index < partition.count);
@@ -931,6 +1003,7 @@ fn addPage(s: *State, a: usize, flags: u64) void {
         s.pd[pd_index] = phys(&s.pts[n]) | 7;
         break :blk n;
     };
+    if (@hasDecl(State, "claim")) s.claim(s.count);
     s.pts[t][a / 4096 % 512] = backingFrame(s, s.count) | flags;
     s.pages[s.count] = .{ .address = a, .flags = flags };
     s.count += 1;
@@ -1088,6 +1161,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         for (&channels) |*channel| channel.sustained = true;
     }
     block_regions = std.mem.eql(u8, envelope[0..8], "AENBD002") or (service_channel and std.mem.eql(u8, envelope[0..8], service_magic));
+    if (vm_probe) block_regions = false;
     block_profile = block_regions or std.mem.eql(u8, envelope[0..8], "AENBD001");
     pipeline_session = session_lifecycle or std.mem.eql(u8, envelope[0..8], "AENMX007") or std.mem.eql(u8, envelope[0..8], "AENMX008");
     pipeline_console = session_lifecycle or std.mem.eql(u8, envelope[0..8], "AENMX006") or std.mem.eql(u8, envelope[0..8], "AENMX008");
@@ -1221,7 +1295,12 @@ pub fn exception(frame: *const Frame) *const Frame {
             : [address] "=r" (-> usize),
         );
         // select reloads CR3 and resumes at the saved faulting instruction.
-        if (desktopStackFault(frame.error_code, fault)) return select();
+        const accepted = desktopStackFault(frame.error_code, fault);
+        if (vm_probe) {
+            var note: [100]u8 = undefined;
+            serial.write(if (accepted) std.fmt.bufPrint(&note, "NATIVE VM fault slot={d} page={x}\n", .{ active, fault & ~@as(usize, 4095) }) catch unreachable else std.fmt.bufPrint(&note, "NATIVE VM denied slot={d} address={x}\n", .{ active, fault }) catch unreachable);
+        }
+        if (accepted) return select();
     }
     if (frame.vector != 129) {
         var b: [128]u8 = undefined;
@@ -2215,7 +2294,8 @@ fn imagePreflight(s: *const State, image: *const elf.Image) bool {
     launch.layout(image) catch return false;
     if (combined_application_profile and FsRoles.process(backingOwner(s))) {
         if (@hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop) {
-            if (count > elf.desktop_limits.pages) return false;
+            // Exec may reuse its own resident frames after detachment.
+            if (count > elf.desktop_limits.pages or count > s.available() + s.resident()) return false;
             elf.desktopWindow(image) catch return false;
             return true;
         }
@@ -2225,8 +2305,8 @@ fn imagePreflight(s: *const State, image: *const elf.Image) bool {
     return true;
 }
 fn copyPreflight(source: *const State, child: *const State) bool {
-    // The five application slots have equal private pools. No source can borrow
-    // another role's metadata/backing, including the ungranted reservation tail.
+    // No child metadata or mappings are published on pool exhaustion.
+    if (@hasDecl(State, "shared") and source.shared() and source.resident() > child.available()) return false;
     if (source.pages.len != child.pages.len or source.backing.len != source.pages.len or child.backing.len != child.pages.len or
         source.count > source.pages.len or source.pt_count > source.pts.len or source.pt_count > child.pts.len) return false;
     return true;
@@ -2313,7 +2393,7 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
     if (@import("build_options").native_memory) {
         var budget: [120]u8 = undefined;
         const used = arena.used(s.records());
-        serial.write(std.fmt.bufPrint(&budget, "NATIVE MEMORY admitted slot={d} generation={d} used={d} remaining={d}\n", .{ instance, s.generation, used, s.pages.len - used }) catch "native memory budget\n");
+        serial.write(std.fmt.bufPrint(&budget, "NATIVE MEMORY admitted slot={d} generation={d} used={d} remaining={d}\n", .{ instance, s.generation, used, s.available() }) catch "native memory budget\n");
     }
 }
 
@@ -2724,6 +2804,15 @@ fn control(frame: *const Frame) *const Frame {
         return select();
     }
     if (frame.rax == 0x20006) {
+        if (vm_probe) {
+            const app = &states[1];
+            require(frame.rdi == 100 and reclaimed == 1 and frames.free == Desktop.capacity);
+            require(app.terminal_kind == 2 and app.status == 142 and app.output_count == 32);
+            for (0..4) |i| require(app.output[i * 8] == 101 + i);
+            for (states[0..workerCount()]) |*worker| require(!worker.admitted);
+            serial.write("AETHER DESKTOP VM PASS\n");
+            serial.halt();
+        }
         if (lifecycleEnabled()) {
             result(caller, -38);
             return select();
@@ -2843,12 +2932,17 @@ fn control(frame: *const Frame) *const Frame {
             s.root[0] = 0;
             aliases(s, true); // Current CR3 reload also flushes the detached local domain.
             nativeCleanupTrace(slot, 4);
-            if (!@import("build_options").native_skip_zero) for (s.payload()) |*page| {
-                @memset(page, 0);
-            };
-            nativeCleanupTrace(slot, 5);
-            // Page alignment/geometry permit a complete word scan with no tail.
-            for (s.payload()) |*page| require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, page), 0));
+            if (@hasDecl(State, "shared") and s.shared()) {
+                s.releaseImage();
+                nativeCleanupTrace(slot, 5);
+            } else {
+                if (!@import("build_options").native_skip_zero) for (s.payload()) |*page| {
+                    @memset(page, 0);
+                };
+                nativeCleanupTrace(slot, 5);
+                // Page alignment/geometry permit a complete word scan with no tail.
+                for (s.payload()) |*page| require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, page), 0));
+            }
             nativeCleanupTrace(slot, 6);
             s.admitted = false;
             s.app_binding = .{};
@@ -3446,6 +3540,7 @@ fn desktopStackFault(code: u64, fault: usize) bool {
     if (!s.admitted or s.terminal or s.frozen or s.image_commit.pending or s.generation == 0 or
         s.memory_cap != 0x40000000 | (s.generation << 8) | (active + 1)) return false;
 
+    if (s.available() == 0) return false;
     const page = memory.demandZero(s.records(), launch.desktop_stack_low, launch.desktop_stack_start, fault) catch return false;
     const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, page.address, 1, true) catch return false;
     const entry = tables.entries[0];
@@ -3455,9 +3550,10 @@ fn desktopStackFault(code: u64, fault: usize) bool {
         if (s.pd[entry.directory] != 0) return false;
     } else if (leaf[index] != 0) return false;
 
-    // Free backing is writable on initial admission and after unmap. No
+    // The claimed alias starts writable and private. No
     // recoverable operation follows. The ordinary ledger makes these pages
     // private on copy and retires them with the image, outside mmap control.
+    s.claim(page.slot);
     @memset(&s.backing[page.slot], 0);
     if (entry.fresh) {
         @memset(leaf, 0);
@@ -3479,7 +3575,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
     if (f.r8 != 0 or f.r9 != 0 or (f.rax != 0x22002 and f.r10 != 0)) return memoryError(s, error.Invalid);
     if (f.rax == 0x22000) {
         if (f.rsi != 0 or f.rdx != 0) return memoryError(s, error.Invalid);
-        result(s, @intCast(s.pages.len - arena.used(s.records())));
+        result(s, @intCast(if (@hasDecl(State, "available")) s.available() else s.pages.len - arena.used(s.records())));
         s.context().frame.rdx = memory.base;
         s.context().frame.rcx = arenaEnd(s);
         s.context().frame.r8 = s.pages.len;
@@ -3490,6 +3586,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
             importMmapFailure(s, f.rsi, err, false);
             return memoryError(s, err);
         };
+        if (@hasDecl(State, "shared") and s.shared() and plan.count > s.available()) return memoryError(s, error.Exhausted);
         const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| {
             importMmapFailure(s, f.rsi, err, true);
             return memoryError(s, err);
@@ -3507,6 +3604,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
         var backing_slots = plan.freeSlots(s.records());
         for (0..plan.count) |i| {
             const slot = backing_slots.next().?;
+            if (@hasDecl(State, "claim")) s.claim(slot);
             @memset(&s.backing[slot], 0);
             const address = plan.address + i * 4096;
             const t = tables.slot(address);
@@ -3565,6 +3663,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
             const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
             if (!@import("build_options").native_memory_skip_zero) @memset(&s.backing[slot], 0);
             for (&s.backing[slot]) |value| if (value != 0) @panic("native runtime backing not zeroed");
+            if (@hasDecl(State, "release")) s.release(slot);
             s.pages[slot] = .{};
         }
         for (tables.entries[0..tables.count]) |entry| {
@@ -3803,7 +3902,7 @@ fn copyOperation(f: *const Frame) *const Frame {
             return select();
         };
     }
-    // Identical fixed pools bound every source live page and leaf directory. The
+    // Preflight covers private frames, ledger slots and leaf directories. The
     // source metadata is kernel-owned and validated at each map/load operation.
     const prior_generation = child.generation;
     resetState(child);
@@ -3827,10 +3926,14 @@ fn copyOperation(f: *const Frame) *const Frame {
     }
     if (@import("build_options").native_copy_fail_stage) {
         child.root[0] = 0; // Never installed in CR3 or published to a worker.
-        if (!@import("build_options").native_copy_skip_zero) @memset(child.payloadBytes(), 0);
-        for (child.payload()) |*page| for (page) |value| {
-            if (value != 0) @panic("native copy rollback not zeroed");
-        };
+        if (@hasDecl(State, "shared") and child.shared()) {
+            child.releaseImage();
+        } else {
+            if (!@import("build_options").native_copy_skip_zero) @memset(child.payloadBytes(), 0);
+            for (child.payload()) |*page| for (page) |value| {
+                if (value != 0) @panic("native copy rollback not zeroed");
+            };
+        }
         resetState(child);
         child.generation = prior_generation;
         result(caller, -12);
@@ -3999,7 +4102,7 @@ fn execOperation(f: *const Frame) *const Frame {
         result(caller, -12);
         return select();
     }
-    // Boot-validated immutable image and fixed pools: no recoverable operation
+    // Boot-validated immutable image and checked capacity. No recoverable operation
     // follows this point. We execute under IF=0 on the supervisor's CR3.
     const next = s.execution.forImage(image.entry, 0x0800c000);
     aliases(s, true);
@@ -4008,7 +4111,7 @@ fn execOperation(f: *const Frame) *const Frame {
     @memset(std.mem.asBytes(&s.pd), 0);
     @memset(std.mem.asBytes(&s.pts), 0);
     @memset(std.mem.asBytes(&s.pt_index), 0);
-    @memset(s.payloadBytes(), 0);
+    if (@hasDecl(State, "shared") and s.shared()) s.releaseImage() else @memset(s.payloadBytes(), 0);
     @memset(s.recordBytes(), 0);
     s.count = 0;
     s.pt_count = 0;
