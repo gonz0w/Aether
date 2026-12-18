@@ -137,6 +137,9 @@ The compiler's four package frames include bytecount, wc, TinyCC with
 the runner, and Make. The combined profile excludes grep, cut, optional
 source archives, external package disks and service restart plans. The
 [development source restrictions](R1-SOURCE-REVIEW.md) still apply.
+For the separately reviewed musl and wc inputs, follow the
+[combined candidate instructions](R1-SOURCE-REVIEW.md#combined-candidate-inputs)
+from the SDK build onward. Never reuse a development disk across images.
 
 Build from the [offline prerequisites](#build) in a fresh directory.
 

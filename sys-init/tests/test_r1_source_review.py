@@ -33,6 +33,39 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, 64)
         verify.assert_not_called()
 
+    def test_candidate_must_be_selected_explicitly_and_cannot_release(self):
+        base = ['--sources', '.', '--signatures', '.', '--gpg', '/none', '--gpgv', '/none']
+        with patch.object(review, 'verify') as verify, contextlib.redirect_stderr(io.StringIO()):
+            for args in (['--purpose', 'candidate'],
+                         ['--purpose', 'development', '--candidate-inputs', '.']):
+                with self.assertRaises(SystemExit) as refused:
+                    review.main(base + args)
+                self.assertEqual(refused.exception.code, 64)
+            self.assertEqual(review.main(base + ['--purpose', 'release', '--candidate-inputs', '.']), 2)
+            verify.assert_not_called()
+
+    def test_descriptor_requires_signed_archive_identity(self):
+        data = b'Source: toybox\nVersion: 1\nChecksums-Sha256:\n abc 123 source.tar\n'
+        self.assertEqual(review.descriptor_files(data, 'toybox', '1'), {'source.tar': ('abc', 123)})
+        for invalid in (data.replace(b'toybox', b'musl'), data.replace(b': 1', b': 2'),
+                        data + b' abc 123 source.tar\n', data.replace(b'Sha256', b'Sha1')):
+            with self.assertRaises(ValueError):
+                review.descriptor_files(invalid, 'toybox', '1')
+
+    def test_debian_signature_binds_both_fingerprints_rsa_sha512_and_class(self):
+        for entry in review.PINS['debian'].values():
+            signer, primary = entry['signer'], entry['primary']
+            good = f'[GNUPG:] GOODSIG {signer[-16:]} test\n'
+            valid = f'[GNUPG:] VALIDSIG {signer} 2026-01-01 1 0 4 0 1 10 01 {primary}\n'
+            row = good + valid
+            review.check_status(row, primary, '10', signer)
+            for invalid in (good, valid, row + row, row + good, row.replace(' 10 ', ' 2 '),
+                            row.replace(' 01 ', ' 00 '), row.replace(' 1 10 ', ' 17 10 '),
+                            row.replace(signer, primary), row.replace(primary, signer),
+                            row + '[GNUPG:] EXPKEYSIG expired\n'):
+                with self.assertRaises(ValueError):
+                    review.check_status(invalid, primary, '10', signer)
+
     def test_invalid_usage(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refusal:
             review.main(['--purpose', 'other'])
@@ -85,7 +118,8 @@ class ReviewTests(unittest.TestCase):
                          {'musl-1.2.6.tar.gz', 'zsh-5.9.2.tar.xz',
                           'ncurses-6.6.tar.gz', 'toybox-0.8.14.tar.gz'})
         self.assertEqual(len(review.PINS['sidecars']), 6)
-        self.assertEqual(len(review.PINS['local']), 25)
+        self.assertEqual(len(review.PINS['local']), 34)
+        self.assertEqual(set(review.PINS['debian']), {'musl', 'toybox'})
         for name, digest in review.PINS['local'].items():
             with self.subTest(name=name):
                 review.checked(review.ROOT / name, digest)

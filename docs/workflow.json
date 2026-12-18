@@ -2989,9 +2989,9 @@
     {
       "id": "AT-DEVELOPMENT-CC-TERMINAL",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
-      "owner": "sys-init, kernel and userland #382",
+      "owner": "sys-init, kernel and userland #382 and #384",
       "budget_seconds": 360,
-      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions.",
+      "command": "Run the foreground kernel, Owner and FILE, image selector, terminal, pipeline and compiler checks. Build --with-cc --with-terminal. After approval follow the local package stages and readbacks, then pipeline on the same disk. Use separate fresh terminal and hangup sessions. For #384 select the corrected SDK, support and runtime and --candidate-inputs per R1-SOURCE-REVIEW.md. Check candidate.json and standalone wc. Only after approval run cc-seed, cc-build, cc-rebuild and pipeline on a single fresh pool.",
       "invariants": "One offline compiler image. Only bytecount and wc have foreground terminal and pipeline access. Keep compiler, program and Make permissions. Each launch has 330 seconds plus bounded cleanup within 360 seconds. Stop on failure.",
       "oracle": "Verify the typed image and reference, foreground input, status and refusals, native build and package lifecycle, latest clean export and readbacks. Hangup or uncertain cleanup prevents reuse.",
       "gaps": "No release eligibility, installed console, extra source images, general job control or restart plan."
@@ -3519,11 +3519,11 @@
     {
       "id": "r1-source-review",
       "reference": "sys-init/docs/R1-SOURCE-REVIEW.md",
-      "owner": "sys-init, userland and pkg-mgr #28",
+      "owner": "sys-init, userland and pkg-mgr #28 and #384",
       "budget_seconds": 90,
-      "command": "Run sys-init/tests/test_r1_source_review.py and sys-init/scripts/check-r1-sources.py with the documented offline inputs for each purpose.",
+      "command": "Run sys-init/tests/test_r1_source_review.py and sys-init/scripts/check-r1-sources.py with the documented offline inputs for each purpose. Check candidate_musl.py with userland/experiments/native-c/test_candidate_musl.py and the two pinned archives.",
       "invariants": "Private temporary keys and copies. No network or package mutation. Ten seconds per GnuPG tool call. Pinned development bytes cannot authorize a release.",
-      "oracle": "Four pinned archives and their notices, reviewed local inputs and three exact detached signatures match for development. Release is blocked. Missing, changed and ambiguous inputs never pass.",
+      "oracle": "Development checks three detached signatures. The combined candidate requires signed Debian descriptors for musl and Toybox plus detached Zsh and ncurses signatures, exact notices, patch preimages and corrected outputs. Release stays blocked. Missing, changed and ambiguous inputs never pass.",
       "gaps": "No fresh key identity or revocation assurance, complete image audit, distribution approval or native execution."
     },
     {

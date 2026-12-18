@@ -1,0 +1,41 @@
+{
+  "version": "1.2.6-2",
+  "archive": "musl_1.2.6-2.debian.tar.xz",
+  "sha256": "a01d837ef541178dbe58d30806d3995eaabdd9a02e5d06cf5873ab5b0c9c4159",
+  "patches": [
+    {
+      "name": "0001-fix-pathological-slowness-incorrect-mappings-in-icon.patch",
+      "sha256": "6cd63921cbae73ebd09399418feeb89c6c0ad9b565709de0a8f153be896c86fa",
+      "files": {
+        "src/locale/gb18030utf.h": {
+          "before_sha256": null,
+          "after_sha256": "94b51d272a81a1164a035918253004ab71cc21e29f11100dcf9bd3dc22757c28"
+        },
+        "src/locale/iconv.c": {
+          "before_sha256": "84bdddca954b137f0bd4ae2e81f26fcfe0e174eb23193cd4e5543a1b31526ee9",
+          "after_sha256": "7038e7f56b0bf7e62541140df50d498f84c81383854f2c97b0e755f8cc11e226"
+        }
+      }
+    },
+    {
+      "name": "0002-qsort-fix-leonardo-heap-corruption-from-bug-in-doubl.patch",
+      "sha256": "941e2198e9dd4333652e72ce73b7bb98e2bb424d9e90f976b2fe43404d153e13",
+      "files": {
+        "src/stdlib/qsort.c": {
+          "before_sha256": "dc9a8fd43bd2c98c437c05c214a8715df22ed746a2912969eb154fa9090213f4",
+          "after_sha256": "9d2d759a345940ae18deafece7e8c34bf691230e029e05d76edd4291d4e21508"
+        }
+      }
+    },
+    {
+      "name": "cve-2026-107891.patch",
+      "sha256": "723318189a21afbc6026a37742447af76f6992de6e8d85c8ae03a960e2bc594e",
+      "files": {
+        "src/regex/regcomp.c": {
+          "before_sha256": "56b0a765e084a5cd3ed7113a893b50d259265ba76b6bea98889c45d7aec302a0",
+          "after_sha256": "2a2e31036916f50f1fc68337d65b11e1fed393d0c4dbf2564bb901963e65e8d7"
+        }
+      }
+    }
+  ]
+}

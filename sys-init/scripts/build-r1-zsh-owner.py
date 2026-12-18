@@ -206,6 +206,9 @@ def build(args, *, installed=None):
     restart = getattr(args, 'engine_restart', False)
     configured = getattr(args, 'serial_boot', False)
     terminal = getattr(args, 'with_terminal', False)
+    candidate = getattr(args, 'candidate_wc', False)
+    if candidate and (args.role != 'development-cc' or not terminal):
+        raise ValueError('candidate wc requires the combined compiler terminal')
     if terminal and (args.role not in ('development', 'development-cc') or installed is not None
                      or loss or restart or configured or args.puff_archive or args.zpipe_archive):
         raise ValueError('terminal requires the base or compiler development Owner')
@@ -259,7 +262,7 @@ def build(args, *, installed=None):
             if args.role == 'development-cc':
                 cc = args.cc_fit
                 tools = digest(args.tools_lock.read_bytes())
-                reference = development_bundle.pack_pair(binary, wc.read_bytes(), tools, fit)
+                reference = development_bundle.pack_pair(binary, wc.read_bytes(), tools, fit, candidate_wc=candidate)
                 reference += development_bundle.cc_frame(
                     (cc / 'cc.stripped.elf').read_bytes(), (cc / 'COPYING').read_bytes(),
                     (cc / 'runner.stripped.elf').read_bytes(), tools,
@@ -326,6 +329,8 @@ def build(args, *, installed=None):
                 f'--remap-path-prefix={ROOT}=/src/aether']
         if terminal and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
+            if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
+                cfg.append('fs_candidate_wc')
         if configured and name == 'native_app_runtime':
             cfg = [*cfg, 'native_serial_boot']
         if restart and name == 'native_app_runtime':
@@ -517,6 +522,8 @@ def check_hash_runtime(args):
     for name, source, edition, cfg, dependencies in rows:
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
+            if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
+                cfg.append('fs_candidate_wc')
         if name in (None, 'owner_entry'):
             continue
         output = work / ('lib' + name + '.rlib')
@@ -545,6 +552,8 @@ def check_hash_runtime(args):
         _, source, edition, cfg, dependencies = row
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
+            if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
+                cfg.append('fs_candidate_wc')
         binary = work / (name + '-tests')
         # Compile the normal library above, then exercise the opt-in client
         # replacement path with controlled kernel replies in the test binary.
@@ -669,6 +678,7 @@ def main():
     trial = parser.add_mutually_exclusive_group()
     parser.add_argument('--serial-boot', action='store_true',
                         help='use the configured serial development lifecycle')
+    parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
     trial.add_argument('--engine-restart', action='store_true',
                        help='test only, restart the filesystem after Zsh exits')
@@ -691,6 +701,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.candidate_wc and (args.role != 'development-cc' or not args.with_terminal):
+            parser.error('--candidate-wc requires development-cc --with-terminal')
         if args.with_terminal and (args.role not in ('development', 'development-cc') or args.serial_boot
                                    or args.host_tests or args.installed_settings or args.puff_archive or args.zpipe_archive):
             parser.error('--with-terminal requires the base or compiler development Owner')

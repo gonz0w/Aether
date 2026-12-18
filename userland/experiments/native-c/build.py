@@ -20,6 +20,7 @@ parser.add_argument("--memory", action="store_true", help="add native-memory v1 
 parser.add_argument("--source-build", action="store_true", help="normalize paths for the R1 source build")
 parser.add_argument("--tools-lock", type=Path, help="explicit tool lock for the R1 source build")
 parser.add_argument("--output", type=Path, help="fresh source-build output directory")
+parser.add_argument("--candidate-musl", type=Path, help="approved Debian corrections for the combined candidate SDK")
 parser.add_argument("--musl-archive", type=Path, help="pinned upstream archive for the R1 source build")
 args = parser.parse_args()
 if args.source_build != (args.tools_lock is not None and args.musl_archive is not None):
@@ -27,6 +28,7 @@ if args.source_build != (args.tools_lock is not None and args.musl_archive is no
 if not args.source_build and any(value is not None for value in (args.tools_lock, args.musl_archive, args.output)):
     parser.error("explicit inputs require --source-build")
 if args.source_build and not args.io: parser.error("source build requires the selected --io SDK")
+if args.candidate_musl is not None and not args.source_build: parser.error("--candidate-musl requires --source-build")
 if args.memory and not args.io: parser.error("--memory requires --io")
 if args.io and (args.supervised or args.fault_first): parser.error("choose one probe variant")
 if args.supervised and args.fault_first: parser.error("choose one variant")
@@ -108,6 +110,10 @@ require("__udivti3" in helper, "Missing compiler runtime test failed for an unre
 with tarfile.open(archive) as tf:
     tf.extractall(out, filter="data")
 source = out / "musl-1.2.6"
+candidate = None
+if args.candidate_musl is not None:
+    from candidate_musl import apply_corrections
+    candidate = apply_corrections(args.candidate_musl, source, out, run)
 # Native transport experiment: separate interrupt vector and operation namespace.
 # Preserve musl internal errno/calling conventions; unsupported operations fail in kernel.
 header = source / "arch/x86_64/syscall_arch.h"
@@ -180,6 +186,9 @@ if args.source_build:
     evidence = {"source_sha256": digest(archive),
                 "sdk_stage_sha256": hashlib.sha256(rows.encode("ascii")).hexdigest(),
                 "libc_archive_sha256": files["lib/libc.a"], "members": files}
+    if candidate is not None:
+        evidence.update(candidate_musl_sha256=candidate["archive_sha256"],
+                        candidate_musl=candidate)
     (out / "sdk.json").write_text(json.dumps(evidence, indent=2) + "\n")
     print("PASS: built the guarded R1 SDK", flush=True)
     raise SystemExit(0)

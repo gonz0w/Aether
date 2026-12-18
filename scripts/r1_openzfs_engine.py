@@ -156,10 +156,16 @@ def build(args):
          'hash engine roles require --hash-dirname and --hash-sha256sum')
     need((args.package_elf is None) == (package_role is None),
          'package engine roles require --package-elf')
-    need(sha(sdk / 'lib/libc.a') == SDK_SHA, 'SDK libc differs')
+    libc_pin, support_pin = SDK_SHA, SUPPORT_SHA
+    if getattr(args, 'candidate_musl', False):
+        need(development_cc, 'candidate libc requires development-cc')
+        candidate = json.loads((ROOT / 'userland/experiments/native-c/candidate-sdk.json').read_bytes())
+        libc_pin = candidate['libc_archive_sha256']
+        support_pin = '27aa532a94f3c9381d78c844459e58dad95bb8c3e28dab42d32424fb818acbbd'
+    need(sha(sdk / 'lib/libc.a') == libc_pin, 'SDK libc differs')
     need(sha(runtime / 'libaether_runtime.a') == RUNTIME_SHA, 'source runtime differs')
     support_receipt = support / 'support.json'
-    need(sha(support_receipt) == SUPPORT_SHA, 'source support receipt differs')
+    need(sha(support_receipt) == support_pin, 'source support receipt differs')
     support_pins = json.loads(support_receipt.read_text())
     for name, item in support_pins['objects'].items():
         need(sha(support / name) == item['sha256'], 'support object differs: ' + name)
@@ -337,6 +343,7 @@ def build(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--candidate-musl', action='store_true', help='require the corrected compiler SDK')
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--removal-request', type=Path)
     parser.add_argument('--removal-request-sha256')

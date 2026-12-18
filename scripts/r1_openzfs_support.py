@@ -153,7 +153,11 @@ def build(args):
     if compiler_sha != args.clang_sha256:
         raise ValueError('clang executable hash differs')
     sdk = args.sdk.resolve(strict=True)
-    if regular_tree(sdk) != SDK_TREE_SHA256:
+    expected = SDK_TREE_SHA256
+    if getattr(args, 'candidate_musl', False):
+        pins = json.loads((ROOT / 'userland/experiments/native-c/candidate-sdk.json').read_bytes())
+        expected = pins['sdk_stage_sha256']
+    if regular_tree(sdk) != expected:
         raise ValueError('guarded musl SDK stage hash differs')
     work = args.work.resolve()
     work.mkdir(mode=0o700)
@@ -225,13 +229,13 @@ def build(args):
     for name in XDR_SOURCES:
         compile_one(f'xdr/{name}.o', tirpc / 'src' / f'{name}.c', xdr)
 
-    if digest(compiler) != compiler_sha or regular_tree(resource) != resource_sha or regular_tree(sdk) != SDK_TREE_SHA256:
+    if digest(compiler) != compiler_sha or regular_tree(resource) != resource_sha or regular_tree(sdk) != expected:
         raise ValueError('compiler or SDK changed during support build')
     receipt = {
         'schema': 'r1-openzfs-support-v1',
         'sources': dict(openzfs=OPENZFS[1], zlib=ZLIB[1], libtirpc=TIRPC[1]),
         'clang_sha256': compiler_sha, 'clang_headers_sha256': resource_sha,
-        'sdk_stage_sha256': SDK_TREE_SHA256,
+        'sdk_stage_sha256': expected,
         'sdk_link_inputs': {name: digest(sdk / 'lib' / name) for name in SDK_LINK_INPUTS},
         'config_sha256': {path.relative_to(generated).as_posix(): digest(path)
                           for path in sorted(generated.rglob('*')) if path.is_file()},
@@ -246,6 +250,7 @@ def main():
     for name in ('work', 'clang', 'sdk', 'openzfs', 'zlib', 'tirpc'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--clang-sha256', required=True)
+    parser.add_argument('--candidate-musl', action='store_true', help='require the corrected combined SDK')
     args = parser.parse_args()
     try:
         count = build(args)

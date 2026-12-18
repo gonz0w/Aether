@@ -118,6 +118,39 @@ class DevelopmentBundleTests(unittest.TestCase):
             bundle.wc_fit_members(executable() + b'xx', tools, fit)
 
 
+    def test_candidate_wc_is_explicit_and_binds_material_identity(self):
+        import json
+        binary = executable() + b'candidate-wc'
+        tools = 'b' * 64
+        recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+        source = json.loads((ROOT.parent / 'userland/experiments/toybox-reference/candidate.lock.json').read_text())
+        fit = dict(provider_profile='development-wc', source=source,
+                   builder_sha256=hashlib.sha256(recipe.read_bytes()).hexdigest(),
+                   tools_sha256=tools, candidates={'wc': dict(
+                       effective_table='APPLET(wc)', undefined_symbols=[], syscall_instruction_sites=0,
+                       stripped=dict(bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest()))})
+        members = bundle.wc_fit_members(binary, tools, fit, candidate_wc=True)
+        self.assertIn(b'package\twc\t0.8.15\n', members[3])
+        for field in [bundle.WC_CANDIDATE_SOURCE.encode(), b'candidate.lock.json',
+                      b'toybox_0.8.15+dfsg.orig.tar.xz']:
+            self.assertIn(field, members[3])
+        pair = bundle.pack_pair(executable(), binary, tools, fit, candidate_wc=True)
+        first = bundle.pack(executable(), tools)
+        self.assertEqual(pair[:len(first)], first)
+        self.assertEqual(pair[len(first) + bundle.HEADER.size:], b''.join(members))
+        with self.assertRaises(ValueError):
+            bundle.wc_fit_members(binary, tools, fit)
+        with self.assertRaises(ValueError):
+            bundle.pack_pair(executable(), binary, tools, fit)
+        for field, value in [('sha256', bundle.WC_SOURCE), ('patches', ['unreviewed']),
+                             ('version', '0.8.14'), ('archive', 'other.tar.xz')]:
+            changed = dict(fit, source={**source, field: value})
+            with self.assertRaises(ValueError):
+                bundle.wc_fit_members(binary, tools, changed, candidate_wc=True)
+        legacy = dict(fit, source=dict(sha256=bundle.WC_SOURCE, patches=[]))
+        with self.assertRaises(ValueError):
+            bundle.wc_fit_members(binary, tools, legacy, candidate_wc=True)
+
     def pair_fit(self, binary, tools):
         recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
         config = 'c' * 64

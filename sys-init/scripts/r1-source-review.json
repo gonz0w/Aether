@@ -1,13 +1,37 @@
 {
+  "debian": {
+    "musl": {
+      "descriptor_sha256": "8e81be81fe1176240668f24de01a8c6f0005fd5c678a915360d6022dcbb2e4f7",
+      "key": "musl.gpg",
+      "key_sha256": "0479de0ff88c121cbad440eb305a528f529e64f468a508d8e8d940a3d2ce0f84",
+      "lock": "userland/experiments/native-c/candidate-musl.lock.json",
+      "primary": "2F5DAF3FC1F793D94F3D900CA721DA055374AA4F",
+      "signer": "D8F6FA7DEA24D90D6EAC733BCCF04928DB0EEAA7",
+      "version": "1.2.6-2"
+    },
+    "toybox": {
+      "descriptor_sha256": "3375a3c9343191dd79d382398f1ddf3d44f9c7e84936b1d73c07c1d5c325488d",
+      "key": "toybox-current.gpg",
+      "key_sha256": "4ab103205de0a2fbb41aba4ba967687769681645f864c4bfbf9636835727d08c",
+      "lock": "userland/experiments/toybox-reference/candidate.lock.json",
+      "primary": "2861257317C7AEE4F880497EC3860AC59F574E3A",
+      "signer": "406220C8B8552802378CCE411F5C7A8B45564314",
+      "version": "0.8.15+dfsg-5"
+    }
+  },
   "local": {
-    "pkg-mgr/development_bundle.py": "269f6eec805f19b1471ff6802e320d7d3374f7331034d0489b7f21b1446c5b0a",
+    "pkg-mgr/development_bundle.py": "1efb60f861cb5d276a084c720ee0af00612d27acf746b24d7d88d109990c5f6c",
     "pkg-mgr/recipes/toybox-dev/gpl-2.0.txt": "59e059925b76ca8d2052ce840c56b19e1f574bf871af4c6a9a4999a743c0615b",
     "pkg-mgr/recipes/wc/LICENSE": "948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d",
-    "sys-init/scripts/build-development.py": "8989241c8187f2ec9a5a3a84ba17cfd8a6c53cc675ce51ba69feddacbbad36d2",
+    "scripts/r1_openzfs_engine.py": "d0522d6886806647c02931a2e28487ed82e96446ea38c23da90d4260d882e873",
+    "scripts/r1_openzfs_support.py": "decd0c371e547b6659ae0a1afe5576d45d9789effa346c309c7db24bc3ce0e2d",
+    "sys-init/scripts/build-development.py": "5a279aec955f567218103fd28432dde4cccd26870edbb8c0e1e535ae40536c92",
     "sys-init/scripts/build-r1-zsh-assets.py": "89cd152fc9fd63664855ae9f986b57050bd2b9be0596546d85e8abee1a1495dc",
+    "sys-init/scripts/build-r1-zsh-owner.py": "5706e7c53cec36064961fe18188a25ef8f1811e04ecec94535b00c4b74d71c5a",
     "sys-init/scripts/fetch-r1-zsh-sources.py": "a1d01ba5ebd1bdb89971569b1e4f4763f37b03832464ed4c9743c33108696f26",
     "userland/docs/research/musl-1.2.6-evidence.json": "d8ff67770c11b6fe7b1fc49e21739b806d2710b83cd1d36304b2cedb15b37152",
     "userland/docs/zsh-consumer-v1.json": "f9adace439553deffa42e94b1bfa3eafe1eabc0095ab0866505747f7e2a02ffb",
+    "userland/experiments/filesystem-service/development-store.rs": "00f9ab657161e68838fe00a7ec8a9edc8ef16dbfc23384d060b6a327a58e397a",
     "userland/experiments/filesystem-service/fd-tinfo-directory.patch": "64ff2817e14866c8b8ac72a205a16f8936e73fab311c682b3ca38f5839989b79",
     "userland/experiments/filesystem-service/r1-zsh-source.py": "d5370dd018d2f44905cc1b62dfeff11bf3b55fd93b452b1a3d83eeefd026f736",
     "userland/experiments/filesystem-service/zsh-execute-external.patch": "22067734f21b907c9c59c9865e5ee3585dd3ed06e7b65295f3afbef7ad78b31f",
@@ -18,10 +42,15 @@
     "userland/experiments/filesystem-service/zsh-jobs-hash-wait.patch": "1c6335407ccfb7f44cb5b8243b3b966d73ae9b645e3969e85a936fd7f3275257",
     "userland/experiments/filesystem-service/zsh-public-runner.patch": "c3b26d1e7e49f7b2323ea3fc438204613bf63dfe868c612796c78470be82e866",
     "userland/experiments/musl-reference/metadata-protection-strict.patch": "a62513f471675d7603d2a8ef9ab884bbf53cd4ee2313598260bb418872bf911f",
-    "userland/experiments/native-c/build.py": "e2ddd60d8d3c7370ef4075772b2a07c85e35ddfd46aa4c615a0c628c798acd42",
-    "userland/experiments/package-hash-fit/build.py": "d8a9b7942bf91c7b25c5c3532f57702e50fff940ab83e093395826edee20d172",
+    "userland/experiments/native-c/build.py": "d902cd37bb7be573321f8d30ed407e5c80ec64ce52ee0a79dde94dbb75ebe734",
+    "userland/experiments/native-c/candidate-musl.lock.json": "a9b7dd454f121d04d94a582c127d34cb286143d33cf81fec75b3209816819dfb",
+    "userland/experiments/native-c/candidate-sdk.json": "8d9932ef62c6f3fcb99cd900203ebd1ef6ed300b7725549e27dc3c81e9e1e382",
+    "userland/experiments/native-c/candidate_musl.py": "590f04a978166d0c1d45b5a1156be1d35a76f7e127d8c208c6ea1263e3bb5518",
+    "userland/experiments/native-service-runtime/build.py": "aa56f3b2e540301ee6dc491a27476adadc128f2f5406af672139661e8480a9ce",
+    "userland/experiments/package-hash-fit/build.py": "916009760626228b727c9b7adb1fab0c35b5c7442cff335ffb8c20a65e0e4927",
     "userland/experiments/package-hash-fit/line-read.patch": "15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462",
     "userland/experiments/package-hash-fit/miniconfig-grep-cut": "931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19",
+    "userland/experiments/toybox-reference/candidate.lock.json": "2fb027e22950c36e04e054e07c8ca01f23b7e3117b0e44021a5a07002ce776bc",
     "userland/experiments/toybox-reference/miniconfig-cat": "d9018075d6e397a2adf49f9464439631d578cd9a4b5e0fb403f83e02aedc21f2",
     "userland/experiments/toybox-reference/miniconfig-wc": "9bf90c55c72b9db6b0c048c5aabb6fc768bff889f8ba14a4f875e4483fa78eac",
     "userland/experiments/toybox-reference/source.lock.json": "4b2758129bad37a538fc4d57d5afe4bbdb2feffcb85d45f86a5cf2cb849c468c"

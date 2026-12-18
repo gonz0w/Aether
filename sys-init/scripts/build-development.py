@@ -63,11 +63,27 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
                     image.digest(data), '--zig', tools['zig'], '--rustc', tools['rustc'],
                     '--xorriso', tools['xorriso']], cwd=ROOT, check=True)
 
+def check_candidate(args, sdk):
+    review = importlib.import_module('check-r1-sources')
+    review.verify(args)
+    pins = json.loads((ROOT / 'userland/experiments/native-c/candidate-sdk.json').read_bytes())
+    receipt = json.loads(review.checked(sdk / 'sdk.json', pins['sdk_receipt_sha256']))
+    if (receipt['sdk_stage_sha256'] != pins['sdk_stage_sha256']
+            or image.identity(sdk / 'stage/usr/lib/libc.a') != pins['libc_archive_sha256']):
+        raise ValueError('candidate requires the reviewed corrected SDK')
+    return dict(source_review_sha256=image.identity(HERE / 'r1-source-review.json'),
+                gpg_sha256=image.identity(args.gpg), gpgv_sha256=image.identity(args.gpgv), **pins)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('work', type=Path, help='new output directory under userland/build')
     parser.add_argument('--tools-lock', type=Path, required=True)
     parser.add_argument('--sources', type=Path, required=True)
+    parser.add_argument('--candidate-inputs', type=Path, help='combined candidate Debian input directory')
+    parser.add_argument('--signatures', type=Path, help='candidate Zsh and ncurses signatures and keys')
+    parser.add_argument('--gpg', type=Path, help='trusted GnuPG executable for the candidate')
+    parser.add_argument('--gpgv', type=Path, help='trusted signature verifier for the candidate')
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
     parser.add_argument('--with-terminal', action='store_true', help='enable framed terminal input and foreground commands')
@@ -89,6 +105,12 @@ def main():
     source_set.add_argument('--with-puff', action='store_true',
                             help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
+    review_args = (args.signatures, args.gpg, args.gpgv)
+    if args.candidate_inputs:
+        if not (args.with_cc and args.with_terminal and all(review_args)):
+            parser.error('candidate requires --with-cc --with-terminal --signatures --gpg --gpgv')
+    elif any(review_args):
+        parser.error('signature options require --candidate-inputs')
     if args.with_terminal and (args.services is not None or args.engine_restart or args.engine_loss
                                or args.with_make or args.with_package_disk or args.with_make_choices is not None
                                or args.with_puff or args.with_zpipe):
@@ -135,6 +157,11 @@ def main():
         if image.identity(path) != row['sha256']:
             raise ValueError('tool changed: ' + name)
         tools[name] = path
+    candidate = args.candidate_inputs
+    wc_source = sources / 'toybox-0.8.14.tar.gz'
+    if candidate:
+        evidence = check_candidate(args, base / 'sdk')
+        wc_source = candidate.resolve(strict=True) / 'toybox_0.8.15+dfsg.orig.tar.xz'
     work.mkdir(mode=0o700)
 
     def run(script, *argv):
@@ -157,7 +184,7 @@ def main():
         '--development-make' if embedded or args.with_package_disk or choices else '--development-only')
     run(ROOT / 'userland/experiments/package-hash-fit/build.py',
         '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
-        '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'wc-fit')
+        '--archive', wc_source, '--work', work / 'wc-fit', *(['--candidate-wc'] if candidate else []))
     fit = ROOT / 'userland/experiments/package-hash-fit'
     if args.with_cc:
         run(HERE / 'build-development-cc.py', '--work', work / 'cc-fit',
@@ -188,13 +215,23 @@ def main():
     engine_role = 'development-disk' if choices else role
     run(ROOT / 'scripts/r1_openzfs_engine.py', engine_role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
-        '--toolchain', lock)
+        '--toolchain', lock, *(['--candidate-musl'] if candidate else []))
+    if candidate:
+        make_args += ('--candidate-wc',)
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
         '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
         '--wc-fit', work / 'wc-fit', *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
     assemble(work, tools, engine, shell, owner, role, choices=choices, engine_loss=args.engine_loss,
              engine_restart=args.engine_restart, services=services, terminal=args.with_terminal)
+    if candidate:
+        if check_candidate(args, sdk) != evidence:
+            raise ValueError('candidate inputs changed during assembly')
+        evidence.update(tools_sha256=image.identity(lock),
+                        wc_fit_sha256=image.identity(work / 'wc-fit/receipt.json'),
+                        image_receipt_sha256=image.identity(work / 'iso/image.json'),
+                        iso_sha256=image.identity(work / 'iso/image/aether.iso'))
+        (work / 'candidate.json').write_text(json.dumps(evidence, indent=2) + '\n')
 
 
 if __name__ == '__main__':

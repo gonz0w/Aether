@@ -5,6 +5,29 @@ Separate from the unchanged Linux reference. `build.py` verifies the existing mu
 transport entry sites, builds a private static libc, and links a probe. No package
 registry/network fetch or real-prefix installation is used.
 
+The combined candidate selected in [issue 384](https://github.com/gonz0w/Aether/issues/384)
+adds `--candidate-musl /path/to/musl_1.2.6-2.debian.tar.xz` to the
+`--io --source-build` SDK command. The assembly source check verifies the approved
+Debian signature first. The SDK builder verifies the archive and three patch
+digests in `candidate-musl.lock.json`, checks every input and output source digest,
+and applies only the iconv, qsort and regcomp corrections with zero fuzz or offset.
+It then applies the existing native transport and error guards. `sdk.json` binds
+the candidate archive, correction lock, patch utility and corrected file digests
+to the resulting SDK and libc archive. Candidate selection does not grant release
+approval. The ordinary SDK command keeps its existing inputs.
+
+Run the focused offline correction controls from the repository root with the
+two pinned archives available locally.
+
+```sh
+python3 -B userland/experiments/native-c/test_candidate_musl.py \
+  /path/to/musl-1.2.6.tar.gz /path/to/musl_1.2.6-2.debian.tar.xz
+```
+
+These controls cover exact application, changed archives, changed source,
+missing output and repeated application. They exercise source correction and
+rejection. Target compile/link evidence and Aether execution are separate checks.
+
 ```sh
 python3 experiments/native-c/build.py
 ```
