@@ -217,7 +217,7 @@ class ApplicationProfile(unittest.TestCase):
             # Keep the shared scaffold unchanged for external/file-exec harnesses.
             scaffold = SCAFFOLD.replace('const State=struct{',
                                         'const State=struct{import_find:bool=false,import_callback:bool=false,')
-            disabled = offline_options(native, 'firewall', 'firewall_restart')
+            disabled = offline_options(native, 'firewall', 'firewall_restart', 'make_development', 'choice_development', 'disk_development')
             disabled += 'const appBindingValid=@compileError("OFFLINE_EXTERNAL_BINDING");\n'
             disabled += 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n'
             (out / 'main.zig').write_text(scaffold + af09_prelude(native) + disabled + api + bodies + aliases)
@@ -293,6 +293,13 @@ class ApplicationProfile(unittest.TestCase):
             for application in (False,True):
                 log=run([*command,*selected,'-Dnative-fs-application-profile='+str(application).lower()],out)
                 self.assertIn('native-fs-application-profile',log)
+            desktop = [*command, *selected, '-Dnative-desktop=true']
+            log = run(desktop, out, 1)
+            self.assertIn('desktop requires the isolated filesystem application profile', log)
+            desktop.append('-Dnative-fs-application-profile=true')
+            self.assertIn('native-desktop', run(desktop, out))
+            log = run([*desktop, '-Dnative-zsh-terminfo=true'], out, 1)
+            self.assertIn('desktop requires the isolated filesystem application profile', log)
             installed = '-Dnative-installed=' + 'ab' * 64
             for extra, refusal in (
                 (['-Dnative-development-make=true'], 'Make development requires the explicit native-development profile'),

@@ -29,6 +29,16 @@ pub const Partition = struct {
         if (owners != roles.domain_count) return error.Invalid;
         return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.applicationPages(owner) catch return error.Invalid };
     }
+    pub fn filesystemDesktop(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_fs_roles.zig");
+        comptime std.debug.assert(roles.desktop_backing_pages <= geometry.pages);
+        if (owners != roles.domain_count or owner >= owners) return error.Invalid;
+        if (owner == roles.engine_slot) return filesystemSession(owner, owners);
+        return .{
+            .first = 8192 + (owner - 1) * roles.desktop_pages,
+            .count = if (owner == roles.owner_slot) 128 else roles.desktop_pages,
+        };
+    }
     pub fn filesystemPackageMawk(owner: usize, owners: usize) geometry.Error!Partition {
         const roles = @import("native_fs_roles.zig");
         if (owners != roles.domain_count) return error.Invalid;
@@ -243,4 +253,18 @@ test "compiler partition extends only the selected Owner within the fixed pool" 
     try std.testing.expect(stop <= geometry.pages);
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(11, 11));
     try std.testing.expectError(error.Invalid, Partition.filesystemDevelopmentCc(0, 7));
+}
+
+test "desktop gives all five fork peers equal private backing inside the existing pool" {
+    var next: usize = 0;
+    for (0..7) |owner| {
+        const partition = try Partition.filesystemDesktop(owner, 7);
+        try std.testing.expectEqual(next, partition.first);
+        try std.testing.expectEqual(@as(usize, if (owner == 0) 8192 else if (owner == 6) 128 else 1536), partition.count);
+        next += partition.count;
+    }
+    try std.testing.expectEqual(@as(usize, 16000), next);
+    try std.testing.expectEqual(@as(usize, 384), geometry.pages - next);
+    try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(7, 7));
+    try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(1, 11));
 }

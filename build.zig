@@ -101,6 +101,12 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_zsh_operator_note", native_zsh_operator_note);
     const native_zsh_terminfo = b.option(bool, "native-zsh-terminfo", "Private large-Zsh MODE/SIGINT composition with retained Owner namespace custody") orelse false;
     options.addOption(bool, "native_zsh_terminfo", native_zsh_terminfo);
+    const native_desktop = b.option(bool, "native-desktop", "Private desktop manager and module loader") orelse false;
+    if (native_desktop and (!native_fs_application_profile or native_zsh_terminfo or native_zsh_external or
+        native_zsh_operator or native_zsh_home_redirection or native_package_hash or native_package_bytecount or
+        native_package_query or native_package_mawk or installed != null or live or release_artifact))
+        @panic("desktop requires the isolated filesystem application profile");
+    options.addOption(bool, "native_desktop", native_desktop);
     const block_test = b.option([]const u8, "block-test", "Disposable disk bring-up: write or verify");
     if (block_test) |mode| {
         if (smp or native_c_image != null or (!std.mem.eql(u8, mode, "write") and !std.mem.eql(u8, mode, "verify"))) @panic("block test requires write/verify, -Dsmp=false and no native image");
@@ -415,7 +421,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .Debug,
             // Keep this diagnostic ISO within the existing build-file bound.
-            .strip = native_zsh_terminfo,
+            .strip = native_zsh_terminfo or native_desktop,
             .code_model = .kernel,
             .red_zone = false,
             .stack_check = false,

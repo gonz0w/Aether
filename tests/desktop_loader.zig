@@ -1,0 +1,284 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// check_desktop_loader.py appends the actual loader and lifecycle bodies.
+// Host storage replaces CR3 and privileged aliases. No guest entry is executed.
+const std = @import("std");
+const elf = @import("kernel/native_elf.zig");
+const launch = @import("kernel/native_launch.zig");
+const session = @import("kernel/native_fs_session.zig");
+const Channel = @import("kernel/native_channel.zig").Channel;
+const memory = @import("kernel/native_memory.zig");
+const FsRoles = @import("kernel/arch/x86_64/native_fs_roles.zig");
+const arena = memory.Arena(8192);
+const nx = memory.nx;
+const combined_profile = true;
+const combined_application_profile = true;
+const program_profile = true;
+const make_development = false;
+const disk_development = false;
+const external_backing = false;
+const af09_enabled = false;
+const af09 = @compileError("AF09 disabled");
+const af09Bind = af09;
+const af09Fail = af09;
+const firewall = false;
+const firewall_restart = false;
+const virtio_net = false;
+const loopback = false;
+const Net = @compileError("network disabled");
+const networkLaunch = Net;
+const hashProcessValid = @compileError("package profile disabled");
+const appBindingValid = hashProcessValid;
+const App = @import("kernel/native_app.zig");
+const serial = struct {
+    fn write(text: []const u8) void {
+        std.debug.print("{s}", .{text});
+    }
+};
+const Frame = struct {
+    rax: u64 = 0,
+    rdi: u64 = 0,
+    rsi: u64 = 0,
+    rdx: u64 = 0,
+    r10: u64 = 0,
+    r8: u64 = 0,
+    r9: u64 = 0,
+    rip: u64 = 0,
+    rsp: u64 = 0,
+    cs: u64 = 0,
+    ss: u64 = 0,
+    flags: u64 = 0,
+};
+const Execution = struct {
+    frame: Frame = .{},
+    fp: [512]u8 = @splat(0),
+    fs: u64 = 0,
+    tls_base: u64 = 0,
+    tls_bytes: usize = 0,
+    signal_mask: u64 = 0,
+    fn forImage(_: *const Execution, entry: usize, stack: usize) Execution {
+        return .{ .frame = .{ .rip = entry, .rsp = stack } };
+    }
+};
+const State = struct {
+    pages: []memory.Page,
+    backing: []align(4096) [4096]u8,
+    root: [1]u64 = .{0},
+    pdpt: [1]u64 = .{0},
+    pd: [512]u64 = @splat(0),
+    pts: [32][512]u64 = @splat(@splat(0)),
+    pt_index: [32]usize = @splat(0),
+    pt_count: usize = 0,
+    count: usize = 0,
+    execution: Execution = .{},
+    generation: u64 = 0,
+    parent_pid: u64 = 0,
+    terminal: bool = false,
+    frozen: bool = false,
+    ready: bool = false,
+    admitted: bool = false,
+    freeze_sequence: u64 = 0,
+    memory_cap: u64 = 0,
+    channel_cap: u64 = 0,
+    channel_reply_cap: u64 = 0,
+    thread_cap: u64 = 0,
+    import_callback: bool = false,
+    import_find: bool = false,
+    image_commit: struct { sequence: u64 = 0, image: u64 = 0, pending: bool = false } = .{},
+    app_binding: App.Binding = .{},
+    fn records(s: *State) []memory.Page {
+        return s.pages;
+    }
+    fn payloadBytes(s: *State) []u8 {
+        return std.mem.sliceAsBytes(s.backing);
+    }
+    fn recordBytes(s: *State) []u8 {
+        return std.mem.sliceAsBytes(s.pages);
+    }
+    fn context(s: *State) *Execution {
+        return &s.execution;
+    }
+};
+var states: [7]State = undefined;
+var channels: [FsRoles.channel_count]Channel = @splat(.{});
+var active: usize = 6;
+var response: i64 = 0;
+var service_image: elf.Image = undefined;
+var second_image: elf.Image = undefined;
+var third_image: elf.Image = undefined;
+var service_bytes: []const u8 = undefined;
+var second_bytes: []const u8 = undefined;
+const third_bytes = [_]u8{};
+const third_len = 0;
+var second_len: usize = 0;
+var service_len: usize = 0;
+const bootstrap = [_]u8{1} ** 80;
+const sustained = false;
+const Sustained = @import("kernel/native_sustained.zig");
+fn supervisorSlot() usize {
+    return 6;
+}
+fn workerCount() usize {
+    return 6;
+}
+fn channelCount() usize {
+    return channels.len;
+}
+fn lifetimeLimit() u64 {
+    return 15;
+}
+fn require(ok: bool) void {
+    if (!ok) @panic("desktop loader invariant");
+}
+fn backingOwner(s: *const State) usize {
+    for (&states, 0..) |*p, i| if (p == s) return i;
+    unreachable;
+}
+fn phys(p: anytype) u64 {
+    return @intFromPtr(p);
+}
+fn backingFrame(s: *const State, i: usize) u64 {
+    return phys(&s.backing[i]);
+}
+fn setBackingAlias(_: *State, _: *State, _: usize, _: bool) void {}
+const backingAliasEntry = @compileError("host has no hardware aliases");
+fn mapKernel(_: *State) void {}
+fn aliases(_: *State, _: bool) void {}
+fn publishSustained() void {}
+fn resetState(s: *State) void {
+    s.* = .{ .pages = s.pages, .backing = s.backing };
+}
+fn result(s: *State, v: i64) void {
+    response = v;
+    s.execution.frame.rax = @bitCast(v);
+}
+fn select() *const Frame {
+    return &states[active].execution.frame;
+}
+fn readWord(s: *State, i: usize) u64 {
+    var bytes: [8]u8 = undefined;
+    require(readUserBytes(s, launch.launch_stack_pointer + 8 * i, &bytes));
+    return std.mem.readInt(u64, &bytes, .little);
+}
+// A fork copies the parent stack verbatim. The child's new capabilities
+// arrive in the fork return registers until exec constructs a fresh auxv.
+fn checkFork(parent: *State, child: *State) void {
+    require(parent.count == child.count and parent.backing.ptr != child.backing.ptr);
+    require(std.mem.eql(u8, parent.payloadBytes(), child.payloadBytes()));
+    const regs = child.execution.frame;
+    require(regs.rdi == child.memory_cap and regs.rsi == child.channel_cap and regs.rdx == child.channel_reply_cap);
+    require(regs.rdi != parent.memory_cap and regs.rsi != parent.channel_cap and regs.rdx != parent.channel_reply_cap);
+}
+fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image) !void {
+    const args = try launch.queryArguments(raw);
+    const expected = try launch.queryStack(&args, image, .{ .memory = s.memory_cap, .reader = s.channel_cap, .writer = s.channel_reply_cap });
+    require(s.execution.frame.rip == image.entry and s.execution.frame.rsp == launch.launch_stack_pointer);
+    for (expected.words[0..expected.len], 0..) |value, i| require(readWord(s, i) == value);
+    var strings: [384]u8 = undefined;
+    require(readUserBytes(s, launch.package_launch_strings_address, &strings));
+    require(std.mem.eql(u8, &strings, &args.strings));
+    require(s.count == try launch.backingPages(image));
+    for (image.segments[0..image.count]) |segment| {
+        const original = if (image == &service_image) service_bytes else second_bytes;
+        var at: usize = 0;
+        var bytes: [4096]u8 = undefined;
+        while (at < segment.memsz) {
+            const n = @min(bytes.len, segment.memsz - at);
+            require(readUserBytes(s, segment.address + at, bytes[0..n]));
+            const used = @min(n, segment.filesz -| at);
+            if (used > 0) require(std.mem.eql(u8, bytes[0..used], original[segment.offset + at ..][0..used]));
+            require(std.mem.allEqual(u8, bytes[used..n], 0));
+            at += n;
+        }
+    }
+}
+fn arguments(init: std.process.Init, name: []const u8) ![512]u8 {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, name, init.arena.allocator(), .limited(513));
+    require(bytes.len == 512);
+    return bytes[0..512].*;
+}
+pub fn main(init: std.process.Init) !void {
+    const alloc = init.arena.allocator();
+    const bundle = try std.Io.Dir.cwd().readFileAlloc(init.io, "test-envelope", alloc, .limited(session.desktop_envelope_limit));
+    const parsed = try session.parseDesktop(bundle);
+    if (session.parseApplication(bundle)) |_| return error.OrdinaryAccepted else |_| {}
+    service_bytes = parsed.session.images[0];
+    second_bytes = parsed.session.images[1];
+    service_len = service_bytes.len;
+    second_len = second_bytes.len;
+    service_image = try elf.parseDesktop(service_bytes);
+    second_image = try elf.parseDesktop(second_bytes);
+    if (elf.parseApplication(service_bytes)) |_| return error.ExpectedOversizeManager else |_| {}
+    _ = try elf.parseApplication(second_bytes);
+    const manager = try arguments(init, "manager-arguments.bin");
+    const module = try arguments(init, "module-arguments.bin");
+    const owner = &states[6];
+    const parent = &states[1];
+    const child = &states[2];
+    for (&states, 0..) |*s, i| {
+        const count: usize = if (i == 1 or i == 2) FsRoles.desktop_pages else 1;
+        s.* = .{ .pages = try alloc.alloc(memory.Page, count), .backing = try alloc.alignedAlloc([4096]u8, .fromByteUnits(4096), count) };
+        @memset(s.pages, .{});
+        @memset(s.payloadBytes(), 0);
+    }
+    owner.admitted = true;
+    addPage(owner, 0x1000, 7 | nx);
+    for (&channels, 0..) |*c, i| {
+        c.identity = i;
+        require(c.createSession(active) > 0);
+    }
+    const start = Frame{ .rax = 0x23002, .rdi = 0xa001, .rsi = 0xc001, .rdx = 1, .r10 = 0x1000, .r8 = channels[0].cap(0), .r9 = channels[1].cap(1) };
+    var invalid = start;
+    invalid.r9 = channels[0].cap(1);
+    require(!desktopOperationAllowed(&invalid));
+    invalid.r9 = channels[10].cap(1);
+    require(!desktopOperationAllowed(&invalid));
+    invalid = start;
+    invalid.rsi = 0xc002;
+    require(!desktopOperationAllowed(&invalid));
+    parent.generation = 1;
+    require(!desktopOperationAllowed(&start));
+    parent.generation = 0;
+    require(desktopOperationAllowed(&start));
+    _ = launchOperation(&start);
+    require(response == -22 and !parent.admitted and desktopOperationAllowed(&start));
+    copy(owner, 0x1000, &manager);
+    _ = launchOperation(&start);
+    require(response == handle(1) and parent.admitted and !desktopOperationAllowed(&start));
+    try checkStack(parent, &manager, &service_image);
+    parent.frozen = true;
+    parent.freeze_sequence = 1;
+    const fork = Frame{ .rax = 0x23006, .rdi = 0xa001, .rsi = handle(1), .rdx = 2, .r10 = 1, .r8 = channels[2].cap(0), .r9 = channels[3].cap(1) };
+    require(desktopOperationAllowed(&fork));
+    _ = copyOperation(&fork);
+    require(response == handle(2) and child.admitted and !parent.frozen);
+    checkFork(parent, child);
+    child.frozen = true;
+    child.freeze_sequence = 2;
+    const exec = Frame{ .rax = 0x23007, .rdi = 0xa001, .rsi = handle(2), .rdx = 0xc002, .r10 = 2, .r8 = 0x1000 };
+    invalid = exec;
+    invalid.rdx = 0xc001;
+    require(!desktopOperationAllowed(&invalid));
+    child.parent_pid += 1;
+    require(!desktopOperationAllowed(&exec));
+    child.parent_pid -= 1;
+    require(desktopOperationAllowed(&exec));
+    copy(owner, 0x1000, &module);
+    invalid = exec;
+    invalid.r10 = 1;
+    _ = execOperation(&invalid);
+    require(response == -9 and child.frozen and child.image_commit.sequence == 0);
+    checkFork(parent, child);
+    _ = execOperation(&exec);
+    require(response == 0 and child.frozen and !desktopOperationAllowed(&exec));
+    try checkStack(child, &module, &second_image);
+    try checkStack(parent, &manager, &service_image);
+    const receipt = Frame{ .rax = 0x23008, .rdi = 0xa001, .rsi = handle(2) };
+    require(desktopOperationAllowed(&receipt));
+    _ = execOperation(&receipt);
+    require(response == 2 and owner.execution.frame.rdx == 0xc002 and owner.execution.frame.r8 == 1);
+    const publish = Frame{ .rax = 0x23009, .rdi = 0xa001, .rsi = handle(2), .rdx = 2 };
+    require(desktopOperationAllowed(&publish));
+    _ = execOperation(&publish);
+    require(response == 0 and !child.frozen and !child.image_commit.pending and !desktopOperationAllowed(&publish));
+    std.debug.print("PASS desktop launch, private copy, module exec, image bytes, stacks, receipt and publish\n", .{});
+}

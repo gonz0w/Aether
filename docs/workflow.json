@@ -3,6 +3,11 @@
   "review_manifest": "docs/standards-review/2026-09-05-approved/manifest.json",
   "review_manifest_sha256": "4c93d3ad68e41d27c4b48be0fa34722db75aa0e79ebf2486388c99cd586e3d76",
   "interfaces": {
+    "docs/NATIVE-DESKTOP.md": {
+      "status": "experimental-reference",
+      "validation": "Run the focused desktop loader and Owner host checks with the actual fvwm3 and FvwmMFL images.",
+      "gap": "Guest Owner loop, matched runtime integration, installation and target qualification remain open."
+    },
     "docs/NATIVE-OFFLINE-INSTALL.md": {
       "status": "experimental-reference",
       "validation": "Pair inventory with a confirmed GPT claim on the same target. Require verified root creation, cold read, EFI stage, installed save and disk-only readback.",
@@ -603,6 +608,16 @@
     "--init-composed": "docs/NATIVE-INIT.md"
   },
   "test_groups": [
+    {
+      "id": "AT-DESKTOP-LOADER",
+      "reference": "docs/NATIVE-DESKTOP.md",
+      "owner": "kernel and sys-init",
+      "budget_seconds": 300,
+      "command": "Select -Dnative-desktop=true with the documented kernel-check flags. Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL which includes python3 -B sys-init/scripts/check-desktop-exec.py.",
+      "invariants": "Private desktop limits, first manager, copied child, authenticated replacement receipt and exactly two inherited pipe ends before publication.",
+      "oracle": "Check loaded segments, zero fill, private backing, argv, stack, surviving descriptor rights and EOF. Reject wrong roles, stale identities, unrelated descriptors, malformed records and premature publication.",
+      "gaps": "Host observations and kernel compilation only. Matched client runtime, live Owner, authenticated IPC, guest memory demand and X.Org remain open."
+    },
     {
       "id": "AT-INSTALLED-PARTITION",
       "reference": "docs/NATIVE-INSTALLED-ENGINE.md",
