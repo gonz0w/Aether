@@ -611,12 +611,12 @@
     {
       "id": "AT-DESKTOP-LOADER",
       "reference": "docs/NATIVE-DESKTOP.md",
-      "owner": "kernel and sys-init",
+      "owner": "kernel, sys-init and userland",
       "budget_seconds": 300,
-      "command": "Select -Dnative-desktop=true with the documented kernel-check flags. Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL which includes python3 -B sys-init/scripts/check-desktop-exec.py.",
-      "invariants": "Private desktop limits, first manager, copied child, authenticated replacement receipt and exactly two inherited pipe ends before publication.",
-      "oracle": "Check loaded segments, zero fill, private backing, argv, stack, surviving descriptor rights and EOF. Reject wrong roles, stale identities, unrelated descriptors, malformed records and premature publication.",
-      "gaps": "Host observations and kernel compilation only. Matched client runtime, live Owner, authenticated IPC, guest memory demand and X.Org remain open."
+      "command": "Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL on matched process images. This includes tests/check_desktop_traffic.py, sys-init/scripts/check-desktop-owner.py and sys-init/scripts/measure-desktop-owner.py. Run sys-init/scripts/check-desktop-exec.py separately for the original startup consumer. Select -Dnative-desktop=true for kernel-check.",
+      "invariants": "Private loader limits, ABI31 Owner fit, first manager, authenticated copy and replacement, two inherited nonblocking pipe ends and queued startup before publication.",
+      "oracle": "Replay C requests and Rust replies in both directions. Check actual loaded segments, stacks, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
+      "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
     {
       "id": "AT-INSTALLED-PARTITION",

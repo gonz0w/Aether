@@ -146,6 +146,13 @@ struct aefd_redirect_result aefd_shell_redirect(int from, int to)
     return result;
 }
 #ifndef AEFD_EXTERNAL_STARTUP
+#if defined(AEFD_DESKTOP) && !defined(AEFD_LIBC_HOST_TEST)
+/* runtime.a owns the raw symbol; libc read/write/close references are wrapped
+ * at link time so only this admitted context handles desktop descriptor I/O. */
+long __wrap___aether_io(unsigned long, unsigned long, unsigned long,
+                        unsigned long);
+#define __aether_io __wrap___aether_io
+#endif
 long __aether_io(unsigned long op, unsigned long fd, unsigned long pointer,
                  unsigned long count)
 {

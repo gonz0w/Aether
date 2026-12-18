@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Build the opt-in Owner and run injected-control host tests (no native execution).
+
+--traffic-dir reads manager/child/module-requests.bin and steps.txt (one parent,
+child or module per complete request). Fork child-ready is consumed inside its
+parent fork step. Writes exact startup/reply and packed argument records there.
+Scratch .desktop-scratch/owner <=150 MiB, 300s total, 180s per leaf; compiler
+outputs are removed on completion; compact failed-command logs are retained.
+"""
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+
+PROFILE = ('native_package_hash', 'native_desktop', 'fs_process_views', 'fs_wait',
+           'fs_namespace', 'fs_lifetimes', 'fs_mixed', 'fs_in_place',
+           'fs_bulk', 'fs_runtime', 'fs_activation', 'fs_names',
+           'fs_directories', 'fs_metadata')
+
+
+def crates(root):
+    owner = root / 'sys-init/prototypes/native-filesystem-session'
+    producer = root / 'userland/experiments/filesystem-service'
+    service = [
+        ('filesystem_metadata', 'metadata-lib.rs'),
+        ('filesystem_policy', 'owner.rs'),
+        ('filesystem_service', 'service.rs'),
+        ('filesystem_client', 'client.rs'),
+        ('filesystem_remote_descriptors', 'remote-descriptors.rs'),
+        ('filesystem_fd_protocol', 'fd-protocol.rs'),
+    ]
+    names = ('fd_startup', 'fork_frames', 'exec_frames', 'fork_gate',
+             'fork_streams', 'fd_dispatch', 'af07_transport', 'fork_transport',
+             'owner_dispatch', 'owner_control', 'desktop_exec', 'owner_runtime')
+    return ([(name, producer / path) for name, path in service] +
+            [('abi29_dispatch_core', owner / 'lib.rs')] +
+            [(name, owner / (name + '.rs')) for name in names])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--traffic-dir', type=Path)
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[2]
+    owner = root / 'sys-init/prototypes/native-filesystem-session'
+    scratch = root / '.desktop-scratch/owner'
+    scratch.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+    env = dict(os.environ, RUSTUP_TOOLCHAIN='1.98.0')
+    if args.traffic_dir:
+        env['DESKTOP_TRAFFIC_DIR'] = str(args.traffic_dir.resolve())
+
+    def run(command):
+        left = 300 - (time.monotonic() - started)
+        if left <= 0:
+            raise SystemExit('failed: 300s aggregate deadline')
+        result = subprocess.run(list(map(str, command)), cwd=root, env=env,
+                                timeout=min(180, left), capture_output=True, text=True)
+        print(result.stdout, end='')
+        print(result.stderr, end='')
+        if result.returncode:
+            log = scratch / f'failure-{time.time_ns()}.log'
+            log.write_text(str(command)+'\n'+result.stdout+result.stderr)
+            raise SystemExit(f'failed: {command}')
+        if sum(p.stat().st_size for p in scratch.rglob('*') if p.is_file()) > 150 * 1024**2:
+            raise SystemExit('failed: 150 MiB scratch bound')
+    rustc = shutil.which('rustc')
+    if not rustc:
+        raise SystemExit('unavailable: rustc')
+    run([rustc, '--version'])
+
+    def build(work, desktop):
+        selected = [name for name in PROFILE if desktop or name.startswith('fs_')]
+        flags = ['--edition=2024', '-Dwarnings']
+        for name in selected:
+            flags.extend(['--cfg', name])
+        deps = ['-Ldependency=' + str(work)]
+        for name, path in crates(root):
+            if name == 'desktop_exec' and not desktop:
+                continue
+            out = work / f'lib{name}.rlib'
+            run([rustc, *flags, *deps, '--crate-type=lib', '--crate-name=' + name,
+                 path, '-o', out])
+            deps.extend(['--extern', name + '=' + str(out)])
+
+        def test(name, extra=(), options=()):
+            binary = work / (name + '-tests')
+            run([rustc, *flags, *deps, *extra, '--test', '--crate-name=' + name,
+                 owner / (name + '.rs'), '-o', binary])
+            run([binary, '--test-threads=1', *options])
+
+        options = ['--nocapture']
+        if desktop and args.traffic_dir:
+            options.append('--include-ignored')
+        test('owner_runtime', options=options)
+        if desktop:
+            test('desktop_exec')
+            test('owner_control', extra=['--cfg', 'owner_control_host_trap'])
+
+    # Keep the ordinary helper closure independent of the desktop artifacts.
+    for desktop in (True, False):
+        with tempfile.TemporaryDirectory(dir=scratch, prefix='check-') as temp:
+            build(Path(temp), desktop)
+
+    print('PASS: selected desktop Owner host checks; native execution unqualified')
+
+
+if __name__ == '__main__':
+    main()
