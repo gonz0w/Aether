@@ -45,6 +45,8 @@ pub struct Peer {
     pub phase: Phase,
     pub sequence: u64,
     pub status: i32,
+    #[cfg(native_development_terminal)]
+    pub foreground: bool,
     settled: u8,
     #[cfg(native_package_import)]
     callback_child: bool,
@@ -58,6 +60,8 @@ impl Peer {
         phase: Phase::Empty,
         sequence: 0,
         status: 0,
+        #[cfg(native_development_terminal)]
+        foreground: false,
         settled: 0,
         #[cfg(native_package_import)]
         callback_child: false,
@@ -141,15 +145,29 @@ impl Tree {
     /// Only the committed scoped program may fork one level of callback copies.
     /// A copied callback cannot pass that authority to another generation.
     #[cfg(native_package_import)]
-    pub fn forker(&self, identity: Identity) -> Result<(), i64> {
+    pub fn fork_request(&self, identity: Identity) -> Result<(), i64> {
         let peer = self.peer(identity)?;
         if peer.phase != Phase::Ready
             || !(peer.role == Role::Shell || peer.role == Role::Find && !peer.callback_child)
         {
             return Err(-13);
         }
-        // The embedded Make profile runs one foreground command. Retain this
-        // refusal until the direct parent has received and reaped its status.
+        Ok(())
+    }
+
+    #[cfg(native_package_import)]
+    pub fn forker(&self, identity: Identity) -> Result<(), i64> {
+        self.fork_request(identity)?;
+        // Only the root shell may have a second copy for a pipeline. The
+        // first must still be a copy or an approved foreground tool.
+        #[cfg(all(native_development_terminal, fs_development_cc))]
+        if self.foreground_capacity(identity)
+            && self.peers[1..]
+                .iter()
+                .all(|p| p.identity.is_none() || p.role == Role::Shell || p.foreground)
+        {
+            return Ok(());
+        }
         if cfg!(all(fs_development_make, not(fs_development_disk)))
             && self
                 .peers
@@ -158,6 +176,16 @@ impl Tree {
         {
             return Err(-11);
         }
+        Ok(())
+    }
+    #[cfg(native_development_terminal)]
+    pub fn foreground_committed(&mut self, identity: Identity) -> Result<(), i64> {
+        let index = Self::index(identity)?;
+        let peer = self.peer(identity)?;
+        if peer.role != Role::Tool || peer.phase != Phase::Ready {
+            return Err(-13);
+        }
+        self.peers[index].foreground = true;
         Ok(())
     }
     #[cfg(native_development_terminal)]
@@ -226,7 +254,7 @@ impl Tree {
     /// request, without erasing generation history or changing any live holder.
     #[cfg(native_development)]
     pub fn refused_fork(&mut self, parent: Identity, sequence: u64) -> Result<(), i64> {
-        self.forker(parent)?;
+        self.fork_request(parent)?;
         if sequence == u64::MAX || self.peer(parent)?.sequence.checked_add(1) != Some(sequence) {
             return Err(-22);
         }
@@ -388,6 +416,27 @@ impl Tree {
             .and_then(|p| p.identity)
             .ok_or(-10)
     }
+    // A recipe can occupy a lower reused slot than Make. Follow the
+    // authenticated parent relation and retire the leaf first on hangup.
+    #[cfg(native_development_terminal)]
+    pub fn disconnect_next(&self, root: Identity) -> Result<(Identity, Option<Identity>), i64> {
+        self.peer(root)?;
+        let Some(child) = self.peers[1..]
+            .iter()
+            .rev()
+            .find_map(|p| p.identity.filter(|_| p.parent == root.pid))
+        else {
+            if self.peers[1..].iter().any(|p| p.identity.is_some()) {
+                return Err(-10);
+            }
+            return Ok((root, None));
+        };
+        match self.child(child, -1) {
+            Ok(recipe) => Ok((recipe, Some(child))),
+            Err(-10) => Ok((child, Some(root))),
+            Err(code) => Err(code),
+        }
+    }
     pub fn terminal(&mut self, identity: Identity, actual: (i64, u64, u64)) -> Result<(), i64> {
         let before = *self.peer(identity)?;
         if !matches!(before.phase, Phase::Ready | Phase::Frozen | Phase::Starting)
@@ -481,6 +530,31 @@ mod tests {
         tree.copied(id, id.handle as i64).unwrap();
         tree.ready(id).unwrap();
         id
+    }
+    #[cfg(native_development_terminal)]
+    #[test]
+    fn development_foreground_marker_requires_committed_tool_and_retires_with_generation() {
+        let (mut tree, root) = root();
+        assert_eq!(tree.foreground_committed(root), Err(-13));
+        let child = fork(&mut tree, root, 1);
+        assert_eq!(tree.foreground_committed(child), Err(-13));
+        tree.exec_begin(child, 2).unwrap();
+        tree.exec_committed(child, 102).unwrap();
+        tree.foreground_committed(child).unwrap();
+        assert!(tree.peer(child).unwrap().foreground);
+        tree.terminal(child, (1, 1, 1)).unwrap();
+        for kind in [
+            Settlement::Streams,
+            Settlement::Files,
+            Settlement::Endpoints,
+            Settlement::NativeReclaim,
+        ] {
+            tree.settled(child, kind, 0).unwrap();
+        }
+        assert_eq!(tree.reaped(root, child), Ok(0));
+        let next = fork(&mut tree, root, 2);
+        assert!(!tree.peer(next).unwrap().foreground);
+        assert_eq!(tree.foreground_committed(child), Err(-9));
     }
     #[cfg(native_development_terminal)]
     #[test]
@@ -584,6 +658,9 @@ mod tests {
             if let Some(stale) = old {
                 assert_eq!(tree.peer(stale), Err(-9));
             }
+            // A committed ordinary compiler command must stay serialized.
+            tree.exec_begin(child, sequence + 1).unwrap();
+            tree.exec_committed(child, sequence + 101).unwrap();
             assert_eq!(tree.stage(parent, sequence + 1, sequence + 1000), Err(-11));
             tree.terminal(child, (1, 1, 1)).unwrap();
             assert_eq!(tree.reaped(parent, child), Err(-11));
@@ -623,6 +700,8 @@ mod tests {
         assert_eq!(tree.exec_begin(make, 1), Err(-13));
         let recipe = fork(&mut tree, make, 1);
         assert_eq!(tree.forker(make), Err(-11));
+        #[cfg(native_development_terminal)]
+        assert_eq!(tree.disconnect_next(root), Ok((recipe, Some(make))));
         assert_eq!(tree.forker(recipe), Err(-13));
         assert_eq!(tree.stage(recipe, 2, 102), Err(-13));
         tree.exec_begin(recipe, 2).unwrap();
@@ -644,6 +723,8 @@ mod tests {
         assert_eq!(tree.forker(make), Err(-11));
         assert_eq!(tree.reaped(root, recipe), Err(-10));
         assert_eq!(tree.reaped(make, recipe), Ok(7 << 8));
+        #[cfg(native_development_terminal)]
+        assert_eq!(tree.disconnect_next(root), Ok((make, Some(root))));
         assert_eq!(tree.peer(recipe), Err(-9));
         let next = fork(&mut tree, make, 2);
         assert_ne!(next.pid, recipe.pid);

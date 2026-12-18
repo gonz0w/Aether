@@ -40,9 +40,9 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
             raise ValueError('serial boot plan conflicts with development selection')
         entry['serial_boot'] = services
     if terminal:
-        if role != 'development' or engine_loss or engine_restart or services is not None or b'AETHER TTY SESSION v=1\n' not in members['owner.bin']:
+        if role not in ('development', 'development-cc') or engine_loss or engine_restart or services is not None or b'AETHER TTY SESSION v=1\n' not in members['owner.bin']:
             raise ValueError('missing dedicated terminal Owner')
-        lock['roles'][role]['mode'] = 'development-terminal'
+        lock['roles'][role]['mode'] = role + '-terminal'
     if engine_restart:
         if role != 'development' or engine_loss or b'AETHER FS RESTART v=1\n' not in members['owner.bin']:
             raise ValueError('missing dedicated engine restart Owner')
@@ -70,7 +70,7 @@ def main():
     parser.add_argument('--sources', type=Path, required=True)
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument('--with-terminal', action='store_true', help='enable framed terminal input and foreground commands')
+    parser.add_argument('--with-terminal', action='store_true', help='enable framed terminal input and foreground commands')
     selection.add_argument('--services', type=Path, metavar='PLAN',
                            help='bind the serial service plan to the base image')
     selection.add_argument('--engine-restart', action='store_true',
@@ -89,6 +89,10 @@ def main():
     source_set.add_argument('--with-puff', action='store_true',
                             help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
+    if args.with_terminal and (args.services is not None or args.engine_restart or args.engine_loss
+                               or args.with_make or args.with_package_disk or args.with_make_choices is not None
+                               or args.with_puff or args.with_zpipe):
+        parser.error('--with-terminal requires the base image or --with-cc alone')
     if args.with_zpipe and not args.with_cc:
         parser.error('--with-zpipe requires --with-cc')
     if args.with_puff and not args.with_cc:
@@ -175,7 +179,7 @@ def main():
         if ('#define vfork fork' not in config or '#define HAVE_WORKING_FORK 1' not in config
                 or '#define USE_POSIX_SPAWN 1' in config):
             raise ValueError('GNU Make must use the staged fork provider')
-        make_args = ('--make-fit', work / 'make-fit')
+        make_args += ('--make-fit', work / 'make-fit')
     if choices:
         make_args = ('--make-choices', args.with_make_choices.resolve(strict=True),
                      '--make-choices-sha256', args.make_choices_sha256)

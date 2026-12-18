@@ -1709,6 +1709,13 @@ def selection(args, mode):
                 and bool(args.fixture) == (mode == 'truncate'),
                 'truncate checks require the base development profile and writer fixture only')
         return 'development'
+    if terminal_profile and compiler:
+        require(not any((disk_profile, args.with_make, choices_profile, package, choice,
+                         getattr(args, 'zlib_archive', None)))
+                and mode in (*CC_INPUTS, 'terminal', 'hangup', 'pipeline', 'manual')
+                and mode not in (*ZPIPE_STAGES, *PUFF_STAGES, *WRITER_STAGES),
+                'combined terminal checks require the compiler profile without other selections')
+        return 'development-cc-terminal'
     if terminal_profile or mode in ('terminal', 'hangup', 'pipeline'):
         require(terminal_profile and not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                                               getattr(args, 'zlib_archive', None)))
@@ -1746,6 +1753,64 @@ def selection(args, mode):
         require(mode in ('make-install', 'manual') or package is None,
                 'attach package media only for Make import or a manual session')
     return 'development-disk' if disk_profile else 'development-make' if args.with_make else 'development'
+
+
+def combined_continuity(previous, report, disk):
+    """Only a clean stopped combined session can publish reusable media."""
+    stages = list(disk.parent.glob('boot-*'))
+    require(stages and all(re.fullmatch(r'boot-[1-9][0-9]*', p.name) for p in stages),
+            'combined session attempt history missing or invalid')
+    latest = max(stages, key=lambda p: int(p.name[5:]))
+    require(boot.read_json(latest / 'result.json') == previous,
+            'combined export is older than the last attempt')
+    transport = previous.get('transport', {})
+    require(previous.get('role') == 'development-cc-terminal'
+            and previous.get('iso') == report['iso_sha256']
+            and previous.get('disk') == boot.identity(disk)
+            and previous.get('status') == 'passed'
+            and previous.get('observed', {}).get('export') == 'confirmed'
+            and previous.get('observed', {}).get('clean_halt') is True
+            and transport.get('status') == 'complete'
+            and transport.get('host_stop_confirmed') and transport.get('group_absent')
+            and transport.get('capture_complete') and transport.get('terminal') == 'halt'
+            and not transport.get('hangup_sent'), 'combined session cleanup or export unconfirmed')
+    return boot.written_native_media_snapshot(disk, previous['after'])
+
+
+def check_combined(raw, mode, transport):
+    """Check full settlement before publishing a combined image's export."""
+    observed = check(raw, mode, transport)
+    require(not transport.get('hangup_sent'), 'hangup session cannot publish reusable media')
+    require(raw.count(b'AETHER TTY SESSION v=1\n') == 1
+            and b'AETHER PANIC:' not in raw and transport.get('terminal') == 'halt',
+            'combined terminal session did not halt cleanly')
+    receipt = list(OWNER.finditer(raw))
+    admitted = list(re.finditer(rb'NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+\n', raw))
+    endings = list(re.finditer(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=\d+ detail=\d+\n', raw))
+    cleanups = list(re.finditer(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=7 [^\n]+\n', raw))
+    identities = lambda rows: [m.group(1, 2) for m in rows]
+    require(len(receipt) == 1 and len(admitted) == len(set(identities(admitted)))
+            and len(endings) == len(set(identities(endings)))
+            and len(cleanups) == len(set(identities(cleanups)))
+            and set(identities(admitted)) <= set(identities(endings)) == set(identities(cleanups))
+            and {(b'0', b'1'), (b'1', b'1')} <= set(identities(admitted))
+            and len(cleanups) == int(receipt[0].group(2)) + 2,
+            'combined process settlement mismatch')
+    require(re.search(rb'NATIVE terminal slot=1 generation=1 kind=1 detail=0\n', raw)
+            and re.search(rb'NATIVE terminal slot=0 generation=1 kind=1 detail=0\n', raw),
+            'combined shell or filesystem did not exit successfully')
+    for ending in endings:
+        identity = ending.group(1, 2)
+        admission = next((m for m in admitted if m.group(1, 2) == identity), None)
+        reclaim = next(m for m in cleanups if m.group(1, 2) == identity)
+        require((admission is None or admission.end() <= ending.start())
+                and ending.end() <= reclaim.start() < receipt[0].start(),
+                'combined cleanup out of order')
+    require(re.search(rb'reclaimed=' + str(len(cleanups)).encode()
+                      + rb'\nAETHER NATIVE BLOCK PASS\n\Z', raw),
+            'combined final reclaim count differs')
+    return dict(observed or {}, mode_cleanup=0, export='confirmed', clean_halt=True,
+                reclaims=len(cleanups))
 
 
 def choice_pins(image, report):
@@ -1945,13 +2010,13 @@ def run(args):
     try:
         result = run_selected(args, image, report, configured, role)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
-        if configured is not None or role == 'development-terminal':
+        if configured is not None or role in ('development-terminal', 'development-cc-terminal'):
             print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
                   file=sys.stderr)
         raise
     if configured is not None:
         configured_summary(mode, result)
-    elif role == 'development-terminal':
+    elif role in ('development-terminal', 'development-cc-terminal'):
         print('Terminal session ended. Cleanup and export confirmed.', file=sys.stderr)
 
 
@@ -1989,7 +2054,7 @@ def run_selected(args, image, report, configured, role):
         choice_pin = make_pins[choice] if make_pins is not None and choice is not None else None
         if role == 'development-make':
             check_embedded_make(image, report)
-        if role == 'development-cc':
+        if role in ('development-cc', 'development-cc-terminal'):
             envelope = boot.checked(image / 'envelope.bin', report['envelope_sha256'])
             with envelope.open('rb') as stream:
                 require(stream.read(8) == b'AENFS018', 'expected a compiler image')
@@ -2059,7 +2124,8 @@ def run_selected(args, image, report, configured, role):
                     and (mode != 'recipe-build' or previous['mode'] == 'recipe-seed')
                     and (mode != 'recipe-rebuild' or previous['mode'] == 'recipe-build')
                     and (mode != 'cold' or previous['mode'] == 'install'), 'session identity mismatch')
-            before = (runner_continuity(previous, report, disk) if mode == 'runner-cold' else
+            before = (combined_continuity(previous, report, disk) if role == 'development-cc-terminal' else
+                      runner_continuity(previous, report, disk) if mode == 'runner-cold' else
                       truncate_continuity(previous, report, disk) if mode == 'truncate-cold' else
                       boot.written_native_media_snapshot(disk, previous['after']))
         if make_pins is not None:
@@ -2071,13 +2137,15 @@ def run_selected(args, image, report, configured, role):
         shutil.copyfile(template, variables)
         argv = (command(qemu, iso, code, variables, disk, package) if role in ('development-disk', 'development-choices')
                 else boot.command(qemu, iso, code, variables, disk))
-        if role in ('development-make', 'development-cc'):
+        if role in ('development-make', 'development-cc', 'development-cc-terminal'):
             require(argv.count('-rtc') == 1, 'expected one QEMU RTC source')
             argv[argv.index('-rtc') + 1] = 'base=utc,clock=vm'
         result = dict(mode=mode, iso=report['iso_sha256'], disk=identity, before=before['sha256'],
                       qemu=boot.digest(qemu), command=argv)
         if role in ('development-disk', 'development-choices'):
             result.update(role=role, package_disk=package_before)
+        if role == 'development-cc-terminal':
+            result['role'] = role
         if make_pins is not None:
             result['make_choice'] = choice
         boot.write_json(stage / 'attempt.json', result)
@@ -2087,15 +2155,34 @@ def run_selected(args, image, report, configured, role):
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  failure=mode in ('failure', 'engine-loss'), ready_marker=PROMPT,
-                                 inputs=inputs, framed=role == 'development-terminal',
+                                 inputs=inputs, framed=role in ('development-terminal', 'development-cc-terminal'),
                                  terminal_check=mode if mode in ('terminal', 'hangup', 'pipeline') else None)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:
             result['utc_window'] = [start, int(time.time())]
-        if role == 'development-terminal':
+        if role == 'development-terminal' or (role == 'development-cc-terminal'
+                and (mode == 'hangup' or transport.get('hangup_sent'))):
             record_terminal(stage, raw, mode, result, disk, identity)
+            variables.unlink()
+            return result
+        if role == 'development-cc-terminal':
+            result['status'] = 'failed'
+            try:
+                result['observed'] = check_combined(raw, mode, transport)
+                if mode in CC_INPUTS:
+                    prior = None if mode in CC_SEEDS else previous['guest_utc']
+                    result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
+                require(boot.identity(disk) == identity, 'disk replaced')
+                result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+                result['status'] = 'passed'
+            except (OSError, ValueError, KeyError, RuntimeError) as error:
+                result['error'] = str(error)
+                raise
+            finally:
+                boot.write_json(stage / 'result.json', result)
+            boot.write_json(state, result)
             variables.unlink()
             return result
         if mode not in ('failure', 'engine-loss', 'engine-restart'):
@@ -2132,7 +2219,7 @@ if __name__ == '__main__':
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
     selected = parser.add_mutually_exclusive_group()
-    selected.add_argument('--with-terminal', action='store_true', help='require the framed development terminal image')
+    parser.add_argument('--with-terminal', action='store_true', help='require the framed development terminal image')
     selected.add_argument('--with-cc', action='store_true', help='require an AENFS018 development image')
     selected.add_argument('--with-make', action='store_true', help='require an AENFS017 development image')
     selected.add_argument('--with-package-disk', action='store_true', help='require an AENFS016 development image')
@@ -2145,7 +2232,8 @@ if __name__ == '__main__':
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
-    if options.check and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+    combined_terminal = options.with_terminal and options.with_cc and options.check in ('terminal', 'hangup', 'pipeline')
+    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
         parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)

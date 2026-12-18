@@ -9,6 +9,11 @@ It confers no new command support, signing authority or permission to
 redistribute an image. Storage, firmware, Make and compiler dependencies
 need their own review for an assembled candidate.
 
+[#382](https://github.com/gonz0w/Aether/issues/382) updates only the
+local `build-development.py` selector in this manifest. Separate review
+confirmed that the combined option preserves the compiler's upstream
+inputs, patches, C and shell flags. The source decision still applies.
+
 ## Run the offline check
 
 Use a clean reviewed checkout. Keep the archives from the

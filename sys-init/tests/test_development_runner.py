@@ -137,9 +137,11 @@ class DevelopmentRunner(unittest.TestCase):
         args = SimpleNamespace(with_make=False, with_cc=True, fixture=Path('fixture'))
         self.assertEqual(runner.selection(args, 'runner-seed'), 'development-cc')
         self.assertEqual(runner.selection(args, 'runner-cold'), 'development-cc')
-        for changed in [dict(with_cc=False), dict(with_terminal=True), dict(with_make=True)]:
+        for changed in [dict(with_cc=False), dict(with_make=True)]:
             with self.assertRaises(ValueError):
                 runner.selection(SimpleNamespace(**(vars(args) | changed)), 'runner-seed')
+        self.assertEqual(runner.selection(SimpleNamespace(**(vars(args) | dict(with_terminal=True))),
+                                          'runner-seed'), 'development-cc-terminal')
         self.assertIn('runner-seed', runner.CC_SEEDS)
         self.assertNotIn('runner-cold', runner.CC_SEEDS)
         self.assertFalse(any(b'pkg import' in s for s in runner.CC_INPUTS['runner-seed']))

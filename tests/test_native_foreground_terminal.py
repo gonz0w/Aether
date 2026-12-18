@@ -33,7 +33,7 @@ fn bind()void{
  states[0].channel_cap=9;
  states[2].app_binding=App.Binding.init(2,1,7,8,9).?;
  states[2].parent_pid=3*states.len+2;states[2].ready=true;
- states[2].image_commit=.{.sequence=1,.image=0xc004,.pending=false};
+ states[2].image_commit=.{.sequence=1,.image=0xc004,.pending=false,.terminal_tool=true};
 }
 fn invoke(post:u64)i64{
  const f:Frame=.{.rax=0x29003,.rdi=handle(2),.rsi=2,.rdx=post};
@@ -62,7 +62,10 @@ test "actual foreground exec setup resets SIGINT only" {
  bind();const child=&states[2];_=try child.signal_actions.install(2,.ignore);
  installHandler(&states[1]);child.execution.signal_mask=6;
  _=try child.signal_actions.install(3,.ignore);
- resetExecPolicy(child);
+ resetExecPolicy(child,false);
+ try std.testing.expect((try child.signal_actions.action(2))==.ignore);
+ try std.testing.expectEqual(@as(u64,6),child.execution.signal_mask);
+ resetExecPolicy(child,true);
  try std.testing.expect((try child.signal_actions.action(2))==.default);
  try std.testing.expect((try child.signal_actions.action(3))==.ignore);
  try std.testing.expectEqual(@as(u64,4),child.execution.signal_mask);
@@ -100,7 +103,7 @@ test "actual foreground ignored signals and handled signals retain their disposi
  try std.testing.expectEqual(@as(i64,2),invoke(1));try std.testing.expect(!states[2].terminal);
 }
 test "actual foreground stale and unsupported relationships are rejected without effects" {
- for(0..14)|bad|{
+ for(0..15)|bad|{
   bind();switch(bad){
    0=>states[1].generation+=1,
    1=>states[1].terminal=true,
@@ -116,6 +119,7 @@ test "actual foreground stale and unsupported relationships are rejected without
    11=>threaded=true,
    12=>states[10].generation+=1,
    13=>states[2].app_binding=.{} ,
+   14=>states[2].image_commit.terminal_tool=false,
    else=>unreachable,
   }
   const before=states;try std.testing.expectEqual(@as(i64,-13),invoke(1));
@@ -145,7 +149,7 @@ class ForegroundTerminal(unittest.TestCase):
         # The import profile has nine application slots and Owner slot 10.
         scaffold = scaffold.replace('states:[7]State','states:[11]State').replace('usize{return 6;}','usize{return 10;}')
         scaffold = scaffold.replace('admitted:bool=true,terminal:bool=false,generation:u64=1,', '''admitted:bool=true,terminal:bool=false,generation:u64=1,ready:bool=false,
- parent_pid:u64=0,channel_cap:u64=0,image_commit:struct{sequence:u64=0,image:u64=0,pending:bool=false}=.{},
+ parent_pid:u64=0,channel_cap:u64=0,image_commit:struct{sequence:u64=0,image:u64=0,pending:bool=false,terminal_tool:bool=false}=.{},
  status:u64=0,terminal_kind:u64=0,revision:u64=0,memory_cap:u64=7,
  entropy_grant:struct{selector:u64=7}=.{},stream_closed:[3]bool=@splat(false),input:struct{reader_closed:bool=false}=.{},''')
         scaffold = scaffold.replace('var threaded=false;', '''const channel_profile=true;const io_profile=true;
@@ -170,7 +174,7 @@ var threaded=false;''')
         source += 'fn selectionBoundary()void{\n' + native[start:end] + '}\n'
         start=native.index('    if (@hasDecl(@import("build_options"), "native_development_terminal")',native.index('    s.execution = next;',native.index('fn fileExecOperation') if 'fn fileExecOperation' in native else native.index('fn execFileOperation')))
         end=native.index('    launchStack(s, &args, &image);',start)
-        source += 'fn resetExecPolicy(s:*State)void{\n'+native[start:end]+'}\n'
+        source += 'fn resetExecPolicy(s:*State,terminal_tool:bool)void{\n'+native[start:end]+'}\n'
 
         before = {p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in ('build.zig','kernel/arch/x86_64/native_c.zig','tests/test_native_foreground_terminal.py')}
         old_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
@@ -217,7 +221,13 @@ var threaded=false;''')
             folder=Path(temp)
             image=folder/'dummy';image.write_bytes(b'0')
             base={'smp':'false','native-c-image':str(image),**dict.fromkeys(flags,'true'),'native-development-terminal':'true'}
-            cases=[({},True),(base,True),({**base,'native-development':'false'},False),({**base,'native-development-make':'true'},False),({**base,'native-development-restart':'true'},False),({**base,'release-artifact':'true'},False),({**base,'native-zsh-terminfo':'false'},False),({**base,'native-tty-signal-probe':'false'},False),({**base,'native-signal-suspend':'false'},False)]
+            combined={**base,'native-development-make':'true','native-development-cc':'true'}
+            cases=[({},True),(base,True),(combined,True),
+                   ({**combined,'native-development-make':'false'},False),
+                   ({**combined,'native-development-disk':'true'},False),
+                   ({**combined,'native-development-restart':'true'},False),
+                   ({**combined,'release-artifact':'true'},False),
+                   ({**base,'native-development':'false'},False),({**base,'native-development-make':'true'},False),({**base,'native-development-restart':'true'},False),({**base,'release-artifact':'true'},False),({**base,'native-zsh-terminfo':'false'},False),({**base,'native-tty-signal-probe':'false'},False),({**base,'native-signal-suspend':'false'},False)]
             deadline=time.monotonic()+180
             for options,good in cases:
                 command=['zig','build','--help','--cache-dir',str(folder/'cache'),'--global-cache-dir',str(folder/'global'),*['-D'+k+'='+v for k,v in options.items()]]

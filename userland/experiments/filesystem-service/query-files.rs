@@ -6,8 +6,11 @@
     any(not(fs_development_make), not(fs_development), fs_development_disk)
 ))]
 compile_error!("development cc requires the embedded development Make profile");
-#[cfg(all(fs_development_terminal, any(not(fs_development), fs_development_make)))]
-compile_error!("development terminal requires the base development profile");
+#[cfg(all(
+    fs_development_terminal,
+    any(not(fs_development), all(fs_development_make, not(fs_development_cc)))
+))]
+compile_error!("development terminal requires base or compiler development");
 use core::mem::MaybeUninit;
 use filesystem_client::{Client, Handle, Kind, NamespaceMutation};
 pub use filesystem_client::{ConnectFailure, Error};
@@ -265,8 +268,14 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
 }
 #[cfg(fs_development)]
 fn development_requires_stdin(path: &[u8]) -> bool {
-    (cfg!(fs_development_terminal) || path != b"/pkg/bytecount")
+    (cfg!(all(fs_development_terminal, not(fs_development_cc))) || path != b"/pkg/bytecount")
         && !(cfg!(fs_development_make) && path == b"/pkg/make")
+}
+
+#[cfg(fs_development_terminal)]
+fn terminal_command(path: &[u8]) -> bool {
+    matches!(path, b"/pkg/bytecount" | b"/pkg/wc")
+        || !cfg!(fs_development_cc) && matches!(path, b"/pkg/grep" | b"/pkg/cut")
 }
 
 #[cfg(fs_development_terminal)]
@@ -277,12 +286,7 @@ fn terminal_input(
     pipe_stdin: bool,
 ) -> Result<bool, Error> {
     if terminal_stdin && pipe_stdin
-        || (terminal_stdin || pipe_stdin)
-            && (stdin.is_some()
-                || !matches!(
-                    path,
-                    b"/pkg/bytecount" | b"/pkg/wc" | b"/pkg/grep" | b"/pkg/cut"
-                ))
+        || (terminal_stdin || pipe_stdin) && (stdin.is_some() || !terminal_command(path))
     {
         return Err(Error::Remote(-13));
     }
@@ -1284,7 +1288,16 @@ impl<T: Channel> Files<T> {
             }
             let package = development_command(path, &a)?;
             #[cfg(fs_development_terminal)]
-            let stream_stdin = terminal_input(path, stdin, terminal_stdin, pipe_stdin)?;
+            let stream_stdin = {
+                // Compiler and Make callbacks retain their original inherited
+                // streams. Only direct shell tools receive a terminal grant.
+                let foreground =
+                    !cfg!(fs_development_cc) || self.shell[i] && terminal_command(path);
+                if !foreground && pipe_stdin {
+                    return Err(Error::Remote(-13));
+                }
+                terminal_input(path, stdin, terminal_stdin && foreground, pipe_stdin)?
+            };
             #[cfg(fs_development_cc)]
             let (program_index, reads, creates) = if package == source::Package::Runner {
                 runner_options(&a.args[..a.argc])?
@@ -2526,13 +2539,21 @@ mod development_command_tests {
             b"/pkg/cut",
         ] {
             assert_eq!(terminal_input(path, None, false, false), Ok(false));
-            assert_eq!(terminal_input(path, None, true, false), Ok(true));
-            assert_eq!(terminal_input(path, None, false, true), Ok(true));
+            let grant = if terminal_command(path) {
+                Ok(true)
+            } else {
+                Err(Error::Remote(-13))
+            };
+            assert_eq!(terminal_input(path, None, true, false), grant);
+            assert_eq!(terminal_input(path, None, false, true), grant);
             assert_eq!(
                 terminal_input(path, None, true, true),
                 Err(Error::Remote(-13))
             );
-            assert!(development_requires_stdin(path));
+            assert_eq!(
+                development_requires_stdin(path),
+                !cfg!(fs_development_cc) || path != b"/pkg/bytecount"
+            );
             for selector in 0..=u8::MAX {
                 for (terminal, pipe) in [(true, false), (false, true), (true, true)] {
                     assert_eq!(
@@ -2563,6 +2584,24 @@ mod development_command_tests {
             }
         }
     }
+    #[cfg(fs_development_terminal)]
+    #[test]
+    fn compiler_terminal_profile_keeps_the_two_tool_allowlist() {
+        for path in [b"/pkg/grep".as_slice(), b"/pkg/cut"] {
+            assert_eq!(terminal_command(path), !cfg!(fs_development_cc));
+            assert_eq!(
+                terminal_input(path, None, true, false).is_ok(),
+                !cfg!(fs_development_cc)
+            );
+            assert_eq!(
+                terminal_input(path, None, false, true).is_ok(),
+                !cfg!(fs_development_cc)
+            );
+        }
+        for path in [b"/bin/cc".as_slice(), b"/bin/run", b"/pkg/make"] {
+            assert!(!terminal_command(path));
+        }
+    }
     #[test]
     fn existing_commands_keep_their_arguments_and_input_rules() {
         let mut a = arguments();
@@ -2571,7 +2610,7 @@ mod development_command_tests {
                 b"bytecount".as_slice(),
                 b"--decimal".as_slice(),
                 b"/pkg/bytecount".as_slice(),
-                cfg!(fs_development_terminal),
+                cfg!(all(fs_development_terminal, not(fs_development_cc))),
             ),
             (b"wc", b"-l", b"/pkg/wc", true),
             (b"cut", b"-f3", b"/pkg/cut", true),
