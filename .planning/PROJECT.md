@@ -26,8 +26,10 @@ in the [roadmap](ROADMAP.md#human-control-of-delegated-work) and
 [coordination issue](https://github.com/gonz0w/Aether/issues/398).
 
 The kernel enforces capabilities for specific resources. Keep agent policy,
-inference and review in user space. FVWM-X owns its desktop interaction design and
-independent release plans. Its [human and agent direction](https://github.com/gonz0w/fvwm-x/blob/main/dev-docs/decisions/HUMAN-AGENT-DESKTOP-2026-12-13.md)
+inference and review in user space. [Aether Desktop](https://github.com/gonz0w/aether-desktop)
+owns the X11 interaction design and has its own release schedule. Aether OS
+on x86_64 is its only production target. Linux supports desktop development
+and testing while the native ports mature. Its [human and agent direction](https://github.com/gonz0w/aether-desktop/blob/main/dev-docs/decisions/HUMAN-AGENT-DESKTOP-2026-12-13.md)
 provides the shared scenario for later cross-project work.
 
 Aether's swarm is a collection of kernel instances on CPU cores or hardware threads, not a separate kernel per application thread. Measure the benefits and costs of that structure rather than assume superior performance or fault tolerance.
@@ -55,7 +57,7 @@ Aether's swarm is a collection of kernel instances on CPU cores or hardware thre
 | Boot path | UEFI/OVMF in QEMU with Limine; versions pinned and validated during M1 |
 | First public release | Boot through sys-init into interactive Zsh on the serial console, with a working runner, native package management and persistent OpenZFS filesystem |
 | Physical graphics target | NVIDIA RTX 3060 in an x86_64 UEFI system |
-| Graphics sequence | Boot framebuffer and user-space display service, FVWM-X in QEMU for [R2](https://github.com/gonz0w/Aether/issues/244), then physical framebuffer and native NVIDIA investigation for [R3](https://github.com/gonz0w/Aether/issues/245) |
+| Graphics sequence | Boot framebuffer and user-space display service, Aether Desktop in QEMU for [R2](https://github.com/gonz0w/Aether/issues/244), then physical framebuffer and native NVIDIA investigation for [R3](https://github.com/gonz0w/Aether/issues/245) |
 | AI/compute | Graphics and display come first. No CUDA commitment. |
 | Persistent storage goal | Developer workstation with snapshots and recoverable system upgrades |
 | Filesystem direction | Commit to retained upstream OpenZFS C behind an Aether-userland-owned Rust filesystem service for R1; Aether supplies native engine/block contracts. Deliver persistent shell/packages first; snapshot/rollback follows R1. Future engines may use the Rust service boundary through separately scoped work; general filesystem integration remains unqualified |
