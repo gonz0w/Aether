@@ -10,7 +10,10 @@ Our [mission](.planning/PROJECT.md#purpose) is to build a system where you
 can work offline, hand a task to an optional software agent and take it
 back at any time. You choose what the agent can see and review changes
 before they reach your work. The [roadmap](.planning/ROADMAP.md#human-control-of-delegated-work)
-describes how we plan to test this with FVWM-X.
+describes how we plan to test this with
+[Aether Desktop](https://github.com/gonz0w/aether-desktop). Its first
+[installed X11 session](.planning/ROADMAP.md#r2-on-the-boot-framebuffer)
+is planned for R2. R1 still boots to serial Zsh.
 
 Boot Aether in QEMU and you’ll get an interactive **Zsh** prompt over a
 serial console. Save a file on **OpenZFS**, install a native program, then

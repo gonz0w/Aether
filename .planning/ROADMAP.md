@@ -10,7 +10,7 @@ provides navigation. Dated progress notes below preserve historical context.
    Zsh through sys-init, a working runner, persistent OpenZFS and native package
    management. Keep the [assembled candidate checks](https://github.com/gonz0w/Aether/issues/29)
    on the same frozen system. Publication is a separate decision.
-2. [R2](#r2-on-the-boot-framebuffer) adds the installed FVWM-X desktop in QEMU
+2. [R2](#r2-on-the-boot-framebuffer) adds Aether Desktop in QEMU
    using software rendering.
 3. [R3](#r3-on-the-rtx-3060) brings that desktop to one physical machine and
    qualifies native display and acceleration separately.
@@ -1376,15 +1376,30 @@ Linux-emulated, host-only or RAM-only result substitutes for this native path.
 
 ## R2 on the boot framebuffer
 
+[Aether Desktop](https://github.com/gonz0w/aether-desktop) targets x86_64
+Aether OS exclusively for production. Linux remains a desktop development
+and test environment. Cam owns the [Go port](https://github.com/gonz0w/Aether/issues/411)
+and [X.Org port](https://github.com/gonz0w/Aether/issues/247). Develop them
+independently on a separate profile while the frozen R1 checks continue.
+Run the desktop’s Go tools on Aether and connect an X11 client using the
+[session stream](https://github.com/gonz0w/Aether/issues/415). Give desktop
+developers a [repeatable headless session](https://github.com/gonz0w/Aether/issues/417)
+with known inputs, logs and cleanup instructions.
+
 After R1, [R2](https://github.com/gonz0w/Aether/issues/244) requires one
 persistent x86_64 QEMU image. The [local X11 check](https://github.com/gonz0w/Aether/issues/247)
-connects an independent client to X.Org over an authorized stream. Then
+connects an independent client to X.Org and checks XKB and RandR 1.5+. Then
 [show the output and route input](https://github.com/gonz0w/Aether/issues/249)
 through the active seat. The Rust display service alone holds the boot
 framebuffer mapping. Off-screen output covers only the first step.
 
-[Install FVWM-X](https://github.com/gonz0w/Aether/issues/246) and start it
-under sys-init. Run an external command in graphical Zsh, change focus and
+Use the [desktop package manifest](https://github.com/gonz0w/aether-desktop/issues/52)
+to verify target binaries, modules, fonts, configuration and Go helpers.
+[Install Aether Desktop](https://github.com/gonz0w/Aether/issues/246) and start it
+under explicit sys-init session authority. Installation grants no device
+or session rights. Aether owns seat revocation and authentication for
+[desktop locking](https://github.com/gonz0w/aether-desktop/issues/225).
+Run an external command in graphical Zsh, change focus and
 move and resize windows. Check keyboard and pointer input, deny unauthorized
 clients and recover to serial after server failure. Start a fresh session
 without stale input. Verify a preference and a home file after a cold boot
@@ -1420,18 +1435,18 @@ compute remain outside M6.
 ## Human control of delegated work
 
 The [mission](PROJECT.md#purpose) starts with a task someone can finish
-alone. In the [FVWM-X Alpine lakes comparison](https://github.com/gonz0w/fvwm-x/issues/455),
+alone. In the [Aether Desktop Alpine lakes comparison](https://github.com/gonz0w/aether-desktop/issues/455),
 a writer chooses a cover for a field guide. While a helper proposes Copper
 Ridge, the writer picks Blue Lake. Even if the helper replies late or the
 session restarts, the writer should return to Blue Lake.
 
 These are proposed trials under [the coordination epic](https://github.com/gonz0w/Aether/issues/398).
-They add no release gate. FVWM-X owns the interaction design. Aether owns
+They add no release gate. Aether Desktop owns the interaction design. Aether owns
 isolation, service lifetimes and the checks behind each operation.
 
 ### Establish one action people can trust
 
-1. **Start by hand.** Use the [manual cover task](https://github.com/gonz0w/fvwm-x/issues/456)
+1. **Start by hand.** Use the [manual cover task](https://github.com/gonz0w/aether-desktop/issues/456)
    to [model preview, apply and discard](https://github.com/gonz0w/Aether/issues/399).
    Exercise the same action by keyboard and scripted request. Vary the order
    of edits, replacement, expiry, revocation and retries. Include a replacement
@@ -1439,7 +1454,7 @@ isolation, service lifetimes and the checks behind each operation.
    which cases the model covers.
 2. **Limit the helper.** Give [one supervised worker](https://github.com/gonz0w/Aether/issues/400)
    only selected inputs, bounded scratch space and a way to return a proposal.
-   Keep inference and blocking work outside FVWM-X’s window loop. A worker
+   Keep inference and blocking work outside Aether Desktop’s window loop. A worker
    gets no general command socket, shell, X display, clipboard or network.
    Test refusal, cleanup and restart against the actual service owners.
 3. **Protect the decision.** A separate desk on a shared X server cannot
@@ -1453,18 +1468,18 @@ isolation, service lifetimes and the checks behind each operation.
 ### Return control to the person
 
 On the installed desktop, [compare manual work and delegation](https://github.com/gonz0w/Aether/issues/402)
-using the [grant](https://github.com/gonz0w/fvwm-x/issues/457) and
-[takeover](https://github.com/gonz0w/fvwm-x/issues/458) trials. Pause one
+using the [grant](https://github.com/gonz0w/aether-desktop/issues/457) and
+[takeover](https://github.com/gonz0w/aether-desktop/issues/458) trials. Pause one
 job while another continues. Show what finished, what stopped and which
 effects remain uncertain. Cancelling a wait cannot undo a completed write.
 Ask the owner what happened before retrying an uncertain operation.
 
 [Reopen the project and reuse a tool](https://github.com/gonz0w/Aether/issues/403)
-with all agents disabled. A [project space](https://github.com/gonz0w/fvwm-x/issues/459)
-organizes chosen references. An [editable recipe](https://github.com/gonz0w/fvwm-x/issues/462)
-stores known steps. Neither carries permission to future inputs. If FVWM-X
-adopts [touch](https://github.com/gonz0w/fvwm-x/issues/460) or
-[voice](https://github.com/gonz0w/fvwm-x/issues/461), the same target and
+with all agents disabled. A [project space](https://github.com/gonz0w/aether-desktop/issues/459)
+organizes chosen references. An [editable recipe](https://github.com/gonz0w/aether-desktop/issues/462)
+stores known steps. Neither carries permission to future inputs. If Aether Desktop
+adopts [touch](https://github.com/gonz0w/aether-desktop/issues/460) or
+[voice](https://github.com/gonz0w/aether-desktop/issues/461), the same target and
 approval checks apply.
 
 Compare corrections, resumption, keyboard access and response time with
