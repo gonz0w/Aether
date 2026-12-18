@@ -1,0 +1,25 @@
+--- a/sys-init/scripts/build-development-cc.py
++++ b/sys-init/scripts/build-development-cc.py
+@@ -167,2 +167,12 @@
+         raise ValueError('unexpected TinyCC notice')
++    # Offline relink example for #394. Only the extracted working copy changes.
++    library = src / 'libtcc.c'
++    before = sha(library)
++    old, new = b'"error: "', b'"relink demo error: "'
++    data = library.read_bytes()
++    if before != '4636432460a83556f5476bdd4581c35cbad18f7f5c43120aef75c01b9404eb2b' or data.count(old) != 1:
++        raise ValueError('unexpected libtcc source')
++    library.write_bytes(b'/* Aether 2026-12-18: modified diagnostic prefix for relink demonstration. */\n'
++                        + data.replace(old, new))
++    change = dict(file='libtcc.c', original_sha256=before, modified_sha256=sha(library))
+     (src / 'config.h').write_text(CONFIG)
+@@ -230,3 +240,3 @@
+     (work / 'COPYING').write_bytes((src / 'COPYING').read_bytes())
+-    receipt = dict(profile='development-cc', version='0.9.27-62c30a4a', source_sha256=ARCHIVE_SHA256,
++    receipt = dict(profile='tinycc-relink-example', version='0.9.27-62c30a4a', source_sha256=ARCHIVE_SHA256,
+                    license_sha256=LICENSE_SHA256, tools_sha256=sha(lock),
+@@ -236,3 +246,3 @@
+                    config_sha256=sha(src / 'config.h'), recipe_sha256=sha(Path(__file__)),
+-                   provider_sha256=sha(SOURCE / 'r1-zsh-source.py'), patches=[],
++                   provider_sha256=sha(SOURCE / 'r1-zsh-source.py'), patches=[change],
+                    exports=exports, sources={name: sha(SOURCE / name) for name in ('development-cc.c',

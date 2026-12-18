@@ -163,9 +163,11 @@ Use the following delivery plan for review before any distribution.
 3. Identify TinyCC prominently and retain the original LGPL terms and
    disclaimer. Test rebuilding and relinking with a modified library using
    the corresponding application source or suitable linkable objects.
-   The locked verification path intentionally rejects changed inputs.
-   Provide separate modification instructions and review the terms for
-   debugging modifications under [LGPL section 6](https://opensource.org/license/lgpl-2-1).
+   The [offline modification and relink example](R1-TINYCC-RELINK.md)
+   uses a disposable checkout and tests rejection by the normal package
+   builder. Supply the actual source and instructions to recipients and
+   review the terms for debugging modifications under
+   [LGPL section 6](https://opensource.org/license/lgpl-2-1).
 4. Identify modified OpenZFS files and contributors. Supply original
    sources, all nine overlay inputs, generated changes and the executable
    source retrieval route under [CDDL sections 3.1–3.3](https://opensource.org/license/cddl-1-0).
