@@ -13,6 +13,11 @@ toolchain whose executable and target library hashes are in
 [`r1-zsh-tool-pins.json`](../scripts/r1-zsh-tool-pins.json).
 Pass absolute paths for the installed tools. The build scripts target Aether.
 
+The four [reviewed shell and utility sources](R1-SOURCE-REVIEW.md) are
+approved for development only. Keep the detached signatures and key files
+listed there if you plan to repeat the offline check. The fetch command
+keeps the archives and discards its temporary verification inputs.
+
 Fetch the pinned Limine and firmware with `python3 scripts/deps.py`.
 Acquire source inputs with the command below. Its output is the offline
 archive directory used by the build. Zsh

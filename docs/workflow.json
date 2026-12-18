@@ -3507,6 +3507,16 @@
       "gaps": "Supplied offline inputs; clean-checkout acquisition is issue177. Broader assembly and recovery remain in issue16."
     },
     {
+      "id": "r1-source-review",
+      "reference": "sys-init/docs/R1-SOURCE-REVIEW.md",
+      "owner": "sys-init, userland and pkg-mgr #28",
+      "budget_seconds": 90,
+      "command": "Run sys-init/tests/test_r1_source_review.py and sys-init/scripts/check-r1-sources.py with the documented offline inputs for each purpose.",
+      "invariants": "Private temporary keys and copies. No network or package mutation. Ten seconds per GnuPG tool call. Pinned development bytes cannot authorize a release.",
+      "oracle": "Four pinned archives and their notices, reviewed local inputs and three exact detached signatures match for development. Release is blocked. Missing, changed and ambiguous inputs never pass.",
+      "gaps": "No fresh key identity or revocation assurance, complete image audit, distribution approval or native execution."
+    },
+    {
       "id": "persistent-sys-init-zsh-source",
       "reference": "sys-init/docs/R1-ZSH-SOURCE.md",
       "owner": "sys-init and userland, issue177",

@@ -1,0 +1,37 @@
+{
+  "local": {
+    "pkg-mgr/development_bundle.py": "269f6eec805f19b1471ff6802e320d7d3374f7331034d0489b7f21b1446c5b0a",
+    "pkg-mgr/recipes/toybox-dev/gpl-2.0.txt": "59e059925b76ca8d2052ce840c56b19e1f574bf871af4c6a9a4999a743c0615b",
+    "pkg-mgr/recipes/wc/LICENSE": "948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d",
+    "sys-init/scripts/build-development.py": "d6dd312ede1bb18e46467e5def8707fb87078c045bcd7ef6349ff43a5c5e23ac",
+    "sys-init/scripts/build-r1-zsh-assets.py": "89cd152fc9fd63664855ae9f986b57050bd2b9be0596546d85e8abee1a1495dc",
+    "sys-init/scripts/fetch-r1-zsh-sources.py": "a1d01ba5ebd1bdb89971569b1e4f4763f37b03832464ed4c9743c33108696f26",
+    "userland/docs/research/musl-1.2.6-evidence.json": "d8ff67770c11b6fe7b1fc49e21739b806d2710b83cd1d36304b2cedb15b37152",
+    "userland/docs/zsh-consumer-v1.json": "f9adace439553deffa42e94b1bfa3eafe1eabc0095ab0866505747f7e2a02ffb",
+    "userland/experiments/filesystem-service/fd-tinfo-directory.patch": "64ff2817e14866c8b8ac72a205a16f8936e73fab311c682b3ca38f5839989b79",
+    "userland/experiments/filesystem-service/r1-zsh-source.py": "d5370dd018d2f44905cc1b62dfeff11bf3b55fd93b452b1a3d83eeefd026f736",
+    "userland/experiments/filesystem-service/zsh-execute-external.patch": "22067734f21b907c9c59c9865e5ee3585dd3ed06e7b65295f3afbef7ad78b31f",
+    "userland/experiments/filesystem-service/zsh-execute-hash-command.patch": "d67e830b939e4d62c00230f369bca479036e11ec6b66539837d1def1f0994c88",
+    "userland/experiments/filesystem-service/zsh-execute-hash-stack.patch": "5bc6e7e785d95c47b7d3aa10b65340c9d7cadc50bb00c982a34ce078f6a4d7cc",
+    "userland/experiments/filesystem-service/zsh-execute-hash-wait.patch": "196e9365c371713206375da66588bb484a58a0b71072d867691a21bfe2fc4fbb",
+    "userland/experiments/filesystem-service/zsh-execute-stack.patch": "e33a4811689e89ec98c32e21c54e44cbb9a98f18e41bb61f37ada2a3e104f66e",
+    "userland/experiments/filesystem-service/zsh-jobs-hash-wait.patch": "1c6335407ccfb7f44cb5b8243b3b966d73ae9b645e3969e85a936fd7f3275257",
+    "userland/experiments/filesystem-service/zsh-public-runner.patch": "c3b26d1e7e49f7b2323ea3fc438204613bf63dfe868c612796c78470be82e866",
+    "userland/experiments/musl-reference/metadata-protection-strict.patch": "a62513f471675d7603d2a8ef9ab884bbf53cd4ee2313598260bb418872bf911f",
+    "userland/experiments/native-c/build.py": "e2ddd60d8d3c7370ef4075772b2a07c85e35ddfd46aa4c615a0c628c798acd42",
+    "userland/experiments/package-hash-fit/build.py": "d8a9b7942bf91c7b25c5c3532f57702e50fff940ab83e093395826edee20d172",
+    "userland/experiments/package-hash-fit/line-read.patch": "15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462",
+    "userland/experiments/package-hash-fit/miniconfig-grep-cut": "931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19",
+    "userland/experiments/toybox-reference/miniconfig-cat": "d9018075d6e397a2adf49f9464439631d578cd9a4b5e0fb403f83e02aedc21f2",
+    "userland/experiments/toybox-reference/miniconfig-wc": "9bf90c55c72b9db6b0c048c5aabb6fc768bff889f8ba14a4f875e4483fa78eac",
+    "userland/experiments/toybox-reference/source.lock.json": "4b2758129bad37a538fc4d57d5afe4bbdb2feffcb85d45f86a5cf2cb849c468c"
+  },
+  "sidecars": {
+    "dickey-rsa3072.asc": "eec7eccb51a27ae633784d1b1ef42eb775130c782ea51a6c47fa7a901484d6db",
+    "musl-key.asc": "bf6baaa63c2c4958636850a24bb9d2d514c8b6a1b3ab9c08f3b75910fb6f57be",
+    "musl_1.2.6.orig.tar.gz.asc": "8a696228404cd4bae6379cf7538fc5d18c133b0ada54a41c1c6cef31d3c22ab6",
+    "ncurses-6.6.tar.gz.asc": "67546d9b3fda4ed6e23acbc116b690e5033b1ef4f53a24908d638ef6402561a8",
+    "zsh-5.9.2.tar.xz.asc": "34cf9126224befeacf9cbd654f75362bd2c0afd5c4e08672b7eafee81173592d",
+    "zsh-keyring.asc": "b6333e75a019034d2869333adb56387a56bbec8ffb2056f7f3b721b2fc7acc2e"
+  }
+}

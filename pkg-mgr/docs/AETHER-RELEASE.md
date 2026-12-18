@@ -12,6 +12,14 @@ consumer still require exact identities and appropriate executable evidence.
 Shared requirements remain in Aether-standards; this is pkg-mgr's local release
 scope, not a new cross-project standard.
 
+## R1 source eligibility
+
+The [reviewed R1 shell and utility set](../../sys-init/docs/R1-SOURCE-REVIEW.md)
+is blocked for release. A successful development check, a matching package
+record or a bootable image cannot lift this restriction. Require a new
+maintainer decision on the exact reviewed inputs and the final notices
+before accepting a release candidate.
+
 ## Current release gate reconciliation — 2026-09-07 UTC
 
 **Not ready to publish an Aether release.** The selected host CLI acceptance gaps
