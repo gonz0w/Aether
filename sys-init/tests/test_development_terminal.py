@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Framed serial lifetime and development terminal qualification boundaries."""
 import importlib
+import io
 import errno
 import json
 import signal
@@ -35,6 +36,23 @@ def uart(hangup=False):
             + b'\nTTYERR\nTTYAFTER\n' + retire(1, 3) + retire(0, 4)
             + b'AETHER DEVELOPMENT OWNER v=1 requests=30 descendants=2 root_status=0 pipe_cleanup=0 mode_cleanup=0\n'
             + b'NATIVE init halted ticks=30 idle=2 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
+
+
+def failure_uart():
+    cleanup = b''.join(
+        (f'NATIVE CLEANUP v=1 slot=0 generation=1 phase={phase} '
+         f'selected={0 if phase == 1 else 10} pages=8192 reclaimed={int(phase == 7)}\n').encode()
+        for phase in range(1, 8))
+    return (b'NATIVE MEMORY admitted slot=0 generation=1 used=1339 remaining=6853\n'
+            b'NATIVE terminal slot=0 generation=1 kind=1 detail=5\n' + cleanup
+            + b'AETHER HASH FAIL v=1 c=-5 p=ready t=62 n=0 b=3999614\n'
+            b'AETHER PANIC: native supervisor terminated\n')
+
+
+def failure_host():
+    return dict(status='complete', terminal='startup-failure', host_stop_confirmed=True,
+                group_absent=True, capture_complete=True, stdout_eof=True, stderr_eof=True,
+                input_bytes=0)
 
 
 class DevelopmentTerminal(unittest.TestCase):
@@ -242,22 +260,116 @@ class DevelopmentTerminal(unittest.TestCase):
         with self.assertRaises(ValueError):
             development.selection(args, 'hangup')
 
-    def test_combined_selection_supports_clean_cold_workflows_only(self):
+    def test_combined_selection_supports_cold_workflows_and_blank_refusal(self):
         args = SimpleNamespace(with_terminal=True, with_cc=True, with_make=False, fixture=None)
-        for mode in ('terminal', 'pipeline', 'hangup', 'manual',
+        for mode in ('terminal', 'pipeline', 'hangup', 'manual', 'failure',
                      *(m for m in development.CC_INPUTS
                        if m not in (*development.ZPIPE_STAGES, *development.PUFF_STAGES, *development.WRITER_STAGES))):
             with self.subTest(mode=mode):
                 self.assertEqual(development.selection(args, mode), 'development-cc-terminal')
-        for mode in ('first', 'failure', 'engine-loss', 'engine-restart', 'truncate', 'recipe-seed',
+        for mode in ('first', 'engine-loss', 'engine-restart', 'truncate', 'recipe-seed',
                      *development.ZPIPE_STAGES, *development.PUFF_STAGES, *development.WRITER_STAGES):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 development.selection(args, mode)
+        with patch.object(args, 'fixture', Path('fixture')), self.assertRaises(ValueError):
+            development.selection(args, 'failure')
         for key, value in [('with_make', True), ('with_package_disk', True),
                            ('with_make_choices', True), ('package_disk', Path('disk')),
                            ('make_choice', 'lean'), ('zlib_archive', Path('source'))]:
             with patch.object(args, key, value, create=True), self.assertRaises(ValueError):
                 development.selection(args, 'manual')
+            with patch.object(args, key, value, create=True), self.assertRaises(ValueError):
+                development.selection(args, 'failure')
+        args.with_terminal = args.with_cc = False
+        self.assertEqual(development.selection(args, 'failure'), 'development')
+        args.with_terminal = True
+        with self.assertRaises(ValueError):
+            development.selection(args, 'failure')
+
+    def test_combined_blank_storage_requires_ordered_engine_reclaim(self):
+        raw, host = failure_uart(), failure_host()
+        observed = development.check(raw, 'failure', host, role='development-cc-terminal')
+        self.assertEqual(observed, dict(engine_exit=5, engine_reclaimed=True,
+                                       shell_admitted=False, export='unverified', clean_halt=False))
+        malformed = [raw + serial.PROMPT, raw + b'AETHER TTY SESSION v=1\n',
+                     raw + b'NATIVE MEMORY admitted slot=1 generation=1 used=1 remaining=639\n',
+                     raw.replace(b'kind=1 detail=5', b'kind=1 detail=0'),
+                     raw.replace(b'used=1339 remaining=6853', b'used=1339 remaining=6852'),
+                     raw.replace(b'p=ready', b'p=root'),
+                     raw.replace(b'selected=0', b'selected=10'),
+                     raw.replace(b'pages=8192', b'pages=8191'),
+                     raw.replace(b'reclaimed=1', b'reclaimed=0'),
+                     raw.replace(b'n=0', b'n=1'),
+                     raw.replace(b'AETHER HASH FAIL', b'OTHER FAIL'),
+                     raw + b'AETHER HASH FAIL v=1 c=-5 p=ready t=62 n=0 b=3999614\n',
+                     raw.replace(b'AETHER PANIC: native supervisor terminated\n', b'')]
+        lines = raw.splitlines(keepends=True)
+        lines[2], lines[3] = lines[3], lines[2]
+        malformed.append(b''.join(lines))
+        for line in raw.splitlines(keepends=True):
+            if line.startswith(b'NATIVE CLEANUP '):
+                malformed.extend([raw.replace(line, b''), raw.replace(line, line * 2),
+                                  raw.replace(line, line.replace(b'generation=1', b'generation=2'))])
+        for changed in malformed:
+            with self.subTest(raw=changed), self.assertRaises(ValueError):
+                development.check(changed, 'failure', host, role='development-cc-terminal')
+        for key, value in [('terminal', 'halt'), ('input_bytes', 1), ('hangup_sent', True),
+                           ('stdout_eof', False), ('stderr_eof', False), ('group_absent', False),
+                           ('host_stop_confirmed', False), ('capture_complete', False)]:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                development.check(raw, 'failure', host | {key: value}, role='development-cc-terminal')
+
+    def test_combined_blank_storage_run_never_publishes_an_export(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder).resolve()
+                selected = root / 'image'
+                selected.mkdir()
+                (selected / 'envelope.bin').write_bytes(b'AENFS018')
+                report = dict(role='development-cc-terminal', status='prepared',
+                              iso_sha256='a'*64, envelope_sha256='b'*64)
+                (selected / 'image.json').write_text(json.dumps(report))
+                qemu, template = root / 'qemu', root / 'vars.fd'
+                qemu.write_bytes(b'tool')
+                template.write_bytes(b'firmware')
+                args = SimpleNamespace(image=selected, session=root / 'session', check='failure',
+                                       fixture=None, qemu=qemu, with_cc=True, with_terminal=True,
+                                       with_make=False)
+                version = development.boot.read_json(development.ROOT / 'boot/dependencies.json')['qemu']
+                disk = args.session / 'native-namespace.raw'
+                def capture(*_, **__):
+                    if changed:
+                        disk.write_bytes(b'changed')
+                    return failure_uart(), failure_host()
+                with patch.dict(sys.modules, serial_boot=SimpleNamespace(verify_image=lambda *_: None)), \
+                        patch.object(development.boot, 'checked',
+                                     side_effect=lambda path, pin: template if path.name == 'vars.fd' else path), \
+                        patch.object(development.boot, 'failure_disk',
+                                     side_effect=lambda path: path.write_bytes(b'blank')), \
+                        patch.object(development.boot, 'command', return_value=['qemu', '-rtc', 'base=utc']), \
+                        patch.object(development.subprocess, 'check_output',
+                                     return_value=('QEMU emulator version ' + version).encode()), \
+                        patch.object(development, 'capture', side_effect=capture) as captured, \
+                        patch('sys.stdout', new_callable=io.StringIO) as stdout, \
+                        patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                    with self.assertRaisesRegex(ValueError, 'changed media') if changed else nullcontext():
+                        development.run(args)
+                self.assertFalse((args.session / 'export.json').exists())
+                self.assertEqual(stdout.getvalue(), '')
+                result = json.loads((args.session / 'boot-1/result.json').read_bytes())
+                self.assertEqual(result['status'], 'failed' if changed else 'passed')
+                self.assertEqual(result['disk_changed'], changed)
+                self.assertEqual(result['observed']['export'], 'unverified')
+                self.assertEqual(captured.call_args.kwargs['inputs'], ())
+                self.assertTrue(captured.call_args.kwargs['failure'])
+                self.assertTrue(captured.call_args.kwargs['framed'])
+                if changed:
+                    self.assertIn('changed media', result['error'])
+                    self.assertIn('[WARN]', stderr.getvalue())
+                    self.assertNotIn('Cleanup confirmed.', stderr.getvalue())
+                else:
+                    self.assertEqual(stderr.getvalue(), 'Filesystem startup failed. Zsh withheld. '
+                                     'Cleanup confirmed. Export unknown.\n')
 
     def test_combined_export_requires_full_settlement_and_no_hangup(self):
         host = dict(status='complete', host_stop_confirmed=True, group_absent=True,

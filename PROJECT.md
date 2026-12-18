@@ -45,6 +45,16 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Frozen R1 blank storage check
+
+For [#392](https://github.com/gonz0w/Aether/issues/392#issuecomment-7842151840),
+Cam approved one independently reviewed [blank storage check](sys-init/docs/DEVELOPMENT-IMAGE.md#check-refusal-on-blank-storage)
+on the frozen combined image. Use one new disposable offline QEMU disk.
+Require Zsh to stay blocked, all seven cleanup phases, unchanged disk
+bytes and no reusable export. Keep 330 seconds for work and 360 seconds
+overall. Stop on the first unexpected result. No retries, physical disks,
+host mounts, network or publication.
+
 ## Frozen R1 public runner
 
 For [#390](https://github.com/gonz0w/Aether/issues/390#issuecomment-7841957770),
