@@ -6,6 +6,12 @@ Aether is an experimental x86_64 operating system built for people who want
 to understand how an OS works, from the kernel to the shell. It pairs a
 **Zig multikernel** with **Rust user-space services**.
 
+Our [mission](.planning/PROJECT.md#purpose) is to build a system where you
+can work offline, hand a task to an optional software agent and take it
+back at any time. You choose what the agent can see and review changes
+before they reach your work. The [roadmap](.planning/ROADMAP.md#human-control-of-delegated-work)
+describes how we plan to test this with FVWM-X.
+
 Boot Aether in QEMU and you’ll get an interactive **Zsh** prompt over a
 serial console. Save a file on **OpenZFS**, install a native program, then
 reboot and use both again.
