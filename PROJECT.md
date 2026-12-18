@@ -45,6 +45,16 @@ and fit review. Include a deliberate stop after confirmed withdrawal,
 cold recovery and independent readback. Keep current ceilings and stop
 on the first unexpected result. No physical media or host mounts.
 
+## Combined candidate inputs
+
+For [#384](https://github.com/gonz0w/Aether/issues/384#issuecomment-7839030620)
+Cam selected the two recorded Debian signing keys and exact SHA-512
+signed source descriptors. Use musl 1.2.6 with the iconv, qsort and
+regcomp corrections from 1.2.6-2 and the Toybox 0.8.15+dfsg original
+archive from 0.8.15+dfsg-5 for wc on the combined candidate only.
+Keep historical development inputs and limits. This source decision
+does not authorize publication or lift the final release gate.
+
 ## R1 source eligibility
 
 For [#28](https://github.com/gonz0w/Aether/issues/28), Cam approved keeping

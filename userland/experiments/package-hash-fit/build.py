@@ -133,8 +133,12 @@ def main():
     parser.add_argument('--profile', choices=('development-wc', 'development-grep-cut', 'bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
     parser.add_argument('--line-read-patch', type=Path, help='compare the pinned grep/cut correction only')
+    parser.add_argument('--candidate-wc', action='store_true',
+                        help='use the approved Debian Toybox source for development-wc only')
     args = parser.parse_args()
     development = args.profile == 'development-wc'
+    if args.candidate_wc and not development:
+        parser.error('candidate-wc requires development-wc')
     pair = args.profile == 'development-grep-cut'
     if args.line_read_patch and not pair:
         parser.error('line-read comparison requires development-grep-cut')
@@ -177,7 +181,8 @@ def main():
         for name, path in tools.items():
             if sha(path) != lock[name]['sha256']:
                 raise ValueError('tool differs from supplied lock: ' + name)
-        source = json.loads((HERE.parent / 'toybox-reference/source.lock.json').read_text())
+        source_lock = 'candidate.lock.json' if args.candidate_wc else 'source.lock.json'
+        source = json.loads((HERE.parent / 'toybox-reference' / source_lock).read_text())
         if sha(args.archive) != source['sha256']:
             raise ValueError('Toybox archive differs from source pin')
         gsed = json.loads((HERE.parent / 'toybox-reference/host-tools.lock.json').read_text())['gsed']
@@ -274,6 +279,10 @@ def main():
             with tarfile.open(args.archive) as archive:
                 archive.extractall(case, filter='data')
             tree = case / ('toybox-' + source['version'])
+            if args.candidate_wc:
+                notice = ROOT / 'pkg-mgr/recipes/wc/LICENSE'
+                if (tree / 'LICENSE').read_bytes() != notice.read_bytes():
+                    raise ValueError('candidate Toybox notice differs from the wc package')
             if args.line_read_patch:
                 report['line_read_patch'] = apply_line_patch(tree, args.line_read_patch, run)
                 report['source'] = dict(source, patches=[LINE_PATCH])
@@ -298,11 +307,13 @@ def main():
             run(['/bin/bash', 'scripts/genconfig.sh', '-n'], tree, selected)
             generated = tree / '.config'
             text = generated.read_text()
-            if text.splitlines().count('CONFIG_TOYBOX=y') != 1:
+            # 0.8.15 honors miniconfig's disabled multiplexer during generation.
+            anchor = '# CONFIG_TOYBOX is not set' if args.candidate_wc else 'CONFIG_TOYBOX=y'
+            if text.splitlines().count(anchor) != 1:
                 raise ValueError('standalone hidden TOYBOX anchor changed')
             if pair:
                 check_grep_cut(text)
-            elif not multicall:
+            elif not multicall and not args.candidate_wc:
                 generated.write_text(text.replace('CONFIG_TOYBOX=y', '# CONFIG_TOYBOX is not set'))
             run(['/bin/bash', 'scripts/make.sh'], tree, selected)
             active = [line for line in generated.read_text().splitlines() if line.endswith('=y')]
@@ -346,7 +357,7 @@ def main():
             objects = []
             for number, path in enumerate(source_files):
                 obj = case / (f'{number:02d}-' + path.stem + '.o')
-                run([*common, '-I' + str(tree), '-DTOYBOX_VERSION="0.8.14"', '-c', path, '-o', obj], tree, env)
+                run([*common, '-I' + str(tree), '-DTOYBOX_VERSION="' + source['version'] + '"', '-c', path, '-o', obj], tree, env)
                 objects.append(obj)
             binary = case / (applet + '.elf')
             run([tools['lld'], '-static', '--no-undefined', '--gc-sections', '-z', 'noexecstack',
@@ -423,7 +434,7 @@ pub fn main() !void {
             if development:
                 sys.path.insert(0, str(ROOT / 'pkg-mgr'))
                 import development_bundle as bundle
-                members = bundle.wc_fit_members(after, report['tools_sha256'], report)
+                members = bundle.wc_fit_members(after, report['tools_sha256'], report, candidate_wc=args.candidate_wc)
                 (case / 'package.tsv').write_bytes(members[3])
                 report['wc_package'] = dict(
                     member_sizes=list(map(len, members)),

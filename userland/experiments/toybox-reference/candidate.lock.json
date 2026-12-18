@@ -1,0 +1,8 @@
+{
+  "version": "0.8.15",
+  "archive": "toybox_0.8.15+dfsg.orig.tar.xz",
+  "sha256": "ab0cb7f46e42f59b8e5b4e52f5f0b1608d6b403232b322c9d32d8ff2c2151738",
+  "url": "https://deb.debian.org/debian/pool/main/t/toybox/toybox_0.8.15+dfsg.orig.tar.xz",
+  "trust": "Owner-selected Debian-signed candidate input for combined development image; see #384. Signature verification remains a separate assembly prerequisite.",
+  "patches": []
+}

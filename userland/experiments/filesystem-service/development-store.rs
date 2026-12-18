@@ -364,9 +364,27 @@ fn contents(node: u8) -> &'static [u8] {
         IMPORT => b"installed bytecount 0.1\n",
         LIST => b"bytecount 0.1\n",
         VERIFY => b"verified bytecount 0.1\n",
-        WC_IMPORT => b"installed wc 0.8.14\n",
-        WC_LIST => b"wc 0.8.14\n",
-        WC_VERIFY => b"verified wc 0.8.14\n",
+        WC_IMPORT => {
+            if cfg!(fs_candidate_wc) {
+                b"installed wc 0.8.15\n"
+            } else {
+                b"installed wc 0.8.14\n"
+            }
+        }
+        WC_LIST => {
+            if cfg!(fs_candidate_wc) {
+                b"wc 0.8.15\n"
+            } else {
+                b"wc 0.8.14\n"
+            }
+        }
+        WC_VERIFY => {
+            if cfg!(fs_candidate_wc) {
+                b"verified wc 0.8.15\n"
+            } else {
+                b"verified wc 0.8.14\n"
+            }
+        }
         TOOLS_IMPORT => b"installed toybox-dev 0.8.14\n",
         TOOLS_LIST => b"toybox-dev 0.8.14\n",
         TOOLS_VERIFY => b"verified toybox-dev 0.8.14\n",
@@ -1070,6 +1088,23 @@ impl<T: Channel> Store for Source<T> {
 #[cfg(test)]
 mod development_directory_tests {
     use super::*;
+
+    #[test]
+    fn wc_labels_follow_the_image_source_selection() {
+        let version = if cfg!(fs_candidate_wc) {
+            b"0.8.15"
+        } else {
+            b"0.8.14"
+        };
+        for node in [WC_IMPORT, WC_LIST, WC_VERIFY] {
+            assert!(
+                contents(node)
+                    .windows(version.len())
+                    .any(|bytes| bytes == version)
+            );
+        }
+        assert_eq!(contents(TOOLS_LIST), b"toybox-dev 0.8.14\n");
+    }
 
     #[test]
     fn only_the_home_directory_can_be_listed() {

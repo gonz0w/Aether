@@ -60,15 +60,16 @@ def pack(binary: bytes, tools_sha256: str) -> bytes:
 
 
 WC_SOURCE = '827e4cdfd69f5da973e00e2a59b30b3c9857fb7fae74c362fd0b4f96be7929b0'
+WC_CANDIDATE_SOURCE = 'ab0cb7f46e42f59b8e5b4e52f5f0b1608d6b403232b322c9d32d8ff2c2151738'
 WC_LICENSE = '948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d'
 
 
-def pack_pair(bytecount, wc, tools_sha256, fit):
+def pack_pair(bytecount, wc, tools_sha256, fit, *, candidate_wc=False):
     """Frame the two closed applications. Only the development Owner uses this."""
     first = pack(bytecount, tools_sha256)
     if wc == bytecount:
         raise ValueError('development applications must be distinct')
-    members = wc_fit_members(wc, tools_sha256, fit)
+    members = wc_fit_members(wc, tools_sha256, fit, candidate_wc=candidate_wc)
     second = HEADER.pack(b'AEDEVWC1', *map(len, members)) + b''.join(members)
     if len(second) > 100 * 1024:
         raise ValueError('wc bundle exceeds its 100 KiB intake')
@@ -187,9 +188,10 @@ def pair_fit_members(binary, tools_sha256, fit):
     return binary, notice + gpl, descriptor, record, target, modes
 
 
-def wc_fit_members(binary, tools_sha256, fit):
+def wc_fit_members(binary, tools_sha256, fit, *, candidate_wc=False):
     """Cross-check the local build result. This does not authenticate a receipt."""
     source = fit.get('source', {})
+    expected_source = WC_CANDIDATE_SOURCE if candidate_wc else WC_SOURCE
     candidates = fit.get('candidates', {})
     wc = candidates.get('wc', {})
     stripped = wc.get('stripped', {})
@@ -197,30 +199,39 @@ def wc_fit_members(binary, tools_sha256, fit):
     if (fit.get('provider_profile') != 'development-wc'
             or fit.get('tools_sha256') != tools_sha256
             or fit.get('builder_sha256') != _digest(recipe.read_bytes())
-            or source.get('sha256') != WC_SOURCE or source.get('patches') != []
+            or source.get('sha256') != expected_source or source.get('patches') != []
             or set(candidates) != {'wc'} or wc.get('effective_table') != 'APPLET(wc)'
             or wc.get('undefined_symbols') != [] or wc.get('syscall_instruction_sites') != 0
             or stripped.get('bytes') != len(binary) or stripped.get('sha256') != _digest(binary)):
         raise ValueError('wc does not match its standalone development build')
-    return _wc_members(binary, tools_sha256, (ROOT / 'recipes/wc/LICENSE').read_bytes())
+    if candidate_wc:
+        lock = json.loads((ROOT.parent / 'userland/experiments/toybox-reference/candidate.lock.json').read_text())
+        if source != lock or lock.get('sha256') != WC_CANDIDATE_SOURCE:
+            raise ValueError('wc candidate source differs from the approved lock')
+    return _wc_members(binary, tools_sha256, (ROOT / 'recipes/wc/LICENSE').read_bytes(),
+                       candidate_wc=candidate_wc)
 
 
-def _wc_members(binary, tools_sha256, notice):
+def _wc_members(binary, tools_sha256, notice, *, candidate_wc=False):
     """Measure the standalone target with its own development evidence."""
     _validate(binary, tools_sha256, 1572864)  # Application parser file ceiling.
     if _digest(notice) != WC_LICENSE:
         raise ValueError('wc license differs from the Toybox source')
     recipe = 'userland/experiments/package-hash-fit/build.py'
+    version = '0.8.15' if candidate_wc else '0.8.14'
+    source_hash = WC_CANDIDATE_SOURCE if candidate_wc else WC_SOURCE
+    materials = 'candidate.lock.json' if candidate_wc else 'source.lock.json'
+    archive = 'toybox_0.8.15+dfsg.orig.tar.xz' if candidate_wc else 'toybox-0.8.14.tar.gz'
     evidence = dict(record_type='build', repo_origin='https://github.com/gonz0w/Aether',
-                    namespace='base', package_name='wc', version='0.8.14',
+                    namespace='base', package_name='wc', version=version,
                     recipe_path=recipe, recipe_revision=_digest((ROOT.parent / recipe).read_bytes()),
-                    source_hash_alg='sha256', source_hash=WC_SOURCE, manifest_hash='pending',
-                    materials_ref='userland/experiments/toybox-reference/source.lock.json',
-                    material_path='toybox-0.8.14.tar.gz', sbom_ref='unavailable',
+                    source_hash_alg='sha256', source_hash=source_hash, manifest_hash='pending',
+                    materials_ref='userland/experiments/toybox-reference/' + materials,
+                    material_path=archive, sbom_ref='unavailable',
                     builder_label='development-wc', phase_label='package',
                     command_label='development-wc', provenance_confidence='advisory',
                     verification_result='warn', result_label='reproducible-build-success-not-proven')
-    return _members('wc', '0.8.14', binary, notice, evidence.items(), tools_sha256)
+    return _members('wc', version, binary, notice, evidence.items(), tools_sha256)
 
 
 def _members(name, version, binary, license_bytes, evidence, tools_sha256):

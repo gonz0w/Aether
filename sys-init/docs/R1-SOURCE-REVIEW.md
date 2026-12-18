@@ -1,4 +1,4 @@
-# Check the R1 development sources
+# Check the R1 sources
 
 **Release use is blocked.** The [maintainer decision](../../PROJECT.md#r1-source-eligibility)
 keeps the four existing pins for local development. This review concerns
@@ -14,7 +14,97 @@ local `build-development.py` selector in this manifest. Separate review
 confirmed that the combined option preserves the compiler's upstream
 inputs, patches, C and shell flags. The source decision still applies.
 
-## Run the offline check
+## Combined candidate inputs
+
+[Cam's separate decision](../../PROJECT.md#combined-candidate-inputs) applies
+only to the [combined compiler and terminal](DEVELOPMENT-IMAGE.md#compiler-and-foreground-tools-on-one-image).
+It replaces the two development-only source decisions for this build.
+The old source set stays blocked. Neither selection approves a release.
+
+Use the ordinary Zsh and ncurses archives and four signature files below.
+Keep the same `musl-1.2.6.tar.gz` in `$sources`. Its bytes match the original
+archive in Debian's signed descriptor. The candidate does not use musl's
+SHA-1 signature or the Toybox 0.8.14 archive. Collect these files under
+`$candidate` before working offline.
+
+| Debian source | Signed descriptor | Additional input |
+| --- | --- | --- |
+| [musl](https://deb.debian.org/debian/pool/main/m/musl/) | `musl_1.2.6-2.dsc` | `musl_1.2.6-2.debian.tar.xz` |
+| [Toybox](https://deb.debian.org/debian/pool/main/t/toybox/) | `toybox_0.8.15+dfsg-5.dsc` | `toybox_0.8.15+dfsg.orig.tar.xz` |
+
+The [review manifest](../scripts/r1-source-review.json) pins both certificate
+exports, signing subkeys, primary fingerprints and descriptors. The review
+used [Debian's keyring](https://deb.debian.org/debian/pool/main/d/debian-keyring/)
+`debian-keyring_2026.06.27_all.deb` with SHA-256
+`7f2f3eb718818e09a8beb5b05b4d9eef5d766d8d1c5c128da834bbe371024507`.
+Check this hash before extracting anything. The Toybox certificate there
+had expired. Its [refresh from Debian](https://keyring.debian.org/pks/lookup?op=get&search=0x2861257317C7AEE4F880497EC3860AC59F574E3A)
+retains the same developer primary and signing key. Save that response as
+`toybox-current.asc`. In a private scratch directory with absolute paths
+for `$candidate` and `$gpg`, prepare the two exports.
+
+```sh
+mkdir -m 700 ring
+ar -p debian-keyring_2026.06.27_all.deb data.tar.xz |
+  tar -xOf - ./usr/share/keyrings/debian-maintainers.pgp > maintainers.gpg
+"$gpg" --homedir "$PWD/ring" --no-options --no-autostart --no-default-keyring \
+  --keyring "$PWD/maintainers.gpg" --export 2F5DAF3FC1F793D94F3D900CA721DA055374AA4F \
+  > "$candidate/musl.gpg"
+"$gpg" --homedir "$PWD/ring" --no-options --batch --no-autostart \
+  --dearmor -o "$candidate/toybox-current.gpg" toybox-current.asc
+```
+
+A changed export needs fresh review. Offline verification cannot establish
+current revocation status. Run the following from the repository root.
+
+```sh
+python3 -B sys-init/scripts/check-r1-sources.py --purpose candidate \
+  --candidate-inputs "$candidate" --sources "$sources" \
+  --signatures "$signatures" --gpg "$gpg" --gpgv "$gpgv"
+```
+
+Expect four matches and a release block. Each exact clearsigned descriptor
+requires one RSA signature using SHA-512 from its selected subkey. Its
+signed checksums bind archive names, lengths and SHA-256 values. The
+[correction lock](../../userland/experiments/native-c/candidate-musl.lock.json)
+covers the upstream iconv, qsort and regcomp fixes. Keep musl's full
+`COPYRIGHT` including exceptions and the original patch attribution.
+Exclude the static PIE patch and all Debian build scripts.
+
+The [wc lock](../../userland/experiments/toybox-reference/candidate.lock.json)
+selects only standalone wc. Independent comparison against
+[upstream 0.8.15](https://landley.net/toybox/downloads/toybox-0.8.15.tar.gz)
+(SHA-256 `44e2bab43dfe2c171743297631ce558c6d9ed38b87a66fd751cef617574b375e`)
+matched all 600 retained entries by name, type, mode, content and link
+target. The repack omits only `tests/files/java.class` and four fixtures
+under `tests/files/elf` named `fdstatic`, `ndk-elf-note-full`,
+`ndk-elf-note-shflags` and `ndk-elf-note-short`. The packaged wc
+[license](../../pkg-mgr/recipes/wc/LICENSE) matches the original notice.
+Other applets keep their development decision.
+
+Use a fresh work directory and the [source build](R1-ZSH-SOURCE.md)
+tool lock. Append `--candidate-musl "$candidate/musl_1.2.6-2.debian.tar.xz"`
+to the native C SDK command. Append the flag `--candidate-musl` without a
+value to both the service runtime and OpenZFS support commands. Stop there
+and use the combined image command below with a fresh `$image` directory.
+
+```sh
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --with-cc --with-terminal --base "$work" --tools-lock "$work/tools.json" \
+  --sources "$sources" --candidate-inputs "$candidate" \
+  --signatures "$signatures" --gpg "$gpg" --gpgv "$gpgv"
+```
+
+The builder checks the source set and [SDK receipt](../../userland/experiments/native-c/candidate-sdk.json)
+before and after assembly. Inspect `$image/candidate.json` alongside
+`$image/iso/image.json` and the fit receipts. Record the source revision
+and the receipt hashes independently. These are local build records.
+The launch profile and all resource limits stay unchanged. Add
+`--candidate-wc` to the combined Owner host tests. Use a fresh pool for
+any separately approved guest checks. Keep release review, packaging of
+notices and independent reproduction open under [#29](https://github.com/gonz0w/Aether/issues/29).
+
+## Run the development check
 
 Use a clean reviewed checkout. Keep the archives from the
 [source build](R1-ZSH-SOURCE.md) and the [Toybox source](../../userland/experiments/toybox-reference/source.lock.json)
@@ -104,7 +194,11 @@ not authenticate the entire toolchain or every linked object.
   standalone wc or establish a native cat result. A distribution review
   must check the final linked contents, attribution and corresponding source.
 
-## Post-release review on 2026-12-17
+## Development input review on 2026-12-17
+
+This table describes the original development set. The
+[combined candidate](#combined-candidate-inputs) supersedes the musl and
+standalone wc decisions only for the opt-in build.
 
 | Input | Relevant later information and disposition |
 | --- | --- |

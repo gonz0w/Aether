@@ -40,7 +40,7 @@ def need(condition, message):
         raise ValueError(message)
 
 
-def source_sdk_members(sdk):
+def source_sdk_members(sdk, expected=SOURCE_SDK_SHA256):
     stage = sdk / 'stage/usr'
     need(stage.is_dir() and stage.resolve() == stage, 'missing source-built SDK stage')
     members = {}
@@ -51,7 +51,7 @@ def source_sdk_members(sdk):
         need(path.is_file() and len(members) < 231, 'source-built SDK file inventory')
         members[path.relative_to(stage).as_posix()] = sha(path)
     rows = ''.join(f'{digest}  {name}\n' for name, digest in members.items())
-    need(hashlib.sha256(rows.encode('ascii')).hexdigest() == SOURCE_SDK_SHA256,
+    need(hashlib.sha256(rows.encode('ascii')).hexdigest() == expected,
          'source-built SDK stage differs')
     return members
 
@@ -82,7 +82,7 @@ def sealed_sdk(sdk):
     return sha(seal), sha(receipt_path), sealed, archive
 
 
-def build(sdk, output, *, tools_lock=None, musl_archive=None):
+def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=False):
     sdk, output = sdk.resolve(), output.resolve()
     need(output.is_relative_to(ROOT / 'build') and not output.exists(),
          'output must be fresh under build')
@@ -98,10 +98,14 @@ def build(sdk, output, *, tools_lock=None, musl_archive=None):
     for name in ('clang', 'lld', 'ar', 'nm'):
         need(sha(Path(tools[name]['path'])) == tools[name]['sha256'], name)
     if source_build:
-        sealed = source_sdk_members(sdk)
+        expected = SOURCE_SDK_SHA256
+        if candidate_musl:
+            pins = json.loads((ROOT / 'experiments/native-c/candidate-sdk.json').read_bytes())
+            expected = pins['sdk_stage_sha256']
+        sealed = source_sdk_members(sdk, expected)
         archive = musl_archive
         need(sha(archive) == MUSL_SHA256, 'source musl archive differs')
-        sdk_identity = {'sdk_stage_sha256': SOURCE_SDK_SHA256, 'sdk_members': sealed}
+        sdk_identity = {'sdk_stage_sha256': expected, 'sdk_members': sealed}
     else:
         seal_sha, receipt_sha, sealed, archive = sealed_sdk(sdk)
         sdk_identity = {'sdk_seal_sha256': seal_sha, 'sdk_receipt_sha256': receipt_sha,
@@ -280,12 +284,15 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--tools-lock', type=Path)
     parser.add_argument('--musl-archive', type=Path)
+    parser.add_argument('--candidate-musl', action='store_true', help='require the corrected combined SDK')
     parser.add_argument('--version', action='version', version='aether-service-runtime 0')
     args = parser.parse_args()
+    if args.candidate_musl and not args.tools_lock:
+        parser.error('--candidate-musl requires a source build')
     if (args.tools_lock is None) != (args.musl_archive is None):
         parser.error('--tools-lock and --musl-archive must be supplied together')
     try:
         print(display(build(args.sdk, args.output, tools_lock=args.tools_lock,
-                            musl_archive=args.musl_archive)))
+                            musl_archive=args.musl_archive, candidate_musl=args.candidate_musl)))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, display(error) + '\n')

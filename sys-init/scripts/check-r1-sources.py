@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Check the four reviewed R1 development sources and their notices offline."""
+"""Check the four reviewed R1 sources and their notices offline."""
 import argparse
 import hashlib
 import io
@@ -60,17 +60,67 @@ def notice(data, name, digest):
                 raise ValueError('notice differs: ' + name)
 
 
-def check_status(status, primary, algorithm):
-    # Detached binary signatures. Bind both actual and primary fingerprint,
+def check_status(status, primary, algorithm, signer=None):
+    # Detached upstream signatures or a clearsigned Debian descriptor. Bind both actual and primary fingerprint,
     # the digest algorithm and the signature class for this exact release.
     rows = [line.split() for line in status.splitlines() if line.startswith('[GNUPG:] ')]
     allowed = {'NEWSIG', 'KEY_CONSIDERED', 'SIG_ID', 'GOODSIG', 'VALIDSIG', 'TRUST_UNDEFINED'}
     if any(len(row) < 2 or row[1] not in allowed for row in rows):
         raise ValueError('unexpected signature status')
     valid = [row for row in rows if row[1] == 'VALIDSIG']
-    if (len(valid) != 1 or len(valid[0]) != 12 or valid[0][2] != primary
-            or valid[0][9:] != [algorithm, '00', primary]):
+    if (len(valid) != 1 or len(valid[0]) != 12 or valid[0][2] != (signer or primary)
+            or valid[0][9:] != [algorithm, '01' if signer else '00', primary]):
         raise ValueError('wrong signer, digest or signature count')
+
+    if signer:
+        good = [row[2:3] for row in rows if row[1] == 'GOODSIG']
+        if good != [[signer[-16:]]] or valid[0][8] != '1':
+            raise ValueError('expected a single RSA signature from the selected Debian subkey')
+
+
+def descriptor_files(data, package, version):
+    # Only parse the two byte-pinned, verified descriptors. No general control-file parser.
+    lines = data.decode('utf-8').splitlines()
+    if ('Source: ' + package not in lines or 'Version: ' + version not in lines
+            or lines.count('Checksums-Sha256:') != 1):
+        raise ValueError('wrong Debian source identity')
+    files = {}
+    for line in lines[lines.index('Checksums-Sha256:') + 1:]:
+        if not line.startswith(' '):
+            break
+        digest, size, name = line.split()
+        if name in files:
+            raise ValueError('duplicate Debian archive')
+        files[name] = (digest, int(size))
+    return files
+
+
+def candidate_sources(args, work, env):
+    folder = args.candidate_inputs
+    for package, pin in PINS['debian'].items():
+        name = package + '_' + pin['version'] + '.dsc'
+        data = checked(folder / name, pin['descriptor_sha256'])
+        descriptor = work / name
+        descriptor.write_bytes(data)
+        ring = work / pin['key']
+        ring.write_bytes(checked(folder / ring.name, pin['key_sha256']))
+        status = run_tool([args.gpgv.resolve(strict=True), '--homedir', work, '--keyring', ring,
+                           '--status-fd', '1', descriptor], env, work / 'debian.log', timeout=10, cwd=work)
+        check_status(status.decode('utf-8', 'replace'), pin['primary'], '10', pin['signer'])
+        files = descriptor_files(data, package, pin['version'])
+        lock = json.loads(checked(ROOT / pin['lock'], PINS['local'][pin['lock']]))
+        archive = lock['archive']
+        raw = checked(folder / archive, lock['sha256'])
+        if files.get(archive) != (lock['sha256'], len(raw)):
+            raise ValueError('archive differs from signed descriptor')
+        if package == 'musl':
+            original, digest, member, expected, _ = next(materials())
+            raw = checked(args.sources / original, digest)
+            if files.get('musl_1.2.6.orig.tar.gz') != (digest, len(raw)):
+                raise ValueError('musl source differs from signed descriptor')
+            notice(raw, member, expected)
+        else:
+            notice(raw, 'toybox-0.8.15/LICENSE', PINS['local']['pkg-mgr/recipes/wc/LICENSE'])
 
 
 def verify(args):
@@ -85,7 +135,11 @@ def verify(args):
             path.write_bytes(checked(args.signatures / name, PINS['sidecars'][name]))
             return path
 
+        if args.candidate_inputs:
+            candidate_sources(args, work, env)
         for name, digest, member, expected, signature in materials():
+            if args.candidate_inputs and name in ('musl-1.2.6.tar.gz', 'toybox-0.8.14.tar.gz'):
+                continue
             data = checked(args.sources / name, digest)
             if signature:
                 key, detached, primary, algorithm = signature
@@ -115,7 +169,8 @@ def main(argv=None):
                            '--signatures signatures --gpg /usr/bin/gpg --gpgv /usr/bin/gpgv. '
                            'See sys-init/docs/R1-SOURCE-REVIEW.md for input names and limits.')
     parser.add_argument('--version', action='version', version='%(prog)s 1')
-    parser.add_argument('--purpose', action='append', required=True, choices=('development', 'release'))
+    parser.add_argument('--purpose', action='append', required=True, choices=('development', 'candidate', 'release'))
+    parser.add_argument('--candidate-inputs', type=Path, help='approved Debian keys, descriptors and archives')
     parser.add_argument('--sources', required=True, type=Path, help='local archive directory')
     parser.add_argument('--signatures', required=True, type=Path, help='local signature and key directory')
     parser.add_argument('--gpg', required=True, type=Path, help='trusted GnuPG executable')
@@ -126,6 +181,8 @@ def main(argv=None):
     if args.purpose == ['release']:
         print('[BLOCKED] These pins are for development only. See R1-SOURCE-REVIEW.md.', file=sys.stderr)
         return 2
+    if (args.purpose == ['candidate']) != bool(args.candidate_inputs):
+        parser.error('candidate requires its own inputs')
     try:
         verify(args)
     except FileNotFoundError as error:
@@ -134,6 +191,9 @@ def main(argv=None):
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         print('[FAILED] Source review stopped:', ascii(str(error)), file=sys.stderr)
         return 1
+    if args.candidate_inputs:
+        print('Four combined candidate sources, notices and local changes matched. Release blocked.')
+        return 0
     print('Four development sources, notices and local changes matched.')
     print('musl has a legacy SHA-1 signature. Toybox has only a byte pin. Release blocked.')
     return 0
