@@ -7,6 +7,15 @@ and `pkg-mgr/`. [Product direction](.planning/PROJECT.md) and
 hosting and work routing. The local AT-001/AT-002 records preserve earlier method
 and routing decisions; their historical branch targets are not public assignments.
 
+## R1 source eligibility
+
+For [#28](https://github.com/gonz0w/Aether/issues/28), Cam approved keeping
+musl 1.2.6, Zsh 5.9.2, ncurses 6.6 and Toybox 0.8.14 for development only.
+Block release use of this set. The [offline review](sys-init/docs/R1-SOURCE-REVIEW.md)
+checks existing materials without installing keys or changing versions.
+A new maintainer decision and a review of the exact replacement inputs
+are required before release use.
+
 ## Public home program runner
 
 Cam approved [#374](https://github.com/gonz0w/Aether/issues/374) for #13
