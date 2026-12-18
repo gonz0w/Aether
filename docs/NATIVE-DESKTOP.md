@@ -2,8 +2,8 @@
 
 The opt-in desktop profile provides loader capacity for the real `fvwm3` and
 `FvwmMFL` images, packed startup arguments and two inherited module pipes.
-Ordinary profiles retain their existing limits. This checkpoint covers host
-checks and kernel compilation.
+Ordinary profiles retain their existing limits. The host checks use the real images. A
+separate diskless x86_64 QEMU guest runs a dedicated memory workload.
 
 ## Profile and capacity
 
@@ -31,14 +31,17 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
   -Dnative-fs-application-profile=true -Dnative-desktop=true
 ```
 
-The desktop profile partitions 16,000 of 16,384 backing pages between five
-process slots of 1,536 pages each, the engine (8,192) and the Owner (128).
-The linked client build used 994 pages for the manager and 93 for the
-module, leaving 542 and 1,443
-respectively. These counts include the 16-page stack. Runtime heap and
-mapping demand remain unmeasured. Admission requires a file of at most
-5 MiB, at most 1,280 pages including stack and load segments within
-`[0x200000, 0x800000)`.
+The 16,384-page boot pool reserves 8,192 pages for the engine and 128
+for the Owner. All five application slots draw from the remaining 8,064
+frames (31.5 MiB). Each application can use the available pool, including
+capacity left idle by other slots. No application has a guaranteed share.
+
+The checked manager used 994 pages, leaving 7,070 free. After three more
+stack pages and replacement of the private child with the 93-page module,
+6,974 remained. Both image counts include a 16-page startup stack.
+Admission still requires a file of at most 5 MiB, at most 1,280 startup
+pages including stack and load segments within `[0x200000, 0x800000)`.
+Page tables, virtual ranges and process slots remain bounded.
 
 ## Stack reservations and first access
 
@@ -57,13 +60,17 @@ maps it writable and non-executable. Reloading CR3 resumes the faulting
 instruction. Protection, instruction fetch, guard and out-of-range faults
 or exhausted resources follow the existing terminal fault path.
 
-The kernel still reserves a physical pool for each process at boot. Stack
-growth shares its 1,536 pages with the image, heap, TLS and other mappings.
-An 8 MiB reservation does not guarantee that much resident memory. The
-initial mapping remains eager, as do ordinary anonymous mmap requests.
-Kernel copies require already resident user buffers. Fork copies resident
-pages privately. Exec retires the old mappings and starts with an empty
-extension. General VM objects and copy-on-write are tracked in
+Image, heap, TLS, stack and other resident application pages all use
+the shared pool. The kernel tracks private frames through sparse kernel
+mappings for each slot. The single CPU serializes admission with allocation.
+The free count is a snapshot. Fork needs room for a private copy of all
+resident pages. Exec can reuse the outgoing image's frames after detaching
+it. Unmap, replacement and reclamation clear and verify pages and invalidate
+translations before reuse.
+
+The initial stack and ordinary anonymous mmap remain eager. Kernel copies
+require resident user buffers. An 8 MiB stack reservation does not guarantee
+8 MiB of physical memory. General VM objects and copy-on-write remain under
 [VM-01](https://github.com/gonz0w/Aether/issues/31).
 
 ## Launch contract
@@ -133,20 +140,46 @@ partial updates, private copies and clean replacement. To verify the memory
 planner, startup contract, Owner mapping and stack inspector separately, run
 
 ```sh
+zig test kernel/arch/x86_64/backing_pool.zig
 zig test kernel/native_memory.zig
 zig test kernel/native_launch.zig
 python3 -B -m unittest discover -s tests -p test_fs_owner_stack.py
 python3 -B -m unittest discover -s tests -p test_owner_stack_constants.py
 ```
 
+## Native memory check
+
+Use the [freestanding probe](../tests/desktop_vm/README.md) with the
+pinned boot dependencies, Zig, xorriso, QEMU and Homebrew LLVM and LLD 21.
+Prepare in a fresh ignored directory with other source writers stopped.
+Review the manifest, probe, kernel and launch settings before passing the
+reviewed SHA-256 of `candidate.json` to the one-shot boot command.
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest test_desktop_vm
+mkdir -p .tmp
+python3 -B tests/check_desktop_vm.py --prepare .tmp/desktop-vm
+python3 -B tests/check_desktop_vm.py --boot .tmp/desktop-vm --sha256 "$digest"
+```
+
+The probe selects `-Dnative-desktop-vm-probe=true` with the desktop profile.
+It runs a minimal supervisor and application on one TCG CPU with 256 MiB,
+disposable firmware variables, no network and no data disk. The harness
+allows 60 seconds and retains the command, serial output and result.
+The guest must resume two non-present stack reads, verify writes, map and
+touch 8 MiB, reject an oversized request, unmap and read zeroed pages on
+reuse. A deliberate guard read must terminate the process with status 142.
+The supervisor must reclaim it and reject the stale handle. The kernel
+requires all 8,064 frames back before reporting `AETHER DESKTOP VM PASS`.
+
 ## Remaining integration
 
-A guest must still demonstrate hardware fault delivery, instruction retry,
-translation invalidation, isolation, exhaustion and safe reuse after exit.
-The static Owner estimate also needs a guest high-water measurement.
+Guest verification of concurrent applications, private fork and exec under
+pressure, the real Owner stack high-water mark and live desktop memory
+demand remains open. The boot pool still needs to scale with system memory.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
 describes descriptor admission and the closed exec request. Live engine
-and IPC scheduling, display and socket descriptors, guest execution, X.Org,
+and IPC scheduling, display and socket descriptors, guest execution of the manager and module, X.Org,
 Go, installation and release qualification remain open.
