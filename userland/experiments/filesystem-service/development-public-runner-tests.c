@@ -149,12 +149,20 @@ static void rejected(void)
 static void parent_results(void)
 {
     char *args[] = {"app", "--help", "", "--create=x", NULL};
-    for (int status = 0; status <= 255; ++status) {
+    /* Exhaust the two-byte wait record. Only a normal exit has a zero
+     * low byte. A diagnostic distinguishes rejection from child exit 1. */
+    for (int word = 0; word <= 0xffff; ++word) {
         reset();
-        raw_status = status << 8;
-        assert(aether_public_run(args) == status);
-        assert(forks == 1 && waits == 1 && !execs && !lengths[0] &&
-               !lengths[1]);
+        raw_status = word;
+        int status = aether_public_run(args);
+        assert(forks == 1 && waits == 1 && !execs && !lengths[0]);
+        if (word % 256 == 0) {
+            assert(status == word / 256 && !lengths[1]);
+        } else {
+            assert(status == 1);
+            assert(
+                !strcmp(output[1], "aether-run: command result unavailable\n"));
+        }
     }
     for (int i = 0; i < 6; ++i) {
         reset();

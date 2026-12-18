@@ -1461,7 +1461,8 @@ def check_runner(raw, mode, transport):
         expected = runner_markers(mode).count(marker)
         require(len(re.findall(rb'(?m)^' + re.escape(marker) + rb'\n', text)) == expected,
                 'duplicate runner result ' + str(marker))
-    admits = list(re.finditer(rb'(?m)^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) [^\n]+\n', text))
+    admits = list(re.finditer(rb'(?m)^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) '
+                              rb'used=(\d+) remaining=(\d+)\n', text))
     ends = list(re.finditer(rb'(?m)^NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', text))
     cleanup = list(re.finditer(rb'(?m)^NATIVE CLEANUP [^\n]+\n', text))
     owner = list(OWNER.finditer(text))
@@ -1472,13 +1473,18 @@ def check_runner(raw, mode, transport):
             and len(owner) == text.count(b'AETHER DEVELOPMENT OWNER') == 1,
             'runner process or cleanup count differs')
     identities = [m.group(1, 2) for m in ends]
-    expected = [(b'0', b'1'), (b'1', b'1')]
-    expected.extend(identity for identity, line in zip(identities, results) if line not in refusals)
-    require(identities[-2:] == [(b'1', b'1'), (b'0', b'1')]
-            and len(set(identities)) == len(identities)
-            and all(2 <= int(slot) <= 9 and 1 <= int(gen) <= 96 for slot, gen in identities[:-2])
+    # Both scripts start fresh and use fewer than eight children. Tree.stage
+    # takes the lowest unused slot, even for a copy whose exec is refused.
+    children = [(str(i).encode(), b'1') for i in range(2, 2 + len(results))]
+    roots = [(b'0', b'1'), (b'1', b'1')]
+    expected = roots + [child for child, line in zip(children, results) if line not in refusals]
+    require(identities == children + roots[::-1]
             and [m.group(1, 2) for m in admits] == expected,
             'runner process identity differs')
+    for admit in admits:
+        capacity = 8192 if admit[1] == b'0' else 640
+        require(0 < int(admit[3]) <= capacity and int(admit[3]) + int(admit[4]) == capacity,
+                'runner admission pages differ')
     for index, (end, status) in enumerate(zip(ends, [*statuses, 0, 0])):
         identity = end.group(1, 2)
         admit = next((m for m in admits if m.group(1, 2) == identity), None)
@@ -1487,21 +1493,27 @@ def check_runner(raw, mode, transport):
                 and (admit is None or admit.end() <= end.start())
                 and end.end() <= steps[0].start(),
                 'runner terminal differs')
+        slot, generation = identity
+        pages = 8192 if slot == b'0' else 640
         for phase, row in enumerate(steps, 1):
-            fields = re.fullmatch(rb'NATIVE CLEANUP v=1 slot=(\d+) generation=(\d+) phase=(\d+) '
-                                  rb'selected=(\d+) pages=(\d+) reclaimed=(\d+)\n', row.group())
-            require(fields is not None and fields.group(1, 2) == identity
-                    and int(fields[3]) == phase and int(fields[5]) > 0
-                    and fields[4] == (identity[0] if phase == 1 else b'10')
-                    and int(fields[6]) == index + (phase == 7), 'runner cleanup differs')
+            selected = slot if phase == 1 else b'10'
+            require(row.group() == b'NATIVE CLEANUP v=1 slot=%s generation=%s phase=%d '
+                    b'selected=%s pages=%d reclaimed=%d\n' %
+                    (slot, generation, phase, selected, pages, index + (phase == 7)),
+                    'runner cleanup differs')
         if index < len(results):
             earliest = positions[results[index - 1]] if index else admits[1].end()
             require(earliest <= (admit or end).start() and steps[-1].end() <= positions[results[index]],
                     'runner result outside child lifetime order')
         require(steps[-1].end() <= (ends[index + 1].start() if index + 1 < len(ends)
                                    else owner[0].start()), 'runner cleanup out of order')
+    # HALT includes the preceding newline. Require the actual final record
+    # after export, even when the transport reports a successful stop.
+    halt = HALT.search(text, owner[0].end() - 1)
     require(int(owner[0][1]) > 0 and int(owner[0][2]) == len(statuses)
             and cursor <= ends[-2].start()
+            and text.count(b'NATIVE init halted') == text.count(b'AETHER NATIVE BLOCK PASS') == 1
+            and halt is not None and halt.end() == len(text)
             and text.endswith(b'reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % len(ends)),
             'runner final result or halt differs')
     return dict(export='confirmed', clean_halt=True, reclaims=len(ends),
