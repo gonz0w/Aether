@@ -31,16 +31,11 @@ service-activation service-zpl-budget process-freeze process-copy process-exec
 signal-actions signal-public copy-signals runner-local parent-identity
 pipeline-capacity session-lifecycle fs-session fs-session-init fs-owner-data
 fs-owner-stack fs-application-profile desktop desktop-vm-probe'''.split()
-# The fixed probe emits eight-byte records after each checked stage. Kernel
-# diagnostics independently bind demand-zero handling and final reclamation.
-OBSERVATIONS = [b'NATIVE observation slot=1 generation=1 offset=' + str(i * 8).encode() +
-                b' byte=' + str(101 + i).encode() for i in range(4)]
-OBSERVATIONS += [b'NATIVE observation slot=6 generation=0 offset=0 byte=201']
-MARKERS = (b'NATIVE VM fault slot=1 page=7fff000',
-           b'NATIVE VM fault slot=1 page=7810000', *OBSERVATIONS[:4],
-           b'NATIVE VM denied slot=1 address=780ffff',
-           b'NATIVE fault vector=14 rip=', b'NATIVE VM release slot=1 free=8064',
-           OBSERVATIONS[4], b'AETHER DESKTOP VM PASS')
+# Per-process stages remain ordered while the two runnable workers interleave.
+STAGES = {1: (101, 102, 103, 104, 105, 106), 2: (115, 116), 6: (202, 201)}
+TOUCHES = {(1, 0x7fff000): 1, (1, 0x7810000): 1,
+           (1, 0x10000000): 2, (1, 0x107ff000): 1,
+           (1, 0x10001000): 1, (2, 0x10001000): 1}
 
 
 def digest(path):
@@ -126,7 +121,9 @@ def folder(path):
     return result
 
 
-def prepare(directory):
+def prepare(directory, ram_mib):
+    if type(ram_mib) is not int or ram_mib not in (256, 512):
+        raise ValueError('RAM must be 256 or 512 MiB')
     directory = folder(directory)
     directory.mkdir()  # Fresh output only, preserve previous attempts.
     verify()
@@ -147,7 +144,7 @@ def prepare(directory):
         raise ValueError('firmware differs from dependency lock')
     if source_hashes() != before:
         raise ValueError('source changed during candidate preparation')
-    record = {'version': 1, 'sources': before, 'tools': tools,
+    record = {'version': 2, 'ram_mib': ram_mib, 'sources': before, 'tools': tools,
               'files': {name: digest(directory / name) for name in ARTIFACTS}}
     raw = packed(record)
     (directory / 'candidate.json').write_bytes(raw)
@@ -160,29 +157,96 @@ def observe(data, complete=False):
         raise RuntimeError('guest reported a panic or kernel trap')
     if len(data) > LIMIT:
         raise RuntimeError('guest serial exceeded output bound')
-    lines = data[:data.rfind(b'\n') + 1]
-    observed = re.findall(rb'NATIVE observation [^\n]*', lines)
-    if observed != OBSERVATIONS[:len(observed)]:
-        raise RuntimeError('unexpected probe stage or failed assertion')
-    vm = re.findall(rb'NATIVE VM [^\n]*', lines)
-    expected_vm = [marker for marker in MARKERS if marker.startswith(b'NATIVE VM ')]
-    if vm != expected_vm[:len(vm)]:
-        raise RuntimeError('unexpected VM fault or reclamation observation')
-    faults = re.findall(rb'NATIVE fault [^\n]*', lines)
-    if len(faults) > 1 or any(re.fullmatch(rb'NATIVE fault vector=14 rip=[0-9a-f]+ error=4',
-                                        fault) is None for fault in faults):
-        raise RuntimeError('unexpected user fault')
-    position = 0
-    for marker in MARKERS:
-        index = data.find(marker, position)
-        if index < 0:
-            if complete:
-                raise RuntimeError('missing ordered observation ' + marker.decode())
-            return False
-        if data.count(marker) != 1:
-            raise RuntimeError('duplicate observation ' + marker.decode())
-        position = index + len(marker)
-    return True
+    pool = None
+    touches = {}
+    stages = {slot: [] for slot in STAGES}
+    denied = []
+    faults = 0
+    released = []
+    copied = False
+    finished = False
+
+    def require(ok, message):
+        if not ok:
+            raise RuntimeError(message)
+
+    for line in data[:data.rfind(b'\n') + 1].splitlines():
+        if line.startswith(b'NATIVE VM pool '):
+            match = re.fullmatch(rb'NATIVE VM pool pages=(\d+)', line)
+            require(match is not None and pool is None, 'invalid pool observation')
+            pool = int(match[1])
+            require(8064 <= pool <= 40960, 'pool outside supported capacity')
+        elif line.startswith(b'NATIVE VM fault '):
+            match = re.fullmatch(rb'NATIVE VM fault slot=([12]) page=([0-9a-f]+)', line)
+            require(pool is not None and match is not None, 'invalid demand-zero observation')
+            key = (int(match[1]), int(match[2], 16))
+            touches[key] = touches.get(key, 0) + 1
+            require(key in TOUCHES and touches[key] <= TOUCHES[key], 'unexpected page touch')
+            if key[1] == 0x10001000:
+                require(copied and 202 not in stages[6], 'second page touched outside copy stage')
+            if key[0] == 2:
+                require(copied, 'child touched before private copy')
+        elif line.startswith(b'NATIVE VM copied '):
+            require(line == b'NATIVE VM copied reserved=2047 resident=21' and
+                    not copied and stages[1] == list(STAGES[1][:4]), 'invalid private copy accounting')
+            require(touches.get((1, 0x10000000)) == 2, 'copy lacks one resident anonymous page')
+            copied = True
+        elif line.startswith(b'NATIVE observation '):
+            match = re.fullmatch(rb'NATIVE observation slot=([126]) generation=(\d+) offset=(\d+) byte=(\d+)', line)
+            require(pool is not None and match is not None, 'invalid probe observation')
+            slot, generation, offset, value = map(int, match.groups())
+            prior = stages[slot]
+            require(generation == (0 if slot == 6 else 1) and offset == len(prior) * 8 and
+                    len(prior) < len(STAGES[slot]) and STAGES[slot][len(prior)] == value,
+                    'unexpected probe stage or failed assertion')
+            if value == 101:
+                require(touches.get((1, 0x7fff000)) == 1 and touches.get((1, 0x7810000)) == 1,
+                        'stack checks lack native faults')
+            if value == 102:
+                require(touches.get((1, 0x10000000)) == 1 and touches.get((1, 0x107ff000)) == 1,
+                        'sparse map lacks first and last native faults')
+            if value == 104:
+                require(touches.get((1, 0x10000000)) == 2, 'replacement lacks zero-fill fault')
+            if value in (105, 115):
+                require(copied and touches.get((slot, 0x10001000)) == 1, 'private write lacks own fault')
+            if value == 202:
+                require(105 in stages[1] and 115 in stages[2], 'workers not both checked before thaw')
+            if value in (106, 116):
+                require(202 in stages[6], 'isolation checked before both workers parked')
+            if value == 201:
+                require(len(released) == 2, 'completion before both processes reclaimed')
+            prior.append(value)
+        elif line.startswith(b'NATIVE VM denied '):
+            match = re.fullmatch(rb'NATIVE VM denied slot=([12]) address=([0-9a-f]+)', line)
+            require(match is not None, 'invalid denied fault')
+            slot, address = int(match[1]), int(match[2], 16)
+            require(address == (0x780ffff if slot == 1 else 0x10002000) and
+                    slot not in denied and STAGES[slot][-1] in stages[slot] and
+                    faults == len(denied), 'unexpected guard or protection fault')
+            denied.append(slot)
+        elif line.startswith(b'NATIVE fault '):
+            require(re.fullmatch(rb'NATIVE fault vector=14 rip=[0-9a-f]+ error=4', line) is not None and
+                    faults < len(denied), 'unexpected user fault')
+            faults += 1
+        elif line.startswith(b'NATIVE VM release '):
+            match = re.fullmatch(rb'NATIVE VM release slot=([12]) free=(\d+)', line)
+            require(pool is not None and match is not None, 'invalid release observation')
+            slot, free = map(int, match.groups())
+            require(slot in denied and slot not in released and faults == len(denied),
+                    'reclaimed before expected terminal faults')
+            require(free == (pool if released else pool - 22), 'reclamation did not return resident capacity')
+            released.append(slot)
+        elif line.startswith(b'NATIVE VM '):
+            raise RuntimeError('unexpected VM observation')
+        elif line == b'AETHER DESKTOP VM PASS':
+            require(not finished and pool is not None and touches == TOUCHES and faults == 2 and
+                    copied and len(released) == 2 and
+                    all(stages[slot] == list(expected) for slot, expected in STAGES.items()),
+                    'incomplete VM completion')
+            finished = True
+    if complete and not finished:
+        raise RuntimeError('missing VM completion')
+    return finished
 
 
 def boot(directory, expected):
@@ -193,7 +257,9 @@ def boot(directory, expected):
     if manifest.stat().st_size > 1024 * 1024 or digest(manifest) != expected:
         raise ValueError('candidate digest changed')
     record = json.loads(manifest.read_text())
-    if record.get('version') != 1 or set(record.get('files', {})) != set(ARTIFACTS):
+    if (record.get('version') != 2 or type(record.get('ram_mib')) is not int or
+            record['ram_mib'] not in (256, 512) or
+            set(record.get('files', {})) != set(ARTIFACTS)):
         raise ValueError('unknown candidate format')
     if record['sources'] != source_hashes() or record['tools'] != versions():
         raise ValueError('candidate source or tools changed')
@@ -214,7 +280,7 @@ def boot(directory, expected):
         json.dump({'sha256': expected, 'started_unix_ns': time.time_ns()}, stream)
     shutil.copyfile(directory / 'vars-seed.fd', variables)
     command = ['qemu-system-x86_64', '-machine', 'pc-q35-11.1', '-accel', 'tcg',
-               '-cpu', 'qemu64', '-smp', '1', '-m', '256M',
+               '-cpu', 'qemu64', '-smp', '1', '-m', str(record['ram_mib']) + 'M',
                '-drive', 'if=pflash,format=raw,readonly=on,file=' + str(directory / 'code.fd'),
                '-drive', 'if=pflash,format=raw,file=' + str(variables),
                '-cdrom', str(directory / 'install/aether.iso'), '-boot', 'd',
@@ -254,8 +320,52 @@ def boot(directory, expected):
         outcome = 'pass'
     finally:
         (directory / 'result.json').write_bytes(packed({'outcome': outcome,
-            'sha256': expected, 'finished_unix_ns': time.time_ns()}))
+            'sha256': expected, 'ram_mib': record['ram_mib'],
+            'serial_sha256': digest(serial) if serial.is_file() else None,
+            'finished_unix_ns': time.time_ns()}))
     print('PASS desktop VM observations, QEMU stopped and reaped')
+
+
+def read_result(directory, ram_mib):
+    directory = folder(directory)
+    manifest = directory / 'candidate.json'
+    raw = manifest.read_bytes()
+    if len(raw) > 1024 * 1024:
+        raise ValueError('candidate manifest exceeds bound')
+    record = json.loads(raw)
+    result = json.loads((directory / 'result.json').read_text())
+    attempt = json.loads((directory / 'attempt.json').read_text())
+    identity = hashlib.sha256(raw).hexdigest()
+    if (record.get('version') != 2 or record.get('ram_mib') != ram_mib or
+            result.get('ram_mib') != ram_mib or result.get('outcome') != 'pass' or
+            result.get('sha256') != identity or attempt.get('sha256') != identity):
+        raise ValueError('comparison requires two successful sealed RAM candidates')
+    if set(record.get('files', {})) != set(ARTIFACTS):
+        raise ValueError('unknown candidate artifacts')
+    for name in ARTIFACTS:
+        if digest(directory / name) != record['files'][name]:
+            raise ValueError('comparison artifact changed: ' + name)
+    serial = directory / 'serial.log'
+    if serial.stat().st_size > LIMIT or digest(serial) != result.get('serial_sha256'):
+        raise ValueError('comparison serial evidence changed')
+    data = serial.read_bytes()
+    observe(data, complete=True)
+    return record, data
+
+
+def compare(small, large):
+    first, first_data = read_result(small, 256)
+    second, second_data = read_result(large, 512)
+    if first['sources'] != second['sources'] or first['tools'] != second['tools']:
+        raise ValueError('RAM comparison needs matching source and tools')
+    for name in ('install/bin/aether', 'native-c.bin', 'code.fd', 'vars-seed.fd'):
+        if first['files'][name] != second['files'][name]:
+            raise ValueError('RAM comparison needs matching kernel, probe and firmware')
+    pools = [int(re.search(rb'NATIVE VM pool pages=(\d+)\n', data)[1])
+             for data in (first_data, second_data)]
+    if pools[1] <= pools[0]:
+        raise ValueError('larger guest did not provide more application pages')
+    print('PASS RAM capacity increased from ' + str(pools[0]) + ' to ' + str(pools[1]) + ' pages')
 
 
 def main():
@@ -263,14 +373,21 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--prepare', type=Path, metavar='NEW_DIR')
     mode.add_argument('--boot', type=Path, metavar='DIR')
+    mode.add_argument('--compare', type=Path, nargs=2, metavar=('SMALL_DIR', 'LARGE_DIR'))
+    parser.add_argument('--ram-mib', type=int, choices=(256, 512),
+                        help='guest RAM sealed into a new prepared candidate')
     parser.add_argument('--sha256', help='independently reviewed candidate.json digest')
     args = parser.parse_args()
     if bool(args.boot) != bool(args.sha256):
         parser.error('--sha256 is required only with --boot')
+    if bool(args.prepare) != (args.ram_mib is not None):
+        parser.error('--ram-mib is required only with --prepare')
     if args.prepare:
-        prepare(args.prepare)
-    else:
+        prepare(args.prepare, args.ram_mib)
+    elif args.boot:
         boot(args.boot, args.sha256)
+    else:
+        compare(*args.compare)
 
 
 if __name__ == '__main__':
