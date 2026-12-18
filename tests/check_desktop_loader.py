@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -28,10 +29,10 @@ def harness():
                           '@import("kernel/native_channel.zig")')
 
 
-def envelope(wm, mfl):
+def envelope(wm, mfl, owner):
     # Exercise the exact framing and both admission layers on host storage.
-    # Module bytes stand in for the unused engine and third cache. The Owner
-    # and entropy below are inert fixtures. Never pass this to a guest.
+    # Module bytes stand in for the engine and third cache. Entropy is
+    # inert. Never pass the host fixture to a guest.
     def image(path):
         with path.open('rb') as stream:
             data = stream.read(5 * 1024 * 1024 + 1)
@@ -41,8 +42,8 @@ def envelope(wm, mfl):
 
     manager, module = image(wm), image(mfl)
     inner = struct.pack('<8sIIII88x', b'AENMX013', len(manager),
-                        len(module), len(module), 1)
-    inner += manager + module + module + b'\x00'
+                        len(module), len(module), len(owner))
+    inner += manager + module + module + owner
     return struct.pack('<8sII32x', b'AENFS020', len(module), len(inner)) + module + inner
 
 
@@ -54,9 +55,14 @@ def main():
     deadline = time.monotonic() + 300
     with tempfile.TemporaryDirectory(prefix='aether-desktop-') as directory:
         work = Path(directory)
-        subprocess.run(['python3', ROOT / 'sys-init/scripts/check-desktop-exec.py',
+        subprocess.run([sys.executable, ROOT / 'tests/check_desktop_traffic.py',
                         '--record-dir', work], check=True, cwd=ROOT, timeout=180)
-        (work / 'test-envelope').write_bytes(envelope(args.manager, args.module))
+        owner = work / 'owner.bin'
+        subprocess.run([sys.executable, ROOT / 'sys-init/scripts/measure-desktop-owner.py',
+                        '--output', owner], check=True, cwd=ROOT,
+                       timeout=min(180, deadline - time.monotonic()))
+        (work / 'test-envelope').write_bytes(
+            envelope(args.manager, args.module, owner.read_bytes()))
         (work / 'kernel').symlink_to(ROOT / 'kernel', target_is_directory=True)
         (work / 'host.zig').write_text(harness())
         enabled = ['desktop', 'process_exec', 'memory', 'process_copy', 'threads']

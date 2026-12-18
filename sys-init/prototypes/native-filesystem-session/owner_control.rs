@@ -74,6 +74,15 @@ pub trait Control: Kernel + Clone {
         self.ctl(0x26004, 0xf001, 0).0
     }
 
+    /// Desktop-only synchronous packed argument borrows; no pointer survives.
+    #[cfg(native_desktop)]
+    fn launch_desktop(&mut self, _arguments: &[u8; 512], _reader: u64, _writer: u64) -> Status {
+        (-38, 0, 0)
+    }
+    #[cfg(native_desktop)]
+    fn exec_desktop(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> Status {
+        (-38, 0, 0)
+    }
     fn ctl(&mut self, op: u64, handle: u64, argument: u64) -> Status;
     fn engine(&mut self, reader: u64, writer: u64) -> i64;
     fn delegate(&mut self, engine: u64, region: &[u64; 3]) -> i64;
@@ -171,6 +180,32 @@ mod host_trap {
                 )
             });
         }
+    }
+    #[cfg(native_desktop)]
+    #[test]
+    fn desktop_controls_borrow_exact_packed_records_and_fixed_caches() {
+        let mut native = Native;
+        let arguments = [0; 512];
+        assert_eq!(native.launch_desktop(&arguments, 200, 203), (0, 19, 20));
+        LAST.with(|last| {
+            assert_eq!(
+                *last.borrow(),
+                Some((
+                    0x23002,
+                    [0xa001, 0xc001, 1, arguments.as_ptr() as u64, 200, 203]
+                ))
+            )
+        });
+        assert_eq!(native.exec_desktop(0xb0000103, 55, &arguments), (0, 19, 20));
+        LAST.with(|last| {
+            assert_eq!(
+                *last.borrow(),
+                Some((
+                    0x23007,
+                    [0xa001, 0xb0000103, 0xc002, 55, arguments.as_ptr() as u64, 0]
+                ))
+            )
+        });
     }
     #[test]
     fn actual_native_transmitter_query_is_scalar_holder_only_with_zero_tail() {

@@ -16,6 +16,15 @@ use fork_gate::Owner;
 use fork_streams::{Caller, Outcome, SessionPipe, State};
 use owner_control::{Control, Deadline, Observation};
 use owner_dispatch::{Completion, Event};
+#[cfg(native_desktop)]
+const _: () = assert!(
+    cfg!(native_package_hash)
+        && fd_startup::BYTES == 304
+        && fd_startup::PIPE_COUNT == 2
+        && !fd_startup::FILE_SLOTS_16
+        && !fd_startup::TERMINAL_BINDINGS,
+    "desktop Owner requires the matched two-pipe AEFDB001 factory profile"
+);
 pub type Channel<K> = Framed<Endpoints<K>>;
 type Gate<K> = Owner<Framed<DrainIo<K>>, State>;
 /// Only the sole source gets phase state; child Peers retain their old transport.
@@ -148,6 +157,8 @@ pub struct Runtime<K: Control> {
     engine: u64,
     remaining: u32,
     started: bool,
+    #[cfg(native_desktop)]
+    parent_plan: Option<Plan>,
     #[cfg(fs_file_write_wire)]
     last_file: Option<FileObservation>,
 }
@@ -244,6 +255,8 @@ impl<K: Control> Runtime<K> {
             core::ptr::addr_of_mut!((*pointer).engine).write(engine);
             core::ptr::addr_of_mut!((*pointer).remaining).write(remaining);
             core::ptr::addr_of_mut!((*pointer).started).write(false);
+            #[cfg(native_desktop)]
+            core::ptr::addr_of_mut!((*pointer).parent_plan).write(None);
             #[cfg(fs_file_write_wire)]
             core::ptr::addr_of_mut!((*pointer).last_file).write(None);
             slot.assume_init_mut()
@@ -285,7 +298,16 @@ impl<K: Control> Runtime<K> {
         let mut args = [0; 272];
         args[0] = 1;
         args[16..18].copy_from_slice(b"sh");
+        #[cfg(not(native_desktop))]
         let raw = self.kernel.launch(&args, pair[0], pair[3]);
+        #[cfg(native_desktop)]
+        let raw = desktop_exec::launch_manager_owned(
+            &mut [0; 512],
+            pair[0],
+            pair[3],
+            |args, reader, writer| self.kernel.launch_desktop(args, reader, writer),
+        )
+        .map_err(|_| Error::Protocol)? as i64;
         let id = Identity::admitted(1, 1, raw as u64).map_err(|_| Error::Native(raw))?;
         let process = self
             .gate
@@ -309,7 +331,7 @@ impl<K: Control> Runtime<K> {
             plan.bindings[i] = Binding {
                 kind: 1,
                 selector: i as u8,
-                cloexec: 0,
+                cloexec: u8::from(cfg!(native_desktop)),
             };
             plan.sources[i] = Source {
                 reference: 0x7a000001 | (i as u32) << 16,
@@ -456,6 +478,18 @@ impl<K: Control> Runtime<K> {
     }
     #[inline(never)]
     fn copy(&mut self, mut plan: Plan, workspace: &mut [u8; 4096]) -> Result<()> {
+        #[cfg(native_desktop)]
+        {
+            self.parent_plan = Some(Plan {
+                identity: plan.identity,
+                shell: plan.shell,
+                parent: plan.parent,
+                generation: plan.generation,
+                bindings: plan.bindings,
+                sources: plan.sources,
+                history: plan.history,
+            });
+        }
         let sequence = self.gate.sequence();
         let parent = self.records[0].id()?;
         let freeze = loop {
@@ -571,6 +605,7 @@ impl<K: Control> Runtime<K> {
         kernel: &mut K,
         children: &mut Children,
         records: &mut [Instance; 4],
+        #[cfg(native_desktop)] parent_plan: &mut Option<Plan>,
         request: (usize, &[u8; 32]),
         streams: &mut State,
         peer: &mut Peer<Channel<K>>,
@@ -608,8 +643,32 @@ impl<K: Control> Runtime<K> {
             })
         };
         match outcome {
+            Outcome::Pending
+                if cfg!(native_desktop)
+                    && (1..=2).contains(&word(frame, 0))
+                    && word(frame, 8) >= 3 =>
+            {
+                let mut raw = [0; 32];
+                put(&mut raw, 0, (-11i32) as u32);
+                owner_dispatch::reply(peer, &mut raw, remaining)?;
+                Ok(Completion::Replied)
+            }
             Outcome::Pending => Ok(Completion::Pending),
             Outcome::Reply(mut raw) => {
+                #[cfg(native_desktop)]
+                if index == 0 && word(frame, 0) == 3 && word(&raw, 0) == 0 {
+                    if let Some(plan) = parent_plan.as_mut() {
+                        let selector = word(frame, 8) as usize;
+                        if selector < plan.sources.len() {
+                            for binding in &mut plan.bindings {
+                                if binding.kind != 0 && binding.selector as usize == selector {
+                                    *binding = Binding::default();
+                                }
+                            }
+                            plan.sources[selector] = Source::default();
+                        }
+                    }
+                }
                 owner_dispatch::reply(peer, &mut raw, remaining)?;
                 if let Some(id) = reserved {
                     children.delivered(id).map_err(i64::from)?;
@@ -643,6 +702,8 @@ impl<K: Control> Runtime<K> {
                         &mut self.kernel,
                         &mut self.children,
                         &mut self.records,
+                        #[cfg(native_desktop)]
+                        &mut self.parent_plan,
                         (index, &frame),
                         streams,
                         peer,
@@ -668,12 +729,32 @@ impl<K: Control> Runtime<K> {
                         &mut self.kernel,
                         &mut self.children,
                         &mut self.records,
+                        #[cfg(native_desktop)]
+                        &mut self.parent_plan,
                         (index, frame),
                         streams,
                         peer,
                         budget,
                     ),
+                    #[cfg(native_desktop)]
+                    owner_dispatch::Request::DesktopExec(plan, sequence, extra, scratch) => {
+                        let parent = self.parent_plan.as_ref().ok_or(-13)?;
+                        execute_desktop(
+                            &mut self.kernel,
+                            files,
+                            streams,
+                            peer,
+                            &mut self.records[index],
+                            parent,
+                            (plan, sequence, extra),
+                            scratch,
+                            budget,
+                        )?;
+                        Ok(Completion::Replied)
+                    }
+                    #[cfg(not(native_desktop))]
                     owner_dispatch::Request::Exec(plan, sequence, extra) => {
+                        #[cfg(not(native_desktop))]
                         execute(
                             &mut self.kernel,
                             files,
@@ -953,6 +1034,7 @@ fn pause(
 }
 /// One complete immutable-helper exec under the already closed route gate.
 /// Actual source/frame/native observations remain distinct; no retry on error.
+#[cfg(not(native_desktop))]
 #[inline(never)]
 fn execute<K: Control, T: filesystem_service::Channel>(
     kernel: &mut K,
@@ -1059,10 +1141,120 @@ fn execute<K: Control, T: filesystem_service::Channel>(
 
 #[cfg(test)]
 extern crate std;
-#[cfg(all(test, not(fs_home_owner)))]
+#[cfg(all(test, not(fs_home_owner), not(native_desktop)))]
 #[path = "owner_exec_tests.rs"]
 mod exec_tests;
 
 #[cfg(all(test, fs_home_owner))]
 #[path = "home_owner_tests.rs"]
 mod home_tests;
+
+#[cfg(native_desktop)]
+#[inline(never)]
+fn execute_desktop<K: Control, T: filesystem_service::Channel>(
+    kernel: &mut K,
+    files: &mut filesystem_remote_descriptors::ProcessFiles<T>,
+    streams: &mut State,
+    peer: &mut Peer<Channel<K>>,
+    record: &mut Instance,
+    parent: &Plan,
+    request: (&mut Plan, u64, &[u8; 304]),
+    scratch: &mut [u8; 816],
+    remaining: &mut u32,
+) -> core::result::Result<(), i64> {
+    let (plan, sequence, extra) = request;
+    let id = record.identity.ok_or(-9)?;
+    if plan.identity != id || plan.generation != record.generation {
+        return Err(-9);
+    }
+    if sequence <= record.exec_sequence || sequence == u64::MAX {
+        return Err(-22);
+    }
+    let process = files.current(native(id).map_err(|_| -9)?).map_err(|_| -9)?;
+    if files.file_view_v1(process).map_err(|_| -9)? != (0, 0) {
+        return Err(-13);
+    }
+    streams
+        .validate_context(caller(id), plan)
+        .map_err(i64::from)?;
+    record.exec_sequence = sequence;
+    let freeze = loop {
+        let observed = observe(kernel, remaining)?;
+        let raw = kernel.ctl(0x23004, id.handle, 0).0;
+        if raw < 0 {
+            return Err(raw);
+        }
+        if raw > 0 {
+            break raw as u64;
+        }
+        pause(kernel, observed, remaining)?;
+    };
+    let before = kernel.receipt(id.handle);
+    if before.0 < 0 || before.2 != 0 {
+        return Err(-5);
+    }
+    let next = record.generation.checked_add(1).ok_or(-75)?;
+    let (args, startup) = scratch.split_at_mut(512);
+    let args: &mut [u8; 512] = args.try_into().unwrap();
+    let startup: &mut [u8; 304] = startup.try_into().unwrap();
+    args.fill(0);
+    startup.fill(0);
+    let attempt = match desktop_exec::request(extra) {
+        Err(error) => Err(desktop_exec::Error::Denied(error)),
+        Ok((write, read, window, context)) => {
+            plan.generation = next;
+            desktop_exec::execute_context(
+                streams,
+                parent,
+                plan,
+                write,
+                read,
+                freeze,
+                Some((window, context)),
+                args,
+                startup,
+                |_| {
+                    // This is Owner memory queuing only: 304 bytes cannot be
+                    // synchronously written to the 256-byte pipe before publish.
+                    // The authenticated FILE view was required empty above;
+                    // no FILE close or service exchange can occur at commit.
+                    peer.rebind_after_exec(process, next).map_err(|_| -5)
+                },
+                |operation| match operation {
+                    desktop_exec::Operation::Exec {
+                        process,
+                        token,
+                        arguments,
+                    } => kernel.exec_desktop(process, token, arguments),
+                    desktop_exec::Operation::Receipt(process) => kernel.receipt(process),
+                    desktop_exec::Operation::Publish { process, token } => {
+                        (kernel.publish(process, token), 0, 0)
+                    }
+                },
+            )
+        }
+    };
+    match attempt {
+        Err(desktop_exec::Error::Denied(error)) => {
+            plan.generation = record.generation;
+            if kernel.receipt(id.handle) != before || kernel.ctl(0x23005, id.handle, freeze).0 != 0
+            {
+                return Err(-5);
+            }
+            let mut refusal = exec_frames::refusal(sequence, error).map_err(i64::from)?;
+            owner_dispatch::reply(peer, &mut refusal, remaining)
+        }
+        Err(desktop_exec::Error::Contain(_)) => Err(-5),
+        Ok(()) => {
+            record.generation = next;
+            record.exec_sequence = 0;
+            fork_transport::transfer(kernel, record.writer, startup, remaining, true)?;
+            startup.fill(0);
+            ready(kernel, id.handle, remaining)
+        }
+    }
+}
+
+#[cfg(all(test, native_desktop))]
+#[path = "desktop_owner_tests.rs"]
+mod desktop_tests;

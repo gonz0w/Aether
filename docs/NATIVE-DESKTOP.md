@@ -33,7 +33,8 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
 
 The desktop profile partitions 16,000 of 16,384 backing pages between five
 process slots of 1,536 pages each, the engine (8,192) and the Owner (128).
-The manager used 987 pages and the module used 88, leaving 549 and 1,448
+The linked client build used 994 pages for the manager and 93 for the
+module, leaving 542 and 1,443
 respectively. These counts include the 16-page stack. Runtime heap and
 mapping demand remain unmeasured. Admission requires a file of at most
 5 MiB, at most 1,280 pages including stack and load segments within
@@ -43,8 +44,8 @@ mapping demand remain unmeasured. Admission requires a file of at most
 
 The `AENFS020` envelope contains the engine and an `AENMX013` payload.
 Caches one and two hold the manager and module. Cache three is reserved.
-The host test uses inert Owner bytes and substitutes module bytes for the
-engine and reserved image. Never boot or distribute this fixture.
+The host fixture substitutes module bytes for the engine and reserved image.
+Never boot or distribute this fixture.
 
 The Owner adapter in
 `sys-init/prototypes/native-filesystem-session/desktop_exec.rs` packs
@@ -53,41 +54,57 @@ The Owner adapter in
 (`0x23006`, then `0x23007`). Each process needs a fresh Owner RPC pair.
 The manager starts on display `:0` with a module path and a StartFunction
 for FvwmMFL. The module receives its path, write FD, read FD, `none`,
-`0x0` and `0x0`. Only those two pipe ends may survive exec. A console
+window and context in lowercase hexadecimal. The integrated test uses
+`6 3 none 0 8` after the path. Only those two pipe ends may survive exec. A console
 would require a separate inheritance decision.
 
 The Owner must authenticate the fork and keep admission closed through
 replacement. Confirm the token, cache and generation via `0x23008` before
 retiring the child factory and queuing the 304-byte `AEFDB001` descriptor
-record. Publish via `0x23009` only after queuing succeeds. Contain the
+record in the Owner workspace. Publish via `0x23009` only after queuing
+succeeds. Transfer the record after publication so the new client can
+drain the 256-byte channel while the Owner sends it. Contain the
 session on ambiguous replacement or a later failure.
 
 ## Host checks
 
 The checks use Python 3, Zig 0.16.0, Rust 1.98.0 via rustup and Homebrew
-Clang 21.1.8 with the macOS SDK selected by `xcrun`. The Rust host build
+Clang 21.1.8 with the macOS SDK selected by `xcrun`. The Rust Owner build
 selects `--cfg native_package_hash` for the two-pipe stream implementation
-and its factory retirement operation. This is local to the Rust test.
-The desktop kernel excludes the package hash profile. A live Owner must
-select matching stream support separately.
+and its factory retirement operation. This selection is
+local to the Rust dependency graph. The desktop kernel excludes the
+package hash profile. Install the `x86_64-unknown-none` Rust target.
 
-From the repository root, use the actual binaries from
-[gonz0w/aether-desktop#506](https://github.com/gonz0w/aether-desktop/pull/506).
+From the repository root, build the opt-in processes with an absolute path to
+the Aether source tree, then pass the resulting absolute image paths to the
+loader check.
 
 ```sh
-python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL
+python3 /absolute/fvwm3/tools/maintenance/aether_wm.py \
+  --sdk /absolute/sdk --runtime /absolute/runtime --clients /absolute/clients \
+  --compiler-rt /absolute/compiler-rt --output /absolute/new-output \
+  --process-sources /absolute/Aether
+python3 -B tests/check_desktop_loader.py \
+  /absolute/new-output/stage/usr/local/bin/fvwm3 \
+  /absolute/new-output/stage/usr/local/libexec/fvwm3/1.1.6/FvwmMFL
 ```
 
-This runs the Rust Owner tests, the existing C startup consumer with
-host-supplied channel observations and the Zig loader against both images.
-It checks admission, image bytes, stack arguments, private copy, receipt,
-publication and descriptor restoration. For the Rust and C checks alone,
-run `python3 -B sys-init/scripts/check-desktop-exec.py`.
+The loader runs `tests/check_desktop_traffic.py`, including four C suites.
+It passes real C requests to `sys-init/scripts/check-desktop-owner.py`,
+replays the replies in C and uses the captured arguments in the Zig loader.
+The transcript exercises both directions of the pipes and an empty read.
+The host supplies kernel control results and channel observations.
+
+To retain the checked ABI31 code separately, run
+`python3 -B sys-init/scripts/measure-desktop-owner.py --output NEW_FILE`.
+The cross-link used 47,608 of 49,152 code bytes and 3,656 of 4,096 runtime
+bytes. The conservative stack estimate was 8,032 of 8,184 usable bytes.
+Measure stack use again with any compiler or profile change.
 
 ## Remaining integration
 
-The #506 binaries still use raw musl `pipe` and `execve` calls. The kernel
-returns `-38` for selectors `0x10016` and `0x1003b`. A matched userland
-runtime must route pipe, fork and exec through Aether services. The live
-sys-init Owner must call the adapter and provide authenticated endpoints.
-Guest execution, X.Org, installation and release qualification remain open.
+The opt-in Clang client links the musl fork and shim and routes the selected
+module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
+describes descriptor admission and the closed exec request. Live engine
+and IPC scheduling, display and socket descriptors, guest execution, X.Org,
+Go, installation and release qualification remain open.

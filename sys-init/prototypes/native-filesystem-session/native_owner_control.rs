@@ -77,6 +77,21 @@ pub(super) fn exec_file_snapshot(
     .0
 }
 impl Control for Native {
+    #[cfg(native_desktop)]
+    fn launch_desktop(&mut self, arguments: &[u8; 512], reader: u64, writer: u64) -> Status {
+        call(
+            0x23002,
+            [0xa001, 0xc001, 1, arguments.as_ptr() as u64, reader, writer],
+        )
+    }
+    #[cfg(native_desktop)]
+    fn exec_desktop(&mut self, process: u64, token: u64, arguments: &[u8; 512]) -> Status {
+        call(
+            0x23007,
+            [0xa001, process, 0xc002, token, arguments.as_ptr() as u64, 0],
+        )
+    }
+
     #[cfg(native_tty_signal_probe)]
     fn terminal_sigint(&mut self, target: u64, post: bool) -> i64 {
         call(0x29003, [target, 2, u64::from(post), 0, 0, 0]).0

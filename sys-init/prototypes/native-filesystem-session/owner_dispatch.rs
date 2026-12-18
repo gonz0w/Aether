@@ -181,7 +181,10 @@ pub fn poll<T: Channel, I: Io, S>(
 }
 pub enum Request<'a> {
     Stream(&'a [u8; 32]),
+    #[cfg(not(native_desktop))]
     Exec(&'a mut Plan, u64, &'a [u8; 304]),
+    #[cfg(native_desktop)]
+    DesktopExec(&'a mut Plan, u64, &'a [u8; 304], &'a mut [u8; 816]),
 }
 /// Explicit current exec wire. One callback keeps the same gate closed through
 /// native commit, startup publication and readiness, without aliased handlers.
@@ -288,14 +291,16 @@ fn dispatch_inner<T: Channel, I: Io, S>(
             let (mut plan, sequence) =
                 exec_frames::request(raw, expected, (&mut tail[..304]).try_into().unwrap())
                     .map_err(i64::from)?;
-            if operation(
-                files,
-                streams,
-                peer,
-                Request::Exec(&mut plan, sequence, raw[304..].try_into().unwrap()),
-                budget,
-            )? != Completion::Replied
-            {
+            #[cfg(not(native_desktop))]
+            let request = Request::Exec(&mut plan, sequence, raw[304..].try_into().unwrap());
+            #[cfg(native_desktop)]
+            let request = Request::DesktopExec(
+                &mut plan,
+                sequence,
+                raw[304..].try_into().unwrap(),
+                (&mut tail[304..1120]).try_into().unwrap(),
+            );
+            if operation(files, streams, peer, request, budget)? != Completion::Replied {
                 return Err(-5);
             }
             Ok(Routed::Complete)

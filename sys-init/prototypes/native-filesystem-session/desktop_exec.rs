@@ -81,22 +81,32 @@ pub fn launch_manager(
     writer: u64,
     mut trap: impl FnMut(u64, [u64; 6]) -> Status,
 ) -> Result<u64, Error> {
+    launch_manager_owned(arguments, reader, writer, |record, reader, writer| {
+        trap(
+            0x23002,
+            [
+                0xa001,
+                MANAGER_CACHE,
+                1,
+                record.as_ptr() as u64,
+                reader,
+                writer,
+            ],
+        )
+    })
+}
+/// Typed synchronous launch borrow used by the live Owner.
+pub fn launch_manager_owned(
+    arguments: &mut [u8; ARGUMENT_BYTES],
+    reader: u64,
+    writer: u64,
+    mut launch: impl FnMut(&[u8; ARGUMENT_BYTES], u64, u64) -> Status,
+) -> Result<u64, Error> {
     if reader == 0 || writer == 0 || reader == writer {
         return Err(Error::Denied(-22));
     }
     manager_arguments(arguments);
-    let result = trap(
-        0x23002,
-        [
-            0xa001,
-            MANAGER_CACHE,
-            1,
-            arguments.as_ptr() as u64,
-            reader,
-            writer,
-        ],
-    )
-    .0;
+    let result = launch(arguments, reader, writer).0;
     if result < 0 {
         return Err(Error::Denied(result));
     }
@@ -105,6 +115,20 @@ pub fn launch_manager(
     }
     Ok(result as u64)
 }
+/// Each native record borrow lasts for this one synchronous operation.
+pub enum Operation<'a> {
+    Exec {
+        process: u64,
+        token: u64,
+        arguments: &'a [u8; ARGUMENT_BYTES],
+    },
+    Receipt(u64),
+    Publish {
+        process: u64,
+        token: u64,
+    },
+}
+
 fn decimal(fd: u8, raw: &mut [u8; 2]) -> &[u8] {
     if fd >= 10 {
         raw[0] = b'0' + fd / 10;
@@ -167,6 +191,7 @@ fn surviving(old: &Plan) -> Plan {
 /// Validate the exact two-pipe hash profile and real holders before exec. Extra
 /// descriptors may exist only with CLOEXEC; no FILE/console/new rights survive.
 /// Scratch is caller-owned; invalid input leaves both output records unchanged.
+#[inline(never)]
 pub fn prepare(
     streams: &State,
     old: &Plan,
@@ -226,18 +251,32 @@ pub fn prepare(
 /// reported as success. Queue failure after replacement requires containment.
 /// Owner must close its unused inherited endpoint copies and update `parent`
 /// after confirmed closes; retaining extra writers delays EOF by design.
-pub fn execute(
+#[inline(never)]
+pub fn execute_context(
     streams: &mut State,
     parent: &Plan,
     old: &mut Plan,
     write_fd: u8,
     read_fd: u8,
     token: u64,
+    context: Option<(&[u8], &[u8])>,
     arguments: &mut [u8; ARGUMENT_BYTES],
     startup: &mut [u8; fd_startup::BYTES],
     queue_startup: impl FnOnce(&[u8; fd_startup::BYTES]) -> Result<(), i32>,
-    mut trap: impl FnMut(u64, [u64; 6]) -> Status,
+    mut trap: impl FnMut(Operation<'_>) -> Status,
 ) -> Result<(), Error> {
+    if context.is_some_and(|(window, context)| {
+        [window, context].iter().any(|s| {
+            s.is_empty()
+                || s.len() > 16
+                || (s.len() > 1 && s[0] == b'0')
+                || !s
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        })
+    }) {
+        return Err(Error::Denied(-22));
+    }
     if token == 0 || token > i64::MAX as u64 {
         return Err(Error::Denied(-22));
     }
@@ -274,18 +313,26 @@ pub fn execute(
             return Err(Error::Denied(-13));
         }
     }
+    if let Some((window, context)) = context {
+        let (mut write, mut read) = ([0; 2], [0; 2]);
+        pack(
+            &[
+                MODULE_PATH,
+                decimal(write_fd, &mut write),
+                decimal(read_fd, &mut read),
+                b"none",
+                window,
+                context,
+            ],
+            arguments,
+        );
+    }
     let process = old.identity.handle;
-    let result = trap(
-        EXEC_OP,
-        [
-            0xa001,
-            process,
-            MODULE_CACHE,
-            token,
-            arguments.as_ptr() as u64,
-            0,
-        ],
-    )
+    let result = trap(Operation::Exec {
+        process,
+        token,
+        arguments,
+    })
     .0;
     if result < 0 {
         return Err(Error::Denied(result));
@@ -293,7 +340,7 @@ pub fn execute(
     if result != 0 {
         return Err(Error::Contain(result));
     }
-    let receipt = trap(0x23008, [0xa001, process, 0, 0, 0, 0]);
+    let receipt = trap(Operation::Receipt(process));
     if receipt != (token as i64, MODULE_CACHE, 1) {
         return Err(Error::Contain(if receipt.0 < 0 { receipt.0 } else { -5 }));
     }
@@ -305,7 +352,7 @@ pub fn execute(
         .retire_factory(caller)
         .map_err(|e| Error::Contain(e as i64))?;
     queue_startup(startup).map_err(|e| Error::Contain(e as i64))?;
-    let published = trap(0x23009, [0xa001, process, token, 0, 0, 0]).0;
+    let published = trap(Operation::Publish { process, token }).0;
     if published != 0 {
         return Err(Error::Contain(published));
     }
@@ -315,3 +362,93 @@ pub fn execute(
 #[cfg(test)]
 #[path = "desktop_exec_tests.rs"]
 mod tests;
+
+/// Legacy fixed-context adapter retained for its original focused checks.
+pub fn execute(
+    streams: &mut State,
+    parent: &Plan,
+    old: &mut Plan,
+    write_fd: u8,
+    read_fd: u8,
+    token: u64,
+    arguments: &mut [u8; ARGUMENT_BYTES],
+    startup: &mut [u8; fd_startup::BYTES],
+    queue_startup: impl FnOnce(&[u8; fd_startup::BYTES]) -> Result<(), i32>,
+    mut trap: impl FnMut(u64, [u64; 6]) -> Status,
+) -> Result<(), Error> {
+    execute_context(
+        streams,
+        parent,
+        old,
+        write_fd,
+        read_fd,
+        token,
+        None,
+        arguments,
+        startup,
+        queue_startup,
+        |operation| match operation {
+            Operation::Exec {
+                process,
+                token,
+                arguments,
+            } => trap(
+                EXEC_OP,
+                [
+                    0xa001,
+                    process,
+                    MODULE_CACHE,
+                    token,
+                    arguments.as_ptr() as u64,
+                    0,
+                ],
+            ),
+            Operation::Receipt(process) => trap(0x23008, [0xa001, process, 0, 0, 0, 0]),
+            Operation::Publish { process, token } => {
+                trap(0x23009, [0xa001, process, token, 0, 0, 0])
+            }
+        },
+    )
+}
+
+/// Compact AE exec arguments are untrusted and have no executable authority.
+pub fn request(extra: &[u8; 304]) -> Result<(u8, u8, &[u8], &[u8]), i64> {
+    if &extra[..8] != b"FvwmMFL\0" || extra[8..32].iter().any(|b| *b != 0) {
+        return Err(-13);
+    }
+    let args: &[u8; 272] = extra[32..].try_into().unwrap();
+    if u64::from_le_bytes(args[..8].try_into().unwrap()) != 4 || args[8..16].iter().any(|b| *b != 0)
+    {
+        return Err(-22);
+    }
+    let string = |i: usize| -> Result<&[u8], i64> {
+        let raw = &args[16 + i * 32..48 + i * 32];
+        let end = raw.iter().position(|b| *b == 0).ok_or(-22i64)?;
+        if raw[end..].iter().any(|b| *b != 0) {
+            return Err(-22);
+        }
+        Ok(&raw[..end])
+    };
+    let fd = |s: &[u8]| -> Result<u8, i64> {
+        match s {
+            [v @ b'0'..=b'9'] => Ok(v - b'0'),
+            [b'1', v @ b'0'..=b'5'] => Ok(10 + v - b'0'),
+            _ => Err(-22),
+        }
+    };
+    let (write, read, window, context) = (fd(string(0)?)?, fd(string(1)?)?, string(2)?, string(3)?);
+    if write == read
+        || [window, context].iter().any(|s| {
+            s.is_empty()
+                || s.len() > 16
+                || (s.len() > 1 && s[0] == b'0')
+                || !s
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+        })
+        || args[144..].iter().any(|b| *b != 0)
+    {
+        return Err(-22);
+    }
+    Ok((write, read, window, context))
+}
