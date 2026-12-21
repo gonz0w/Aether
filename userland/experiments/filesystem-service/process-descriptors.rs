@@ -147,6 +147,13 @@ impl<T: Channel> ProcessFiles<T> {
         }
         Ok(self.files.bootstrap_client(use_client))
     }
+    /// Exclusive trusted Owner operation under the session admission gate.
+    /// No process can borrow the source or select the executable name.
+    #[cfg(native_desktop_installed)]
+    pub fn desktop_client<R>(&mut self, use_client: impl FnOnce(&mut filesystem_client::Client<T>) -> R) -> Result<R> {
+        self.active()?;
+        Ok(self.files.bootstrap_client(use_client))
+    }
     /// Sole owner transport configuration, under its existing admission gate.
     /// No loan escapes and no process/description/source ownership is changed.
     pub fn configure_channel(

@@ -19,7 +19,7 @@ def harness():
     native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
     functions = '''
         addPage byte desktopPageFault memoryOperation memoryError arenaEnd readUserBytes copy word load imagePreflight copyPreflight
-        processSlot threadedSlot handle lookup ownedChannel desktopOperationAllowed
+        processSlot threadedSlot handle lookup ownedChannel desktopConsoleStat desktopOperationAllowed
         launchOperation copyOperation execOperation launchStack imageOperation
         importEnabled queryEnabled hashLastSlot
     '''.split()

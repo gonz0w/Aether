@@ -80,6 +80,7 @@ fn run(bytes: &[u8], size: u64) -> (Result<u64, i64>, Kernel, Rc<RefCell<Vec<u64
     let mut image = Image {
         kernel: Kernel::default(),
         hash: Hash([0; 16]),
+        pin: PIN,
     };
     let result = desktop_file::stage_connected(&mut client, &mut image, b"thread");
     if result.is_ok() {

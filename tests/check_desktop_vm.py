@@ -139,11 +139,22 @@ def prepare(directory, ram_mib, runtime_sdk=None):
     return compile_guest(directory, ram_mib, before, tools, env, runtime_sdk is not None)
 
 
-def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None):
+def guest_seconds(role, installed):
+    if installed:
+        from desktop_vm import persistent
+        if role not in persistent.INSTALLED:
+            raise ValueError('installed deadline requires a desktop pool role')
+        return 180
+    return 60
+
+
+def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *, installed=False):
     command = ['zig', 'build', '-j2', '--prefix', str(directory / 'install'),
                '-Dsmp=false', '-Dnative-c-image=' + str(directory / 'native-c.bin')]
     command += ['-Dnative-' + flag + '=true' for flag in FLAGS
                 if not role or flag != 'desktop-vm-probe']
+    if installed:
+        command.append('-Dnative-desktop-installed-probe=true')
     if runtime:
         command.append('-Dnative-desktop-runtime-probe=true')
     run_build(command, directory, 'kernel-build', env)
@@ -155,7 +166,7 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None):
     if source_hashes() != before:
         raise ValueError('source changed during candidate preparation')
     record = {'version': 2, 'ram_mib': ram_mib, 'runtime': runtime, 'role': role,
-              'sources': before, 'tools': tools,
+              'installed_probe': installed, 'sources': before, 'tools': tools,
               'files': {name: digest(directory / name) for name in ARTIFACTS}}
     raw = packed(record)
     (directory / 'candidate.json').write_bytes(raw)
@@ -164,7 +175,7 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None):
     return hashlib.sha256(raw).hexdigest()
 
 
-def prepare_pool(directory, deps):
+def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None):
     from desktop_vm import persistent
     verify()
     directory = folder(directory)
@@ -172,9 +183,15 @@ def prepare_pool(directory, deps):
     before, tools = source_hashes(), versions()
     env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(directory / 'cache'),
                ZIG_GLOBAL_CACHE_DIR=str(directory / 'global-cache'))
-    pair = persistent.build_pair(directory, deps.resolve(), run_build, env)
-    for role in persistent.ROLES:
-        pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role)
+    if prefix is None:
+        pair = persistent.build_pair(directory, deps.resolve(), run_build, env)
+    else:
+        from desktop_vm import installed
+        pair = installed.build(directory, deps.resolve(), prefix.resolve(), writer,
+                               writer_digest, run_build, env)
+    for role in persistent.INSTALLED if prefix else persistent.ROLES:
+        pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
+                                   installed=prefix is not None)
     raw = packed(pair)
     (directory / 'pair.json').write_bytes(raw)
     print('Prepared OpenZFS pair ' + hashlib.sha256(raw).hexdigest())
@@ -189,18 +206,19 @@ def boot_pool(directory, expected):
     pair = json.loads(manifest.read_bytes())
     if pair['engine'] != persistent.ENGINE:
         raise ValueError('unexpected OpenZFS engine')
-    for role in persistent.ROLES:
+    roles = persistent.INSTALLED if 'installed' in pair else persistent.ROLES
+    for role in roles:
         if (directory / role).is_symlink():
             raise ValueError('candidate role must be local')
-        validate(directory / role, pair[role], role)
+        validate(directory / role, pair[role], role, installed='installed' in pair)
     # A failed seed or cold attempt consumes the entire pair.
     with (directory / 'claimed.json').open('xb') as stream:
         stream.write(packed({'pair': expected}))
     previous = pair['pristine']
-    for role in persistent.ROLES:
+    for role in roles:
         stage = directory / role
         persistent.media(directory, previous, pristine=role == 'seed')
-        boot(stage, pair[role], role=role)
+        boot(stage, pair[role], role=role, installed='installed' in pair)
         stopped = persistent.media(directory, None, pristine=False)
         with (stage / 'export.json').open('xb') as stream:
             stream.write(packed({'before': previous, 'stopped': stopped,
@@ -666,7 +684,7 @@ def observe_runtime(data, complete=False):
     return finished
 
 
-def validate(directory, expected, role=None):
+def validate(directory, expected, role=None, *, installed=False):
     directory = folder(directory)
     if re.fullmatch('[0-9a-f]{64}', expected) is None:
         raise ValueError('reviewed digest must be 64 lowercase hexadecimal digits')
@@ -690,12 +708,15 @@ def validate(directory, expected, role=None):
         raise ValueError('invalid runtime selection')
     if record.get('role') != role or (role and (record['ram_mib'] != 512 or record['runtime'])):
         raise ValueError('candidate role mismatch')
+    if record.get('installed_probe', False) is not installed:
+        raise ValueError('candidate installed profile mismatch')
     return record
 
 
-def boot(directory, expected, *, role=None):
+def boot(directory, expected, *, role=None, installed=False):
     directory = folder(directory)
-    record = validate(directory, expected, role)
+    record = validate(directory, expected, role, installed=installed)
+    seconds = guest_seconds(role, installed)
     observer = observe_runtime if record.get('runtime', False) else observe
     if role:
         from desktop_vm import persistent
@@ -733,7 +754,7 @@ def boot(directory, expected, *, role=None):
             process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
                                        start_new_session=True)
             try:
-                deadline = time.monotonic() + 60
+                deadline = time.monotonic() + seconds
                 while True:
                     if serial.exists() and serial.stat().st_size > LIMIT:
                         raise RuntimeError('guest serial exceeded output bound')
@@ -745,7 +766,7 @@ def boot(directory, expected, *, role=None):
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited before completion')
                     if time.monotonic() >= deadline:
-                        raise TimeoutError('guest exceeded 60 seconds')
+                        raise TimeoutError(f'guest exceeded {seconds} seconds')
                     time.sleep(0.1)
             finally:
                 stop(process)
@@ -826,6 +847,9 @@ def main():
     mode.add_argument('--prepare-pool', type=Path, metavar='NEW_DIR')
     mode.add_argument('--boot-pool', type=Path, metavar='DIR')
     parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
+    parser.add_argument('--desktop-prefix', type=Path, help='staged /usr/local for installed pool guests')
+    parser.add_argument('--writer', type=Path, help='reuse a separately linked desktop writer ELF')
+    parser.add_argument('--writer-sha256', help='expected SHA-256 of that writer ELF')
     mode.add_argument('--boot', type=Path, metavar='DIR')
     mode.add_argument('--compare', type=Path, nargs=2, metavar=('SMALL_DIR', 'LARGE_DIR'))
     parser.add_argument('--ram-mib', type=int, choices=(256, 512),
@@ -842,8 +866,13 @@ def main():
         parser.error('--runtime-sdk is permitted only with --prepare')
     if bool(args.prepare_pool) != bool(args.deps):
         parser.error('--deps is required only with --prepare-pool')
+    if args.desktop_prefix and not args.prepare_pool:
+        parser.error('--desktop-prefix requires --prepare-pool')
+    if bool(args.writer) != bool(args.writer_sha256) or (args.writer and not args.desktop_prefix):
+        parser.error('supply --writer and --writer-sha256 together with --desktop-prefix')
     if args.prepare_pool:
-        prepare_pool(args.prepare_pool, args.deps)
+        prepare_pool(args.prepare_pool, args.deps, args.desktop_prefix, args.writer,
+                     args.writer_sha256)
     elif args.boot_pool:
         boot_pool(args.boot_pool, args.sha256)
     elif args.prepare:

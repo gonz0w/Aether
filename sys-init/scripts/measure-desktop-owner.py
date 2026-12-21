@@ -21,11 +21,18 @@ def main():
                         help='write the checked Owner code to a new file')
     parser.add_argument('--desktop-program', type=Path,
                         help='pin persisted thread ELF bytes for Owner bootstrap')
+    parser.add_argument('--desktop-manager', type=Path)
+    parser.add_argument('--desktop-module', type=Path)
+    parser.add_argument('--desktop-entry', choices=('manager', 'module'))
     args = parser.parse_args()
+    installed = args.desktop_manager is not None
+    if installed != (args.desktop_module is not None) or (installed and args.desktop_program) or (args.desktop_entry and not installed):
+        parser.error('supply a manager/module pair, separately from --desktop-program')
+    loading = installed or args.desktop_program is not None
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
-    selected = (*config['PROFILE'], *(['native_desktop_file'] if args.desktop_program else []))
+    selected = (*config['PROFILE'], *(['native_desktop_file'] if loading else []), *(['native_desktop_installed'] if installed else []), *(['native_desktop_' + args.desktop_entry + '_probe'] if args.desktop_entry else []))
     cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}
@@ -53,6 +60,19 @@ def main():
         env['DYLD_LIBRARY_PATH'] = str(rust.parent.parent / 'lib')
         extra_link = []
         program = None
+        identities = {}
+        if installed:
+            manifest = bytearray(b'AEDSK001' + bytes(8))
+            for role, path in [('manager', args.desktop_manager), ('module', args.desktop_module)]:
+                data = path.resolve(strict=True).read_bytes()
+                if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
+                    raise SystemExit('installed executable exceeds ELF budget')
+                digest = hashlib.sha256(data).digest()
+                identities[role] = {'bytes': len(data), 'sha256': digest.hex()}
+                manifest.extend(role.encode().ljust(8, b'\0') + len(data).to_bytes(8, 'little') + digest + bytes(8))
+            pin = work / 'desktop.manifest'
+            pin.write_bytes(manifest)
+            env['AETHER_DESKTOP_MANIFEST'] = str(pin)
         if args.desktop_program:
             program = args.desktop_program.resolve(strict=True).read_bytes()
             if not 0 < len(program) <= 5 * 1024 * 1024:
@@ -60,6 +80,7 @@ def main():
             pin = work / 'program.pin'
             pin.write_bytes(len(program).to_bytes(8, 'little') + hashlib.sha256(program).digest())
             env['AETHER_DESKTOP_PROGRAM_PIN'] = str(pin)
+        if loading:
             digest = work / 'digest.o'
             zig = shutil.which('zig')
             if not zig:
@@ -71,7 +92,7 @@ def main():
                 '-femit-bin=' + str(digest)])
             extra_link = ['-Clink-arg=' + str(digest)]
         deps = ['-Ldependency=' + str(work)]
-        for name, source in config['crates'](root, program=args.desktop_program is not None) + [
+        for name, source in config['crates'](root, program=loading) + [
                 ('owner_entry', owner / 'owner_entry.rs'),
                 ('owner_region', owner / 'owner_region.rs')]:
             obj = work / f'lib{name}.rlib'
@@ -87,10 +108,13 @@ def main():
             result['program_sha256'] = hashlib.sha256(program).hexdigest()
             result['program_bytes'] = len(program)
             result['filesystem_loading'] = True
+        if installed:
+            result['installed'] = identities
+            result['entry'] = args.desktop_entry or 'session'
         result['scope'] = 'Desktop Owner with native controls, cross-linked only.'
         print(json.dumps({k: result[k] for k in (
             'raw_sha256', 'code_bytes', 'code_budget', 'runtime_bytes', 'stack',
-            'native_executed', *(['program_sha256', 'program_bytes', 'filesystem_loading'] if program is not None else []))}, sort_keys=True))
+            'native_executed', *(['installed', 'entry'] if installed else []), *(['program_sha256', 'program_bytes', 'filesystem_loading'] if program is not None else []))}, sort_keys=True))
         if not (result['code_fits'] and result['resident_fits'] and
                 result['stack']['status'] == 'pass'):
             failure = scratch / ('failure-' + str(time.time_ns()))

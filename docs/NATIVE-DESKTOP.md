@@ -265,6 +265,60 @@ The linked Owner used 56,904 of 65,536 code bytes and 3,656 of 4,096 runtime
 bytes. Its conservative static stack estimate was 8,336 of 65,528 usable bytes.
 This estimate does not measure live stack high-water use.
 
+## Installed desktop executables
+
+Supply both installed binaries to select the AF07 manager and module roles.
+The normal session stages the manager, then stages the authenticated module
+request for fork and exec. It queues startup and preserves the selected pipes.
+
+```sh
+python3 -B sys-init/scripts/measure-desktop-owner.py --desktop-manager /absolute/fvwm3 --desktop-module /absolute/FvwmMFL
+python3 -B sys-init/scripts/check-desktop-program.py --desktop-manager /absolute/fvwm3 --desktop-module /absolute/FvwmMFL
+python3 -B tests/check_desktop_vm.py --prepare-pool .tmp/desktop-pair --deps /absolute/.deps --desktop-prefix /installed/usr/local
+python3 -B tests/check_desktop_vm.py --boot-pool .tmp/desktop-pair --sha256 "$pair_digest"
+```
+
+The measure command also accepts `--desktop-entry manager` for `fvwm3 -V`
+or `--desktop-entry module` for a standalone module diagnostic. The expected
+exit statuses are zero and one respectively. These are entry checks. The normal
+session is selected by omitting `--desktop-entry`.
+
+Review the three single-use guests and their digest before boot. The separate
+writer uses verified historical AF07 inputs from the retained SDK checkout and
+delivery records. It writes fixed names in chunks up to 512 KiB. Each cold
+image carries the size and hash pins and trapping cache entries. A separately
+reviewed matching writer may be supplied with `--writer PATH --writer-sha256
+DIGEST`. The host loader passed for the real binaries in cached and staged
+modes. Use the process build from [Desktop #507](https://github.com/gonz0w/aether-desktop/pull/507)
+and the desktop runtime built with `--desktop`. The desktop mapping calls
+read the current memory capability from auxv before pthread initialization
+and after the child rebind. The initial desktop process can query console
+metadata with musl `fstat` on descriptors 0 through 2 after startup and
+before its first request. Later descriptor changes belong to the client and
+Owner. General descriptor metadata remains open.
+
+Only the private installed probe uses a 180-second deadline per guest and
+an 18,000-tick ceiling. It omits successful channel wait traces while
+retaining errors and the 4 MiB serial bound. The seed verified 3,739,592
+bytes of `fvwm3` and 322,248 bytes of `FvwmMFL` in a guarded disposable
+pool. Each cold guest ran a fresh sys-init Owner against that same pool.
+The host checked the stopped media at every handoff.
+
+| Offline 512 MiB guest | Application status | Halt ticks | Processes reclaimed |
+| --- | --- | ---: | ---: |
+| Seed and readback | Writer exited 0 | 5,243 | 1 |
+| Cold manager | `fvwm3 -V` exited 0 | 5,752 | 2 |
+| Cold module | Standalone `FvwmMFL` exited 1 | 2,107 | 2 |
+
+All three guests exported cleanly and passed for
+[#435](https://github.com/gonz0w/Aether/issues/435). The standalone
+status confirms the expected unsuccessful exit without a manager. The
+check did not capture stderr or identify the exact error branch.
+
+The normal session Owner measured 57,816 of 65,536 code bytes and 3,656 of
+4,096 runtime bytes. Its conservative static stack estimate was 11,528 of
+65,528 usable bytes. Graphical session and release qualification remain open.
+
 ## Native memory check
 
 Use the [freestanding probe](../tests/desktop_vm/README.md) with the
@@ -311,12 +365,13 @@ The worker budget is divided among the available application slots.
 
 ## Remaining integration
 
-Deployment and a general executable loader remain open. The real manager and
-module have host loader coverage. Guest execution, measurement of the real
-Owner stack high-water mark and live desktop memory demand remain open.
+The current selector admits two named roles in the provisioned dataset.
+Deployment, general executable lookup, live Owner stack high-water usage
+and interactive desktop memory demand remain open.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
-describes descriptor admission and the closed exec request. Live engine
-and IPC scheduling, display and socket descriptors, guest execution of the
-manager and module, X.Org, Go, installation and release qualification remain open.
+describes descriptor admission and the closed exec request. The manager-driven
+fork, exec and pipe exchange have host coverage. Running both together in
+a guest still needs display and socket descriptors and X.Org. Go,
+installation and release qualification remain open.

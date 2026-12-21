@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Seed one explicitly supplied executable through the real AF07 service.
+/* Seed a small ELF or check both files provisioned by the desktop writer.
  * Every mutation is issued once. Any uncertain completion terminates this
  * supervisor, preserving the disposable pool for diagnosis. */
 #include "program.h"
@@ -9,8 +9,10 @@
 
 #define MAGIC 0x3730435052534641UL
 #define STEPS 1000000UL
+#ifndef DESKTOP_INSTALLED
 _Static_assert(sizeof(program) > 0 && sizeof(program) <= 40960,
                "seed executable exceeds supervisor code budget");
+#endif
 
 static void transfer(u64 endpoint, void *bytes, unsigned count, int writing)
 {
@@ -38,6 +40,7 @@ static void empty_reply(u64 *reply)
 {
     check(!reply[3] && !reply[4] && !reply[5] && !reply[6], 235);
 }
+#ifndef DESKTOP_INSTALLED
 static void commit_reply(u64 *reply, u64 bytes, u64 *previous)
 {
     check(!reply[3] && reply[4] && reply[4] >= *previous && reply[5] == bytes &&
@@ -52,6 +55,25 @@ static void send_name(u64 writer, u64 epoch, u64 opcode, u64 rights)
     transfer(writer, request, sizeof(request), 1);
     transfer(writer, name, sizeof(name), 1);
 }
+#else
+static void check_installed(u64 writer, u64 reader, u64 epoch)
+{
+    u8 names[2][64] = {"fvwm3", "FvwmMFL"};
+    const u64 sizes[2] = {MANAGER_BYTES, MODULE_BYTES};
+    for (unsigned i = 0; i < 2; ++i) {
+        u64 frame[8], lookup[8] = {MAGIC, 1, epoch, 1, 2, i ? 7 : 5};
+        transfer(writer, lookup, sizeof(lookup), 1);
+        transfer(writer, names[i], sizeof(names[i]), 1);
+        response(reader, epoch, frame);
+        check(frame[3] == 2 + i && frame[4] == 2 && frame[5] == sizes[i] &&
+                  !frame[6], 245);
+        u64 close[8] = {MAGIC, 3, epoch, frame[3]};
+        transfer(writer, close, sizeof(close), 1);
+        response(reader, epoch, frame);
+        empty_reply(frame);
+    }
+}
+#endif
 static void close_endpoint(u64 endpoint)
 {
     check(!call(0x24003, endpoint, 0, 0, 0, 0, 0).value, 237);
@@ -89,6 +111,10 @@ void run(u64 *entry)
               frame[4] == 1 && !frame[6] && !frame[7],
           244);
     emit(216);
+#ifdef DESKTOP_INSTALLED
+    check_installed(request + 1, reply, epoch);
+    emit(217);
+#else
     u64 last_txg = 0;
     send_name(request + 1, epoch, 7, 0); /* exclusive CREATE */
     response(reply, epoch, frame);
@@ -140,6 +166,7 @@ void run(u64 *entry)
     transfer(request + 1, close, sizeof(close), 1);
     response(reply, epoch, frame);
     empty_reply(frame);
+#endif
     u64 disconnect[8] = {MAGIC, 4, epoch};
     transfer(request + 1, disconnect, sizeof(disconnect), 1);
     response(reply, epoch, frame);

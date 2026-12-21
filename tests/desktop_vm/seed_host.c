@@ -15,7 +15,10 @@ static jmp_buf end;
 static unsigned mode, outcome, factory, phase, markers, mutations, closes;
 static u8 queue[8192], incoming[64];
 static unsigned queued, consumed, assembled;
-static u64 command[8], written, body_offset, length;
+static u64 command[8];
+#ifndef DESKTOP_INSTALLED
+static u64 written, body_offset, length;
+#endif
 static unsigned body;
 static void emit(u8 stage) { assert(stage == 216 + markers++); }
 static void fail(u8 stage)
@@ -45,6 +48,20 @@ static void answer(u64 handle, u64 kind, u64 size, u64 txg, u64 state)
 }
 static void frame(void)
 {
+#ifdef DESKTOP_INSTALLED
+    if (body) {
+        const u8 names[2][64] = {"fvwm3", "FvwmMFL"};
+        const u64 sizes[2] = {MANAGER_BYTES, MODULE_BYTES};
+        unsigned index = phase / 2;
+        assert(phase == 0 || phase == 2);
+        assert(!memcmp(incoming, names[index], 64));
+        answer(mode == 1 ? 1 : 2 + index, 2,
+               sizes[index] + (mode == 2 && index), 0, 0);
+        ++phase;
+        body = 0;
+        return;
+    }
+#else
     if (body == 1) {
         assert(!memcmp(incoming, "thread", 6));
         for (unsigned i = 6; i < 64; ++i)
@@ -80,9 +97,20 @@ static void frame(void)
         }
         return;
     }
+#endif
     memcpy(command, incoming, 64);
     assert(command[0] == 0x3730435052534641UL && command[2] == 100);
     switch (command[1]) {
+#ifdef DESKTOP_INSTALLED
+    case 1:
+        assert(command[3] == 1 && command[4] == 2);
+        assert(command[5] == (phase ? 7 : 5));
+        body = 1;
+        break;
+    case 3:
+        assert((phase == 1 || phase == 3) && command[3] == 2 + phase / 2);
+        ++phase;
+#else
     case 7:
     case 1:
         assert(command[3] == 1 && command[5] == 6);
@@ -117,6 +145,7 @@ static void frame(void)
     case 3:
         assert(phase == 3 && command[3] == 2);
         phase = 4;
+#endif
         answer(mode == 3 ? 1 : 0, 0, 0, 0, 0);
         break;
     case 4:
@@ -197,7 +226,12 @@ static struct reply call(u64 op, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
         phase = 7;
         break;
     case 0x2a002:
-        assert(phase == 7 && mutations == 3 && markers == 3);
+        assert(phase == 7 && markers == 3);
+#ifdef DESKTOP_INSTALLED
+        assert(mutations == 0);
+#else
+        assert(mutations == 3);
+#endif
         longjmp(end, 1);
     default:
         assert(0);

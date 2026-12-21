@@ -651,3 +651,46 @@ fn fvwm_creation_order_and_parent_cloexec_keep_valid_opposite_ends() {
         b'y'
     );
 }
+
+#[test]
+fn selected_module_image_requires_its_exact_pending_receipt() {
+    for wrong in [false, true] {
+        let (mut streams, parent, mut child) = fixture();
+        let image = 0xc1000001;
+        let mut calls = std::vec::Vec::new();
+        let result = execute_image_context(
+            image,
+            &mut streams,
+            &parent,
+            &mut child,
+            4,
+            5,
+            17,
+            None,
+            &mut [0; 512],
+            &mut [0; 304],
+            |_| Ok(()),
+            |operation| match operation {
+                Operation::Exec { .. } => {
+                    calls.push(1);
+                    (0, 0, 0)
+                }
+                Operation::Receipt(_) => {
+                    calls.push(2);
+                    (17, if wrong { MODULE_CACHE } else { image }, 1)
+                }
+                Operation::Publish { .. } => {
+                    calls.push(3);
+                    (0, 0, 0)
+                }
+            },
+        );
+        if wrong {
+            assert_eq!(result, Err(Error::Contain(-5)));
+            assert_eq!(calls, [1, 2]);
+        } else {
+            assert_eq!(result, Ok(()));
+            assert_eq!(calls, [1, 2, 3]);
+        }
+    }
+}

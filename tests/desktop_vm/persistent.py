@@ -12,6 +12,7 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
+INSTALLED = ('seed', 'manager', 'module')
 
 
 def payload(engine, supervisor):
@@ -23,8 +24,29 @@ def payload(engine, supervisor):
     return struct.pack('<8sII32x', b'AENFS020', len(engine), len(inner)) + engine + inner
 
 
+def supervisor(work, seed, run_build, env):
+    from .build import LLVM, LINKER
+    (work / 'seed.ld').write_text("""ENTRY(_start)
+SECTIONS {
+ . = 0x400000;
+ .text : { *(.text) *(.text.*) *(.rodata*) *(.got*) }
+ ASSERT(_start == ADDR(.text), "unexpected entry")
+ ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "unexpected writable statics")
+ /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
+}
+""")
+    run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-std=c11',
+               '-Oz', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
+               '-fno-pic', '-mno-red-zone', '-mno-sse', '-mno-sse2', '-Wall',
+               '-Wextra', '-Werror', '-I', str(work), '-c', str(Path(__file__).with_name('seed.c')),
+               '-o', str(work / 'seed.o')], seed, 'compile', env)
+    run_build([str(LINKER), '-m', 'elf_x86_64', '-T', str(work / 'seed.ld'),
+               str(work / 'seed.o'), '--oformat=binary', '-o', str(work / 'seed.bin')],
+              seed, 'link', env)
+
+
 def build_pair(directory, deps, run_build, env):
-    from .build import ROOT, LLVM, LINKER
+    from .build import ROOT
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
     if hashlib.sha256(engine).hexdigest() != ENGINE:
         raise ValueError('AF07 engine identity changed')
@@ -42,23 +64,7 @@ def build_pair(directory, deps, run_build, env):
         (seed / 'thread.json').write_bytes(program.with_suffix('.json').read_bytes())
         (work / 'program.h').write_text('static const unsigned char program[] = {' +
                                         ','.join(map(str, app)) + '};\n')
-        (work / 'seed.ld').write_text("""ENTRY(_start)
-SECTIONS {
- . = 0x400000;
- .text : { *(.text) *(.text.*) *(.rodata*) *(.got*) }
- ASSERT(_start == ADDR(.text), "unexpected entry")
- ASSERT(SIZEOF(.data) == 0 && SIZEOF(.bss) == 0, "unexpected writable statics")
- /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
-}
-""")
-        run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-std=c11',
-                   '-Oz', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
-                   '-fno-pic', '-mno-red-zone', '-mno-sse', '-mno-sse2', '-Wall',
-                   '-Wextra', '-Werror', '-I', str(work), '-c', str(Path(__file__).with_name('seed.c')),
-                   '-o', str(work / 'seed.o')], seed, 'compile', env)
-        run_build([str(LINKER), '-m', 'elf_x86_64', '-T', str(work / 'seed.ld'),
-                   str(work / 'seed.o'), '--oformat=binary', '-o', str(work / 'seed.bin')],
-                  seed, 'link', env)
+        supervisor(work, seed, run_build, env)
         run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
                    '--desktop-program', str(program), '--output', str(work / 'cold.bin')],
                   cold, 'owner', env)
@@ -87,7 +93,7 @@ def media(directory, expected, *, pristine):
 
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    if role not in ROLES + INSTALLED or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
     for line in data[:data.rfind(b'\n') + 1].splitlines():
@@ -99,8 +105,8 @@ def observe(role, data, complete=False):
             if (slot, generation) != (0, 1):
                 events.append((slot, generation, offset, value))
         elif line.startswith(b'NATIVE terminal '):
-            match = re.fullmatch(rb'NATIVE terminal slot=([01]) generation=1 kind=1 detail=0', line)
-            if not match:
+            match = re.fullmatch(rb'NATIVE terminal slot=([01]) generation=1 kind=1 detail=([01])', line)
+            if not match or int(match[2]) != int(role == 'module' and match[1] == b'1'):
                 raise RuntimeError('unclean application or filesystem exit')
             events.append(('exit', int(match[1])))
         elif line.startswith(b'NATIVE init halted'):
@@ -113,6 +119,9 @@ def observe(role, data, complete=False):
     required = ([(6, 0, 0, 216), (6, 0, 8, 217), ('exit', 0), (6, 0, 16, 218),
                  ('halt', 1), 'pass'] if role == 'seed' else
                 [(1, 1, 0, 151), ('exit', 1), ('exit', 0), ('halt', 2), 'pass'])
+    if role in ('manager', 'module'):
+        # The sys-init ready gate must pass before the Owner can cleanly halt.
+        required = [('exit', 1), ('exit', 0), ('halt', 2), 'pass']
     if events != required[:len(events)] or (complete and events != required):
         raise RuntimeError('invalid OpenZFS lifecycle ' + str(events))
     return events == required
