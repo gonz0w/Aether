@@ -121,7 +121,7 @@ def folder(path):
     return result
 
 
-def prepare(directory, ram_mib):
+def prepare(directory, ram_mib, runtime_sdk=None):
     if type(ram_mib) is not int or ram_mib not in (256, 512):
         raise ValueError('RAM must be 256 or 512 MiB')
     directory = folder(directory)
@@ -131,11 +131,16 @@ def prepare(directory, ram_mib):
     before = source_hashes()
     env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(directory / 'cache'),
                ZIG_GLOBAL_CACHE_DIR=str(directory / 'global-cache'))
-    run_build([sys.executable, '-B', str(ROOT / 'tests/desktop_vm/build.py'),
-               str(directory / 'native-c.bin')], directory, 'probe-build', env)
+    probe_command = [sys.executable, '-B', str(ROOT / 'tests/desktop_vm/build.py'),
+                     str(directory / 'native-c.bin')]
+    if runtime_sdk is not None:
+        probe_command += ['--runtime-sdk', str(runtime_sdk.resolve())]
+    run_build(probe_command, directory, 'probe-build', env)
     command = ['zig', 'build', '-j2', '--prefix', str(directory / 'install'),
                '-Dsmp=false', '-Dnative-c-image=' + str(directory / 'native-c.bin')]
     command += ['-Dnative-' + flag + '=true' for flag in FLAGS]
+    if runtime_sdk is not None:
+        command.append('-Dnative-desktop-runtime-probe=true')
     run_build(command, directory, 'kernel-build', env)
     shutil.copyfile(DEPS / 'firmware/code.fd', directory / 'code.fd')
     shutil.copyfile(DEPS / 'firmware/vars.fd', directory / 'vars-seed.fd')
@@ -144,7 +149,8 @@ def prepare(directory, ram_mib):
         raise ValueError('firmware differs from dependency lock')
     if source_hashes() != before:
         raise ValueError('source changed during candidate preparation')
-    record = {'version': 2, 'ram_mib': ram_mib, 'sources': before, 'tools': tools,
+    record = {'version': 2, 'ram_mib': ram_mib, 'runtime': runtime_sdk is not None,
+              'sources': before, 'tools': tools,
               'files': {name: digest(directory / name) for name in ARTIFACTS}}
     raw = packed(record)
     (directory / 'candidate.json').write_bytes(raw)
@@ -453,6 +459,162 @@ def observe(data, complete=False):
     return finished
 
 
+def observe_runtime(data, complete=False):
+    """Require the native file, pressure and musl lifecycle in their live phases."""
+    if b'PANIC' in data or b'kernel trap' in data or len(data) > LIMIT:
+        raise RuntimeError('guest failed or exceeded output bound')
+    lines = data[:data.rfind(b'\n') + 1].splitlines()
+    pool = None
+    limits = None
+    admitted = {}
+    launch = False
+    phase = 0
+    observations = {1: [], 2: [], 6: []}
+    pressure = False
+    old_terminal = False
+    old_released = False
+    image_released = False
+    image_admitted = False
+    executed = False
+    tids = set()
+    faults = set()
+    final_terminal = False
+    final_released = False
+    finished = False
+
+    def require(ok, message):
+        if not ok:
+            raise RuntimeError(message)
+
+    for line in lines:
+        if line.startswith(b'NATIVE VM pool '):
+            match = re.fullmatch(rb'NATIVE VM pool pages=(\d+) ranges=(\d+)', line)
+            require(match is not None and pool is None, 'invalid runtime pool')
+            pool = int(match[1])
+            require(pool > 2048 and int(match[2]) > 0, 'insufficient runtime pool')
+        elif line.startswith(b'NATIVE VM limits '):
+            match = re.fullmatch(rb'NATIVE VM limits processes=(\d+) threads=(\d+)', line)
+            require(match is not None and pool is not None and limits is None and not admitted,
+                    'invalid runtime limits')
+            limits = tuple(map(int, match.groups()))
+            require(limits[0] >= 7 and limits[1] >= 2, 'insufficient runtime capacity')
+        elif line.startswith(b'NATIVE MEMORY admitted '):
+            match = re.fullmatch(rb'NATIVE MEMORY admitted slot=(\d+) generation=1 used=(\d+) remaining=(\d+)', line)
+            require(match is not None and limits is not None, 'invalid runtime admission')
+            slot, used, free = map(int, match.groups())
+            require(0 < used <= pool and 0 <= free <= pool - used, 'invalid admission accounting')
+            if not launch:
+                require(slot in (1, 2) and slot not in admitted and
+                        (slot == 1 or 1 in admitted), 'unexpected initial runtime admission')
+                if slot == 2:
+                    require(used == 18, 'wrong original image budget')
+                admitted[slot] = used
+            else:
+                require(slot == 2 and phase == 3 and image_released and not image_admitted and
+                        used > 18 and free == pool - used, 'invalid replacement admission')
+                image_admitted = True
+        elif line.startswith(b'NATIVE VM launch '):
+            require(line == b'NATIVE VM launch slot=2 generation=1' and
+                    set(admitted) == {1, 2} and not launch, 'unexpected runtime launch')
+            launch = True
+        elif line.startswith(b'NATIVE observation '):
+            match = re.fullmatch(rb'NATIVE observation slot=([126]) generation=(\d+) offset=(\d+) byte=(\d+)', line)
+            require(match is not None, 'invalid runtime observation')
+            slot, generation, offset, value = map(int, match.groups())
+            prior = observations[slot]
+            require(generation == (0 if slot == 6 else 1) and offset == 8 * len(prior),
+                    'stale or duplicate runtime observation')
+            if slot == 6:
+                require(launch and value == 211 + phase and phase < 5,
+                        'unexpected supervisor runtime stage')
+                if phase == 0:
+                    require(observations[1] == [150, 152], 'filesystem or pressure checkpoint missing')
+                elif phase == 1:
+                    require(pressure, 'pressure refusal missing')
+                elif phase == 2:
+                    require(observations[2] == [153] and observations[1] == [150, 152, 154] and
+                            old_terminal and old_released, 'failed exec did not preserve and release peers')
+                elif phase == 3:
+                    require(image_released and image_admitted and executed, 'replacement incomplete')
+                else:
+                    require(final_terminal and final_released and observations[2] == [153, 151],
+                            'musl workload not reclaimed')
+                phase += 1
+            elif slot == 1:
+                require(launch and (value, phase, len(prior)) in
+                        ((150, 0, 0), (152, 0, 1), (154, 2, 2)),
+                        'unexpected filesystem or pressure witness')
+                if value == 154:
+                    require(observations[2] == [153], 'old image survival missing')
+            else:
+                if value == 153:
+                    require(phase == 2 and not prior, 'original image survival outside refused exec')
+                else:
+                    require(value == 151 and phase == 4 and prior == [153] and
+                            len(tids) == 3 and faults, 'musl lifecycle incomplete')
+            prior.append(value)
+        elif line.startswith(b'NATIVE VM pressure '):
+            require(line == b'NATIVE VM pressure free=0 deferred=0 copies=0' and
+                    phase == 1 and not pressure, 'invalid pressure refusal')
+            pressure = True
+        elif line.startswith(b'NATIVE VM exec '):
+            require(line == b'NATIVE VM exec slot=2 generation=1' and phase == 3 and
+                    image_released and image_admitted and not executed,
+                    'replacement outside recovery phase')
+            executed = True
+        elif line.startswith(b'NATIVE VM fault '):
+            match = re.fullmatch(rb'NATIVE VM fault slot=2 page=([0-9a-f]+)', line)
+            require(match is not None and phase == 4 and observations[2] == [153],
+                    'fault outside published musl image')
+            page = int(match[1], 16)
+            require(page >= 0x10000000 and page % 4096 == 0,
+                    'unexpected musl fault address')
+            # Reused anonymous mappings may fault at the same address again.
+            faults.add(page)
+        elif line.startswith(b'NATIVE VM thread '):
+            match = re.fullmatch(rb'NATIVE VM thread slot=2 tid=(\d+)', line)
+            require(match is not None and phase == 4 and observations[2] == [153] and faults,
+                    'thread outside published musl image')
+            tid = int(match[1])
+            require(tid > 0 and tid not in tids and len(tids) < 3, 'invalid or reused musl TID')
+            tids.add(tid)
+        elif line.startswith(b'NATIVE terminal '):
+            match = re.fullmatch(rb'NATIVE terminal slot=([12]) generation=1 kind=1 detail=0', line)
+            require(match is not None, 'unexpected runtime terminal')
+            if int(match[1]) == 1:
+                require(phase == 2 and observations[1] == [150, 152, 154] and not old_terminal,
+                        'premature pressure peer exit')
+                old_terminal = True
+            else:
+                require(phase == 4 and observations[2] == [153, 151] and not final_terminal,
+                        'premature musl exit')
+                final_terminal = True
+        elif line.startswith(b'NATIVE VM release '):
+            match = re.fullmatch(rb'NATIVE VM release slot=([12]) free=(\d+)', line)
+            require(match is not None, 'invalid runtime release')
+            slot, free = map(int, match.groups())
+            if slot == 1:
+                require(phase == 2 and old_terminal and not old_released and
+                        free == pool - admitted[2], 'pressure peer did not return its frames')
+                old_released = True
+            elif phase == 3:
+                require(old_released and not image_released and free == pool,
+                        'original image did not return all frames')
+                image_released = True
+            else:
+                require(phase == 4 and final_terminal and not final_released and free == pool,
+                        'musl image did not return all frames')
+                final_released = True
+        elif line.startswith((b'NATIVE VM ', b'NATIVE fault ', b'NATIVE observation ',
+                              b'AETHER DESKTOP ')):
+            require(line == b'AETHER DESKTOP RUNTIME PASS' and phase == 5 and not finished,
+                    'unexpected runtime event or incomplete completion')
+            finished = True
+    if complete and not finished:
+        raise RuntimeError('missing runtime completion')
+    return finished
+
+
 def boot(directory, expected):
     directory = folder(directory)
     if re.fullmatch('[0-9a-f]{64}', expected) is None:
@@ -473,6 +635,9 @@ def boot(directory, expected):
     if record['files']['code.fd'] != LOCK['firmware']['code']['unpacked_sha256'] or \
        record['files']['vars-seed.fd'] != LOCK['firmware']['vars']['unpacked_sha256']:
         raise ValueError('candidate firmware differs from dependency lock')
+    if type(record.get('runtime', False)) is not bool:
+        raise ValueError('invalid runtime selection')
+    observer = observe_runtime if record.get('runtime', False) else observe
     serial = directory / 'serial.log'
     log = directory / 'qemu.log'
     variables = directory / 'vars.fd'
@@ -505,7 +670,7 @@ def boot(directory, expected):
                     if serial.exists() and serial.stat().st_size > LIMIT:
                         raise RuntimeError('guest serial exceeded output bound')
                     data = serial.read_bytes() if serial.exists() else b''
-                    if observe(data):
+                    if observer(data):
                         break
                     if log.stat().st_size > LIMIT:
                         raise RuntimeError('QEMU diagnostics exceeded output bound')
@@ -520,7 +685,7 @@ def boot(directory, expected):
             raise RuntimeError('QEMU diagnostics exceeded output bound')
         if serial.stat().st_size > LIMIT:
             raise RuntimeError('guest serial exceeded output bound')
-        observe(serial.read_bytes(), complete=True)
+        observer(serial.read_bytes(), complete=True)
         outcome = 'pass'
     finally:
         (directory / 'result.json').write_bytes(packed({'outcome': outcome,
@@ -553,7 +718,10 @@ def read_result(directory, ram_mib):
     if serial.stat().st_size > LIMIT or digest(serial) != result.get('serial_sha256'):
         raise ValueError('comparison serial evidence changed')
     data = serial.read_bytes()
-    observe(data, complete=True)
+    if type(record.get('runtime', False)) is not bool:
+        raise ValueError('invalid runtime selection')
+    observer = observe_runtime if record.get('runtime', False) else observe
+    observer(data, complete=True)
     return record, data
 
 
@@ -567,7 +735,9 @@ def compare(small, large):
             raise ValueError('RAM comparison needs matching kernel, probe and firmware')
     pools = [int(re.search(rb'NATIVE VM pool pages=(\d+) ranges=\d+\n', data)[1])
              for data in (first_data, second_data)]
-    if pools[1] <= 43520:
+    if first.get('runtime', False) != second.get('runtime', False):
+        raise ValueError('RAM comparison needs matching runtime modes')
+    if not first.get('runtime', False) and pools[1] <= 43520:
         raise ValueError('larger guest did not exceed the former memory ceiling')
     counts = [tuple(map(int, re.search(rb'NATIVE VM limits processes=(\d+) threads=(\d+)', data).groups()))
               for data in (first_data, second_data)]
@@ -587,14 +757,21 @@ def main():
     mode.add_argument('--compare', type=Path, nargs=2, metavar=('SMALL_DIR', 'LARGE_DIR'))
     parser.add_argument('--ram-mib', type=int, choices=(256, 512),
                         help='guest RAM sealed into a new prepared candidate')
+    parser.add_argument('--runtime-sdk', type=Path,
+                        help='pinned runtime SDK, preparation only')
     parser.add_argument('--sha256', help='independently reviewed candidate.json digest')
     args = parser.parse_args()
     if bool(args.boot) != bool(args.sha256):
         parser.error('--sha256 is required only with --boot')
     if bool(args.prepare) != (args.ram_mib is not None):
         parser.error('--ram-mib is required only with --prepare')
+    if args.runtime_sdk is not None and not args.prepare:
+        parser.error('--runtime-sdk is permitted only with --prepare')
     if args.prepare:
-        prepare(args.prepare, args.ram_mib)
+        if args.runtime_sdk is None:
+            prepare(args.prepare, args.ram_mib)
+        else:
+            prepare(args.prepare, args.ram_mib, args.runtime_sdk)
     elif args.boot:
         boot(args.boot, args.sha256)
     else:

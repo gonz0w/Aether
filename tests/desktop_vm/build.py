@@ -3,10 +3,12 @@
 """Build a diskless VM conformance payload. This command never launches a guest."""
 import argparse
 import hashlib
+import io
 import json
 from pathlib import Path
 import struct
 import subprocess
+import tarfile
 import tempfile
 import time
 
@@ -33,19 +35,42 @@ def executable(code):
     return bytes(raw) + code
 
 
-def build(output):
+def mount(program):
+    storage = io.BytesIO()
+    with tarfile.open(fileobj=storage, mode='w', format=tarfile.USTAR_FORMAT) as archive:
+        for name, mode, data in [('readme', 0o444, b'AFSRPC07'), ('thread', 0o555, program)]:
+            entry = tarfile.TarInfo(name)
+            entry.mode = mode
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    return storage.getvalue()
+
+
+def build(output, runtime_sdk=None):
     if output.exists():
         raise ValueError('refusing to overwrite an existing payload')
     output.parent.mkdir(parents=True, exist_ok=True)
-    scratch = ROOT / '.tmp/probe429'
-    scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
-    with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+    with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         work = Path(temporary)
 
         def run(args):
             subprocess.run(list(map(str, args)), cwd=ROOT, check=True,
                            timeout=max(1, min(90, deadline - time.monotonic())))
+
+        libraries = []
+        source = 'probe.c'
+        if runtime_sdk:
+            import build_file
+            import build_pthread
+            source = 'runtime.c'
+            libraries = [build_file.build(work)]
+            thread = build_pthread.build(work / 'thread.elf', runtime_sdk)
+            archive = mount(thread.read_bytes())
+            (work / 'archive.h').write_text('static const unsigned char archive[] = {' +
+                                           ','.join(str(b) for b in archive) + '};\n')
+            receipt = json.loads(thread.with_suffix('.json').read_text())
+            print('mounted thread', receipt['application_sha256'], 'sdk', receipt['sdk_seal_sha256'])
 
         def program(name, address, supervisor=False, helper=False):
             obj = work / (name + '.o')
@@ -53,7 +78,8 @@ def build(output):
             raw = work / (name + '.raw')
             script = work / (name + '.ld')
             script.write_text('ENTRY(_start)\nSECTIONS { . = ' + hex(address) + ''';
-.text : { *(.text) *(.text.*) *(.rodata*) }
+.text : { *(.text) *(.text.*) *(.rodata*) *(.got*) }
+ASSERT(_start == ADDR(.text), "unexpected image entry")
 /DISCARD/ : { *(.eh_frame*) *(.comment) *(.note*) }
 ASSERT(SIZEOF(.data) == 0, "unexpected writable data")
 ASSERT(SIZEOF(.bss) == 0, "unexpected writable statics")
@@ -64,12 +90,16 @@ ASSERT(SIZEOF(.bss) == 0, "unexpected writable statics")
                  '-Oz', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
                  '-fno-pic', '-mno-red-zone', '-mno-sse', '-mno-sse2',
                  '-fno-asynchronous-unwind-tables', '-Wall', '-Wextra', '-Werror',
-                 *flags, '-I', work, '-c', Path(__file__).with_name('probe.c'), '-o', obj])
-            run([LINKER, '-m', 'elf_x86_64', '-T', script, obj, '-o', elf])
+                 *flags, '-I', work, '-c', Path(__file__).with_name(source), '-o', obj])
+            run([LINKER, '-m', 'elf_x86_64', '-T', script, obj, '--gc-sections',
+                 *(libraries if supervisor else []), '-o', elf])
             run([LLVM / 'llvm-objcopy', '-O', 'binary', elf, raw])
             code = raw.read_bytes()
-            if not 0 < len(code) <= (49152 if supervisor else 4096):
-                raise ValueError('probe code outside one-page bound')
+            limit = 49152 if supervisor else 4096
+            if runtime_sdk and not supervisor and not helper:
+                limit = 5 * 1024 * 1024 - 4096
+            if not 0 < len(code) <= limit:
+                raise ValueError('probe code outside selected image budget')
             return code
 
         helper = executable(program('helper', 0x201000, helper=True))
@@ -96,4 +126,6 @@ ASSERT(SIZEOF(.bss) == 0, "unexpected writable statics")
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
-    build(parser.parse_args().output.resolve())
+    parser.add_argument('--runtime-sdk', type=Path)
+    args = parser.parse_args()
+    build(args.output.resolve(), args.runtime_sdk)

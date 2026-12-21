@@ -445,6 +445,7 @@ const DesktopMetadata = @import("desktop_metadata.zig");
 var storage: if (desktop_profile) Storage.Storage else void = undefined;
 const DesktopRoles = @import("desktop_roles.zig");
 const Desktop = @import("desktop_frames.zig");
+const runtime_probe = @hasDecl(@import("build_options"), "native_desktop_runtime_probe") and @import("build_options").native_desktop_runtime_probe;
 const vm_probe = @hasDecl(@import("build_options"), "native_desktop_vm_probe") and @import("build_options").native_desktop_vm_probe;
 var frames: if (desktop_profile) Desktop.Frames else void = if (desktop_profile) .{} else {};
 // Credits held for anonymous mappings without a physical frame yet.
@@ -562,6 +563,12 @@ const State = struct {
         @import("entropy.zig").draw(&seed);
         defer @import("entropy.zig").clear(&seed);
         copy(s, address, &seed);
+    }
+    fn tracePressure() void {
+        if (runtime_probe) {
+            var note: [112]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE VM pressure free={d} deferred={d} copies={d}\n", .{ frames.free, deferred_pages, frames.duplicates }) catch unreachable);
+        }
     }
     fn traceImage(s: *State, comptime op: []const u8, slot: usize) void {
         if (vm_probe) {
@@ -1607,7 +1614,9 @@ pub fn exception(frame: *const Frame) *const Frame {
         );
         // select reloads CR3 and resumes at the saved faulting instruction.
         const accepted = desktopPageFault(frame.error_code, fault);
-        if (vm_probe) {
+        // The pressure workload writes every application frame. Report
+        // physical exhaustion at exec instead of tracing each page.
+        if (vm_probe and !(runtime_probe and active == 1 and accepted)) {
             var note: [100]u8 = undefined;
             serial.write(if (accepted and frame.error_code == 7) std.fmt.bufPrint(&note, "NATIVE VM cow slot={d} generation={d} page={x}\n", .{ active, s.generation, fault & ~@as(usize, 4095) }) catch unreachable else if (accepted) std.fmt.bufPrint(&note, "NATIVE VM fault slot={d} page={x}\n", .{ active, fault & ~@as(usize, 4095) }) catch unreachable else std.fmt.bufPrint(&note, "NATIVE VM denied slot={d} address={x}\n", .{ active, fault }) catch unreachable);
         }
@@ -3137,6 +3146,23 @@ fn control(frame: *const Frame) *const Frame {
         return select();
     }
     if (frame.rax == 0x20006) {
+        if (runtime_probe) {
+            require(frame.rdi == 101 and reclaimed == 2 and staged.size == 0 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
+            const file = &states[1];
+            const app = &states[2];
+            for ([_]*State{ file, app }) |worker| {
+                require(worker.generation == 1 and worker.terminal_kind == 1 and worker.status == 0);
+                for (worker.children) |*c| require(!c.used and !c.running);
+            }
+            require(file.output_count == 24 and file.output[0] == 150 and file.output[8] == 152 and file.output[16] == 154);
+            require(app.child_admissions == 3 and app.output_count == 16 and app.output[0] == 153 and app.output[8] == 151);
+            require(caller.output_count == 40);
+            for (0..5) |i| require(caller.output[i * 8] == 211 + i);
+            for (channels[0..channelCount()]) |*c| require(c.owners[0] == null and c.owners[1] == null);
+            for (states[0..workerCount()], 0..) |*worker, i| if (i != supervisorSlot()) require(!worker.admitted);
+            serial.write("AETHER DESKTOP RUNTIME PASS\n");
+            serial.halt();
+        }
         if (vm_probe) {
             const app = &states[1];
             require(frame.rdi == 100 and reclaimed == 10 and staged.size == 0 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
@@ -3950,6 +3976,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
         s.context().frame.rdx = memory.base;
         s.context().frame.rcx = arenaEnd(s);
         s.context().frame.r8 = s.pages.len;
+        if (@hasDecl(State, "desktopDomain") and s.shared()) s.context().frame.r9 = s.children.len;
         return select();
     }
     if (@hasDecl(State, "anonOperation") and s.shared()) return s.anonOperation(f);
@@ -4476,6 +4503,7 @@ fn execOperation(f: *const Frame) *const Frame {
     const image = if (f.rdx == 0xc001) &service_image else if (f.rdx == 0xc002) &second_image else &third_image;
     const bytes = if (f.rdx == 0xc001) service_bytes[0..service_len] else if (f.rdx == 0xc002) second_bytes[0..second_len] else third_bytes[0..third_len];
     if (!imagePreflight(s, image)) {
+        if (@hasDecl(State, "tracePressure")) State.tracePressure();
         result(caller, -12);
         return select();
     }

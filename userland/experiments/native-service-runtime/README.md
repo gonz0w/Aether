@@ -92,3 +92,24 @@ reuse after unmap/retire and live accounting. Creators and joiners retain musl
 serialization, native quotas and fail-closed cleanup. Elapsed v3 and its matching
 UTC v3 require independent Aether intake; prior serial/liveness passes did not
 cover this ordered overlap. No attribution of the earlier engine timeout follows.
+
+## Desktop application supplement
+
+The opt-in `--desktop` build uses the desktop thread auxiliary entry `0xa006`
+and reads worker capacity from R9 of the memory query. It supports joinable
+threads, with no runtime reaper. Originally detached attributes return ENOTSUP.
+The existing service build retains its reaper and original grants.
+
+The desktop build aligns the musl stack top to a page boundary so the native
+stack and TLS descriptor ranges are separate. Before admission it touches each
+writable page while preserving initialized TLS and startup arguments. The guard
+pages remain inaccessible. Joined workers release their mappings and native IDs
+through the existing musl join and retirement paths. The runtime retains its
+512-admission lifetime budget. This supplement does not provide cancellation,
+manual stacks, dynamic detach or process-shared synchronization.
+
+`tests/desktop_vm/build_pthread.py` in the system root builds the actual musl
+workload against the pinned guarded SDK. It checks two concurrent workers with
+independent initialized TLS, mutex/condition synchronization, return values and
+one reused worker slot. Its build receipt records the selected source, patches,
+SDK and tools. Build results require separate native guest execution.
