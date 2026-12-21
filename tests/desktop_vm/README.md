@@ -143,3 +143,19 @@ pinned size and SHA-256, and launches it. See the native desktop guide for the
 commands and required independent digest review. Both reviewed 512 MiB guests
 passed. The cold Owner verified and launched the persisted 35,264-byte program,
 then collected the program and service before clean export and halt.
+
+## Installed desktop entry checks
+
+Add `--desktop-prefix /installed/usr/local` to `--prepare-pool` to prepare a
+writer and two cold entry checks for the installed manager and module. Review
+all three guests and the digest before the single-use `--boot-pool` sequence.
+The seed writer uses fixed names and verified retained AF07 inputs. Cold images
+contain only executable pins and trapping cache entries. A separately reviewed
+matching writer can be selected with `--writer PATH --writer-sha256 DIGEST`.
+The harness selects `-Dnative-desktop-installed-probe=true` only for
+these three images. Allow up to 180 seconds and 18,000 ticks per guest.
+Keep all 4 MiB log bounds. All three guests passed with the rebuilt
+desktop runtime. The cold manager exited 0 and the standalone module
+exited 1. Each guest exported and halted before the host verified its disk.
+See the [native desktop guide](../../docs/NATIVE-DESKTOP.md#installed-desktop-executables)
+for commands, evidence and the remaining manager-driven session check.

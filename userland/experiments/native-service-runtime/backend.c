@@ -399,6 +399,17 @@ int aether_libc_timedwait(volatile int *word, int value, clockid_t clock,
     return aether_monotonic_wait(word, value, clock, at, private);
 }
 
+static unsigned long mapping_cap(void)
+{
+#ifdef AETHER_DESKTOP_RUNTIME
+    /* Single-threaded desktop clients allocate before starting any pthread
+     * service. copy_rebind also replaces this auxv entry in the fork child. */
+    return getauxval(0xa000);
+#else
+    return memory_cap;
+#endif
+}
+
 long aether_wait_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
     if ((n == SYS_nanosleep && !c && !d && !e && !f) ||
@@ -414,12 +425,12 @@ long aether_wait_syscall(long n, long a, long b, long c, long d, long e, long f)
     if (n == SYS_mmap) {
         if (a || d != (MAP_PRIVATE | MAP_ANONYMOUS) || e != -1 || f)
             return -ENOSYS;
-        return memtrap(0x22001, memory_cap, b, c, 0);
+        return memtrap(0x22001, mapping_cap(), b, c, 0);
     }
     if (n == SYS_mprotect && !d && !e && !f)
-        return memtrap(0x22002, memory_cap, a, b, c);
+        return memtrap(0x22002, mapping_cap(), a, b, c);
     if (n == SYS_munmap && !c && !d && !e && !f)
-        return memtrap(0x22003, memory_cap, a, b, 0);
+        return memtrap(0x22003, mapping_cap(), a, b, 0);
     if (n == SYS_futex && b == (FUTEX_REQUEUE | FUTEX_PRIVATE)) {
         if (c || d != 1 || !e || f)
             return -ENOTSUP;

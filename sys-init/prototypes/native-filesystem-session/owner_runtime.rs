@@ -314,7 +314,16 @@ impl<K: Control> Runtime<K> {
             let grant = self
                 .gate
                 .admit(|files, _| {
-                    files.bootstrap_client(|client| desktop_program::stage(client, kernel))
+                    files.bootstrap_client(|client| {
+                        #[cfg(native_desktop_installed)]
+                        {
+                            desktop_program::stage_role(client, kernel, desktop_program::initial())
+                        }
+                        #[cfg(not(native_desktop_installed))]
+                        {
+                            desktop_program::stage(client, kernel)
+                        }
+                    })
                 })
                 .map_err(|_| Error::Gate)?
                 .map_err(|_| Error::Source)?
@@ -322,10 +331,15 @@ impl<K: Control> Runtime<K> {
             let mut arguments = [0; 512];
             // One explicit startup name, no environment and no lookup authority
             // delegated to the new program.
-            arguments[0] = 1;
-            arguments[4] = 7;
-            arguments[6] = 1;
-            arguments[128..134].copy_from_slice(b"thread");
+            #[cfg(native_desktop_installed)]
+            desktop_program::arguments(&mut arguments);
+            #[cfg(not(native_desktop_installed))]
+            {
+                arguments[0] = 1;
+                arguments[4] = 7;
+                arguments[6] = 1;
+                arguments[128..134].copy_from_slice(b"thread");
+            }
             let result = self
                 .kernel
                 .launch_desktop_image(grant, &arguments, pair[0], pair[3]);
@@ -1031,7 +1045,21 @@ fn ready(
     loop {
         let sequence = observe(kernel, remaining)?;
         let state = kernel.ctl(0x20001, process, 0);
-        if state.0 != 0 || state.1 > 1 {
+        // Diagnostic entry points may finish between READY and this query.
+        // Normal session admission still requires a running process.
+        let exited_probe = cfg!(any(
+            native_desktop_manager_probe,
+            native_desktop_module_probe
+        )) && process == 0xb0000102
+            && state.1 == 1
+            && state.2 == 1
+            && state.0
+                == if cfg!(native_desktop_module_probe) {
+                    2
+                } else {
+                    1
+                };
+        if (state.0 != 0 && !exited_probe) || state.1 > 1 {
             return Err(-5);
         }
         if state.1 == 1 {
@@ -1231,11 +1259,25 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
     let startup: &mut [u8; 304] = startup.try_into().unwrap();
     args.fill(0);
     startup.fill(0);
-    let attempt = match desktop_exec::request(extra) {
+    let request = desktop_exec::request(extra);
+    #[cfg(native_desktop_installed)]
+    let module_image = if request.is_ok() {
+        files
+            .desktop_client(|client| {
+                desktop_program::stage_role(client, kernel, desktop_program::Role::Module)
+            })
+            .map_err(|_| -5)??
+    } else {
+        0
+    };
+    #[cfg(not(native_desktop_installed))]
+    let module_image = desktop_exec::MODULE_CACHE;
+    let attempt = match request {
         Err(error) => Err(desktop_exec::Error::Denied(error)),
         Ok((write, read, window, context)) => {
             plan.generation = next;
-            desktop_exec::execute_context(
+            desktop_exec::execute_image_context(
+                module_image,
                 streams,
                 parent,
                 plan,
@@ -1257,7 +1299,16 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
                         process,
                         token,
                         arguments,
-                    } => kernel.exec_desktop(process, token, arguments),
+                    } => {
+                        #[cfg(native_desktop_installed)]
+                        {
+                            kernel.exec_desktop_image(process, module_image, token, arguments)
+                        }
+                        #[cfg(not(native_desktop_installed))]
+                        {
+                            kernel.exec_desktop(process, token, arguments)
+                        }
+                    }
                     desktop_exec::Operation::Receipt(process) => kernel.receipt(process),
                     desktop_exec::Operation::Publish { process, token } => {
                         (kernel.publish(process, token), 0, 0)
@@ -1266,6 +1317,10 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
             )
         }
     };
+    #[cfg(native_desktop_installed)]
+    if module_image != 0 && kernel.desktop_image(0x2300f, module_image, &[], 0) != 0 {
+        return Err(-5);
+    }
     match attempt {
         Err(desktop_exec::Error::Denied(error)) => {
             plan.generation = record.generation;

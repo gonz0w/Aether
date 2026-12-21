@@ -1398,3 +1398,15 @@ and halted after clean export. Pressure guests at 256 and 512 MiB returned all
 16,866 and 44,927 frames and checked six thread-specific-data destructors.
 Graphical desktop, general loader, deployment and release qualification remain
 open.
+
+## Issue #435 installed desktop candidate
+
+The Owner selects the manager and module by fixed AF07 roles, size and digest.
+The module request retains the authenticated fork and exec path and selected
+pipes. Real installed binaries passed cached and staged host loader checks.
+The desktop runtime uses the current auxv grant for map, protect and unmap
+before pthread startup and after child rebind. The historical runtime
+retains its initialized grant. The private OpenZFS writer and both cold
+sys-init guests exported and halted successfully. The manager exited 0
+with `-V` and the standalone module exited 1. This covers separate entry
+through the installed files. Live module IPC and release remain open.

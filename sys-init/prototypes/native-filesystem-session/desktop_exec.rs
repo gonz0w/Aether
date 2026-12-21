@@ -52,6 +52,15 @@ fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     }
     put16(raw, 4, used);
 }
+/// Standalone entry checks use the same ABI header, offsets and environment.
+#[cfg(native_desktop_installed)]
+pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
+    if module {
+        pack(&[MODULE_PATH], raw);
+    } else {
+        pack(&[b"/usr/local/bin/fvwm3", b"-V"], raw);
+    }
+}
 /// Canonical kernel launch.queryArguments record, independent of module rights.
 pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
     pack(
@@ -263,6 +272,38 @@ pub fn execute_context(
     arguments: &mut [u8; ARGUMENT_BYTES],
     startup: &mut [u8; fd_startup::BYTES],
     queue_startup: impl FnOnce(&[u8; fd_startup::BYTES]) -> Result<(), i32>,
+    trap: impl FnMut(Operation<'_>) -> Status,
+) -> Result<(), Error> {
+    execute_image_context(
+        MODULE_CACHE,
+        streams,
+        parent,
+        old,
+        write_fd,
+        read_fd,
+        token,
+        context,
+        arguments,
+        startup,
+        queue_startup,
+        trap,
+    )
+}
+
+/// The selected sealed image identity is checked in the kernel exec receipt.
+#[inline(never)]
+pub fn execute_image_context(
+    image: u64,
+    streams: &mut State,
+    parent: &Plan,
+    old: &mut Plan,
+    write_fd: u8,
+    read_fd: u8,
+    token: u64,
+    context: Option<(&[u8], &[u8])>,
+    arguments: &mut [u8; ARGUMENT_BYTES],
+    startup: &mut [u8; fd_startup::BYTES],
+    queue_startup: impl FnOnce(&[u8; fd_startup::BYTES]) -> Result<(), i32>,
     mut trap: impl FnMut(Operation<'_>) -> Status,
 ) -> Result<(), Error> {
     if context.is_some_and(|(window, context)| {
@@ -341,7 +382,7 @@ pub fn execute_context(
         return Err(Error::Contain(result));
     }
     let receipt = trap(Operation::Receipt(process));
-    if receipt != (token as i64, MODULE_CACHE, 1) {
+    if receipt != (token as i64, image, 1) {
         return Err(Error::Contain(if receipt.0 < 0 { receipt.0 } else { -5 }));
     }
     let caller = Caller::Child(old.identity.epoch);

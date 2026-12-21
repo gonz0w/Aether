@@ -1087,7 +1087,8 @@ var clock_scan_valid = true;
 const installing_base = @hasDecl(@import("build_options"), "native_storage_install") and @import("build_options").native_storage_install;
 // 100 Hz. Cover the compiler launcher's 900-second manual session and
 // cleanup. Automated boots still have their independent 330/360 s guard.
-const native_tick_limit: usize = if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+const installed_probe = @hasDecl(@import("build_options"), "native_desktop_installed_probe") and @import("build_options").native_desktop_installed_probe;
+const native_tick_limit: usize = if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
@@ -1741,6 +1742,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     switch (frame.rax) {
+        0x10000 + 5 => result(s, if (desktop_profile) desktopConsoleStat(active, frame.rdi, frame.rsi) else -38),
         0x10000 + 14 => {
             if (!connections_profile or !@import("build_options").native_runner_local) {
                 result(s, -38);
@@ -1843,6 +1845,36 @@ pub fn exception(frame: *const Frame) *const Frame {
         else => result(s, -38),
     }
     return select();
+}
+
+// The first desktop startup hands out three console streams. Once the
+// client starts a request (including close or replacement), the Owner and
+// client table alone know the descriptor mapping. Never infer it from an fd.
+fn desktopConsoleStat(slot: usize, fd: u64, address: usize) i64 {
+    if (slot != 1) return -38;
+    const s = &states[slot];
+    if (!s.admitted or s.terminal or !s.ready or s.generation != 1 or s.image_commit.sequence != 0) return -38;
+    const reader = ownedChannel(slot, s.channel_cap) orelse return -38;
+    const writer = ownedChannel(slot, s.channel_reply_cap) orelse return -38;
+    if (reader == writer or reader.lookup(slot, s.channel_cap) != 0 or writer.lookup(slot, s.channel_reply_cap) != 1 or
+        reader.owners[1] != supervisorSlot() or writer.owners[0] != supervisorSlot() or
+        reader.stream.sealed or reader.stream.reader_closed or writer.stream.sealed or writer.stream.reader_closed or
+        !reader.read_started or reader.stream.count != 0 or writer.write_started) return -38;
+    if (fd > 2) return -9;
+
+    // x86_64 musl arch/x86_64/kstat.h. Publish the complete initialized
+    // record only after both ends of this at-most-two-page span validate.
+    var stat = [_]u8{0} ** 144;
+    if (address > std.math.maxInt(usize) - (stat.len - 1) or
+        byte(s, address, true) == null or byte(s, address + stat.len - 1, true) == null) return -14;
+    std.mem.writeInt(u64, stat[0..8], 3, .little);
+    std.mem.writeInt(u64, stat[8..16], 1, .little);
+    std.mem.writeInt(u64, stat[16..24], 1, .little);
+    std.mem.writeInt(u32, stat[24..28], 0o020600, .little);
+    std.mem.writeInt(u32, stat[28..32], 1000, .little);
+    std.mem.writeInt(u32, stat[32..36], 1000, .little);
+    copy(s, address, &stat);
+    return 0;
 }
 
 // Synchronous self-upcall only: no asynchronous entry into the command transport.
@@ -5376,6 +5408,9 @@ fn storagePrimaryWaiting(s: *const State) bool {
 }
 fn traceStorageChannelWait(owner: usize, phase: []const u8, status: i64) void {
     if (!@import("build_options").native_service_channel_wait) return;
+    // A multi-MiB executable generates a successful wait per small IPC
+    // transfer. Keep the bounded diagnostic stream for failures and exits.
+    if (installed_probe and status == 0) return;
     if ((@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo) and status == 0) return;
     // The traced ABI31 console shares UART with partial shell output. Keep the
     // machine row on its own line; old profiles retain their exact output.

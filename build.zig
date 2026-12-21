@@ -282,6 +282,10 @@ pub fn build(b: *std.Build) void {
     const service_zpl_budget = b.option(bool, "native-service-zpl-budget", "Approved private ZPL writer6000-tick diagnostic") orelse false;
     if (service_zpl_budget and (release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or (native_session_lifecycle and !native_fs_session))) @panic("ZPL tick budget requires the private BSP service writer diagnostic");
     options.addOption(bool, "native_service_zpl_budget", service_zpl_budget);
+    const desktop_installed_probe = b.option(bool, "native-desktop-installed-probe", "Private OpenZFS installed desktop entry checks") orelse false;
+    if (desktop_installed_probe and (!native_desktop or vm_probe or !service_zpl_budget or !native_session_lifecycle))
+        @panic("installed desktop probe requires the private desktop ZPL session");
+    options.addOption(bool, "native_desktop_installed_probe", desktop_installed_probe);
     const service_lifetime = b.option(bool, "native-service-lifetime", "Separate private storage idle lifetime; AENBD005 owner ABI27") orelse false;
     if (service_lifetime and (!native_service_activation or !service_zpl_budget or release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or native_session_lifecycle)) @panic("storage lifetime requires the separate private activation writer closure");
     options.addOption(bool, "native_service_lifetime", service_lifetime);

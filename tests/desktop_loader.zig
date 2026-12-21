@@ -231,6 +231,49 @@ fn checkFork(parent: *State, child: *State) void {
     require(regs.rdi == child.memory_cap and regs.rsi == child.channel_cap and regs.rdx == child.channel_reply_cap);
     require(regs.rdi != parent.memory_cap and regs.rsi != parent.channel_cap and regs.rdx != parent.channel_reply_cap);
 }
+fn checkConsoleStat(s: *State) void {
+    const address = launch.launch_stack_pointer;
+    const reader = ownedChannel(1, s.channel_cap).?;
+    const writer = ownedChannel(1, s.channel_reply_cap).?;
+    var original: [144]u8 = undefined;
+    require(readUserBytes(s, address, &original));
+    require(desktopConsoleStat(1, 0, address) == -38);
+    s.ready = true;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    reader.read_started = true;
+    require(desktopConsoleStat(2, 0, address) == -38);
+    require(desktopConsoleStat(1, 3, address) == -9);
+    require(desktopConsoleStat(1, 0, std.math.maxInt(usize)) == -14);
+    require(desktopConsoleStat(1, 0, service_image.entry) == -14);
+    const last = launch.desktop_stack_start + 16 * 4096 - 1;
+    const prior = byte(s, last, true).?.*;
+    byte(s, last, true).?.* = 0xaa;
+    require(desktopConsoleStat(1, 0, last) == -14 and byte(s, last, true).?.* == 0xaa);
+    byte(s, last, true).?.* = prior;
+    writer.write_started = true;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    writer.write_started = false;
+    s.generation += 1;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    s.generation -= 1;
+    writer.stream.sealed = true;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    writer.stream.sealed = false;
+    var stat: [144]u8 = undefined;
+    require(readUserBytes(s, address, &stat) and std.mem.eql(u8, &stat, &original));
+    for (0..3) |fd| {
+        require(desktopConsoleStat(1, fd, address) == 0);
+        require(readUserBytes(s, address, &stat));
+        require(std.mem.readInt(u32, stat[24..28], .little) == 0o020600);
+        require(std.mem.readInt(u32, stat[28..32], .little) == 1000);
+        require(std.mem.allEqual(u8, stat[36..], 0));
+    }
+    copy(s, address, &original);
+    reader.read_started = false;
+    s.ready = false;
+    std.debug.print("PASS initial desktop console fstat, stale and partial-copy refusals\n", .{});
+}
+
 fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image, growth: usize) !void {
     const args = try launch.queryArguments(raw);
     const expected = try launch.queryStack(&args, image, .{ .memory = s.memory_cap, .reader = s.channel_cap, .writer = s.channel_reply_cap, .thread = if (s.thread_cap != 0) s.thread_cap else null });
@@ -350,6 +393,18 @@ fn imageCall(op: u64, grant: u64, address: u64, count: u64, offset: u64) i64 {
     const request = Frame{ .rax = op, .rdi = 0xa001, .rsi = grant, .rdx = address, .r10 = count, .r8 = offset };
     _ = imageOperation(&request);
     return response;
+}
+fn stageFile(owner: *State, source: []const u8) u64 {
+    const grant: u64 = @intCast(imageCall(0x2300c, source.len, 0, 0, 0));
+    var offset: usize = 0;
+    while (offset < source.len) {
+        const amount = @min(@as(usize, 4096), source.len - offset);
+        copy(owner, 0x1000, source[offset..][0..amount]);
+        require(imageCall(0x2300d, grant, 0x1000, amount, offset) == 0);
+        offset += amount;
+    }
+    require(imageCall(0x2300e, grant, 0, 0, 0) == 0 and State.runtimeImage(grant));
+    return grant;
 }
 fn checkImages(owner: *State, module: *const [512]u8) !void {
     const saved = active;
@@ -494,15 +549,7 @@ pub fn main(init: std.process.Init) !void {
         states[2].generation = 0;
         require(State.desktopDestination() == 1);
         initial.rdx = 0;
-        initial.rsi = @intCast(imageCall(0x2300c, service_len, 0, 0, 0));
-        var offset: usize = 0;
-        while (offset < service_len) {
-            const amount = @min(@as(usize, 4096), service_len - offset);
-            copy(owner, 0x1000, service_bytes[offset..][0..amount]);
-            require(imageCall(0x2300d, initial.rsi, 0x1000, amount, offset) == 0);
-            offset += amount;
-        }
-        require(imageCall(0x2300e, initial.rsi, 0, 0, 0) == 0);
+        initial.rsi = stageFile(owner, service_bytes);
         require(desktopOperationAllowed(&initial));
     }
     copy(owner, 0x1000, &manager);
@@ -514,6 +561,7 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("PASS staged first-generation manager in slot 1\n", .{});
     }
     try checkStack(parent, &manager, &service_image, 0);
+    checkConsoleStat(parent);
     checkGrowth(parent);
     checkAnonymous(parent);
     parent.frozen = true;
@@ -552,13 +600,17 @@ pub fn main(init: std.process.Init) !void {
     checkFork(parent, child);
     child.frozen = true;
     child.freeze_sequence = 2;
-    const exec = Frame{ .rax = 0x23007, .rdi = 0xa001, .rsi = handle(2), .rdx = 0xc002, .r10 = 2, .r8 = 0x1000 };
+    var exec = Frame{ .rax = 0x23007, .rdi = 0xa001, .rsi = handle(2), .rdx = 0xc002, .r10 = 2, .r8 = 0x1000 };
     invalid = exec;
     invalid.rdx = 0xc001;
     require(!desktopOperationAllowed(&invalid));
     child.parent_pid += 1;
     require(!desktopOperationAllowed(&exec));
     child.parent_pid -= 1;
+    if (from_file) {
+        exec.rdx = stageFile(owner, second_bytes);
+        require(exec.rdx != initial.rsi and !State.runtimeImage(initial.rsi));
+    }
     require(desktopOperationAllowed(&exec));
     copy(owner, 0x1000, &module);
     invalid = exec;
@@ -574,7 +626,11 @@ pub fn main(init: std.process.Init) !void {
     byte(child, first_touch, true).?.* = 0x99;
     require(byte(parent, first_touch, false).?.* == 0x5a);
     _ = execOperation(&exec);
-    require(response == 0 and child.frozen and !desktopOperationAllowed(&exec));
+    require(response == 0 and child.frozen);
+    if (from_file) {
+        _ = execOperation(&exec);
+        require(response == -16 and child.image_commit.pending);
+    } else require(!desktopOperationAllowed(&exec));
     require(frames.free == remaining - child.count);
     try checkStack(child, &module, &second_image, 0);
     require(deferred_pages == 1 and byte(child, memory.base, false) == null);
@@ -586,11 +642,17 @@ pub fn main(init: std.process.Init) !void {
     const receipt = Frame{ .rax = 0x23008, .rdi = 0xa001, .rsi = handle(2) };
     require(desktopOperationAllowed(&receipt));
     _ = execOperation(&receipt);
-    require(response == 2 and owner.execution.frame.rdx == 0xc002 and owner.execution.frame.r8 == 1);
+    require(response == 2 and owner.execution.frame.rdx == exec.rdx and owner.execution.frame.r8 == 1);
     const publish = Frame{ .rax = 0x23009, .rdi = 0xa001, .rsi = handle(2), .rdx = 2 };
     require(desktopOperationAllowed(&publish));
     _ = execOperation(&publish);
     require(response == 0 and !child.frozen and !child.image_commit.pending and !desktopOperationAllowed(&publish));
+    if (from_file) {
+        require(imageCall(0x2300f, exec.rdx, 0, 0, 0) == 0);
+        require(!desktopOperationAllowed(&exec));
+        try checkStack(child, &module, &second_image, 0);
+        std.debug.print("PASS file-backed FvwmMFL exec receipt, publication and revocation\n", .{});
+    }
     active = 2;
     require(desktopPageFault(4, first_touch));
     require(byte(child, first_touch, false).?.* == 0 and byte(parent, first_touch, false).?.* == 0x5a);

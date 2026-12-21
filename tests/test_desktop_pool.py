@@ -72,3 +72,55 @@ class Persistent(TestCase):
                         vm.boot_pool(root, vm.digest(pair))
                     self.assertEqual(boot.call_count, 1)
                     self.assertEqual(boot.call_args.kwargs['role'], 'seed')
+
+    def test_installed_budget_is_profile_bound(self):
+        for role in (None, *pool.ROLES):
+            self.assertEqual(vm.guest_seconds(role, False), 60)
+        for role in pool.INSTALLED:
+            self.assertEqual(vm.guest_seconds(role, True), 180)
+        for role in (None, 'cold', 'other'):
+            with self.assertRaises(ValueError):
+                vm.guest_seconds(role, True)
+
+    def test_installed_role_exit_and_complete_settlement(self):
+        manager = trace('cold')[1:]
+        module = [manager[0].replace(b'detail=0', b'detail=1'), *manager[1:]]
+        for role, lines in [('manager', manager), ('module', module)]:
+            self.assertTrue(pool.observe(role, b''.join(lines), complete=True))
+            for bad in (lines[1:], lines[:-1], list(reversed(lines)),
+                        lines[:1] + lines, [lines[0], lines[1].replace(b'detail=0',
+                            b'detail=1'), *lines[2:]]):
+                with self.assertRaises(RuntimeError):
+                    pool.observe(role, b''.join(bad), complete=True)
+        with self.assertRaises(RuntimeError):
+            pool.observe('manager', b''.join(module))
+        with self.assertRaises(RuntimeError):
+            pool.observe('module', b''.join(manager))
+
+    def test_writer_binds_every_chunk_and_both_files(self):
+        from desktop_vm import installed
+        import hashlib
+        import zlib
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            for role, path in installed.PATHS.items():
+                image = work / path
+                image.parent.mkdir(parents=True)
+                image.write_bytes(b'\x7fELF\x02\x01\x01' + role.encode() * 80000)
+            files = installed.programs(work)
+            installed.encode(work, files)
+            parts = sorted(work.glob('desktop_*_[0-9]*'))
+            self.assertEqual(len(parts), 3)
+            engine = b''.join(p.read_bytes() for p in parts)
+            installed.validate_writer(engine, hashlib.sha256(engine).hexdigest(), files)
+            for role in files:
+                self.assertEqual(files[role], b''.join(zlib.decompress(p.read_bytes())
+                    for p in parts if p.name.startswith('desktop_' + role + '_')))
+            with self.assertRaises(ValueError):
+                installed.validate_writer(engine, 'a' * 64, files)
+            truncated = engine[:-1]
+            with self.assertRaises(ValueError):
+                installed.validate_writer(truncated, hashlib.sha256(truncated).hexdigest(), files)
+            (work / installed.PATHS['module']).write_bytes(files['manager'])
+            with self.assertRaises(ValueError):
+                installed.programs(work)
