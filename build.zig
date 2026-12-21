@@ -110,6 +110,9 @@ pub fn build(b: *std.Build) void {
     const vm_probe = b.option(bool, "native-desktop-vm-probe", "Diskless desktop memory probe") orelse false;
     if (vm_probe and !native_desktop) @panic("desktop VM probe requires the private desktop profile");
     options.addOption(bool, "native_desktop_vm_probe", vm_probe);
+    const runtime_probe = b.option(bool, "native-desktop-runtime-probe", "Diskless desktop filesystem and pthread probe") orelse false;
+    if (runtime_probe and !vm_probe) @panic("desktop runtime probe requires the desktop VM probe");
+    options.addOption(bool, "native_desktop_runtime_probe", runtime_probe);
     const block_test = b.option([]const u8, "block-test", "Disposable disk bring-up: write or verify");
     if (block_test) |mode| {
         if (smp or native_c_image != null or (!std.mem.eql(u8, mode, "write") and !std.mem.eql(u8, mode, "verify"))) @panic("block test requires write/verify, -Dsmp=false and no native image");

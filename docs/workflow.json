@@ -623,10 +623,10 @@
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel",
       "budget_seconds": 300,
-      "command": "Run the desktop_vm_tests, boot_backing, backing_pool and native_memory Zig tests and test_desktop_vm host controls. Follow docs/NATIVE-DESKTOP.md for tests/check_desktop_vm.py --prepare NEW_DIR --ram-mib SIZE at 256 and 512 MiB. Review both candidates before --boot DIR --sha256 DIGEST. Allow 60 seconds each, then --compare SMALL_DIR LARGE_DIR.",
+      "command": "Run the desktop_vm_tests, boot_backing, backing_pool and native_memory Zig tests and test_desktop_vm host controls. Follow docs/NATIVE-DESKTOP.md for tests/check_desktop_vm.py --prepare NEW_DIR --ram-mib SIZE at 256 and 512 MiB. Review both candidates before --boot DIR --sha256 DIGEST. Allow 60 seconds each, then --compare SMALL_DIR LARGE_DIR. For the opt-in musl filesystem workload prepare a separate candidate with --runtime-sdk /absolute/native-current/sdk and review its digest before boot.",
       "invariants": "Private desktop probe, single CPU, guarded stack, fragmented RAM backing, guaranteed anonymous reservations, copy-on-write isolation, dynamic slot reuse and full reclamation.",
-      "oracle": "Require capacity growth on matched boots, sparse 8 MiB mapping, atomic refusal, zeroed remap, concurrent copy-on-write isolation verified after thaw and generation-bound slot reuse, staged ELF and thread lifecycle, expected guard and PROT_NONE faults, stale handle refusal and all frames and reservations returned.",
-      "gaps": "Dedicated freestanding supervisor and application. Guest execution of the real desktop and physical hardware qualification remain open."
+      "oracle": "Require capacity growth on matched boots, sparse 8 MiB mapping, atomic refusal, zeroed remap, concurrent copy-on-write isolation verified after thaw and generation-bound slot reuse, staged ELF and thread lifecycle, opt-in AF07 filesystem loading, musl pthread pressure and recovery, expected guard and PROT_NONE faults, stale handle refusal and all frames and reservations returned.",
+      "gaps": "The opt-in runtime uses an immutable read-only USTAR fixture. OpenZFS, general POSIX support, guest execution of the real desktop and physical hardware qualification remain open."
     },
     {
       "id": "AT-INSTALLED-PARTITION",

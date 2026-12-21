@@ -116,3 +116,18 @@ The guest harness checks phases, allowed interleaving, expected faults,
 generation changes and completion. Building this envelope supplies no guest
 evidence. The supervisor code budget is 49,152 bytes including the embedded
 helper. Each application code body retains the 4,096-byte builder limit.
+
+## Opt-in native SDK workload
+
+Prepare a separate candidate with `--runtime-sdk /absolute/native-current/sdk`.
+Review its candidate digest before the existing single-use `--boot` command.
+This mode builds the native musl pthread application and filesystem loader. An
+immutable read-only USTAR AFSRPC07 miniature server supplies the real AF07
+client. The workload checks thread creation and retirement, memory pressure
+refusal, and recovery after the peer releases its frames. Desktop memory query
+`0x22000` supplies worker capacity in R9. Its oracle requires the live phases
+and complete reclamation before accepting the run. This fixture does not test
+OpenZFS or establish general POSIX support. Both RAM sizes passed in
+[#431](https://github.com/gonz0w/Aether/issues/431). Compare two reviewed
+runtime candidates with `--compare SMALL_DIR LARGE_DIR`. The harness rejects
+a mixed pair of runtime and freestanding candidates.

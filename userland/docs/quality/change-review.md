@@ -1371,3 +1371,17 @@ The matched native clock, parent bootstrap, transport and finalizer remain open.
 contract. Its implementation and matched fit remain pending; an injected fixture
 cannot establish the positive whole-application fit. Issue #97 remains the live work authority. Coverage stays
 draft and no release or guest qualification follows from this host result.
+
+## Issue #431 native desktop runtime candidate
+
+Scope covers the opt-in native SDK musl pthread workload, real AF07 client and
+read-only USTAR AFSRPC07 fixture. Risks include grant handling, thread lifecycle,
+resource-pressure recovery and accidental claims beyond the fixture. The desktop
+and probe documentation describe candidate preparation, digest review and scope.
+Host controls passed, including omitted-guard checks for the file loader. Both
+reviewed QEMU guests refused replacement under pressure, resumed the original
+process and ran the static musl ELF after recovery. Each checked thread creation
+failure, synchronization, joins, slot reuse and full reclamation. The inventory
+structure check passed in an isolated copy supplied with pinned local inputs
+and historical references omitted from the public checkout. OpenZFS, general
+POSIX support and release conformance remain outside this workload.

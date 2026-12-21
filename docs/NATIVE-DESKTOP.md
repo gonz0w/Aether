@@ -200,6 +200,37 @@ python3 -B -m unittest discover -s tests -p test_fs_owner_stack.py
 python3 -B -m unittest discover -s tests -p test_owner_stack_constants.py
 ```
 
+## Native musl and filesystem workload
+
+An opt-in candidate uses an Aether native SDK to build the musl pthread
+application and its filesystem loader. Supply the SDK during preparation.
+Review the resulting manifest before its single-use boot.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare .tmp/vm-runtime --ram-mib 256 --runtime-sdk /absolute/native-current/sdk
+python3 -B tests/check_desktop_vm.py --boot .tmp/vm-runtime --sha256 "$runtime_digest"
+```
+
+The workload uses the real AF07 client with an immutable read-only USTAR
+AFSRPC07 miniature server. It exercises executable loading and musl pthread
+lifecycle under memory pressure, including refusal and recovery after the
+pressure peer returns frames. Memory query `0x22000` reports the application
+worker capacity in R9 for the opt-in desktop musl mode. The server is a test
+fixture and does not establish OpenZFS or general POSIX support.
+
+For [#431](https://github.com/gonz0w/Aether/issues/431) both reviewed QEMU
+guests reached zero free application frames. Replacement returned ENOMEM
+and the original process resumed with its data intact. After the pressure
+peer exited, the supervisor retried with the same sealed static ELF. The
+musl program checked pthread creation under pressure, synchronized two
+workers with separate initialized TLS, joined both and reused a worker slot.
+Both guests returned all frames and reservations.
+
+| Guest RAM | Frames touched by pressure allocation | Frames returned / total |
+| --- | --- | --- |
+| 256 MiB | 16,820 | 16,866 / 16,866 |
+| 512 MiB | 44,881 | 44,927 / 44,927 |
+
 ## Native memory check
 
 Use the [freestanding probe](../tests/desktop_vm/README.md) with the
@@ -246,8 +277,9 @@ The worker budget is divided among the available application slots.
 
 ## Remaining integration
 
-Guest exec under pressure, measurement of the real Owner stack high-water
-mark and live desktop memory demand remain open.
+Loading desktop executables from persistent storage through sys-init,
+measurement of the real Owner stack high-water mark and live desktop
+memory demand remain open.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)

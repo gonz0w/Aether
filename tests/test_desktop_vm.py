@@ -90,10 +90,44 @@ def trace(pages=12288, reverse=False):
     return ('\n'.join(lines) + '\n').encode()
 
 
+def runtime_trace(pages=12288):
+    lines = [
+        f'NATIVE VM pool pages={pages} ranges=2',
+        f'NATIVE VM limits processes={8 if pages < 20000 else 16} threads=2',
+        f'NATIVE MEMORY admitted slot=1 generation=1 used=32 remaining={pages - 32}',
+        f'NATIVE MEMORY admitted slot=2 generation=1 used=18 remaining={pages - 50}',
+        'NATIVE VM launch slot=2 generation=1',
+        'NATIVE observation slot=1 generation=1 offset=0 byte=150',
+        'NATIVE observation slot=1 generation=1 offset=8 byte=152',
+        'NATIVE observation slot=6 generation=0 offset=0 byte=211',
+        'NATIVE VM pressure free=0 deferred=0 copies=0',
+        'NATIVE observation slot=6 generation=0 offset=8 byte=212',
+        'NATIVE observation slot=2 generation=1 offset=0 byte=153',
+        'NATIVE observation slot=1 generation=1 offset=16 byte=154',
+        'NATIVE terminal slot=1 generation=1 kind=1 detail=0',
+        f'NATIVE VM release slot=1 free={pages - 18}',
+        'NATIVE observation slot=6 generation=0 offset=16 byte=213',
+        f'NATIVE VM release slot=2 free={pages}',
+        f'NATIVE MEMORY admitted slot=2 generation=1 used=80 remaining={pages - 80}',
+        'NATIVE VM exec slot=2 generation=1',
+        'NATIVE observation slot=6 generation=0 offset=24 byte=214',
+        'NATIVE VM fault slot=2 page=10000000',
+        'NATIVE VM thread slot=2 tid=31',
+        'NATIVE VM thread slot=2 tid=32',
+        'NATIVE VM thread slot=2 tid=33',
+        'NATIVE observation slot=2 generation=1 offset=8 byte=151',
+        'NATIVE terminal slot=2 generation=1 kind=1 detail=0',
+        f'NATIVE VM release slot=2 free={pages}',
+        'NATIVE observation slot=6 generation=0 offset=32 byte=215',
+        'AETHER DESKTOP RUNTIME PASS',
+    ]
+    return ('\n'.join(lines) + '\n').encode()
+
+
 TRACE = trace()
 
 
-def candidate(root, ram_mib, pages):
+def candidate(root, ram_mib, pages, runtime=False):
     root.mkdir()
     files = {}
     for name in vm.ARTIFACTS:
@@ -102,13 +136,13 @@ def candidate(root, ram_mib, pages):
         path.write_bytes(name.encode())
         files[name] = vm.digest(path)
     record = {'version': 2, 'ram_mib': ram_mib, 'files': files,
-              'sources': {'source': 'same'}, 'tools': {'zig': 'same'}}
+              'sources': {'source': 'same'}, 'tools': {'zig': 'same'}, 'runtime': runtime}
     raw = vm.packed(record)
     (root / 'candidate.json').write_bytes(raw)
     sha = hashlib.sha256(raw).hexdigest()
     (root / 'attempt.json').write_text(json.dumps({'sha256': sha}))
     serial = root / 'serial.log'
-    serial.write_bytes(trace(pages))
+    serial.write_bytes(runtime_trace(pages) if runtime else trace(pages))
     (root / 'result.json').write_text(json.dumps({'outcome': 'pass', 'ram_mib': ram_mib,
         'sha256': sha, 'serial_sha256': vm.digest(serial)}))
 
@@ -218,3 +252,88 @@ class DesktopVm(unittest.TestCase):
              patch.object(vm, 'prepare') as prepare:
             vm.main()
             prepare.assert_called_once_with(Path('out'), 512)
+
+
+class DesktopRuntimeVm(unittest.TestCase):
+    def test_runtime_requires_all_observations_and_ordered_ownership(self):
+        data = runtime_trace()
+        self.assertTrue(vm.observe_runtime(data, complete=True))
+        lines = data.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            with self.subTest(line=line):
+                self.assertFalse(vm.observe_runtime(b''.join(lines[:index])))
+                with self.assertRaises(RuntimeError):
+                    vm.observe_runtime(b''.join(lines[:index] + lines[index + 1:]), complete=True)
+                if not line.startswith(b'NATIVE VM fault '):
+                    with self.assertRaises(RuntimeError):
+                        vm.observe_runtime(b''.join(lines[:index] + [line] + lines[index:]), complete=True)
+
+    def test_runtime_rejects_stale_failed_and_incomplete_evidence(self):
+        data = runtime_trace()
+        for before, after in [
+            (b'free=0 deferred=0', b'free=1 deferred=0'),
+            (b'copies=0', b'copies=1'),
+            (b'kind=1 detail=0', b'kind=1 detail=1'),
+            (b'free=12270', b'free=12269'),
+            (b'free=12288', b'free=12287'),
+            (b'tid=32', b'tid=31'),
+            (b'page=10000000', b'page=800b000'),
+            (b'slot=2 generation=1', b'slot=2 generation=2'),
+            (b'byte=153', b'byte=151'),
+            (b'byte=151', b'byte=220'),
+            (b'RUNTIME PASS', b'VM PASS'),
+            (b'RUNTIME PASS', b'RUNTIME PASS\nPANIC'),
+        ]:
+            with self.subTest(after=after), self.assertRaises(RuntimeError):
+                vm.observe_runtime(data.replace(before, after), complete=True)
+
+    def test_runtime_permits_repeated_faults_for_reused_anonymous_memory(self):
+        data = runtime_trace()
+        fault = b'NATIVE VM fault slot=2 page=10000000\n'
+        self.assertTrue(vm.observe_runtime(data.replace(fault, fault * 2), complete=True))
+
+    def test_runtime_seal_and_comparison_refuse_mixed_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            small, large, old = (Path(directory) / name for name in ('small', 'large', 'old'))
+            candidate(small, 256, 12288, runtime=True)
+            candidate(large, 512, 32768, runtime=True)
+            candidate(old, 512, 65536)
+            # Runtime mode has no historical frame threshold.
+            vm.compare(small, large)
+            with self.assertRaisesRegex(ValueError, 'runtime modes'):
+                vm.compare(small, old)
+            vm.read_result(small, 256)
+
+    def test_runtime_sdk_is_preparation_only(self):
+        for args in (['--boot', 'out', '--sha256', '0' * 64, '--runtime-sdk', 'sdk'],
+                     ['--compare', 'small', 'large', '--runtime-sdk', 'sdk']):
+            with self.subTest(args=args), patch('sys.argv', ['vm'] + args), \
+                 patch('sys.stderr'), self.assertRaises(SystemExit):
+                vm.main()
+        with patch('sys.argv', ['vm', '--prepare', 'out', '--ram-mib', '256',
+                               '--runtime-sdk', 'sdk']), patch.object(vm, 'prepare') as prepare:
+            vm.main()
+            prepare.assert_called_once_with(Path('out'), 256, Path('sdk'))
+
+
+    def test_preparation_seals_runtime_and_passes_sdk_to_builder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'candidate'
+            sdk = Path(directory) / 'sdk'
+            sdk.mkdir()
+            def fake_digest(path):
+                if path.name == 'code.fd':
+                    return vm.LOCK['firmware']['code']['unpacked_sha256']
+                if path.name == 'vars-seed.fd':
+                    return vm.LOCK['firmware']['vars']['unpacked_sha256']
+                return 'a' * 64
+            with patch.object(vm, 'verify'), patch.object(vm, 'versions', return_value={}), \
+                 patch.object(vm, 'source_hashes', return_value={}), \
+                 patch.object(vm, 'run_build') as run_build, \
+                 patch.object(vm.shutil, 'copyfile'), patch.object(vm, 'digest', side_effect=fake_digest):
+                vm.prepare(root, 256, sdk)
+            record = json.loads((root / 'candidate.json').read_text())
+            self.assertIs(record['runtime'], True)
+            probe, kernel = run_build.call_args_list
+            self.assertEqual(probe.args[0][-2:], ['--runtime-sdk', str(sdk.resolve())])
+            self.assertIn('-Dnative-desktop-runtime-probe=true', kernel.args[0])

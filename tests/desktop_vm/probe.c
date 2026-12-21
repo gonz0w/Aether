@@ -1,43 +1,5 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Freestanding callers for the existing int 0x81 native experiment ABI. */
-typedef unsigned long u64;
-typedef unsigned char u8;
-struct reply {
-    long value;
-    u64 kind;
-    u64 cap;
-};
-static struct reply call(u64 op, u64 a, u64 b, u64 c, u64 d, u64 e, u64 f)
-{
-    register u64 r10 __asm__("r10") = d;
-    register u64 r8 __asm__("r8") = e;
-    register u64 r9 __asm__("r9") = f;
-    __asm__ volatile("int $0x81"
-                     : "+a"(op), "+D"(a), "+S"(b), "+d"(c), "+r"(r10), "+r"(r8),
-                       "+r"(r9)
-                     :
-                     : "memory", "cc", "rcx");
-    return (struct reply){(long)op, r8, a};
-}
-static void emit(u8 stage)
-{
-    u8 bytes[8] = {stage, 0, 0, 0, 0, 0, 0, 0};
-    if (call(0x10001, 1, (u64)bytes, 8, 0, 0, 0).value != 8)
-        __asm__ volatile("ud2");
-}
-static void fail(u8 stage)
-{
-    emit(stage);
-    __asm__ volatile("ud2");
-    __builtin_unreachable();
-}
-static void check(int ok, u8 stage)
-{
-    if (!ok)
-        fail(stage);
-}
-__asm__(".text\n.global _start\n_start:\nmov %rsp,%rdi\nand $-16,%rsp\ncall "
-        "run\nud2\n");
+#include "vm_abi.h"
 #if defined(HELPER)
 struct control {
     u64 cap;
@@ -149,16 +111,6 @@ void run(u64 *entry)
 #elif defined(SUPERVISOR)
 #include "helper.h"
 
-static void wait_frozen(u64 handle, long token)
-{
-    long value;
-    do {
-        value = call(0x23004, handle, 0, 0, 0, 0, 0).value;
-        check(value == 0 || value == token, 240);
-        if (!value)
-            call(0x1fffe, 0, 0, 0, 0, 0, 0);
-    } while (!value);
-}
 static void collect(u64 handle)
 {
     struct reply state;
@@ -171,7 +123,7 @@ static void collect(u64 handle)
     check(call(0x20002, handle, 0, 0, 0, 0, 0).value == 0, 244);
     check(call(0x20001, handle, 0, 0, 0, 0, 0).value == -9, 245);
 }
-static void close_pair(long reader, long reply);
+#include "supervisor.h"
 static long copy_child(u64 parent, long token)
 {
     long reader = call(0x24000, 0xd001, 0, 0, 0, 0, 0).value;
@@ -182,15 +134,6 @@ static long copy_child(u64 parent, long token)
                       .value;
     close_pair(reader, reply);
     return result;
-}
-static void thaw(u64 handle, long token)
-{
-    check(call(0x23005, handle, (u64)token, 0, 0, 0, 0).value == 0, 247);
-}
-static void close_pair(long reader, long reply)
-{
-    check(call(0x24003, (u64)reader + 1, 0, 0, 0, 0, 0).value == 0, 220);
-    check(call(0x24003, (u64)reply, 0, 0, 0, 0, 0).value == 0, 220);
 }
 static void runtime_helpers(u8 *args)
 {
