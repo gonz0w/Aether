@@ -44,6 +44,17 @@ const restartClientsGone = @compileError("OFFLINE_FS_CLIENTS");
 """
 
 
+def non_desktop_halt_prelude(native):
+    """Host roots extracting sustainedOperation have no desktop frame pool."""
+    selector = next(line for line in native.splitlines() if line.startswith('const desktop_profile = '))
+    return selector + """
+comptime { if (desktop_profile) @compileError("OFFLINE_DESKTOP"); }
+const staged = @compileError("OFFLINE_DESKTOP_IMAGE");
+const frames = @compileError("OFFLINE_DESKTOP_FRAMES");
+const deferred_pages = @compileError("OFFLINE_DESKTOP_DEFERRED");
+"""
+
+
 def af09_prelude(native):
     """Keep real default selection; unavailable enabled hooks fail compilation.
 

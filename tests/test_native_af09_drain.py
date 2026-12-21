@@ -8,7 +8,7 @@ import sys
 import time
 import tempfile
 import unittest
-from test_native_cleanup import block, compiler_file_limit, restart_prelude
+from test_native_cleanup import non_desktop_halt_prelude, block, compiler_file_limit, restart_prelude
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"sys-init/scripts"))
@@ -404,7 +404,7 @@ class NativeAf09Drain(unittest.TestCase):
         functions+='\nfn outputEntry(frame:*const Frame)*const Frame{const s=&states[active];switch(frame.rax){'+output+',else=>unreachable,}return select();}\n'
         select=block(native,'fn select(')
         functions+='\n'+select[:select.index('    const s = &states[active];')]+'return &states[active].context().frame;\n}\n'
-        text=SCAFFOLD+restart_prelude(native)+hooks+functions+CASES
+        text=SCAFFOLD+non_desktop_halt_prelude(native)+restart_prelude(native)+hooks+functions+CASES
         for old,new in (('@import("../../native_af09_drain.zig")','K.Af09'),('@import("../../native_channel.zig")','C'),('@import("native_execution.zig")','E')):
             text=text.replace(old,new)
         return text
@@ -444,7 +444,7 @@ class NativeAf09Drain(unittest.TestCase):
           ('late-read-unobserved','af09.late_read += amount;','af09.late_read += 0;','LATE_CONSUMPTION','real source closes'),
           ('source-close-omitted','const closed = selected.close(active, f.rdi);','const closed: i64 = 0;','DISPOSAL','real source closes'),
           ('source-close-wrong-side','af09Row(19, 6, status, 0, @intFromBool(af09Matches(c, 5)));','af09Row(19, 6, status, 0, @intFromBool(af09Matches(c, 4)));','SOURCE_CLOSE_ORDER','real source closes'),
-          ('false-clean','for (states[0..workerCount()]) |*worker| busy = busy or worker.admitted;','','HALT','real source closes'),
+          ('false-clean','busy = busy or worker.admitted;','_ = worker;','HALT','real source closes'),
         )
         for name,old,new,oracle,test_filter in mutations:
             if not oracle:continue
