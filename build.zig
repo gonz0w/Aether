@@ -583,12 +583,12 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     test_step.dependOn(&b.addRunArtifact(lifecycle_image_tests).step);
-    const boot_backing_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("kernel/boot_backing.zig"),
+    const desktop_vm_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("kernel/desktop_vm_tests.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
     }) });
-    test_step.dependOn(&b.addRunArtifact(boot_backing_tests).step);
+    test_step.dependOn(&b.addRunArtifact(desktop_vm_tests).step);
     const backing_geometry_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("kernel/arch/x86_64/backing_geometry.zig"),
         .target = b.graph.host,

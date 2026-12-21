@@ -440,6 +440,9 @@ const combined_init = @hasDecl(@import("build_options"), "native_fs_session_init
 const combined_owner_data = @hasDecl(@import("build_options"), "native_fs_owner_data") and @import("build_options").native_fs_owner_data;
 const combined_owner_stack = @hasDecl(@import("build_options"), "native_fs_owner_stack") and @import("build_options").native_fs_owner_stack;
 const combined_operator_note = @hasDecl(@import("build_options"), "native_zsh_operator_note") and @import("build_options").native_zsh_operator_note;
+const Storage = @import("desktop_storage.zig");
+const DesktopMetadata = @import("desktop_metadata.zig");
+var storage: if (desktop_profile) Storage.Storage else void = undefined;
 const Desktop = @import("desktop_frames.zig");
 const vm_probe = @hasDecl(@import("build_options"), "native_desktop_vm_probe") and @import("build_options").native_desktop_vm_probe;
 var frames: if (desktop_profile) Desktop.Frames else void = if (desktop_profile) .{} else {};
@@ -474,7 +477,7 @@ fn processSlot(slot: usize) bool {
     return !combined_profile or FsRoles.process(slot);
 }
 
-const arena = memory.Arena(if (desktop_profile) Desktop.capacity else if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
+const arena = memory.Arena(if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
 const launch = @import("../../native_launch.zig");
 const App = @import("../../native_app.zig");
 const Execution = @import("native_execution.zig").Execution;
@@ -490,7 +493,7 @@ fn contextView(list: *const ContextList) []const *Execution {
 }
 const external_backing = @import("build_options").native_backing;
 const Payload = [arena.page_count][4096]u8;
-const user_tables = if (desktop_profile) memory.desktop_table_capacity else memory.table_capacity;
+const user_tables = memory.table_capacity;
 const State = struct {
     root: Table align(4096) = @splat(0),
     pdpt: Table align(4096) = @splat(0),
@@ -554,24 +557,24 @@ const State = struct {
     }
     fn bindCapacity(s: *State) void {
         if (!desktop_profile) unreachable;
-        s.pages = s.pages[0..frames.total];
+        s.pages = DesktopMetadata.ledger(frames.total, backingOwner(s));
     }
     fn bindWindow(s: *State) void {
         if (!desktop_profile) unreachable;
-        const pointer: [*]align(4096) [4096]u8 = @ptrFromInt(Desktop.alias(backingOwner(s)));
+        const pointer: [*]align(4096) [4096]u8 = @ptrFromInt(storage.alias(backingOwner(s)));
         s.backing = pointer[0..frames.total];
     }
     fn committed(s: *const State) usize {
         return arena.used(if (service_memory) s.pages else &s.pages);
     }
     fn available(s: *const State) usize {
-        if (desktop_profile and s.shared()) return frames.free - deferred_pages;
+        if (desktop_profile and s.shared()) return frames.free - deferred_pages - frames.duplicates;
         return s.pages.len - s.committed();
     }
     fn claim(s: *State, slot: usize) void {
         if (!desktop_profile or !s.shared()) return;
         require(s.available() != 0);
-        frames.claim(backing_pool.plan, backingOwner(s), slot);
+        frames.claim(&storage, backingOwner(s), slot);
         invalidate(&s.backing[slot]);
         // The RAM extension has never been mapped through the service window.
         @memset(&s.backing[slot], 0);
@@ -584,7 +587,7 @@ const State = struct {
     }
     fn release(s: *State, slot: usize) void {
         if (!desktop_profile or !s.shared()) return;
-        frames.release(backing_pool.plan, backingOwner(s), slot);
+        frames.release(&storage, backingOwner(s), slot);
         invalidate(&s.backing[slot]);
     }
     // The non-present entry is a ledger hint only. Authorization always
@@ -599,9 +602,73 @@ const State = struct {
         require(s.shared() and s.pages[slot].deferred and deferred_pages > 0);
         deferred_pages -= 1;
     }
-    fn copyDesktop(s: *State, source: *const State) void {
-        // Keep the parent's sparse ledger indices and table layout. Only
-        // resident pages need a physical copy. No user PTE is shared.
+    fn privateSignalStack(s: *State, request: *const @import("native_signal.zig").Entry) void {
+        if (!s.shared()) return;
+        const area = @import("native_signal.zig").place(request.cpu.rsp, request.stack_low, request.stack_high) catch return;
+        for (s.pages[0..s.count], 0..) |page, i| {
+            if (page.cow and page.flags & 7 == 7 and page.address < area.end and page.address + 4096 > area.entry_rsp) s.ensurePrivate(i);
+        }
+    }
+    fn anonLeaf(s: *State, address: usize) *u64 {
+        if (!desktop_profile) unreachable;
+        return DesktopMetadata.leaf(frames.total, backingOwner(s), address);
+    }
+    fn attachAnon(s: *State, address: usize) void {
+        if (!desktop_profile) unreachable;
+        DesktopMetadata.attach(&storage, backingOwner(s), address, &s.pdpt, &s.pd);
+    }
+    fn userLeaf(s: *State, page: memory.Page) *u64 {
+        if (page.anonymous) return s.anonLeaf(page.address);
+        const t = std.mem.indexOfScalar(usize, s.pt_index[0..s.pt_count], page.address / memory.leaf_span) orelse unreachable;
+        return &s.pts[t][page.address / 4096 % 512];
+    }
+    fn publishLeaf(s: *State, slot: usize) void {
+        const page = s.pages[slot];
+        const flags = if (page.cow) page.flags & ~@as(u64, 2) else page.flags;
+        // PROT_NONE occupies its address even when already resident.
+        s.userLeaf(page).* = if (flags & 1 == 0) (slot + 1) << 12 else backingFrame(s, slot) | flags;
+    }
+    fn ensurePrivate(s: *State, slot: usize) void {
+        if (!desktop_profile or !s.pages[slot].cow) return;
+        const page = &s.pages[slot];
+        require(!page.deferred and page.flags & 7 == 7);
+        if (frames.count(&storage, backingOwner(s), slot) > 1) {
+            // The released duplicate pays for this split. No switch or
+            // allocation can intervene while the local alias is absent.
+            var saved: [4096]u8 = undefined;
+            @memcpy(&saved, &s.backing[slot]);
+            s.release(slot);
+            s.claim(slot);
+            @memcpy(&s.backing[slot], &saved);
+        }
+        page.cow = false;
+        memoryAlias(s, slot, true);
+        invalidate(&s.backing[slot]);
+        s.publishLeaf(slot);
+    }
+    fn dropPage(s: *State, slot: usize) void {
+        if (!desktop_profile) unreachable;
+        if (s.pages[slot].deferred) return s.cancelPage(slot);
+        if (frames.count(&storage, backingOwner(s), slot) == 1) {
+            s.pages[slot].cow = false;
+            memoryAlias(s, slot, true);
+            invalidate(&s.backing[slot]);
+            @memset(&s.backing[slot], 0);
+            require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, &s.backing[slot]), 0));
+        }
+        s.release(slot);
+    }
+    fn desktopDestination() ?usize {
+        for (2..workerCount()) |slot| {
+            const target = &states[slot];
+            if (FsRoles.process(slot) and !target.admitted and target.generation < lifetimeLimit()) return slot;
+        }
+        return null;
+    }
+    fn copyDesktop(s: *State, source: *State) void {
+        if (!desktop_profile) unreachable;
+        // A frozen source and a private child root let us downgrade both
+        // translations before either user can run. All credits are preflighted.
         s.count = source.count;
         s.pt_count = source.pt_count;
         for (source.pt_index[0..source.pt_count], 0..) |dir, t| {
@@ -612,42 +679,96 @@ const State = struct {
         var resident: usize = 0;
         for (source.pages[0..source.count], 0..) |page, i| {
             if (page.address == 0) continue;
-            const t = std.mem.indexOfScalar(usize, s.pt_index[0..s.pt_count], page.address / memory.leaf_span) orelse unreachable;
-            const leaf = &s.pts[t][page.address / 4096 % 512];
+            if (page.anonymous) s.attachAnon(page.address);
             if (page.deferred) {
-                s.reservePage(i, page, leaf);
+                s.reservePage(i, page, s.userLeaf(page));
                 reserved += 1;
             } else {
-                s.claim(i);
-                @memcpy(&s.backing[i], &source.backing[i]);
-                s.pages[i] = page;
-                if (page.flags & 1 != 0) leaf.* = backingFrame(s, i) | page.flags;
+                frames.share(&storage, backingOwner(source), backingOwner(s), i);
+                if (@hasDecl(State, "snapshot")) s.snapshot(source, i);
+                source.pages[i].cow = true;
+                s.pages[i] = source.pages[i];
+                source.publishLeaf(i);
+                s.publishLeaf(i);
                 resident += 1;
             }
         }
         if (vm_probe) {
-            var note: [96]u8 = undefined;
-            serial.write(std.fmt.bufPrint(&note, "NATIVE VM copied reserved={d} resident={d}\n", .{ reserved, resident }) catch unreachable);
+            var note: [128]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE VM fork slot={d} generation={d} shared={d} reserved={d}\n", .{ backingOwner(s), s.generation + 1, resident, reserved }) catch unreachable);
         }
     }
     // Caller detached this image and flushed the local translations.
-    // Only resident ledger entries have kernel aliases in this profile.
     fn releaseImage(s: *State) void {
+        if (!desktop_profile) unreachable;
         require(s.shared());
         for (s.pages[0..s.count], 0..) |page, i| {
             if (page.address == 0) continue;
-            if (page.deferred) {
-                s.cancelPage(i);
-                continue;
-            }
-            @memset(&s.backing[i], 0);
-            require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, &s.backing[i]), 0));
-            s.release(i);
+            if (page.anonymous) s.anonLeaf(page.address).* = 0;
+            s.dropPage(i);
         }
         if (vm_probe) {
             var note: [96]u8 = undefined;
             serial.write(std.fmt.bufPrint(&note, "NATIVE VM release slot={d} free={d}\n", .{ backingOwner(s), frames.free }) catch unreachable);
         }
+    }
+    fn anonOperation(s: *State, f: *const Frame) *const Frame {
+        if (!desktop_profile) unreachable;
+        // Anonymous leaves double as the occupancy map. Reserve a complete
+        // run before publication, without a quota-sized stack bitset.
+        if (f.rax == 0x22001) {
+            const flags = memory.flags(f.rdx) catch |err| return memoryError(s, err);
+            const n = memory.length(f.rsi) catch |err| return memoryError(s, err);
+            if (n > s.available() or n > s.pages.len - s.committed()) return memoryError(s, error.Exhausted);
+            var run: usize = 0;
+            for (0..s.pages.len) |i| {
+                run = if (s.anonLeaf(memory.base + i * 4096).* == 0) run + 1 else 0;
+                if (run != n) continue;
+                const plan = arena.Plan{ .address = memory.base + (i + 1 - n) * 4096, .count = n };
+                var free = plan.freeSlots(s.records());
+                for (0..n) |j| {
+                    const slot = free.next().?;
+                    const address = plan.address + j * 4096;
+                    if (j == 0 or address % memory.leaf_span == 0) s.attachAnon(address);
+                    s.count = @max(s.count, slot + 1);
+                    s.reservePage(slot, memory.Page.reserve(address, flags), s.anonLeaf(address));
+                }
+                result(s, @intCast(plan.address));
+                return select();
+            }
+            return memoryError(s, error.Exhausted);
+        }
+        const n = memory.length(f.rdx) catch |err| return memoryError(s, err);
+        const address = f.rsi;
+        if (address % 4096 != 0 or address > std.math.maxInt(usize) - n * 4096) return memoryError(s, error.Invalid);
+        const stop = address + n * 4096;
+        if (address < memory.base or stop > arenaEnd(s)) return memoryError(s, error.Denied);
+        const plan = arena.Plan{ .address = address, .count = n };
+        plan.checkPins(s.execution.fs, s.execution.clear_tid) catch |err| return memoryError(s, err);
+        require(s.children.len == 0);
+        const key = s.execution.wait.address;
+        if (key != 0 and address < key + 4 and stop > key) return memoryError(s, error.Denied);
+        for (0..n) |j| if (s.anonLeaf(address + j * 4096).* == 0) return memoryError(s, error.Exhausted);
+        var slots = plan.rangeSlots(s.records());
+        if (f.rax == 0x22002) {
+            const flags = memory.flags(f.r10) catch |err| return memoryError(s, err);
+            while (slots.next()) |slot| {
+                const page = &s.pages[slot];
+                page.protect(flags);
+                if (page.deferred) continue;
+                s.publishLeaf(slot);
+                memoryAlias(s, slot, !page.cow and flags & 2 != 0);
+            }
+        } else {
+            for (0..n) |j| s.anonLeaf(address + j * 4096).* = 0;
+            flushMemory();
+            while (slots.next()) |slot| {
+                s.dropPage(slot);
+                s.pages[slot] = .{};
+            }
+        }
+        result(s, 0);
+        return select();
     }
     fn payload(s: *State) (if (service_memory) []align(4096) [4096]u8 else *align(4096) Payload) {
         return if (external_backing) s.backing else &s.backing;
@@ -691,7 +812,7 @@ var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else vo
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
 var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (cc_development) FsRoles.cc_owner_pages else if (make_development) FsRoles.make_owner_pages else if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
-var application_records: if (combined_application_profile) [FsRoles.process_count][if (@hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop) FsRoles.desktop_pages else FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
+var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
 var small_children: if (service_workers and !combined_profile) [3][2]Child else void = if (service_workers and !combined_profile) @splat(@splat(.{})) else {};
 fn bindChildren(state: *State) void {
@@ -706,11 +827,9 @@ fn arenaEnd(s: *const State) usize {
 fn bindRecords(state: *State) void {
     if (!service_memory) return;
     const owner = backingOwner(state);
+    if (@hasDecl(State, "bindCapacity") and state.shared()) return state.bindCapacity();
     state.pages = if (owner == 0) &service_records else if (combined_application_profile and FsRoles.process(owner)) &application_records[owner - 1] else &small_records[if (combined_application_profile) 0 else owner - 1];
-    if (@hasDecl(State, "shared") and @hasDecl(FsRoles, "desktop_pages") and state.shared()) {
-        require(state.pages.len == FsRoles.desktop_pages and backing_partitions[owner].count == 0);
-        state.bindCapacity();
-    } else require(state.pages.len == backing_partitions[owner].count);
+    require(state.pages.len == backing_partitions[owner].count);
 }
 fn bindPayload(state: *State, address: usize) void {
     if (!external_backing) return;
@@ -726,6 +845,37 @@ fn bindPayload(state: *State, address: usize) void {
 var backing_boot_alias: usize = 0;
 var backing_boot_views = false;
 
+fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig").Entry) void {
+    const layout = Storage.plan(ranges, FsRoles.process_count, DesktopMetadata.bytesFor) catch @panic("desktop memory reservation rejected");
+    const bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
+    require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and physical < 1 << 32 and bytes <= (1 << 32) - physical);
+    for (ranges) |range| if (range.kind == 0) {
+        require(range.base + range.length <= physical or range.base >= physical + bytes);
+    };
+    backing_pool.initializeTables(physical);
+    storage = Storage.build(layout, hhdm, &backing_pool.pdpt) catch @panic("desktop storage mapping rejected");
+    DesktopMetadata.bind(&frames, &storage);
+    for (&states, 0..) |*state, owner| {
+        const part = @import("backing_pool.zig").Partition.filesystemDesktop(owner, states.len) catch unreachable;
+        backing_partitions[owner] = part;
+        for (0..part.count) |i| {
+            const frame = if (owner == 0) layout.engineFrame(i) else layout.supervisorFrame(i);
+            const boot: *[4096]u8 = @ptrFromInt(hhdm + frame);
+            @memset(boot, 0);
+            const slot = part.first + i;
+            backing_pool.pts[slot / 512][slot % 512] = frame | 3 | nx;
+        }
+        bindRecords(state);
+        bindChildren(state);
+        // Only the supervisor runs its loader before the native CR3 switch.
+        bindPayload(state, if (owner == FsRoles.owner_slot) storage.supervisor_boot else part.alias());
+    }
+    backing_boot_views = true;
+    if (vm_probe) {
+        var note: [96]u8 = undefined;
+        serial.write(std.fmt.bufPrint(&note, "NATIVE VM pool pages={d} ranges={d}\n", .{ frames.total, layout.scatter.count }) catch unreachable);
+    }
+}
 fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) void {
     const planner = @import("../../boot_backing.zig");
     const geometry = @import("backing_geometry.zig");
@@ -734,42 +884,21 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
     var entries: [planner.entry_limit]planner.Entry = undefined;
     for (source[0..@intCast(map.count)], 0..) |entry, i| entries[i] = .{ .base = entry.base, .length = entry.length, .kind = entry.kind };
     const ranges = entries[0..@intCast(map.count)];
-    const region = (if (desktop_profile)
-        planner.selectDesktop(ranges, (Desktop.capacity - Desktop.initial) * geometry.page)
-    else
-        planner.select(ranges, geometry.bytes)) catch @panic("native backing reservation rejected");
+    if (desktop_profile) return prepareDesktop(hhdm, ranges);
+    const region = planner.select(ranges, geometry.bytes) catch @panic("native backing reservation rejected");
     backing_boot_alias = planner.bootAlias(hhdm, region) catch @panic("native backing boot alias rejected");
     const plan = geometry.Plan.init(region.physical, geometry.bytes, backing_boot_alias) catch @panic("native backing alias geometry rejected");
     const image_bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
     require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and
         physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
         (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
-    if (desktop_profile) {
-        // No boot-time physical alias may overlap the sparse kernel windows.
-        const window_end = Desktop.alias(FsRoles.process_count) + Desktop.capacity * geometry.page;
-        require(backing_boot_alias >= window_end or backing_boot_alias + region.bytes <= geometry.base);
-        frames.init(Desktop.initial + (region.bytes - geometry.bytes) / geometry.page);
-        if (vm_probe) {
-            var note: [64]u8 = undefined;
-            serial.write(std.fmt.bufPrint(&note, "NATIVE VM pool pages={d}\n", .{frames.total}) catch unreachable);
-        }
-    }
     for (&states, 0..) |*state, owner| {
-        backing_partitions[owner] = (if (desktop_profile) @import("backing_pool.zig").Partition.filesystemDesktop(owner, states.len) else if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
+        backing_partitions[owner] = (if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
         bindChildren(state);
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
     }
     backing_pool.initialize(plan, physical);
-    if (desktop_profile) {
-        // Remove direct writable aliases before loading any process.
-        for (Desktop.first..Desktop.first + Desktop.initial) |i| backing_pool.pts[i / 512][i % 512] = 0;
-        var directory: usize = geometry.leaves;
-        for (&frames.leaves) |*window| for (window) |*table| {
-            backing_pool.pd[directory] = phys(table) | 3;
-            directory += 1;
-        };
-    }
     const bytes: [*]u8 = @ptrFromInt(backing_boot_alias);
     @memset(bytes[0..geometry.bytes], 0xa5);
     @memset(bytes[0..geometry.bytes], 0);
@@ -808,6 +937,11 @@ fn resetState(state: *State) void {
 }
 fn backingFrame(state: *const State, index: usize) u64 {
     if (desktop_profile and state.shared()) return frames.frame(backingOwner(state), index);
+    if (desktop_profile) {
+        const part = backing_partitions[backingOwner(state)];
+        require(index < part.count);
+        return backing_pool.entry(part.first + index) & 0x000f_ffff_ffff_f000;
+    }
     if (!external_backing) return phys(&state.backing[index]);
     return backing_partitions[backingOwner(state)].frame(backing_pool.plan, index) catch @panic("native backing frame outside owner");
 }
@@ -817,7 +951,7 @@ fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool)
         if (desktop_profile and owner.shared()) {
             const pte = frames.entry(backingOwner(owner), index);
             require(pte.* & 1 != 0);
-            pte.* = if (writable) pte.* | 2 else pte.* & ~@as(u64, 2);
+            pte.* = if (writable and !owner.pages[index].cow) pte.* | 2 else pte.* & ~@as(u64, 2);
             return;
         }
         const partition = backing_partitions[backingOwner(owner)];
@@ -1083,6 +1217,7 @@ fn addPage(s: *State, a: usize, flags: u64) void {
 fn byte(s: *State, address: usize, write: bool) ?*u8 {
     for (s.pages[0..s.count], 0..) |p, i| if (p.address != 0 and p.flags & 5 == 5 and address >= p.address and address - p.address < 4096) {
         if (write and p.flags & 2 == 0) return null;
+        if (@hasDecl(State, "ensurePrivate") and write and p.cow) s.ensurePrivate(i);
         return &s.backing[i][address - p.address];
     };
     return null;
@@ -1115,6 +1250,7 @@ fn channelByte(s: *State, address: usize, write: bool) ?*u8 {
         const page = s.pages[hint];
         if (page.address != 0 and page.flags & 5 == 5 and address >= page.address and address - page.address < 4096) {
             if (write and page.flags & 2 == 0) return null;
+            if (@hasDecl(State, "ensurePrivate") and write and page.cow) s.ensurePrivate(hint);
             return &s.backing[hint][address - page.address];
         }
     }
@@ -1122,6 +1258,7 @@ fn channelByte(s: *State, address: usize, write: bool) ?*u8 {
         if (write and p.flags & 2 == 0) return null;
         if (i >= s.backing.len) return null;
         s.channel_page_hint = i;
+        if (@hasDecl(State, "ensurePrivate") and write and p.cow) s.ensurePrivate(i);
         return &s.backing[i][address - p.address];
     };
     return null;
@@ -1145,6 +1282,14 @@ fn copy(s: *State, address: usize, bytes: []const u8) void {
     var offset: usize = 0;
     while (offset < bytes.len) {
         const at = address + offset;
+        if (@hasDecl(State, "ensurePrivate") and s.shared()) {
+            for (s.pages[0..s.count], 0..) |page, slot| {
+                if (page.cow and at >= page.address and at - page.address < 4096) {
+                    s.ensurePrivate(slot);
+                    break;
+                }
+            }
+        }
         const destination: [*]u8 = @ptrCast(byte(s, at, false) orelse @panic("native copy outside mapping"));
         const count = @min(bytes.len - offset, 4096 - at % 4096);
         // The validated first byte and page boundary bind the whole chunk to
@@ -1370,7 +1515,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         const accepted = desktopPageFault(frame.error_code, fault);
         if (vm_probe) {
             var note: [100]u8 = undefined;
-            serial.write(if (accepted) std.fmt.bufPrint(&note, "NATIVE VM fault slot={d} page={x}\n", .{ active, fault & ~@as(usize, 4095) }) catch unreachable else std.fmt.bufPrint(&note, "NATIVE VM denied slot={d} address={x}\n", .{ active, fault }) catch unreachable);
+            serial.write(if (accepted and frame.error_code == 7) std.fmt.bufPrint(&note, "NATIVE VM cow slot={d} generation={d} page={x}\n", .{ active, s.generation, fault & ~@as(usize, 4095) }) catch unreachable else if (accepted) std.fmt.bufPrint(&note, "NATIVE VM fault slot={d} page={x}\n", .{ active, fault & ~@as(usize, 4095) }) catch unreachable else std.fmt.bufPrint(&note, "NATIVE VM denied slot={d} address={x}\n", .{ active, fault }) catch unreachable);
         }
         if (accepted) return select();
     }
@@ -1622,6 +1767,7 @@ fn signalFrameOperation(frame: *const Frame) *const Frame {
         request.signal = @intCast(frame.rdx);
         request.stack_low = 0x08000000;
         request.stack_high = 0x08010000;
+        if (@hasDecl(State, "privateSignalStack")) s.privateSignalStack(&request);
         signals.prepareEntryInto(s.pages[0..s.count], s.backing[0..s.count], &request, mxcsr_mask, &candidate) catch {
             result(s, -22);
             return select();
@@ -1705,6 +1851,7 @@ fn deliverPending(s: *State, frame: *const Frame, explicit: bool) error{Delivery
         .stack_high = 0x08010000,
     };
     var candidate: signals.Candidate = undefined;
+    if (@hasDecl(State, "privateSignalStack")) s.privateSignalStack(&request);
     signals.prepareEntryInto(s.pages[0..s.count], s.backing[0..s.count], &request, if (hardware_mask == 0) 0xffbf else hardware_mask, &candidate) catch {
         if (!explicit and @hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe) return error.DeliveryFailed;
         if (explicit) result(s, -22);
@@ -1753,6 +1900,7 @@ fn resumeSuspended(s: *State) void {
     };
     const mxcsr = std.mem.readInt(u32, context.fp[28..32], .little);
     var candidate: signals.Candidate = undefined;
+    if (@hasDecl(State, "privateSignalStack")) s.privateSignalStack(&request);
     signals.prepareSuspendEntryInto(s.pages[0..s.count], s.backing[0..s.count], &request, original, if (mxcsr == 0) 0xffbf else mxcsr, &candidate) catch {
         context.signal_mask = original;
         s.suspend_mask = null;
@@ -2107,14 +2255,14 @@ fn threadOperation(f: *const Frame) *const Frame {
         var tls_base: u64 = 0;
         var tls_bytes: u64 = 0;
         var parent_tid: u64 = 0;
-        const storage = f.rax == 0x28006;
+        const uses_storage = f.rax == 0x28006;
         var rsp = std.math.add(u64, f.rdx, 4088) catch 0;
-        if (f.rax == 0x28005 or storage) {
+        if (f.rax == 0x28005 or uses_storage) {
             if (f.rdx != 0 or f.r10 != 0 or f.r8 != 0 or f.r9 != 0) {
                 result(s, -22);
                 return select();
             }
-            const descriptor_bytes: usize = if (storage) 96 else 64;
+            const descriptor_bytes: usize = if (uses_storage) 96 else 64;
             if (f.rsi > std.math.maxInt(usize) - descriptor_bytes) {
                 result(s, -14);
                 return select();
@@ -2128,7 +2276,7 @@ fn threadOperation(f: *const Frame) *const Frame {
                 result(s, -22);
                 return select();
             }
-            if (storage) {
+            if (uses_storage) {
                 tls_base = std.mem.readInt(u64, descriptor[64..72], .little);
                 tls_bytes = std.mem.readInt(u64, descriptor[72..80], .little);
                 parent_tid = std.mem.readInt(u64, descriptor[80..88], .little);
@@ -2154,7 +2302,7 @@ fn threadOperation(f: *const Frame) *const Frame {
             result(s, -22);
             return select();
         }
-        if (storage) {
+        if (uses_storage) {
             if (tls_base < memory.base or tls_base > arenaEnd(s) or tls_base % 4096 != 0 or
                 tls_bytes == 0 or tls_bytes % 4096 != 0 or tls_bytes > arenaEnd(s) - tls_base or
                 r.r10 < tls_base or r.r10 - tls_base >= tls_bytes)
@@ -2182,7 +2330,7 @@ fn threadOperation(f: *const Frame) *const Frame {
             result(s, -14);
             return select();
         }
-        if (storage) {
+        if (uses_storage) {
             const tls_plan = arena.range(s.records(), tls_base, tls_bytes, 0, 0) catch {
                 result(s, -14);
                 return select();
@@ -2221,12 +2369,12 @@ fn threadOperation(f: *const Frame) *const Frame {
         std.mem.writeInt(u32, c.execution.fp[24..28], 0x1f80, .little);
         word(s, c.execution.frame.rsp, 0);
         const ordinal = if (@import("build_options").native_child_same_id) 0 else s.child_admissions;
-        const tid = @import("native_execution.zig").childIdForProfile(ordinal, active, storage, @import("build_options").native_thread_reuse).?;
+        const tid = @import("native_execution.zig").childIdForProfile(ordinal, active, uses_storage, @import("build_options").native_thread_reuse).?;
         c.id = tid;
         s.child_admissions += 1;
         var tid_bytes: [4]u8 = undefined;
         std.mem.writeInt(u32, &tid_bytes, tid, .little);
-        for (tid_bytes, 0..) |v, i| byte(s, (if (storage) parent_tid else r.r9) + i, true).?.* = v;
+        for (tid_bytes, 0..) |v, i| byte(s, (if (uses_storage) parent_tid else r.r9) + i, true).?.* = v;
         c.stack = r.rdx;
         c.stack_bytes = stack_bytes;
         c.used = true;
@@ -2388,7 +2536,7 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
     mapKernel(s);
     s.root[0] = phys(&s.pdpt) | 7;
     s.pdpt[0] = phys(&s.pd) | 7;
-    // One bounded low-quarter PD; mappings outside this experiment are rejected.
+    // ELF images and the startup stack stay in the first directory.
     for (image.segments[0..image.count]) |segment| {
         require(segment.address + segment.memsz < 0x10000000);
         var a = segment.address & ~@as(usize, 4095);
@@ -2878,13 +3026,17 @@ fn control(frame: *const Frame) *const Frame {
     if (frame.rax == 0x20006) {
         if (vm_probe) {
             const app = &states[1];
-            const child = &states[2];
-            require(frame.rdi == 100 and reclaimed == 2 and frames.free == frames.total and deferred_pages == 0);
-            require(app.terminal_kind == 2 and app.status == 142 and app.output_count == 48);
-            for (0..6) |i| require(app.output[i * 8] == 101 + i);
-            require(child.terminal_kind == 2 and child.status == 142 and child.output_count == 16);
-            require(child.output[0] == 115 and child.output[8] == 116);
-            require(caller.output_count == 16 and caller.output[0] == 202 and caller.output[8] == 201);
+            require(frame.rdi == 100 and reclaimed == 4 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
+            require(app.terminal_kind == 2 and app.status == 142 and app.output_count == (if (frames.total > 43520) @as(usize, 72) else 64));
+            const stages = [_]u8{ 101, 102, 103, 104, 105, 107, 109, 110 };
+            for (stages, 0..) |stage, i| require(app.output[(i + @as(usize, @intFromBool(i > 0 and frames.total > 43520))) * 8] == stage);
+            if (frames.total > 43520) require(app.output[8] == 108);
+            for ([_]u8{ 135, 125 }, 2..) |stage, i| {
+                const child = &states[i];
+                require(child.terminal_kind == 2 and child.status == 142 and child.output_count == 16);
+                require(child.output[0] == stage and child.output[8] == stage + 1);
+            }
+            require(caller.output_count == 24 and caller.output[0] == 202 and caller.output[8] == 203 and caller.output[16] == 201);
             for (states[0..workerCount()]) |*worker| require(!worker.admitted);
             serial.write("AETHER DESKTOP VM PASS\n");
             serial.halt();
@@ -3609,18 +3761,25 @@ fn flushMemory() void {
 // 256 MiB. The stack reservation between them belongs to this image alone.
 // IF=0 and one local CPU keep the current generation stable through commit.
 fn desktopPageFault(code: u64, fault: usize) bool {
-    // Only non-present user data reads and writes. Deny protection, fetch,
-    // reserved-bit and all other faults through the normal terminal path.
-    if (!desktop_profile or (code != 4 and code != 6) or !FsRoles.process(active)) return false;
+    // Accept exact user data faults only. A present write must additionally
+    // match a live, logically writable COW record.
+    if (!desktop_profile or (code != 4 and code != 6 and code != 7) or !FsRoles.process(active)) return false;
     const s = &states[active];
     if (!s.admitted or s.terminal or s.frozen or s.image_commit.pending or s.generation == 0 or
         s.memory_cap != 0x40000000 | (s.generation << 8) | (active + 1)) return false;
 
+    if (code == 7) {
+        for (s.pages[0..s.count], 0..) |page, slot| {
+            if (page.address != fault & ~@as(usize, 4095) or !page.cow or page.flags & 7 != 7 or page.deferred) continue;
+            if (s.userLeaf(page).* & 7 != 5) return false;
+            s.ensurePrivate(slot);
+            return true;
+        }
+        return false;
+    }
     if (fault >= memory.base) {
         if (fault >= arenaEnd(s)) return false;
-        const dir = fault / memory.leaf_span;
-        const t = std.mem.indexOfScalar(usize, s.pt_index[0..s.pt_count], dir) orelse return false;
-        const leaf = &s.pts[t][fault / 4096 % 512];
+        const leaf = s.anonLeaf(fault);
         const hint = leaf.* >> 12;
         if (leaf.* & 4095 != 0 or hint == 0 or hint > s.count) return false;
         const slot = hint - 1;
@@ -3648,9 +3807,7 @@ fn desktopPageFault(code: u64, fault: usize) bool {
         if (s.pd[entry.directory] != 0) return false;
     } else if (leaf[index] != 0) return false;
 
-    // The claimed alias starts writable and private. No
-    // recoverable operation follows. The ordinary ledger makes these pages
-    // private on copy and retires them with the image, outside mmap control.
+    // Stack pages begin private and participate in COW outside mmap control.
     s.claim(page.slot);
     if (entry.fresh) {
         @memset(leaf, 0);
@@ -3678,19 +3835,17 @@ fn memoryOperation(f: *const Frame) *const Frame {
         s.context().frame.r8 = s.pages.len;
         return select();
     }
+    if (@hasDecl(State, "anonOperation") and s.shared()) return s.anonOperation(f);
     if (f.rax == 0x22001) {
         const plan = arena.map(s.records(), f.rsi, f.rdx, .{}) catch |err| {
             importMmapFailure(s, f.rsi, err, false);
             return memoryError(s, err);
         };
-        if (@hasDecl(State, "shared") and s.shared() and plan.count > s.available()) return memoryError(s, error.Exhausted);
         const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| {
             importMmapFailure(s, f.rsi, err, true);
             return memoryError(s, err);
         };
         const flags = memory.flags(f.rdx) catch unreachable;
-        // Desktop applications reserve credits and tables even for PROT_NONE.
-        // Other profiles keep eager physical allocation.
         for (tables.entries[0..tables.count]) |entry| if (entry.fresh) {
             const t = entry.slot;
             @memset(&s.pts[t], 0);
@@ -3704,10 +3859,6 @@ fn memoryOperation(f: *const Frame) *const Frame {
             const address = plan.address + i * 4096;
             const t = tables.slot(address);
             s.count = @max(s.count, @as(usize, slot) + 1);
-            if (@hasDecl(State, "reservePage") and s.shared()) {
-                s.reservePage(slot, memory.Page.reserve(address, flags), &s.pts[t][address / 4096 % 512]);
-                continue;
-            }
             @memset(&s.backing[slot], 0);
             s.pages[slot] = .{ .address = address, .flags = flags, .anonymous = true };
             s.pts[t][address / 4096 % 512] = if (flags & 1 != 0) backingFrame(s, slot) | flags else 0;
@@ -3745,7 +3896,6 @@ fn memoryOperation(f: *const Frame) *const Frame {
                 const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
                 const t = tables.slot(s.pages[slot].address);
                 s.pages[slot].protect(flags);
-                if (s.pages[slot].deferred) continue;
                 s.pts[t][s.pages[slot].address / 4096 % 512] = if (flags & 1 != 0) backingFrame(s, slot) | flags else 0;
                 memoryAlias(s, slot, flags & 2 != 0);
             }
@@ -3756,20 +3906,14 @@ fn memoryOperation(f: *const Frame) *const Frame {
             const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
             const t = tables.slot(s.pages[slot].address);
             s.pts[t][s.pages[slot].address / 4096 % 512] = 0;
-            if (!s.pages[slot].deferred) memoryAlias(s, slot, true);
+            memoryAlias(s, slot, true);
         }
         flushMemory(); // Access removed before zeroing and returning quota.
         slots = plan.rangeSlots(s.records());
         for (0..plan.count) |offset| {
             const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
-            if (@hasDecl(State, "cancelPage") and s.pages[slot].deferred) {
-                s.cancelPage(slot);
-                s.pages[slot] = .{};
-                continue;
-            }
             if (!@import("build_options").native_memory_skip_zero) @memset(&s.backing[slot], 0);
             for (&s.backing[slot]) |value| if (value != 0) @panic("native runtime backing not zeroed");
-            if (@hasDecl(State, "release")) s.release(slot);
             s.pages[slot] = .{};
         }
         for (tables.entries[0..tables.count]) |entry| {
@@ -3939,7 +4083,11 @@ fn copyOperation(f: *const Frame) *const Frame {
         result(caller, -9);
         return select();
     };
-    if (f.rdx >= workerCount() or f.rdx == from) {
+    const destination = if (@hasDecl(State, "copyDesktop") and states[from].shared() and f.rdx == 0) State.desktopDestination() orelse {
+        result(caller, -28);
+        return select();
+    } else f.rdx;
+    if (destination >= workerCount() or destination == from) {
         result(caller, -22);
         return select();
     }
@@ -3961,7 +4109,7 @@ fn copyOperation(f: *const Frame) *const Frame {
         result(caller, -95);
         return select();
     }
-    const slot: usize = @intCast(f.rdx);
+    const slot: usize = @intCast(destination);
     const child = &states[slot];
     if (source.terminal or !source.frozen or child.admitted or
         (@import("build_options").native_process_exec and source.image_commit.pending and !@import("build_options").native_exec_copy))
@@ -3996,7 +4144,7 @@ fn copyOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
-    if (!copyPreflight(source, child)) {
+    if (!copyPreflight(source, child) or (@hasDecl(State, "copyDesktop") and source.shared() and @import("build_options").native_copy_fail_stage)) {
         result(caller, -12);
         return select();
     }
@@ -4723,18 +4871,25 @@ fn desktopOperationAllowed(f: *const Frame) bool {
         0x23002, 0x23006 => {
             if (f.rax == 0x23002) {
                 if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
-            } else if (lookup(f.rsi) != 1 or root.terminal or f.rdx != 2) return false;
+            } else {
+                const from = lookup(f.rsi) orelse return false;
+                if (!FsRoles.process(from) or states[from].terminal or (f.rdx != 0 and (from != 1 or f.rdx != 2))) return false;
+            }
             const pair = @import("../../native_channel.zig").connectionPair(channels[0..FsRoles.process_channels], active, f.r8, f.r9) orelse return false;
             return !pair.request.read_started and !pair.request.write_started and
                 !pair.reply.read_started and !pair.reply.write_started;
         },
         0x23007, 0x23008, 0x23009 => {
-            if (lookup(f.rsi) != 2) return false;
-            // Keep receipt inspection available even after parent exit.
+            const slot = lookup(f.rsi) orelse return false;
+            if (!FsRoles.process(slot) or slot == 1) return false;
             if (f.rax == 0x23008) return true;
-            if (!root.admitted or root.terminal or child.parent_pid != root.generation * states.len + 2)
-                return false;
-            return if (f.rax == 0x23007) f.rdx == 0xc002 and child.image_commit.sequence == 0 else child.image_commit.pending;
+            const target = &states[slot];
+            for (1..workerCount()) |parent| {
+                const source = &states[parent];
+                if (parent == slot or !source.admitted or source.terminal or target.parent_pid != source.generation * states.len + parent + 1) continue;
+                return if (f.rax == 0x23007) f.rdx == 0xc002 and target.image_commit.sequence == 0 else target.image_commit.pending;
+            }
+            return false;
         },
         else => return false,
     }

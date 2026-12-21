@@ -10,37 +10,63 @@ from unittest.mock import patch
 import check_desktop_vm as vm
 
 
-TRACE = b"""NATIVE VM pool pages=12288
-NATIVE VM fault slot=1 page=7fff000
-NATIVE VM fault slot=1 page=7810000
-NATIVE observation slot=1 generation=1 offset=0 byte=101
-NATIVE VM fault slot=1 page=10000000
-NATIVE VM fault slot=1 page=107ff000
-NATIVE observation slot=1 generation=1 offset=8 byte=102
-NATIVE observation slot=1 generation=1 offset=16 byte=103
-NATIVE VM fault slot=1 page=10000000
-NATIVE observation slot=1 generation=1 offset=24 byte=104
-NATIVE VM copied reserved=2047 resident=21
-NATIVE VM fault slot=1 page=10001000
-NATIVE observation slot=1 generation=1 offset=32 byte=105
-NATIVE VM fault slot=2 page=10001000
-NATIVE observation slot=2 generation=1 offset=0 byte=115
-NATIVE observation slot=6 generation=0 offset=0 byte=202
-NATIVE observation slot=1 generation=1 offset=40 byte=106
-NATIVE VM denied slot=1 address=780ffff
-NATIVE fault vector=14 rip=20132d error=4
-NATIVE observation slot=2 generation=1 offset=8 byte=116
-NATIVE VM denied slot=2 address=10002000
-NATIVE fault vector=14 rip=201456 error=4
-NATIVE VM release slot=1 free=12266
-NATIVE VM release slot=2 free=12288
-NATIVE observation slot=6 generation=0 offset=8 byte=201
-AETHER DESKTOP VM PASS
-"""
+def trace(pages=12288, reverse=False):
+    lines = [f'NATIVE VM pool pages={pages} ranges=2']
+    offsets = {}
+
+    def emit(slot, generation, value):
+        key = (slot, generation)
+        offset = offsets.get(key, 0)
+        lines.append(f'NATIVE observation slot={slot} generation={generation} offset={offset} byte={value}')
+        offsets[key] = offset + 8
+
+    def fault(slot, page):
+        lines.append(f'NATIVE VM fault slot={slot} page={page:x}')
+
+    def cow(slot, generation, page):
+        lines.append(f'NATIVE VM cow slot={slot} generation={generation} page={page:x}')
+
+    def terminal(slot, generation, stage, free):
+        emit(slot, generation, stage)
+        address = 0x780ffff if slot == 1 else 0x10002000
+        lines.extend([f'NATIVE VM denied slot={slot} address={address:x}',
+                      'NATIVE fault vector=14 rip=20132d error=4',
+                      f'NATIVE VM release slot={slot} free={free}'])
+
+    fault(1, 0x7fff000); fault(1, 0x7810000); emit(1, 1, 101)
+    if pages > 43520:
+        fault(1, 0x1a0ff000); emit(1, 1, 108)
+    fault(1, 0x10000000); fault(1, 0x107ff000); emit(1, 1, 102)
+    emit(1, 1, 103); fault(1, 0x10000000); emit(1, 1, 104)
+    for phase, (slot, generation) in enumerate(vm.CHILDREN, 1):
+        resident, reserved = (21, 2047) if phase == 1 else (22, 2046)
+        lines.append(f'NATIVE VM fork slot={slot} generation={generation} shared={resident} reserved={reserved}')
+        participants = [(1, 1, (105, 107, 109)[phase - 1]),
+                        (slot, generation, (115, 125, 135)[phase - 1])]
+        if reverse:
+            participants.reverse()
+        for who, gen, stage in participants:
+            cow(who, gen, 0x10000000)
+            if phase == 1:
+                fault(who, 0x10001000)
+            else:
+                cow(who, gen, 0x10001000)
+            emit(who, gen, stage)
+        if phase == 2:
+            emit(6, 0, 202)
+            terminal(2, 1, 116, pages - 24)
+    emit(6, 0, 203)
+    final = [(1, 1, 110), (3, 1, 126), (2, 2, 136)]
+    if reverse:
+        final.reverse()
+    for i, (slot, generation, stage) in enumerate(final):
+        terminal(slot, generation, stage, pages if i == 2 else pages - (2 - i) * 20)
+    emit(6, 0, 201)
+    lines.append('AETHER DESKTOP VM PASS')
+    return ('\n'.join(lines) + '\n').encode()
 
 
-def trace(pages):
-    return TRACE.replace(b'12288', str(pages).encode()).replace(b'12266', str(pages - 22).encode())
+TRACE = trace()
 
 
 def candidate(root, ram_mib, pages):
@@ -76,31 +102,25 @@ class DesktopVm(unittest.TestCase):
                     vm.observe(b''.join(lines[:index] + [line] + lines[index:]), complete=True)
 
     def test_live_workers_may_interleave(self):
-        lines = TRACE.splitlines(keepends=True)
-        # Run the child first in both the private-write and the post-thaw phase.
-        lines[11:15] = lines[13:15] + lines[11:13]
-        lines[16:22] = lines[19:22] + lines[16:19]
-        lines[22] = b'NATIVE VM release slot=2 free=12266\n'
-        lines[23] = b'NATIVE VM release slot=1 free=12288\n'
-        self.assertTrue(vm.observe(b''.join(lines), complete=True))
-
-    def test_parent_can_be_collected_before_child_fault(self):
-        lines = TRACE.splitlines(keepends=True)
-        lines.insert(19, lines.pop(22))
-        self.assertTrue(vm.observe(b''.join(lines), complete=True))
-        lines.insert(18, lines.pop(19))
-        with self.assertRaises(RuntimeError):
-            vm.observe(b''.join(lines), complete=True)
+        self.assertTrue(vm.observe(trace(reverse=True), complete=True))
+        self.assertTrue(vm.observe(trace(65536, reverse=True), complete=True))
+        # Ordinary stack stores can trigger COW on any current live generation.
+        before = b'NATIVE VM cow slot=3 generation=1 page=10000000'
+        extra = b'NATIVE VM cow slot=3 generation=1 page=800b000\n'
+        self.assertTrue(vm.observe(TRACE.replace(before, extra + before), complete=True))
+        with self.assertRaisesRegex(RuntimeError, 'duplicate COW'):
+            vm.observe(TRACE.replace(before, extra * 2 + before), complete=True)
 
     def test_wrong_fault_copy_reclaim_and_failure_markers(self):
         for before, after in [(b'page=7810000', b'page=780f000'),
                               (b'byte=103', b'byte=229'),
                               (b'error=4', b'error=5'),
                               (b'free=12288', b'free=12287'),
-                              (b'free=12266', b'free=12267'),
                               (b'reserved=2047', b'reserved=2048'),
-                              (b'resident=21', b'resident=22'),
-                              (b'pool pages=12288', b'pool pages=40961'),
+                              (b'shared=21', b'shared=20'),
+                              (b'ranges=2', b'ranges=1'),
+                              (b'fork slot=2 generation=2', b'fork slot=2 generation=1'),
+                              (b'cow slot=2 generation=2', b'cow slot=2 generation=1'),
                               (b'slot=6 generation=0', b'slot=6 generation=1'),
                               (b'PASS', b'PASS\nPANIC')]:
             with self.subTest(after=after), self.assertRaises(RuntimeError):
@@ -110,13 +130,19 @@ class DesktopVm(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             small, large = Path(directory) / 'small', Path(directory) / 'large'
             candidate(small, 256, 12288)
-            candidate(large, 512, 40960)
+            candidate(large, 512, 65536)
             vm.compare(small, large)
             # A valid sealed run with no capacity increase still fails comparison.
             same = Path(directory) / 'same'
             candidate(same, 512, 12288)
-            with self.assertRaisesRegex(ValueError, 'more application pages'):
+            with self.assertRaisesRegex(ValueError, 'former memory ceiling'):
                 vm.compare(small, same)
+            same_small = Path(directory) / 'same-small'
+            same_large = Path(directory) / 'same-large'
+            candidate(same_small, 256, 65536)
+            candidate(same_large, 512, 65536)
+            with self.assertRaisesRegex(ValueError, 'more application pages'):
+                vm.compare(same_small, same_large)
             (large / 'native-c.bin').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'artifact changed'):
                 vm.compare(small, large)

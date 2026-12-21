@@ -77,11 +77,14 @@ pub const Pool = struct {
     ready: bool = false,
 
     pub fn initialize(pool: *Pool, plan: geometry.Plan, pbase: u64) void {
-        std.debug.assert(!pool.ready);
+        pool.initializeTables(pbase);
         pool.plan = plan;
+        for (0..geometry.pages) |i| pool.pts[i / 512][i % 512] = (plan.frame(i) catch unreachable) | 3 | nx;
+    }
+    pub fn initializeTables(pool: *Pool, pbase: u64) void {
+        std.debug.assert(!pool.ready);
         pool.pdpt[0] = imageFrame(&pool.pd, pbase) | 3;
         for (&pool.pts, 0..) |*pt, i| pool.pd[i] = imageFrame(pt, pbase) | 3;
-        for (0..geometry.pages) |i| pool.pts[i / 512][i % 512] = (plan.frame(i) catch unreachable) | 3 | nx;
         pool.ready = true;
     }
     pub fn attach(pool: *const Pool, root: *Table, pbase: u64) void {
@@ -98,7 +101,7 @@ pub const Pool = struct {
     // Caller owns the reference/mapping transition and required TLB flush.
     pub fn writable(pool: *Pool, index: usize, enabled: bool) void {
         std.debug.assert(pool.ready and index < geometry.pages);
-        pool.pts[index / 512][index % 512] = (pool.plan.frame(index) catch unreachable) |
+        pool.pts[index / 512][index % 512] = (pool.entry(index) & 0x000f_ffff_ffff_f000) |
             (if (enabled) @as(u64, 3) else 1) | nx;
     }
 };
@@ -254,11 +257,10 @@ test "compiler partition extends only the selected Owner within the fixed pool" 
 }
 
 test "desktop reserves only service partitions alongside the shared pool" {
-    const shared = @import("desktop_frames.zig");
     const engine = try Partition.filesystemDesktop(0, 7);
     const owner = try Partition.filesystemDesktop(6, 7);
-    try std.testing.expectEqual(shared.first, engine.first + engine.count);
-    try std.testing.expectEqual(shared.first + shared.initial, owner.first);
+    try std.testing.expectEqual(8192, engine.first + engine.count);
+    try std.testing.expectEqual(geometry.pages - 128, owner.first);
     try std.testing.expectEqual(geometry.pages, owner.first + owner.count);
     for (1..6) |slot| try std.testing.expectEqual(0, (try Partition.filesystemDesktop(slot, 7)).count);
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(7, 7));

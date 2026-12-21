@@ -9,6 +9,7 @@ pub const Page = struct {
     flags: u64 = 0,
     anonymous: bool = false,
     deferred: bool = false,
+    cow: bool = false,
 
     // Until first touch the ledger retains user/write permissions but
     // clears present, so kernel copies cannot dereference a missing alias.
@@ -27,7 +28,6 @@ pub const Page = struct {
 pub const Error = error{ Invalid, Denied, Exhausted };
 pub const leaf_span = 512 * page_size;
 pub const table_capacity = 32;
-pub const desktop_table_capacity = 96;
 pub const vacant_table = std.math.maxInt(usize);
 pub const DemandPage = struct { address: usize, slot: usize };
 
@@ -50,7 +50,7 @@ pub fn demandZero(pages: []const Page, low: usize, high: usize, fault: usize) Er
 pub const TableReservation = struct { directory: u16, slot: u16, fresh: bool };
 pub const TablePlan = struct {
     count: usize = 0,
-    entries: [desktop_table_capacity]TableReservation = undefined,
+    entries: [table_capacity]TableReservation = undefined,
 
     pub fn slot(self: *const TablePlan, address: usize) usize {
         const directory = address / leaf_span;
@@ -64,7 +64,7 @@ pub const TablePlan = struct {
 // Borrowed owner-local metadata only. The caller commits the returned plan while
 // mutation/dispatch remains excluded; no table or backing bytes change here.
 pub fn tables(indices: []const usize, total: usize, address: usize, count: usize, create: bool) Error!TablePlan {
-    if (total > desktop_table_capacity or indices.len > total or count == 0 or
+    if (total > table_capacity or indices.len > total or count == 0 or
         address % page_size != 0 or address >= 512 * leaf_span or
         count > (512 * leaf_span - address) / page_size) return error.Invalid;
     for (indices, 0..) |directory, i| {
@@ -76,7 +76,7 @@ pub fn tables(indices: []const usize, total: usize, address: usize, count: usize
     const last = (address + count * page_size - 1) / leaf_span;
     if (last - first + 1 > total) return error.Exhausted;
     var plan = TablePlan{};
-    var reserved = [_]bool{false} ** desktop_table_capacity;
+    var reserved = [_]bool{false} ** table_capacity;
     for (first..last + 1) |directory| {
         var selected: ?usize = null;
         for (indices, 0..) |existing, i| {
@@ -114,7 +114,7 @@ pub fn length(bytes: u64) Error!usize {
     return (@as(usize, @intCast(bytes)) + (page_size - 1)) / page_size;
 }
 pub fn Arena(comptime quota: usize) type {
-    if (quota == 0 or quota > 40960) @compileError("unsupported native memory quota");
+    if (quota == 0 or quota > 8192) @compileError("unsupported native memory quota");
     return struct {
         const Records = if (quota >= 8192) []const Page else *const [quota]Page;
         pub const page_count = quota;
@@ -359,7 +359,7 @@ test "late table exhaustion and missing existing table leave metadata unchanged"
 }
 
 test "table reservation rejects invalid geometry and respects fixed bounds" {
-    try std.testing.expectError(error.Invalid, tables(&.{}, desktop_table_capacity + 1, 0, 1, true));
+    try std.testing.expectError(error.Invalid, tables(&.{}, table_capacity + 1, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{1}, 0, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{ 1, 1 }, 2, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{512}, 1, 0, 1, true));
@@ -645,19 +645,4 @@ test "desktop sparse reservations preserve requested access without exposing abs
     record.protect(try flags(1));
     try std.testing.expect(record.faultFlags(4) == null);
     try std.testing.expectEqual(try flags(1), record.flags);
-}
-
-test "desktop reservation crosses the old arena and table ceilings" {
-    const Large = Arena(40960);
-    const pages = try std.testing.allocator.alloc(Page, Large.page_count);
-    defer std.testing.allocator.free(pages);
-    @memset(pages, .{});
-    const plan = try Large.map(pages, 40960 * page_size, 3, .{});
-    const leaves = try tables(&.{}, desktop_table_capacity, plan.address, plan.count, true);
-    try std.testing.expectEqual(80, leaves.count);
-    try std.testing.expectError(error.Exhausted, tables(&.{}, table_capacity, plan.address, plan.count, true));
-    for (pages, 0..) |*p, i| p.* = Page.reserve(plan.address + i * page_size, try flags(3));
-    try std.testing.expectEqual(40960, Large.used(pages));
-    _ = try Large.range(pages, base + 40959 * page_size, page_size, 0, 0);
-    try std.testing.expectError(error.Exhausted, Large.map(pages, 1, 3, .{}));
 }
