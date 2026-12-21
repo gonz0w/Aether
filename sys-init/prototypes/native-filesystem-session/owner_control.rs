@@ -83,6 +83,20 @@ pub trait Control: Kernel + Clone {
     fn exec_desktop(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> Status {
         (-38, 0, 0)
     }
+    #[cfg(native_desktop_file)]
+    fn desktop_image(&mut self, _op: u64, _grant: u64, _bytes: &[u8], _offset: u64) -> i64 {
+        -38
+    }
+    #[cfg(native_desktop_file)]
+    fn launch_desktop_image(
+        &mut self,
+        _image: u64,
+        _arguments: &[u8; 512],
+        _reader: u64,
+        _writer: u64,
+    ) -> Status {
+        (-38, 0, 0)
+    }
     fn ctl(&mut self, op: u64, handle: u64, argument: u64) -> Status;
     fn engine(&mut self, reader: u64, writer: u64) -> i64;
     fn delegate(&mut self, engine: u64, region: &[u64; 3]) -> i64;
@@ -180,6 +194,20 @@ mod host_trap {
                 )
             });
         }
+    }
+    #[cfg(native_desktop_file)]
+    #[test]
+    fn staged_desktop_launch_requests_automatic_placement() {
+        let mut native = Native;
+        let arguments = [0; 512];
+        let grant = 0xc1000001;
+        assert_eq!(native.launch_desktop_image(grant, &arguments, 200, 203), (0, 19, 20));
+        LAST.with(|last| {
+            assert_eq!(
+                *last.borrow(),
+                Some((0x23002, [0xa001, grant, 0, arguments.as_ptr() as u64, 200, 203]))
+            )
+        });
     }
     #[cfg(native_desktop)]
     #[test]

@@ -1385,3 +1385,16 @@ failure, synchronization, joins, slot reuse and full reclamation. The inventory
 structure check passed in an isolated copy supplied with pinned local inputs
 and historical references omitted from the public checkout. OpenZFS, general
 POSIX support and release conformance remain outside this workload.
+
+
+## Issue #433 persistent desktop candidate
+
+The candidate combines the sys-init Owner with a size and SHA-256 pinned AF07
+executable and exercises expanded musl worker lifecycles. The separate seed
+uses the pinned OpenZFS engine and a disposable guarded pool. The cold guest
+requires the stopped pool from a clean export. Both reviewed 512 MiB guests
+passed. The cold Owner verified and launched the file, collected both processes
+and halted after clean export. Pressure guests at 256 and 512 MiB returned all
+16,866 and 44,927 frames and checked six thread-specific-data destructors.
+Graphical desktop, general loader, deployment and release qualification remain
+open.

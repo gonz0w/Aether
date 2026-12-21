@@ -93,7 +93,7 @@ def trace(pages=12288, reverse=False):
 def runtime_trace(pages=12288):
     lines = [
         f'NATIVE VM pool pages={pages} ranges=2',
-        f'NATIVE VM limits processes={8 if pages < 20000 else 16} threads=2',
+        f'NATIVE VM limits processes={8 if pages < 20000 else 16} threads=3',
         f'NATIVE MEMORY admitted slot=1 generation=1 used=32 remaining={pages - 32}',
         f'NATIVE MEMORY admitted slot=2 generation=1 used=18 remaining={pages - 50}',
         'NATIVE VM launch slot=2 generation=1',
@@ -114,7 +114,7 @@ def runtime_trace(pages=12288):
         'NATIVE VM fault slot=2 page=10000000',
         'NATIVE VM thread slot=2 tid=31',
         'NATIVE VM thread slot=2 tid=32',
-        'NATIVE VM thread slot=2 tid=33',
+        *(f'NATIVE VM thread slot=2 tid={i}' for i in range(33, 38)),
         'NATIVE observation slot=2 generation=1 offset=8 byte=151',
         'NATIVE terminal slot=2 generation=1 kind=1 detail=0',
         f'NATIVE VM release slot=2 free={pages}',

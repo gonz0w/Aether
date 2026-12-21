@@ -114,8 +114,9 @@ and thread accounting before printing `AETHER DESKTOP VM PASS`. Failure
 observations use bytes 220 through 255 and end with an invalid instruction.
 The guest harness checks phases, allowed interleaving, expected faults,
 generation changes and completion. Building this envelope supplies no guest
-evidence. The supervisor code budget is 49,152 bytes including the embedded
-helper. Each application code body retains the 4,096-byte builder limit.
+evidence. The freestanding supervisor builder retains its 49,152-byte budget,
+including the embedded helper. The desktop Owner has a 65,536-byte code budget within
+its existing supervisor partition. Each application code body retains the 4,096-byte builder limit.
 
 ## Opt-in native SDK workload
 
@@ -131,3 +132,14 @@ OpenZFS or establish general POSIX support. Both RAM sizes passed in
 [#431](https://github.com/gonz0w/Aether/issues/431). Compare two reviewed
 runtime candidates with `--compare SMALL_DIR LARGE_DIR`. The harness rejects
 a mixed pair of runtime and freestanding candidates.
+
+## Persistent OpenZFS candidate
+
+The separate `--prepare-pool` path builds a seed supervisor and a cold sys-init
+Owner using the pinned OpenZFS engine. The seed writes the selected program to
+a guarded disposable 1 GiB pool and checks the bytes. After clean export and
+confirmed stop, the cold 512 MiB guest stages `thread` via AF07, checks the
+pinned size and SHA-256, and launches it. See the native desktop guide for the
+commands and required independent digest review. Both reviewed 512 MiB guests
+passed. The cold Owner verified and launched the persisted 35,264-byte program,
+then collected the program and service before clean export and halt.

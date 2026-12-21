@@ -95,9 +95,14 @@ SECTIONS{ . = 0x400000; .text : { KEEP(*(.text.entry)) *(.text .text.*) *(.rodat
     budget = None
     if guarded_stack:
         roles = system / 'kernel/arch/x86_64/native_fs_roles.zig'
-        match = re.search(r'pub const owner_stack_code_limit = (\d+);', roles.read_text())
-        if not match or int(match[1]) != 49152:
-            raise ValueError('unreviewed ABI31 code budget')
+        if desktop_stack:
+            match = re.search(r'pub const desktop_owner_code_limit = (\d+);', roles.read_text())
+            if not match or int(match[1]) != 65536:
+                raise ValueError('unreviewed desktop code budget')
+        else:
+            match = re.search(r'pub const owner_stack_code_limit = (\d+);', roles.read_text())
+            if not match or int(match[1]) != 49152:
+                raise ValueError('unreviewed ABI31 code budget')
         budget = int(match[1])
     result = dict(code_bytes=sections['.text'], code_pages=(sections['.text'] + 4095) // 4096,
         elf_sha256=hashlib.sha256(raw).hexdigest(), sections=sections,

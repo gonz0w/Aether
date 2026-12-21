@@ -110,6 +110,11 @@ impl<T: Channel, const VIEWS: usize> descriptions::Descriptions<Remote<T>, VIEWS
     ) -> Result<[i64; 2]> {
         self.disconnect_with(|source| source.client.disconnect_checked(verify))
     }
+    /// Sole trusted bootstrap use before publishing any process views.
+    #[cfg(native_desktop_file)]
+    pub(crate) fn bootstrap_client<R>(&mut self, use_client: impl FnOnce(&mut Client<T>) -> R) -> R {
+        use_client(&mut self.source.client)
+    }
     pub fn cleanup(&self) -> Option<[i64; 2]> {
         self.source.client.cleanup()
     }

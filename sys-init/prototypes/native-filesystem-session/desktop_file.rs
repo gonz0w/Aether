@@ -38,6 +38,24 @@ pub fn stage<T: Channel, K: Staging>(
     kernel: &mut K,
     name: &[u8],
 ) -> Result<u64, i64> {
+    stage_selected(client, kernel, name, true)
+}
+
+/// Keep the authenticated source connected for the Owner's later FILE traffic
+/// and checked export. The caller retains sole custody on success.
+pub fn stage_connected<T: Channel, K: Staging>(
+    client: &mut Client<T>,
+    kernel: &mut K,
+    name: &[u8],
+) -> Result<u64, i64> {
+    stage_selected(client, kernel, name, false)
+}
+fn stage_selected<T: Channel, K: Staging>(
+    client: &mut Client<T>,
+    kernel: &mut K,
+    name: &[u8],
+    disconnect: bool,
+) -> Result<u64, i64> {
     let mut grant = 0;
     let mut file = None;
     let result = (|| {
@@ -82,7 +100,7 @@ pub fn stage<T: Channel, K: Staging>(
         Ok(())
     })();
     let result = result.and_then(|()| {
-        if client.disconnect().map_err(code)? != [0, 0] {
+        if disconnect && client.disconnect().map_err(code)? != [0, 0] {
             return Err(-5);
         }
         success(kernel.seal(grant))?;

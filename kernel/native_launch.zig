@@ -251,7 +251,7 @@ pub fn applicationBundle(raw: []const u8) Error!Bundle {
 /// The input cannot opt an ordinary launch into the desktop allowance.
 pub fn desktopBundle(raw: []const u8) Error!Bundle {
     if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX013")) return error.InvalidLaunch;
-    return threeImageBundleLimit(raw, 112, @import("arch/x86_64/native_fs_roles.zig").owner_stack_code_limit, elf.desktop_limits.file_bytes);
+    return threeImageBundleLimit(raw, 112, @import("arch/x86_64/native_fs_roles.zig").desktop_owner_code_limit, elf.desktop_limits.file_bytes);
 }
 /// Same application wire, only under the validated external-Zsh selection.
 pub fn externalApplicationBundle(raw: []const u8) Error!Bundle {
@@ -890,7 +890,7 @@ test "compiler Owner code ceiling preserves the import ceiling" {
 
 test "desktop nested wire bounds each cache and preserves ordinary admission" {
     const cap = elf.desktop_limits.file_bytes;
-    const owner_cap = @import("arch/x86_64/native_fs_roles.zig").owner_stack_code_limit;
+    const owner_cap = @import("arch/x86_64/native_fs_roles.zig").desktop_owner_code_limit;
     const raw = try std.testing.allocator.alloc(u8, 112 + cap + 2 + owner_cap + 1);
     defer std.testing.allocator.free(raw);
     for (0..3) |selected| {

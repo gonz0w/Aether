@@ -741,6 +741,15 @@ const State = struct {
         s.release(slot);
     }
     fn desktopDestination() ?usize {
+        // The first file-backed session needs the same manager identity as
+        // the cached boot path. A fork always has an admitted source, so it
+        // cannot consume the reserved slot, even after the manager exits.
+        const engine = &states[0];
+        if (engine.admitted and engine.ready and !engine.terminal and states[1].generation == 0) {
+            for (1..workerCount()) |slot| {
+                if (processSlot(slot) and (states[slot].admitted or states[slot].generation != 0)) break;
+            } else return 1;
+        }
         for (2..workerCount()) |slot| {
             const target = &states[slot];
             if (processSlot(slot) and !target.admitted and target.generation < lifetimeLimit()) return slot;
@@ -3155,7 +3164,7 @@ fn control(frame: *const Frame) *const Frame {
                 for (worker.children) |*c| require(!c.used and !c.running);
             }
             require(file.output_count == 24 and file.output[0] == 150 and file.output[8] == 152 and file.output[16] == 154);
-            require(app.child_admissions == 3 and app.output_count == 16 and app.output[0] == 153 and app.output[8] == 151);
+            require(app.child_admissions == 7 and app.output_count == 16 and app.output[0] == 153 and app.output[8] == 151);
             require(caller.output_count == 40);
             for (0..5) |i| require(caller.output[i * 8] == 211 + i);
             for (channels[0..channelCount()]) |*c| require(c.owners[0] == null and c.owners[1] == null);
@@ -5607,7 +5616,12 @@ fn sustainedOperation(f: *const Frame) *const Frame {
         else
             combined_profile and !block_closed;
         var busy = sustained_events.occupied or !console_closed or storage_busy or (inventory_profile and !inventory_closed);
-        for (states[0..workerCount()]) |*worker| busy = busy or worker.admitted;
+        // Desktop's dynamic table spans the live supervisor at slot six.
+        // Only the other domains need to be gone before the Owner can halt.
+        for (states[0..workerCount()], 0..) |*worker, slot| {
+            if (slot != supervisorSlot()) busy = busy or worker.admitted;
+        }
+        if (desktop_profile) busy = busy or staged.size != 0 or frames.free != frames.total or deferred_pages != 0 or frames.duplicates != 0;
         for (channels[0..channelCount()]) |*channel| busy = busy or channel.owners[0] != null or channel.owners[1] != null or channel.stream.count != 0;
         if (busy) {
             result(owner, -16);

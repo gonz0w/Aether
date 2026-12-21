@@ -3,7 +3,7 @@
 """Prepare a desktop VM candidate, then boot its reviewed digest once.
 
 The prepare step builds only. The boot step consumes the candidate before
-launching diskless, offline QEMU. Keep candidate.json and logs as evidence.
+launching offline QEMU. Only the OpenZFS pair attaches disposable media. Keep candidate.json and logs as evidence.
 """
 import argparse
 import hashlib
@@ -136,10 +136,15 @@ def prepare(directory, ram_mib, runtime_sdk=None):
     if runtime_sdk is not None:
         probe_command += ['--runtime-sdk', str(runtime_sdk.resolve())]
     run_build(probe_command, directory, 'probe-build', env)
+    return compile_guest(directory, ram_mib, before, tools, env, runtime_sdk is not None)
+
+
+def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None):
     command = ['zig', 'build', '-j2', '--prefix', str(directory / 'install'),
                '-Dsmp=false', '-Dnative-c-image=' + str(directory / 'native-c.bin')]
-    command += ['-Dnative-' + flag + '=true' for flag in FLAGS]
-    if runtime_sdk is not None:
+    command += ['-Dnative-' + flag + '=true' for flag in FLAGS
+                if not role or flag != 'desktop-vm-probe']
+    if runtime:
         command.append('-Dnative-desktop-runtime-probe=true')
     run_build(command, directory, 'kernel-build', env)
     shutil.copyfile(DEPS / 'firmware/code.fd', directory / 'code.fd')
@@ -149,13 +154,59 @@ def prepare(directory, ram_mib, runtime_sdk=None):
         raise ValueError('firmware differs from dependency lock')
     if source_hashes() != before:
         raise ValueError('source changed during candidate preparation')
-    record = {'version': 2, 'ram_mib': ram_mib, 'runtime': runtime_sdk is not None,
+    record = {'version': 2, 'ram_mib': ram_mib, 'runtime': runtime, 'role': role,
               'sources': before, 'tools': tools,
               'files': {name: digest(directory / name) for name in ARTIFACTS}}
     raw = packed(record)
     (directory / 'candidate.json').write_bytes(raw)
     print('Prepared candidate ' + hashlib.sha256(raw).hexdigest())
     print(directory / 'candidate.json')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def prepare_pool(directory, deps):
+    from desktop_vm import persistent
+    verify()
+    directory = folder(directory)
+    directory.mkdir(mode=0o700)
+    before, tools = source_hashes(), versions()
+    env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(directory / 'cache'),
+               ZIG_GLOBAL_CACHE_DIR=str(directory / 'global-cache'))
+    pair = persistent.build_pair(directory, deps.resolve(), run_build, env)
+    for role in persistent.ROLES:
+        pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role)
+    raw = packed(pair)
+    (directory / 'pair.json').write_bytes(raw)
+    print('Prepared OpenZFS pair ' + hashlib.sha256(raw).hexdigest())
+
+
+def boot_pool(directory, expected):
+    from desktop_vm import persistent
+    directory = folder(directory)
+    manifest = directory / 'pair.json'
+    if manifest.stat().st_size > 4096 or digest(manifest) != expected:
+        raise ValueError('OpenZFS pair digest changed')
+    pair = json.loads(manifest.read_bytes())
+    if pair['engine'] != persistent.ENGINE:
+        raise ValueError('unexpected OpenZFS engine')
+    for role in persistent.ROLES:
+        if (directory / role).is_symlink():
+            raise ValueError('candidate role must be local')
+        validate(directory / role, pair[role], role)
+    # A failed seed or cold attempt consumes the entire pair.
+    with (directory / 'claimed.json').open('xb') as stream:
+        stream.write(packed({'pair': expected}))
+    previous = pair['pristine']
+    for role in persistent.ROLES:
+        stage = directory / role
+        persistent.media(directory, previous, pristine=role == 'seed')
+        boot(stage, pair[role], role=role)
+        stopped = persistent.media(directory, None, pristine=False)
+        with (stage / 'export.json').open('xb') as stream:
+            stream.write(packed({'before': previous, 'stopped': stopped,
+                                 'pair': expected, 'result': digest(stage / 'result.json')}))
+        previous = stopped
+    print('PASS OpenZFS seed, stopped pool and cold sys-init launch')
 
 
 def _observe_memory(data, complete=False):
@@ -497,7 +548,7 @@ def observe_runtime(data, complete=False):
             require(match is not None and pool is not None and limits is None and not admitted,
                     'invalid runtime limits')
             limits = tuple(map(int, match.groups()))
-            require(limits[0] >= 7 and limits[1] >= 2, 'insufficient runtime capacity')
+            require(limits[0] >= 7 and limits[1] >= 3, 'insufficient runtime capacity')
         elif line.startswith(b'NATIVE MEMORY admitted '):
             match = re.fullmatch(rb'NATIVE MEMORY admitted slot=(\d+) generation=1 used=(\d+) remaining=(\d+)', line)
             require(match is not None and limits is not None, 'invalid runtime admission')
@@ -551,7 +602,7 @@ def observe_runtime(data, complete=False):
                     require(phase == 2 and not prior, 'original image survival outside refused exec')
                 else:
                     require(value == 151 and phase == 4 and prior == [153] and
-                            len(tids) == 3 and faults, 'musl lifecycle incomplete')
+                            len(tids) == 7 and faults, 'musl lifecycle incomplete')
             prior.append(value)
         elif line.startswith(b'NATIVE VM pressure '):
             require(line == b'NATIVE VM pressure free=0 deferred=0 copies=0' and
@@ -576,7 +627,7 @@ def observe_runtime(data, complete=False):
             require(match is not None and phase == 4 and observations[2] == [153] and faults,
                     'thread outside published musl image')
             tid = int(match[1])
-            require(tid > 0 and tid not in tids and len(tids) < 3, 'invalid or reused musl TID')
+            require(tid > 0 and tid not in tids and len(tids) < 7, 'invalid or reused musl TID')
             tids.add(tid)
         elif line.startswith(b'NATIVE terminal '):
             match = re.fullmatch(rb'NATIVE terminal slot=([12]) generation=1 kind=1 detail=0', line)
@@ -615,7 +666,7 @@ def observe_runtime(data, complete=False):
     return finished
 
 
-def boot(directory, expected):
+def validate(directory, expected, role=None):
     directory = folder(directory)
     if re.fullmatch('[0-9a-f]{64}', expected) is None:
         raise ValueError('reviewed digest must be 64 lowercase hexadecimal digits')
@@ -637,7 +688,19 @@ def boot(directory, expected):
         raise ValueError('candidate firmware differs from dependency lock')
     if type(record.get('runtime', False)) is not bool:
         raise ValueError('invalid runtime selection')
+    if record.get('role') != role or (role and (record['ram_mib'] != 512 or record['runtime'])):
+        raise ValueError('candidate role mismatch')
+    return record
+
+
+def boot(directory, expected, *, role=None):
+    directory = folder(directory)
+    record = validate(directory, expected, role)
     observer = observe_runtime if record.get('runtime', False) else observe
+    if role:
+        from desktop_vm import persistent
+        from functools import partial
+        observer = partial(persistent.observe, role)
     serial = directory / 'serial.log'
     log = directory / 'qemu.log'
     variables = directory / 'vars.fd'
@@ -658,6 +721,11 @@ def boot(directory, expected):
                '-rtc', 'base=2026-01-01T00:00:00,clock=vm',
                '-nic', 'none', '-vga', 'std', '-serial', 'file:' + str(serial),
                '-monitor', 'none', '-display', 'none', '-no-reboot', '-no-shutdown']
+    if role:
+        command[command.index('-rtc') + 1] = 'base=2026-10-06T12:34:00,clock=vm'
+        command += ['-drive', 'if=none,id=work,format=raw,cache=writeback,file=' +
+                    str(directory.parent / 'native-namespace.raw'),
+                    '-device', 'virtio-blk-pci,drive=work,disable-modern=on']
     (directory / 'command.json').write_bytes(packed(command))
     outcome = 'failed'
     try:
@@ -720,6 +788,8 @@ def read_result(directory, ram_mib):
     data = serial.read_bytes()
     if type(record.get('runtime', False)) is not bool:
         raise ValueError('invalid runtime selection')
+    if record.get('role') is not None:
+        raise ValueError('persistent roles require the pool oracle')
     observer = observe_runtime if record.get('runtime', False) else observe
     observer(data, complete=True)
     return record, data
@@ -753,6 +823,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--prepare', type=Path, metavar='NEW_DIR')
+    mode.add_argument('--prepare-pool', type=Path, metavar='NEW_DIR')
+    mode.add_argument('--boot-pool', type=Path, metavar='DIR')
+    parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
     mode.add_argument('--boot', type=Path, metavar='DIR')
     mode.add_argument('--compare', type=Path, nargs=2, metavar=('SMALL_DIR', 'LARGE_DIR'))
     parser.add_argument('--ram-mib', type=int, choices=(256, 512),
@@ -761,13 +834,19 @@ def main():
                         help='pinned runtime SDK, preparation only')
     parser.add_argument('--sha256', help='independently reviewed candidate.json digest')
     args = parser.parse_args()
-    if bool(args.boot) != bool(args.sha256):
-        parser.error('--sha256 is required only with --boot')
+    if bool(args.boot or args.boot_pool) != bool(args.sha256):
+        parser.error('--sha256 is required only with --boot or --boot-pool')
     if bool(args.prepare) != (args.ram_mib is not None):
         parser.error('--ram-mib is required only with --prepare')
     if args.runtime_sdk is not None and not args.prepare:
         parser.error('--runtime-sdk is permitted only with --prepare')
-    if args.prepare:
+    if bool(args.prepare_pool) != bool(args.deps):
+        parser.error('--deps is required only with --prepare-pool')
+    if args.prepare_pool:
+        prepare_pool(args.prepare_pool, args.deps)
+    elif args.boot_pool:
+        boot_pool(args.boot_pool, args.sha256)
+    elif args.prepare:
         if args.runtime_sdk is None:
             prepare(args.prepare, args.ram_mib)
         else:

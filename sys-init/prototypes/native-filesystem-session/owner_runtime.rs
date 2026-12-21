@@ -300,7 +300,7 @@ impl<K: Control> Runtime<K> {
         args[16..18].copy_from_slice(b"sh");
         #[cfg(not(native_desktop))]
         let raw = self.kernel.launch(&args, pair[0], pair[3]);
-        #[cfg(native_desktop)]
+        #[cfg(all(native_desktop, not(native_desktop_file)))]
         let raw = desktop_exec::launch_manager_owned(
             &mut [0; 512],
             pair[0],
@@ -308,6 +308,38 @@ impl<K: Control> Runtime<K> {
             |args, reader, writer| self.kernel.launch_desktop(args, reader, writer),
         )
         .map_err(|_| Error::Protocol)? as i64;
+        #[cfg(native_desktop_file)]
+        let raw = {
+            let kernel = &mut self.kernel;
+            let grant = self
+                .gate
+                .admit(|files, _| {
+                    files.bootstrap_client(|client| desktop_program::stage(client, kernel))
+                })
+                .map_err(|_| Error::Gate)?
+                .map_err(|_| Error::Source)?
+                .map_err(Error::Native)?;
+            let mut arguments = [0; 512];
+            // One explicit startup name, no environment and no lookup authority
+            // delegated to the new program.
+            arguments[0] = 1;
+            arguments[4] = 7;
+            arguments[6] = 1;
+            arguments[128..134].copy_from_slice(b"thread");
+            let result = self
+                .kernel
+                .launch_desktop_image(grant, &arguments, pair[0], pair[3]);
+            if self.kernel.desktop_image(0x2300f, grant, &[], 0) != 0 {
+                return Err(Error::Protocol);
+            }
+            if result.0 < 0 {
+                return Err(Error::Native(result.0));
+            }
+            if result.0 != 0xb0000102 {
+                return Err(Error::Protocol);
+            }
+            result.0
+        };
         let id = Identity::admitted(1, 1, raw as u64).map_err(|_| Error::Native(raw))?;
         let process = self
             .gate

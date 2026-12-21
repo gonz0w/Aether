@@ -394,6 +394,9 @@ fn checkImages(owner: *State, module: *const [512]u8) !void {
     const snapshot = third_image;
     copy(owner, 0x1000, module);
     const start = Frame{ .rax = 0x23002, .rdi = 0xa001, .rsi = grant, .rdx = 0, .r10 = 0x1000, .r8 = channels[4].cap(0), .r9 = channels[5].cap(1) };
+    var fixed = start;
+    fixed.rdx = 1;
+    require(!desktopOperationAllowed(&fixed));
     require(desktopOperationAllowed(&start));
     _ = launchOperation(&start);
     require(response == handle(3) and states[3].admitted);
@@ -474,9 +477,42 @@ pub fn main(init: std.process.Init) !void {
     require(desktopOperationAllowed(&start));
     _ = launchOperation(&start);
     require(response == -22 and !parent.admitted and desktopOperationAllowed(&start));
+    var initial = start;
+    const from_file = init.minimal.args.vector.len == 2;
+    if (from_file) {
+        // Model the real filesystem engine before the Owner starts the session.
+        require(State.desktopDestination() == 2);
+        states[0].admitted = true;
+        states[0].generation = 1;
+        require(State.desktopDestination() == 2);
+        states[0].ready = true;
+        states[0].terminal = true;
+        require(State.desktopDestination() == 2);
+        states[0].terminal = false;
+        states[2].generation = 1;
+        require(State.desktopDestination() == 2);
+        states[2].generation = 0;
+        require(State.desktopDestination() == 1);
+        initial.rdx = 0;
+        initial.rsi = @intCast(imageCall(0x2300c, service_len, 0, 0, 0));
+        var offset: usize = 0;
+        while (offset < service_len) {
+            const amount = @min(@as(usize, 4096), service_len - offset);
+            copy(owner, 0x1000, service_bytes[offset..][0..amount]);
+            require(imageCall(0x2300d, initial.rsi, 0x1000, amount, offset) == 0);
+            offset += amount;
+        }
+        require(imageCall(0x2300e, initial.rsi, 0, 0, 0) == 0);
+        require(desktopOperationAllowed(&initial));
+    }
     copy(owner, 0x1000, &manager);
-    _ = launchOperation(&start);
+    _ = launchOperation(&initial);
+    if (from_file and response != handle(1)) return error.StagedManagerMisplaced;
     require(response == handle(1) and parent.admitted and !desktopOperationAllowed(&start));
+    if (from_file) {
+        require(imageCall(0x2300f, initial.rsi, 0, 0, 0) == 0);
+        std.debug.print("PASS staged first-generation manager in slot 1\n", .{});
+    }
     try checkStack(parent, &manager, &service_image, 0);
     checkGrowth(parent);
     checkAnonymous(parent);
