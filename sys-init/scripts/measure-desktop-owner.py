@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Cross-link the ABI31 desktop Owner and check its existing memory limits."""
 import argparse
+import hashlib
+import shutil
 import json
 import os
 from pathlib import Path
@@ -17,11 +19,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path,
                         help='write the checked Owner code to a new file')
+    parser.add_argument('--desktop-program', type=Path,
+                        help='pin persisted thread ELF bytes for Owner bootstrap')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
-    cfg = [item for flag in config['PROFILE'] for item in ('--cfg', flag)]
+    selected = (*config['PROFILE'], *(['native_desktop_file'] if args.desktop_program else []))
+    cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}
     scratch = root / '.desktop-scratch/measure'
@@ -46,8 +51,27 @@ def main():
         rust = Path(run('compiler', ['rustup', 'which', '--toolchain', '1.98.0',
                                      'rustc']).decode().strip())
         env['DYLD_LIBRARY_PATH'] = str(rust.parent.parent / 'lib')
+        extra_link = []
+        program = None
+        if args.desktop_program:
+            program = args.desktop_program.resolve(strict=True).read_bytes()
+            if not 0 < len(program) <= 5 * 1024 * 1024:
+                raise SystemExit('desktop program exceeds image budget')
+            pin = work / 'program.pin'
+            pin.write_bytes(len(program).to_bytes(8, 'little') + hashlib.sha256(program).digest())
+            env['AETHER_DESKTOP_PROGRAM_PIN'] = str(pin)
+            digest = work / 'digest.o'
+            zig = shutil.which('zig')
+            if not zig:
+                raise SystemExit('desktop digest needs zig')
+            run('digest', [zig, 'build-obj', owner / 'query_digest.zig',
+                '-target', 'x86_64-freestanding-none', '-mcpu=baseline-sse-sse2',
+                '-O', 'ReleaseSmall', '-fno-strip', '-fno-stack-check', '-fno-stack-protector',
+                '--cache-dir', work / 'zig-cache', '--global-cache-dir', work / 'global-cache',
+                '-femit-bin=' + str(digest)])
+            extra_link = ['-Clink-arg=' + str(digest)]
         deps = ['-Ldependency=' + str(work)]
-        for name, source in config['crates'](root) + [
+        for name, source in config['crates'](root, program=args.desktop_program is not None) + [
                 ('owner_entry', owner / 'owner_entry.rs'),
                 ('owner_region', owner / 'owner_region.rs')]:
             obj = work / f'lib{name}.rlib'
@@ -57,14 +81,20 @@ def main():
                        '-Crelocation-model=static', '--crate-type=lib',
                        '--crate-name=' + name, *deps, source, '-o', obj])
             deps += ['--extern', name + '=' + str(obj)]
-        result = measure(root, work, rust, tools, run, deps, [],
+        result = measure(root, work, rust, tools, run, deps, extra_link,
                          guarded_stack=True, extra_cfg=cfg, desktop_stack=True)
+        if program is not None:
+            result['program_sha256'] = hashlib.sha256(program).hexdigest()
+            result['program_bytes'] = len(program)
+            result['filesystem_loading'] = True
         result['scope'] = 'Desktop Owner with native controls, cross-linked only.'
         print(json.dumps({k: result[k] for k in (
             'raw_sha256', 'code_bytes', 'code_budget', 'runtime_bytes', 'stack',
-            'native_executed')}, sort_keys=True))
+            'native_executed', *(['program_sha256', 'program_bytes', 'filesystem_loading'] if program is not None else []))}, sort_keys=True))
         if not (result['code_fits'] and result['resident_fits'] and
                 result['stack']['status'] == 'pass'):
+            failure = scratch / ('failure-' + str(time.time_ns()))
+            failure.mkdir()
             raise SystemExit('desktop Owner exceeds ABI31 limits')
         if args.output:
             with args.output.open('xb') as output:

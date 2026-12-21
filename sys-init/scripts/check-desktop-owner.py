@@ -23,7 +23,7 @@ PROFILE = ('native_package_hash', 'native_desktop', 'fs_process_views', 'fs_wait
            'fs_directories', 'fs_metadata')
 
 
-def crates(root):
+def crates(root, program=False):
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     producer = root / 'userland/experiments/filesystem-service'
     service = [
@@ -37,6 +37,8 @@ def crates(root):
     names = ('fd_startup', 'fork_frames', 'exec_frames', 'fork_gate',
              'fork_streams', 'fd_dispatch', 'af07_transport', 'fork_transport',
              'owner_dispatch', 'owner_control', 'desktop_exec', 'owner_runtime')
+    if program:
+        names = (*names[:-1], 'desktop_file', 'desktop_program', names[-1])
     return ([(name, producer / path) for name, path in service] +
             [('abi29_dispatch_core', owner / 'lib.rs')] +
             [(name, owner / (name + '.rs')) for name in names])

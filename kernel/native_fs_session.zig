@@ -38,7 +38,7 @@ pub const mawk_application_envelope_limit: u64 = 64 + elf.large_limits.file_byte
 pub const application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.owner_stack_code_limit;
 pub const desktop_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
-    3 * elf.desktop_limits.file_bytes + roles.owner_stack_code_limit;
+    3 * elf.desktop_limits.file_bytes + roles.desktop_owner_code_limit;
 pub const external_application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
     3 * elf.application_limits.file_bytes + roles.zsh_external_owner_code_limit;
 pub const home_redirection_application_envelope_limit: u64 = 48 + elf.large_limits.file_bytes + 112 +
@@ -170,7 +170,7 @@ const Profile = enum { desktop, conformance, init, owner_data, owner_stack, appl
 fn parseSelected(raw: []const u8, comptime profile: Profile) Error!Bundle {
     const init_owner = profile != .conformance;
     const application = profile == .bytecount_application or profile == .application or profile == .external_application or profile == .home_redirection_application or profile == .operator_note_application;
-    const limit: usize = if (profile == .bytecount_application) roles.bytecount_owner_code_limit else if (profile == .operator_note_application) roles.zsh_operator_note_owner_code_limit else if (profile == .home_redirection_application) roles.zsh_home_redirection_owner_code_limit else if (profile == .external_application) roles.zsh_external_owner_code_limit else if (profile == .owner_stack or profile == .application or profile == .desktop) roles.owner_stack_code_limit else if (init_owner) 16384 else roles.controller_limit;
+    const limit: usize = if (profile == .bytecount_application) roles.bytecount_owner_code_limit else if (profile == .operator_note_application) roles.zsh_operator_note_owner_code_limit else if (profile == .home_redirection_application) roles.zsh_home_redirection_owner_code_limit else if (profile == .external_application) roles.zsh_external_owner_code_limit else if (profile == .desktop) roles.desktop_owner_code_limit else if (profile == .owner_stack or profile == .application) roles.owner_stack_code_limit else if (init_owner) 16384 else roles.controller_limit;
     const selected_magic = switch (profile) {
         .desktop => desktop_magic,
         .conformance => magic,
@@ -623,7 +623,7 @@ test "desktop outer selection validates every cache and unchanged engine framing
     const parsed = try parseDesktop(&raw);
     try std.testing.expectEqualSlices(u8, raw[16..48], parsed.engine_entropy);
     try std.testing.expectEqualSlices(u8, nested[32..112], parsed.session.entropy);
-    try std.testing.expectEqual(@as(u64, 48 + elf.large_limits.file_bytes + 112 + 3 * elf.desktop_limits.file_bytes + roles.owner_stack_code_limit), desktop_envelope_limit);
+    try std.testing.expectEqual(@as(u64, 48 + elf.large_limits.file_bytes + 112 + 3 * elf.desktop_limits.file_bytes + roles.desktop_owner_code_limit), desktop_envelope_limit);
     try std.testing.expectError(error.InvalidComposition, parseApplication(&raw));
     try std.testing.expectError(error.InvalidComposition, parseOwnerStack(&raw));
     try std.testing.expectError(error.InvalidComposition, parse(&raw));
@@ -671,15 +671,15 @@ test "desktop outer selection validates every cache and unchanged engine framing
     try std.testing.expectError(error.InvalidComposition, parseDesktop(&raw));
     nested[24] = 0;
     // A desktop selector does not inherit later, larger Owner code allowances.
-    const larger = try std.testing.allocator.alloc(u8, raw.len - 1 + roles.owner_stack_code_limit + 1);
+    const larger = try std.testing.allocator.alloc(u8, raw.len - 1 + roles.desktop_owner_code_limit + 1);
     defer std.testing.allocator.free(larger);
     @memset(larger, 0);
     @memcpy(larger[0..raw.len], &raw);
     const exact = larger[0 .. larger.len - 1];
     std.mem.writeInt(u32, exact[12..16], @intCast(exact.len - 48 - 4096), .little);
-    std.mem.writeInt(u32, exact[48 + 4096 + 20 ..][0..4], roles.owner_stack_code_limit, .little);
+    std.mem.writeInt(u32, exact[48 + 4096 + 20 ..][0..4], roles.desktop_owner_code_limit, .little);
     _ = try parseDesktop(exact);
     std.mem.writeInt(u32, larger[12..16], @intCast(larger.len - 48 - 4096), .little);
-    std.mem.writeInt(u32, larger[48 + 4096 + 20 ..][0..4], roles.owner_stack_code_limit + 1, .little);
+    std.mem.writeInt(u32, larger[48 + 4096 + 20 ..][0..4], roles.desktop_owner_code_limit + 1, .little);
     try std.testing.expectError(error.InvalidComposition, parseDesktop(larger));
 }

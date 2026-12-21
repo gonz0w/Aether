@@ -84,10 +84,15 @@ def main():
         env = dict(os.environ)
         env.setdefault('ZIG_LOCAL_CACHE_DIR', str(work / 'cache'))
         env.setdefault('ZIG_GLOBAL_CACHE_DIR', str(work / 'global'))
-        subprocess.run(['zig', 'run', '-OReleaseSafe', '--dep', 'build_options',
+        subprocess.run(['zig', 'build-exe', '-OReleaseSafe', '-femit-bin=loader',
+                        '--dep', 'build_options',
                         '-Mroot=host.zig', '-Mbuild_options=options.zig'],
                        cwd=work, env=env, check=True,
                        timeout=min(180, deadline - time.monotonic()))
+
+        for args in ([], ['--staged']):
+            subprocess.run([work / 'loader', *args], cwd=work, check=True,
+                           timeout=min(180, deadline - time.monotonic()))
 
 
 if __name__ == '__main__':

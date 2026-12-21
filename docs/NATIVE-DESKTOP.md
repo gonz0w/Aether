@@ -114,7 +114,9 @@ Append takes that grant in RSI, the source address in RDX, the chunk size in
 R10 and the next offset in R8. Seal and revoke take the grant in RSI.
 Clear unused operands. Launch with `0x23002`, the sealed grant in RSI, zero
 in RDX, the argument record in R10 and a fresh channel pair in R8 and R9.
-The kernel selects an available slot from 2 upward, skipping the supervisor.
+With a live, ready filesystem engine and no prior application admissions,
+the first launch takes slot 1. Subsequent launches and copies select an
+available slot from 2 upward, skipping the supervisor.
 A frozen application outside slot 1 can also take the grant in RDX for
 `0x23007`. Publication of an already copied image can follow revocation.
 The 5 MiB image and 1,280 startup-page limits still apply. Invalid images,
@@ -181,9 +183,11 @@ The host supplies kernel control results and channel observations.
 
 To retain the checked ABI31 code separately, run
 `python3 -B sys-init/scripts/measure-desktop-owner.py --output NEW_FILE`.
-The cross-link used 47,608 of 49,152 code bytes and 3,656 of 4,096 runtime
+The earlier cross-link used 47,608 code bytes and 3,656 of 4,096 runtime
 bytes. The conservative stack estimate was 8,032 of 65,528 usable bytes, leaving 57,496 bytes.
-Measure stack use again with any compiler or profile change.
+The desktop supervisor code budget is now 65,536 bytes within its existing
+partition. The ordinary Owner retains its 49,152-byte limit. Measure stack use
+again with any compiler or profile change.
 
 The loader check calls the real fault handler with synthetic fault addresses
 and error codes. It checks sparse allocation, zeroing, guards, denial without
@@ -224,12 +228,42 @@ and the original process resumed with its data intact. After the pressure
 peer exited, the supervisor retried with the same sealed static ELF. The
 musl program checked pthread creation under pressure, synchronized two
 workers with separate initialized TLS, joined both and reused a worker slot.
-Both guests returned all frames and reservations.
+Both guests returned all frames and reservations. The expanded workload also
+checked detached workers and six thread-specific-data destructors.
 
 | Guest RAM | Frames touched by pressure allocation | Frames returned / total |
 | --- | --- | --- |
 | 256 MiB | 16,820 | 16,866 / 16,866 |
 | 512 MiB | 44,881 | 44,927 / 44,927 |
+
+## Persistent executable candidate
+
+The selected sys-init Owner can stage `thread` through its existing AF07 root
+connection. It checks the complete file against a selected size and SHA-256
+before sealing and launching the image. The connection remains with the Owner
+for normal session shutdown. The candidate uses a pinned OpenZFS engine and a
+separate test supervisor to seed one executable into a guarded disposable
+1 GiB pool. The second 512 MiB guest cold-opens that stopped pool and launches
+through sys-init. Each guest must export the pool and stop cleanly.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare-pool .tmp/pair --deps /absolute/path/to/.deps
+python3 -B tests/check_desktop_vm.py --boot-pool .tmp/pair --sha256 "$pair_digest"
+```
+
+Review the pair and its digest independently before the single-use boot sequence.
+Both reviewed 512 MiB guests passed for [#433](https://github.com/gonz0w/Aether/issues/433).
+The seed wrote and read back the 35,264-byte static musl program and exported
+the pool. After the stopped disk was checked, the cold Owner verified the file,
+started the program, completed descriptor startup and collected clean program
+and service exits. The service exported the pool and the Owner reclaimed both
+processes before halting. The cold image contained the expected size and hash,
+with trapping cache entries. Installed graphical and release qualification remain
+open.
+
+The linked Owner used 56,904 of 65,536 code bytes and 3,656 of 4,096 runtime
+bytes. Its conservative static stack estimate was 8,336 of 65,528 usable bytes.
+This estimate does not measure live stack high-water use.
 
 ## Native memory check
 
@@ -277,9 +311,9 @@ The worker budget is divided among the available application slots.
 
 ## Remaining integration
 
-Loading desktop executables from persistent storage through sys-init,
-measurement of the real Owner stack high-water mark and live desktop
-memory demand remain open.
+Deployment and a general executable loader remain open. The real manager and
+module have host loader coverage. Guest execution, measurement of the real
+Owner stack high-water mark and live desktop memory demand remain open.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)

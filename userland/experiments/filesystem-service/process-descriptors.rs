@@ -138,6 +138,15 @@ impl<T: Channel> ProcessFiles<T> {
         }
         Ok(slot as usize - 1)
     }
+    /// Closed supervisor bootstrap before any native process has been admitted.
+    #[cfg(native_desktop_file)]
+    pub fn bootstrap_client<R>(&mut self, use_client: impl FnOnce(&mut filesystem_client::Client<T>) -> R) -> Result<R> {
+        self.active()?;
+        if self.records.iter().any(|record| record.process.is_some() || record.last_generation != 0) {
+            return Err(ProcessError::Busy);
+        }
+        Ok(self.files.bootstrap_client(use_client))
+    }
     /// Sole owner transport configuration, under its existing admission gate.
     /// No loan escapes and no process/description/source ownership is changed.
     pub fn configure_channel(

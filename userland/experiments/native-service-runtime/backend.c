@@ -12,17 +12,11 @@
 static unsigned long thread_cap, memory_cap;
 static unsigned capacity;
 static _Atomic unsigned live, admissions, initialized, closing;
-#ifndef AETHER_DESKTOP_RUNTIME
 static _Atomic unsigned stopping;
-#endif
 static _Atomic unsigned events;
 static _Atomic int broken;
-#ifndef AETHER_DESKTOP_RUNTIME
 static pthread_t reaper;
 enum { reserved_workers = 1, allow_detach = 1 };
-#else
-enum { reserved_workers = 0, allow_detach = 0 };
-#endif
 struct record {
     int (*function)(void *);
     void *argument;
@@ -130,7 +124,8 @@ int __clone(int (*function)(void *), void *stack, int flags, void *argument,
     unsigned long end = (uintptr_t)td->map_base + td->map_size;
     if (top % 4096 || top <= base || aligned > top || top >= end)
         return -EINVAL;
-    /* Kernel copies require resident buffers. Preserve initialized TLS and args. */
+    /* Kernel copies require resident buffers. Preserve initialized TLS and
+     * args. */
     for (unsigned long at = base; at < end; at += 4096) {
         volatile unsigned char *byte = (void *)at;
         *byte = *byte;
@@ -255,8 +250,29 @@ int pthread_cancel(pthread_t td)
 }
 int pthread_detach(pthread_t td)
 {
+#ifdef AETHER_DESKTOP_RUNTIME
+    __tl_lock();
+    struct record *record = 0;
+    for (unsigned i = 0; i < capacity; ++i)
+        if (td && records[i].thread == td) {
+            record = &records[i];
+            break;
+        }
+    if (!record || record->joining || record->detached || record->pending) {
+        __tl_unlock();
+        return record ? EINVAL : ESRCH;
+    }
+    /* Compete with musl exit before it takes the list lock. If exit wins,
+     * the ordinary join path owns unmapping and native retirement. */
+    int state = a_cas(&td->detach_state, DT_JOINABLE, DT_DETACHED);
+    if (state == DT_JOINABLE)
+        record->detached = 1;
+    __tl_unlock();
+    return state == DT_JOINABLE ? 0 : pthread_join(td, 0);
+#else
     (void)td;
     return ENOTSUP;
+#endif
 }
 _Noreturn void __unmapself(void *base, size_t bytes)
 {
@@ -277,7 +293,6 @@ _Noreturn void __unmapself(void *base, size_t bytes)
     memtrap(0x28001, thread_cap, 0, 0, 0);
     fatal();
 }
-#ifndef AETHER_DESKTOP_RUNTIME
 static void *reap(void *unused)
 {
     (void)unused;
@@ -321,7 +336,6 @@ static void *reap(void *unused)
         record->thread = 0;
     }
 }
-#endif
 int aether_runtime_init(void)
 {
     if (initialized)
@@ -343,12 +357,11 @@ int aether_runtime_init(void)
     if ((long)op < 0 || r9 < 2 || r9 > 32)
         return ENOTSUP;
     capacity = r9;
-    initialized = 1;
-    return 0;
 #else
     if ((long)op < 0 || (r8 != 8192 && r8 != 128))
         return ENOTSUP;
     capacity = r8 == 8192 ? 82 : 2;
+#endif
     initialized = 1;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -361,7 +374,6 @@ int aether_runtime_init(void)
         closing = 1;
     }
     return error;
-#endif
 }
 int aether_runtime_finish(void)
 {
@@ -373,16 +385,11 @@ int aether_runtime_finish(void)
         __tl_unlock();
         return EBUSY;
     }
-#ifdef AETHER_DESKTOP_RUNTIME
-    __tl_unlock();
-    return 0;
-#else
     stopping = 1;
     ++events;
     __tl_unlock();
     wake((void *)&events);
     return pthread_join(reaper, 0);
-#endif
 }
 unsigned aether_runtime_live(void) { return live; }
 unsigned aether_runtime_admissions(void) { return admissions; }

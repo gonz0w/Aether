@@ -77,6 +77,40 @@ pub(super) fn exec_file_snapshot(
     .0
 }
 impl Control for Native {
+    #[cfg(native_desktop_file)]
+    fn desktop_image(&mut self, op: u64, grant: u64, bytes: &[u8], offset: u64) -> i64 {
+        let args = if op == 0x2300c {
+            [0xa001, offset, 0, 0, 0, 0]
+        } else if op == 0x2300d {
+            [
+                0xa001,
+                grant,
+                bytes.as_ptr() as u64,
+                bytes.len() as u64,
+                offset,
+                0,
+            ]
+        } else {
+            [0xa001, grant, 0, 0, 0, 0]
+        };
+        call(op, args).0
+    }
+    #[cfg(native_desktop_file)]
+    fn launch_desktop_image(
+        &mut self,
+        image: u64,
+        arguments: &[u8; 512],
+        reader: u64,
+        writer: u64,
+    ) -> Status {
+        call(
+            0x23002,
+            // Staged images request placement, unlike the fixed boot cache.
+            // The Owner checks the returned first-generation identity.
+            [0xa001, image, 0, arguments.as_ptr() as u64, reader, writer],
+        )
+    }
+
     #[cfg(native_desktop)]
     fn launch_desktop(&mut self, arguments: &[u8; 512], reader: u64, writer: u64) -> Status {
         call(
