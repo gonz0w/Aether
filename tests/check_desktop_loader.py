@@ -18,13 +18,15 @@ ROOT = Path(__file__).resolve().parents[1]
 def harness():
     native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
     functions = '''
-        addPage byte desktopStackFault readUserBytes copy word load imagePreflight copyPreflight
+        addPage byte desktopPageFault memoryOperation memoryError arenaEnd readUserBytes copy word load imagePreflight copyPreflight
         processSlot threadedSlot handle lookup ownedChannel desktopOperationAllowed
         launchOperation copyOperation execOperation launchStack
         importEnabled queryEnabled hashLastSlot
     '''.split()
     source = (ROOT / 'tests/desktop_loader.zig').read_text()
-    source = source.replace('// RELEASE_IMAGE', block(native, 'fn releaseImage('))
+    methods = ('reservePage', 'cancelPage', 'copyDesktop', 'releaseImage')
+    source = source.replace('// DESKTOP_METHODS', '\n'.join(
+        block(native, 'fn ' + name + '(') for name in methods))
     source += '\n'.join(block(native, 'fn ' + name + '(') for name in functions)
     return source.replace('@import("../../native_channel.zig")',
                           '@import("kernel/native_channel.zig")')
@@ -70,7 +72,9 @@ def main():
         disabled = ['memory_no_grant', 'entropy', 'service_channel', 'exec_copy',
                     'exec_early', 'exec_token', 'signal_actions', 'copy_signals',
                     'copy_lose_anonymous', 'copy_share', 'copy_skip_zero',
-                    'copy_fail_stage', 'socket_link']
+                    'copy_fail_stage', 'socket_link', 'threads_skip_pin',
+                    'wait_skip_pin', 'memory_deny_protect_once', 'memory_skip_protect',
+                    'memory_skip_zero']
         (work / 'options.zig').write_text(''.join(
             f'pub const native_{name} = {str(name in enabled).lower()};\n'
             for name in enabled + disabled))

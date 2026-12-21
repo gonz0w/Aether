@@ -9,6 +9,11 @@ It does not declare the entire proposal accepted by all owners or change a pinne
 standards release. Userland owns its production adapter; sys-init owns admission
 and supervision policy; pkg-mgr owns artifact transport.
 
+The [desktop profile](NATIVE-DESKTOP.md#anonymous-mappings) uses the
+same operations with RAM-sized capacity. It reserves capacity before
+first touch and installs anonymous user pages on demand. The eager mapping
+and fixed quota descriptions below apply to the original profiles.
+
 ## Grant and exact ABI
 
 The optional initial auxv entry `0xa000` carries a caller-local memory grant (zero
