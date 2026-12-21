@@ -38,8 +38,9 @@ across the usable ranges. Half the remaining pages are retained as system
 headroom. Application frames, ledgers and page tables share the other half.
 The former fixed 40,960-frame application ceiling no longer applies. The
 supervisor mappings and metadata share an architectural 512 GiB virtual window.
-Five application slots share the resulting pool, with no guaranteed per-slot
-share. The host loader fixture uses 45,500 frames.
+Application capacity is derived from usable RAM and ranges from 7 to 126
+processes. Slots 0 and 6 remain reserved for the engine and supervisor.
+Applications share the pool, with no guaranteed per-slot share. The host loader fixture uses 45,500 frames.
 
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
@@ -92,6 +93,33 @@ and reclamation cancel unused reservations. The last reference to a resident
 frame is scrubbed and verified before reuse. Translation flushes precede reuse.
 General VM objects remain under [VM-01](https://github.com/gonz0w/Aether/issues/31).
 
+## Threads and executable admission
+
+Applications receive generation-bound memory and thread grants. Thread capacity
+is derived from the admitted process capacity, from 2 to 32 worker slots per
+application. The auxiliary vector entry `0xa006` supplies the thread grant.
+Use `0x28006` with the 96-byte descriptor. A worker needs separate resident,
+writable anonymous stack and TLS ranges and a PROT_NONE page immediately
+below its stack. A process can admit up to 65,536 workers over its lifetime.
+While workers are outstanding, domain-wide channel waits return EINVAL.
+Active thread ranges stay pinned until exit. Process freeze requires all
+workers to retire. TIDs change on reuse, and clear-TID and retirement follow the
+existing thread operations.
+
+The supervisor may stage an executable in the third cache with its supervisor
+grant. Operations `0x2300c` through `0x2300f` begin an upload, append sequential
+chunks of at most 64 KiB, validate and seal the image, and revoke the grant.
+Pass `0xa001` in RDI. Begin takes the byte length in RSI and returns a grant.
+Append takes that grant in RSI, the source address in RDX, the chunk size in
+R10 and the next offset in R8. Seal and revoke take the grant in RSI.
+Clear unused operands. Launch with `0x23002`, the sealed grant in RSI, zero
+in RDX, the argument record in R10 and a fresh channel pair in R8 and R9.
+The kernel selects an available slot from 2 upward, skipping the supervisor.
+A frozen application outside slot 1 can also take the grant in RDX for
+`0x23007`. Publication of an already copied image can follow revocation.
+The 5 MiB image and 1,280 startup-page limits still apply. Invalid images,
+out-of-order chunks and stale grants are refused.
+
 ## Launch contract
 
 The `AENFS020` envelope contains the engine and an `AENMX013` payload.
@@ -104,11 +132,10 @@ The Owner adapter in
 512-byte argument records for a first-generation manager in slot 1
 (`0x23002`) and module replacement in its copied child in slot 2
 (`0x23006`, then `0x23007`). Each process needs a fresh Owner RPC pair. A
-supervisor copy request with destination zero selects an available application
-slot from 2 through 5. The source must be frozen with its current token, and
+supervisor copy request with destination zero selects a free application slot.
+The source must be frozen with its current token, and
 each child needs a fresh channel pair. Reclaimed slots can be reused with a new
-generation. Exhausted generations are refused. Module replacement remains
-limited to image `0xc002`.
+generation. Exhausted generations are refused. The existing module image `0xc002` remains available.
 The manager starts on display `:0` with a module path and a StartFunction
 for FvwmMFL. The module receives its path, write FD, read FD, `none`,
 window and context in lowercase hexadecimal. The integrated test uses
@@ -202,7 +229,20 @@ sparse access, refusal, unmap and zeroed reuse. Three forks exercise concurrent
 children, inherited data, independent writes, slot recycling and generation
 changes. A larger guest also exercises a 161 MiB reservation. Guard and
 protected reads must terminate, stale handles must be refused, and all frames
-and reservations must return before `AETHER DESKTOP VM PASS`.
+and reservations must return before `AETHER DESKTOP VM PASS`. The expanded probe
+also exercises staged ELF validation, six concurrent helpers, replacement,
+guarded thread stacks, TLS, TID retirement and reuse.
+
+Both reviewed QEMU guests passed the freestanding probe for
+[#429](https://github.com/gonz0w/Aether/issues/429). Each ran six concurrent
+helpers, admitted three worker threads over two lifetimes of the first stack
+and reclaimed ten processes. The figures below are specific to these boots.
+The worker budget is divided among the available application slots.
+
+| Guest RAM | Application slots | Workers per application | Frames returned / total |
+| --- | --- | --- | --- |
+| 256 MiB | 7 | 32 | 16,883 / 16,883 |
+| 512 MiB | 13 | 19 | 44,944 / 44,944 |
 
 ## Remaining integration
 

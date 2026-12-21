@@ -37,7 +37,7 @@ def build(output):
     if output.exists():
         raise ValueError('refusing to overwrite an existing payload')
     output.parent.mkdir(parents=True, exist_ok=True)
-    scratch = ROOT / '.tmp/probe427'
+    scratch = ROOT / '.tmp/probe429'
     scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:
@@ -47,7 +47,7 @@ def build(output):
             subprocess.run(list(map(str, args)), cwd=ROOT, check=True,
                            timeout=max(1, min(90, deadline - time.monotonic())))
 
-        def program(name, address, supervisor=False):
+        def program(name, address, supervisor=False, helper=False):
             obj = work / (name + '.o')
             elf = work / (name + '.elf')
             raw = work / (name + '.raw')
@@ -59,19 +59,22 @@ ASSERT(SIZEOF(.data) == 0, "unexpected writable data")
 ASSERT(SIZEOF(.bss) == 0, "unexpected writable statics")
 }
 ''')
-            flags = ['-DSUPERVISOR'] if supervisor else []
+            flags = ['-DSUPERVISOR'] if supervisor else ['-DHELPER'] if helper else []
             run([LLVM / 'clang', '--target=x86_64-unknown-none', '-std=c11',
                  '-Oz', '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
                  '-fno-pic', '-mno-red-zone', '-mno-sse', '-mno-sse2',
                  '-fno-asynchronous-unwind-tables', '-Wall', '-Wextra', '-Werror',
-                 *flags, '-c', Path(__file__).with_name('probe.c'), '-o', obj])
+                 *flags, '-I', work, '-c', Path(__file__).with_name('probe.c'), '-o', obj])
             run([LINKER, '-m', 'elf_x86_64', '-T', script, obj, '-o', elf])
             run([LLVM / 'llvm-objcopy', '-O', 'binary', elf, raw])
             code = raw.read_bytes()
-            if not 0 < len(code) <= 4096:
+            if not 0 < len(code) <= (49152 if supervisor else 4096):
                 raise ValueError('probe code outside one-page bound')
             return code
 
+        helper = executable(program('helper', 0x201000, helper=True))
+        (work / 'helper.h').write_text('static const unsigned char helper_bytes[] = {' +
+                                      ','.join(str(b) for b in helper) + '};\n')
         supervisor = program('supervisor', 0x400000, True)
         app = executable(program('application', 0x201000))
         # The engine is a valid ELF that exits immediately if ever launched.
@@ -86,6 +89,7 @@ ASSERT(SIZEOF(.bss) == 0, "unexpected writable statics")
         print(json.dumps({'sha256': hashlib.sha256(payload).hexdigest(),
                           'bytes': len(payload), 'application_bytes': len(app),
                           'supervisor_bytes': len(supervisor),
+                          'helper_bytes': len(helper),
                           'scope': 'freestanding native VM probe, no guest run'}))
 
 

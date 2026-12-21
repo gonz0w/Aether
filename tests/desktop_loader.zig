@@ -8,6 +8,8 @@ const session = @import("kernel/native_fs_session.zig");
 const Channel = @import("kernel/native_channel.zig").Channel;
 const memory = @import("kernel/native_memory.zig");
 const FsRoles = @import("kernel/arch/x86_64/native_fs_roles.zig");
+const DesktopRoles = @import("kernel/arch/x86_64/desktop_roles.zig");
+var staged: @import("kernel/desktop_executable.zig").Upload = .{};
 const arena = memory.Arena(8192);
 const service_memory = true;
 const supervised = true;
@@ -162,8 +164,8 @@ var second_image: elf.Image = undefined;
 var third_image: elf.Image = undefined;
 var service_bytes: []const u8 = undefined;
 var second_bytes: []const u8 = undefined;
-const third_bytes = [_]u8{};
-const third_len = 0;
+var third_bytes: [elf.desktop_limits.file_bytes]u8 = undefined;
+var third_len: usize = 0;
 var second_len: usize = 0;
 var service_len: usize = 0;
 const bootstrap = [_]u8{1} ** 80;
@@ -231,7 +233,7 @@ fn checkFork(parent: *State, child: *State) void {
 }
 fn checkStack(s: *State, raw: *const [512]u8, image: *const elf.Image, growth: usize) !void {
     const args = try launch.queryArguments(raw);
-    const expected = try launch.queryStack(&args, image, .{ .memory = s.memory_cap, .reader = s.channel_cap, .writer = s.channel_reply_cap });
+    const expected = try launch.queryStack(&args, image, .{ .memory = s.memory_cap, .reader = s.channel_cap, .writer = s.channel_reply_cap, .thread = if (s.thread_cap != 0) s.thread_cap else null });
     require(s.execution.frame.rip == image.entry and s.execution.frame.rsp == launch.launch_stack_pointer);
     for (expected.words[0..expected.len], 0..) |value, i| require(readWord(s, i) == value);
     var strings: [384]u8 = undefined;
@@ -344,6 +346,74 @@ fn checkAnonymous(s: *State) void {
     require(!desktopPageFault(4, base + 8192));
 }
 
+fn imageCall(op: u64, grant: u64, address: u64, count: u64, offset: u64) i64 {
+    const request = Frame{ .rax = op, .rdi = 0xa001, .rsi = grant, .rdx = address, .r10 = count, .r8 = offset };
+    _ = imageOperation(&request);
+    return response;
+}
+fn checkImages(owner: *State, module: *const [512]u8) !void {
+    const saved = active;
+    defer active = saved;
+    active = 1;
+    require(imageCall(0x2300c, 64, 0, 0, 0) == -13);
+    active = supervisorSlot();
+    var wrong = Frame{ .rax = 0x2300c, .rdi = 0xa002, .rsi = 64 };
+    _ = imageOperation(&wrong);
+    require(response == -13);
+    wrong.rdi = 0xa001;
+    wrong.rdx = 1;
+    _ = imageOperation(&wrong);
+    require(response == -22);
+    require(imageCall(0x2300c, 0, 0, 0, 0) == -22);
+    const invalid = [_]u8{0} ** 64;
+    copy(owner, 0x1000, &invalid);
+    const bad: u64 = @intCast(imageCall(0x2300c, invalid.len, 0, 0, 0));
+    require(bad > 0xffffffff);
+    require(imageCall(0x2300d, bad, 0x1000, 32, 1) == -22 and staged.used == 0);
+    require(imageCall(0x2300d, bad, 0x1000, 63, 0) == 0);
+    require(imageCall(0x2300e, bad, 0, 0, 0) == -8);
+    require(imageCall(0x2300d, bad, 0x1000, 2, 63) == -22 and staged.used == 63);
+    require(imageCall(0x2300d, bad, 0x1000, 1, 63) == 0);
+    require(imageCall(0x2300e, bad, 0, 0, 0) == -8);
+    require(imageCall(0x2300f, bad, 0, 0, 0) == 0);
+    require(imageCall(0x2300e, bad, 0, 0, 0) == -9);
+    const grant: u64 = @intCast(imageCall(0x2300c, second_len, 0, 0, 0));
+    require(grant != bad and State.runtimeImage(grant) == false);
+    require(imageCall(0x2300d, bad, 0x1000, 1, 0) == -9);
+    var offset: usize = 0;
+    while (offset < second_len) {
+        const amount = @min(@as(usize, 4096), second_len - offset);
+        copy(owner, 0x1000, second_bytes[offset..][0..amount]);
+        require(imageCall(0x2300d, grant, 0x1000, amount, offset) == 0);
+        offset += amount;
+    }
+    require(imageCall(0x2300e, grant, 0, 0, 0) == 0 and State.runtimeImage(grant));
+    require(std.mem.eql(u8, third_bytes[0..third_len], second_bytes));
+    require(imageCall(0x2300e, grant, 0, 0, 0) == -16);
+    require(imageCall(0x2300d, grant, 0x1000, 1, second_len) == -22);
+    const snapshot = third_image;
+    copy(owner, 0x1000, module);
+    const start = Frame{ .rax = 0x23002, .rdi = 0xa001, .rsi = grant, .rdx = 0, .r10 = 0x1000, .r8 = channels[4].cap(0), .r9 = channels[5].cap(1) };
+    require(desktopOperationAllowed(&start));
+    _ = launchOperation(&start);
+    require(response == handle(3) and states[3].admitted);
+    try checkStack(&states[3], module, &snapshot, 0);
+    var flags: [states.len]bool = undefined;
+    for (&states, 0..) |*s, i| {
+        flags[i] = s.admitted;
+        if (processSlot(i)) s.admitted = true;
+    }
+    require(State.desktopDestination() == null);
+    for (&states, 0..) |*s, i| s.admitted = flags[i];
+    require(imageCall(0x2300f, grant, 0, 0, 0) == 0);
+    require(imageCall(0x2300e, grant, 0, 0, 0) == -9 and !State.runtimeImage(grant));
+    require(!desktopOperationAllowed(&start));
+    require(std.mem.allEqual(u8, third_bytes[0..second_len], 0));
+    try checkStack(&states[3], module, &snapshot, 0);
+    states[3].releaseImage();
+    require(frames.free == frames.total and deferred_pages == 0);
+    std.debug.print("PASS runtime module staging, immutable seal, dynamic launch, exhaustion and stale grants\n", .{});
+}
 fn arguments(init: std.process.Init, name: []const u8) ![512]u8 {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(init.io, name, init.arena.allocator(), .limited(513));
     require(bytes.len == 512);
@@ -378,7 +448,7 @@ pub fn main(init: std.process.Init) !void {
     const parent = &states[1];
     const child = &states[2];
     for (&states, 0..) |*s, i| {
-        const count: usize = if (i == 1 or i == 2) frames.total else 1;
+        const count: usize = if (i >= 1 and i <= 3) frames.total else 1;
         s.* = .{ .pages = try alloc.alloc(memory.Page, count), .backing = try alloc.alignedAlloc([4096]u8, .fromByteUnits(4096), count) };
         @memset(s.pages, .{});
         @memset(s.payloadBytes(), 0);
@@ -493,6 +563,7 @@ pub fn main(init: std.process.Init) !void {
     require(frames.free == remaining);
     parent.releaseImage();
     require(frames.free == frames.total and deferred_pages == 0);
+    try checkImages(owner, &module);
     std.debug.print("PASS demand-zero stack, guards, quotas, private fork and clean exec\n", .{});
     std.debug.print("PASS desktop launch, private copy, module exec, image bytes, stacks, receipt and publish\n", .{});
 }

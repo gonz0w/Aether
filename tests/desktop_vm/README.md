@@ -72,8 +72,47 @@ large mapping page `0x1a0ff000`, the first mapping pages `0x10000000` and
 pages and writes require COW. Startup stack writes may require COW in
 `[0x08000000, 0x08010000)`. Guard and PROT_NONE faults allocate no backing.
 
-The probe-only kernel completion verifies its accounting and prints
-`AETHER DESKTOP VM PASS`. Failure observations use bytes 221 through 255 and
-end with an invalid instruction. The guest harness verifies phases, allowed
-interleaving, expected faults, generation changes and completion. Building this
-envelope alone supplies no guest evidence.
+After observation 201, the supervisor exercises runtime ELF admission. It
+rejects an out-of-order append, writes a malformed image, checks seal failure,
+revokes it and checks stale-grant refusal. The builder embeds a separate helper
+ELF in the supervisor code. The supervisor stages it in two chunks, seals it and
+emits 207. The helper remains independent of the three boot caches.
+
+Six concurrent helpers occupy slots 2, 3, 4, 5, 7 and 8. Their expected generations
+are 3, 2, 1, 1, 1 and 1. Each checks that an application cannot stage executable
+bytes, then parks with token 1. After observing all six parked, the supervisor
+emits 208 and replaces the first helper from the sealed grant with argument
+`t`. It revokes the grant, checks stale refusal and emits 209 before publishing
+the held replacement. The other five helpers are thawed and exit normally.
+The supervisor closes its unused channel ends after every launch and fork.
+
+The replacement helper reads its thread and memory capabilities from auxiliary
+entries `0xa006` and `0xa000`. It allocates two three-page ranges at `0x10000000`
+and `0x10003000`. Each range contains a PROT_NONE guard, one writable stack page
+and one writable TLS page. The helper touches the stack and TLS before thread
+admission. The resulting anonymous faults occur at `0x10001000`, `0x10002000`,
+`0x10004000` and `0x10005000`.
+
+Two concurrent workers query their TIDs and wait on volatile flags shared with
+their creator. While they run, changes to either stack or guard must fail, and
+process freeze must fail with EBUSY. The creator then releases both workers,
+observes statuses 7 and 8, verifies the parent TID and clear-TID records, and
+retires them. A third worker reuses the first stack and TLS, obtains a fresh TID,
+rejects lookup using the old ID and exits with status 9. Its creator verifies
+clear-TID and retirement, unmaps both regions, emits 141 and exits normally.
+
+| Process | Generation | Offset | Byte | Completed check |
+| --- | --- | --- | --- | --- |
+| Supervisor slot 6 | 0 | 24 | 207 | Malformed/stale controls and two-chunk ELF sealing |
+| Supervisor slot 6 | 0 | 32 | 208 | Six runtime helpers observed parked |
+| Supervisor slot 6 | 0 | 40 | 209 | Replacement held while its grant is revoked |
+| Helper slot 2 | 3 | 0 | 141 | Concurrent threads, pinned mappings, TIDs, retirement and reuse |
+| Supervisor slot 6 | 0 | 48 | 210 | All six normal helper exits collected and reclaimed |
+
+The probe-only kernel completion verifies ten total reclamations and its memory
+and thread accounting before printing `AETHER DESKTOP VM PASS`. Failure
+observations use bytes 220 through 255 and end with an invalid instruction.
+The guest harness checks phases, allowed interleaving, expected faults,
+generation changes and completion. Building this envelope supplies no guest
+evidence. The supervisor code budget is 49,152 bytes including the embedded
+helper. Each application code body retains the 4,096-byte builder limit.

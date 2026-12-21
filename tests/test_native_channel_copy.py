@@ -13,6 +13,8 @@ from test_native_cleanup import block, af09_prelude, af09_command
 SCAFFOLD = r'''
 const std = @import("std");
 const C = @import("channel");
+const firewall = false;
+const Firewall = @compileError("unexpected firewall");
 const Page = struct { address: usize = 0, flags: u64 = 0 };
 const Frame = struct {rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
 const Context=struct {frame:Frame=.{}};

@@ -124,6 +124,7 @@ pub const launch_strings_address = launch_data_address + 256;
 // The existing 64-byte application startup record starts at data+512.
 pub const package_launch_strings_address = launch_data_address + 576;
 pub const StackAuxiliary = struct {
+    thread: ?u64 = null,
     memory: ?u64 = null,
     reader: ?u64 = null,
     writer: ?u64 = null,
@@ -175,6 +176,7 @@ fn appendAuxiliary(result: *StackWords, image: *const elf.Image, auxiliary: Stac
     if (auxiliary.memory) |cap| result.pair(0xa000, cap);
     if (auxiliary.reader) |cap| result.pair(0xa001, cap);
     if (auxiliary.writer) |cap| result.pair(0xa002, cap);
+    if (auxiliary.thread) |cap| result.pair(0xa006, cap);
     if (auxiliary.startup) |startup| result.pair(startup.tag, startup.address);
     result.pair(0, 0);
 }

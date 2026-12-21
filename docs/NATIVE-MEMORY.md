@@ -12,8 +12,10 @@ and supervision policy; pkg-mgr owns artifact transport.
 The [desktop profile](NATIVE-DESKTOP.md#anonymous-mappings) uses the
 same operations with RAM-sized capacity. It reserves capacity before
 first touch and installs anonymous user pages on demand. Fork shares resident
-frames with copy-on-write, accounting for deferred pages and shared references. The eager mapping
-and fixed quota descriptions below apply to the original profiles.
+frames with copy-on-write, accounting for deferred pages and shared references.
+Active desktop thread stack and TLS mappings stay pinned until thread exit.
+The eager mapping and fixed quota descriptions below apply to the original
+profiles.
 
 ## Grant and exact ABI
 

@@ -152,7 +152,7 @@ def prepare(directory, ram_mib):
     print(directory / 'candidate.json')
 
 
-def observe(data, complete=False):
+def _observe_memory(data, complete=False):
     if b'PANIC' in data or b'kernel trap' in data:
         raise RuntimeError('guest reported a panic or kernel trap')
     if len(data) > LIMIT:
@@ -275,6 +275,15 @@ def observe(data, complete=False):
             if value == 201:
                 require(len(released) == 4, 'completion before all generations reclaimed')
             prior.append(value)
+            if value == 201:
+                limits = dict(BASE_TOUCHES)
+                if pool is not None and pool > 43520:
+                    limits[(1, 0x1a0ff000)] = 1
+                require(not finished and pool is not None and touches == limits and faults == 4 and
+                        forks == list(CHILDREN) and len(released) == 4 and
+                        all(stages[key] == values for key, values in expected.items()),
+                        'incomplete VM completion')
+                finished = True
         elif line.startswith(b'NATIVE VM denied '):
             match = re.fullmatch(rb'NATIVE VM denied slot=([123]) address=([0-9a-f]+)', line)
             require(match is not None, 'invalid denied fault')
@@ -300,14 +309,144 @@ def observe(data, complete=False):
             released.append(key)
         elif line.startswith(b'NATIVE VM '):
             raise RuntimeError('unexpected VM observation')
+    if complete and not finished:
+        raise RuntimeError('missing memory checkpoint')
+    return finished
+
+
+RUNTIME_LAUNCHES = ((2, 3), (3, 2), (4, 1), (5, 1), (7, 1), (8, 1))
+HELPER_TOUCHES = (0x10001000, 0x10002000, 0x10004000, 0x10005000)
+
+
+def observe(data, complete=False):
+    if b'PANIC' in data or b'kernel trap' in data or len(data) > LIMIT:
+        raise RuntimeError('guest failed or exceeded output bound')
+    lines = data[:data.rfind(b'\n') + 1].splitlines(keepends=True)
+    prefix = []
+    limits = None
+    cut = None
+
+    def require(ok, message):
+        if not ok:
+            raise RuntimeError(message)
+
+    for index, line in enumerate(lines):
+        if line.startswith(b'NATIVE VM limits '):
+            match = re.fullmatch(rb'NATIVE VM limits processes=(\d+) threads=(\d+)\n', line)
+            require(match is not None and limits is None and
+                    any(row.startswith(b'NATIVE VM pool ') for row in prefix) and
+                    not any(b'byte=101' in row for row in prefix),
+                    'invalid runtime limits observation')
+            limits = tuple(map(int, match.groups()))
+            require(limits[0] >= 7 and limits[1] >= 2, 'insufficient runtime admission budget')
+            continue
+        if b'byte=101' in line:
+            require(limits is not None, 'runtime limits missing before application')
+        require(line != b'AETHER DESKTOP VM PASS\n', 'completion before memory checkpoint')
+        prefix.append(line)
+        if line == b'NATIVE observation slot=6 generation=0 offset=16 byte=201\n':
+            cut = index + 1
+            break
+    if cut is None:
+        _observe_memory(b''.join(prefix), complete=False)
+        if complete:
+            raise RuntimeError('missing memory checkpoint')
+        return False
+    require(limits is not None and _observe_memory(b''.join(prefix), complete=True),
+            'memory checkpoint failed')
+    pool = int(re.search(rb'NATIVE VM pool pages=(\d+)', data)[1])
+    owner = []
+    launched = []
+    retired = False
+    executed = False
+    tids = set()
+    touches = set()
+    helper_checked = False
+    terminal = set()
+    released = set()
+    finished = False
+    for raw in lines[cut:]:
+        line = raw.rstrip(b'\n')
+        if line.startswith(b'NATIVE observation '):
+            match = re.fullmatch(rb'NATIVE observation slot=(\d+) generation=(\d+) offset=(\d+) byte=(\d+)', line)
+            require(match is not None, 'invalid runtime observation')
+            slot, generation, offset, value = map(int, match.groups())
+            if slot == 6:
+                expected = (207, 208, 209, 210)
+                require(generation == 0 and offset == (3 + len(owner)) * 8 and
+                        len(owner) < len(expected) and value == expected[len(owner)],
+                        'unexpected runtime supervisor stage')
+                if value == 208:
+                    require(launched == list(RUNTIME_LAUNCHES), 'six applications not admitted')
+                if value == 209:
+                    require(retired and executed, 'replacement not confirmed before stale-grant check')
+                if value == 210:
+                    require(released == set(RUNTIME_LAUNCHES) and helper_checked,
+                            'runtime completed before all helpers reclaimed')
+                owner.append(value)
+            else:
+                require((slot, generation, offset, value) == (2, 3, 0, 141) and
+                        owner == [207, 208, 209] and len(tids) == 3 and
+                        touches == set(HELPER_TOUCHES) and not helper_checked,
+                        'thread checks incomplete or duplicated')
+                helper_checked = True
+        elif line.startswith(b'NATIVE VM launch '):
+            match = re.fullmatch(rb'NATIVE VM launch slot=(\d+) generation=(\d+)', line)
+            require(match is not None and owner == [207] and len(launched) < 6,
+                    'launch outside authorized admission stage')
+            key = tuple(map(int, match.groups()))
+            require(key == RUNTIME_LAUNCHES[len(launched)], 'wrong dynamic launch identity')
+            launched.append(key)
+        elif line.startswith(b'NATIVE VM exec '):
+            require(line == b'NATIVE VM exec slot=2 generation=3' and
+                    owner == [207, 208] and retired and not executed,
+                    'replacement outside checked image stage')
+            executed = True
+        elif line.startswith(b'NATIVE VM thread '):
+            match = re.fullmatch(rb'NATIVE VM thread slot=2 tid=(\d+)', line)
+            require(match is not None and owner == [207, 208, 209] and not helper_checked,
+                    'thread outside published helper')
+            tid = int(match[1])
+            require(tid > 0 and tid not in tids and len(tids) < 3, 'invalid or reused live TID')
+            needed = set(HELPER_TOUCHES[:2] if not tids else HELPER_TOUCHES)
+            require(needed <= touches, 'thread admitted before its stack and TLS were committed')
+            tids.add(tid)
+        elif line.startswith(b'NATIVE VM fault '):
+            match = re.fullmatch(rb'NATIVE VM fault slot=2 page=([0-9a-f]+)', line)
+            require(match is not None and owner == [207, 208, 209] and not helper_checked,
+                    'helper fault outside published image')
+            page = int(match[1], 16)
+            require(page in HELPER_TOUCHES and page not in touches, 'unexpected helper memory fault')
+            touches.add(page)
+        elif line.startswith(b'NATIVE terminal '):
+            match = re.fullmatch(rb'NATIVE terminal slot=(\d+) generation=(\d+) kind=1 detail=0', line)
+            require(match is not None and owner == [207, 208, 209], 'unexpected runtime terminal')
+            key = tuple(map(int, match.groups()))
+            require(key in launched and key not in terminal and (key != (2, 3) or helper_checked),
+                    'stale or premature helper terminal')
+            terminal.add(key)
+        elif line.startswith(b'NATIVE VM release '):
+            match = re.fullmatch(rb'NATIVE VM release slot=(\d+) free=(\d+)', line)
+            require(match is not None, 'invalid runtime release')
+            slot, free = map(int, match.groups())
+            require(0 <= free <= pool, 'runtime release outside physical capacity')
+            if owner == [207, 208]:
+                require(slot == 2 and not retired and not executed and free < pool,
+                        'invalid image retirement')
+                retired = True
+            else:
+                require(owner == [207, 208, 209], 'release outside live helpers')
+                key = next((key for key in launched if key[0] == slot), None)
+                require(key in terminal and key not in released, 'release before valid terminal')
+                require(free == pool if len(released) == 5 else free < pool,
+                        'runtime frames not fully reclaimed')
+                released.add(key)
+        elif line.startswith((b'NATIVE VM ', b'NATIVE fault ')):
+            raise RuntimeError('unexpected runtime memory or authority event')
         elif line == b'AETHER DESKTOP VM PASS':
-            limits = dict(BASE_TOUCHES)
-            if pool is not None and pool > 43520:
-                limits[(1, 0x1a0ff000)] = 1
-            require(not finished and pool is not None and touches == limits and faults == 4 and
-                    forks == list(CHILDREN) and len(released) == 4 and
-                    all(stages[key] == values for key, values in expected.items()),
-                    'incomplete VM completion')
+            require(not finished and owner == [207, 208, 209, 210] and
+                    released == set(RUNTIME_LAUNCHES) and len(tids) == 3 and helper_checked,
+                    'incomplete runtime completion')
             finished = True
     if complete and not finished:
         raise RuntimeError('missing VM completion')
@@ -430,9 +569,14 @@ def compare(small, large):
              for data in (first_data, second_data)]
     if pools[1] <= 43520:
         raise ValueError('larger guest did not exceed the former memory ceiling')
+    counts = [tuple(map(int, re.search(rb'NATIVE VM limits processes=(\d+) threads=(\d+)', data).groups()))
+              for data in (first_data, second_data)]
+    if counts[1][0] <= counts[0][0]:
+        raise ValueError('larger guest did not increase the process budget')
     if pools[1] <= pools[0]:
         raise ValueError('larger guest did not provide more application pages')
-    print('PASS RAM capacity increased from ' + str(pools[0]) + ' to ' + str(pools[1]) + ' pages')
+    print('PASS RAM capacity increased from ' + str(pools[0]) + ' to ' + str(pools[1]) +
+          ' pages and process budget from ' + str(counts[0][0]) + ' to ' + str(counts[1][0]))
 
 
 def main():
