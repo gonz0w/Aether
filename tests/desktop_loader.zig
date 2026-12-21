@@ -8,12 +8,23 @@ const session = @import("kernel/native_fs_session.zig");
 const Channel = @import("kernel/native_channel.zig").Channel;
 const memory = @import("kernel/native_memory.zig");
 const FsRoles = @import("kernel/arch/x86_64/native_fs_roles.zig");
-const arena = memory.Arena(FsRoles.desktop_pages);
+const arena = memory.Arena(8192);
 const service_memory = true;
 const supervised = true;
 var deferred_pages: usize = 0;
 const Desktop = @import("kernel/arch/x86_64/desktop_frames.zig");
-const pool_plan = @import("kernel/arch/x86_64/backing_geometry.zig").Plan{ .physical = 0x100000 };
+const Storage = struct {
+    pub fn frame(_: *@This(), ordinal: usize) u64 {
+        return 0x100000 + ordinal * 4096;
+    }
+    pub fn index(_: *@This(), physical: u64) !usize {
+        if (physical < 0x100000 or physical % 4096 != 0) return error.Invalid;
+        return (physical - 0x100000) / 4096;
+    }
+};
+var storage: Storage = .{};
+var anon_leaves: []u64 = undefined;
+var anon_stride: usize = 0;
 var frames: Desktop.Frames = .{};
 const vm_probe = false;
 const nx = memory.nx;
@@ -78,8 +89,8 @@ const State = struct {
     root: [1]u64 = .{0},
     pdpt: [1]u64 = .{0},
     pd: [512]u64 = @splat(0),
-    pts: [memory.desktop_table_capacity][512]u64 = @splat(@splat(0)),
-    pt_index: [memory.desktop_table_capacity]usize = @splat(0),
+    pts: [memory.table_capacity][512]u64 = @splat(@splat(0)),
+    pt_index: [memory.table_capacity]usize = @splat(0),
     pt_count: usize = 0,
     count: usize = 0,
     execution: Execution = .{},
@@ -108,16 +119,25 @@ const State = struct {
         return arena.used(s.pages);
     }
     fn available(_: *const State) usize {
-        return frames.free - deferred_pages;
+        return frames.free - deferred_pages - frames.duplicates;
     }
     fn claim(s: *State, slot: usize) void {
         if (s.shared()) {
-            frames.claim(pool_plan, backingOwner(s), slot);
+            frames.claim(&storage, backingOwner(s), slot);
             @memset(&s.backing[slot], 0);
         }
     }
     fn release(s: *State, slot: usize) void {
-        frames.release(pool_plan, backingOwner(s), slot);
+        frames.release(&storage, backingOwner(s), slot);
+    }
+    fn anonLeaf(s: *State, address: usize) *u64 {
+        const owner = backingOwner(s);
+        return &anon_leaves[(owner - 1) * anon_stride + (address - memory.base) / 4096];
+    }
+    fn attachAnon(_: *State, _: usize) void {}
+    fn invalidate(_: *[4096]u8) void {}
+    fn snapshot(s: *State, source: *const State, i: usize) void {
+        @memcpy(&s.backing[i], &source.backing[i]);
     }
     // DESKTOP_METHODS
     fn records(s: *State) []memory.Page {
@@ -172,7 +192,7 @@ fn phys(p: anytype) u64 {
     return @intFromPtr(p);
 }
 fn backingFrame(s: *const State, i: usize) u64 {
-    return phys(&s.backing[i]);
+    return if (s.shared()) frames.frame(backingOwner(s), i) else phys(&s.backing[i]);
 }
 fn memoryAlias(_: *State, _: usize, _: bool) void {}
 fn flushMemory() void {}
@@ -305,11 +325,11 @@ fn checkAnonymous(s: *State) void {
     require(response == base and frames.free == before and deferred_pages == 3);
     require(byte(s, base, false) == null and !desktopPageFault(6, base));
     const slot = s.count - 3;
-    const t = std.mem.indexOfScalar(usize, s.pt_index[0..s.pt_count], base / memory.leaf_span).?;
-    const hint = s.pts[t][0];
-    s.pts[t][0] = hint + 4096;
+    const leaf = s.anonLeaf(base);
+    const hint = leaf.*;
+    leaf.* = hint + 4096;
     require(!desktopPageFault(4, base));
-    s.pts[t][0] = hint;
+    leaf.* = hint;
     require(desktopPageFault(4, base) and byte(s, base, false).?.* == 0);
     require(!desktopPageFault(6, base) and byte(s, base, true) == null);
     request = .{ .rax = 0x22002, .rdi = s.memory_cap, .rsi = base, .rdx = 3 * 4096, .r10 = 3 };
@@ -330,8 +350,17 @@ fn arguments(init: std.process.Init, name: []const u8) ![512]u8 {
     return bytes[0..512].*;
 }
 pub fn main(init: std.process.Init) !void {
-    frames.init(Desktop.initial + 4096);
     const alloc = init.arena.allocator();
+    const total = 45500;
+    anon_stride = (total + 511) / 512 * 512;
+    const unused = try alloc.alloc(u32, total);
+    const refs = try alloc.alloc(u16, total);
+    @memset(refs, 0);
+    const leaves = try alloc.alloc(u64, anon_stride * FsRoles.process_count);
+    @memset(leaves, 0);
+    anon_leaves = try alloc.alloc(u64, anon_stride * FsRoles.process_count);
+    @memset(anon_leaves, 0);
+    frames.init(total, unused, refs, leaves);
     const bundle = try std.Io.Dir.cwd().readFileAlloc(init.io, "test-envelope", alloc, .limited(session.desktop_envelope_limit));
     const parsed = try session.parseDesktop(bundle);
     if (session.parseApplication(bundle)) |_| return error.OrdinaryAccepted else |_| {}
@@ -383,7 +412,7 @@ pub fn main(init: std.process.Init) !void {
     checkAnonymous(parent);
     parent.frozen = true;
     parent.freeze_sequence = 1;
-    const fork = Frame{ .rax = 0x23006, .rdi = 0xa001, .rsi = handle(1), .rdx = 2, .r10 = 1, .r8 = channels[2].cap(0), .r9 = channels[3].cap(1) };
+    const fork = Frame{ .rax = 0x23006, .rdi = 0xa001, .rsi = handle(1), .rdx = 0, .r10 = 1, .r8 = channels[2].cap(0), .r9 = channels[3].cap(1) };
     require(desktopOperationAllowed(&fork));
     const remaining = frames.free;
     frames.free = parent.committed() - 1 + deferred_pages;
@@ -392,7 +421,25 @@ pub fn main(init: std.process.Init) !void {
     require(parent.available() == parent.committed() - 1);
     frames.free = remaining;
     _ = copyOperation(&fork);
-    require(deferred_pages == 2 and frames.free == remaining - (parent.committed() - 1));
+    require(deferred_pages == 2 and frames.free == remaining);
+    require(frames.duplicates == parent.committed() - 1);
+    for (parent.pages[0..parent.count], 0..) |page, i| {
+        if (page.address == 0 or page.deferred) continue;
+        require(backingFrame(parent, i) == backingFrame(child, i));
+        require(frames.count(&storage, 1, i) == 2);
+        require(frames.count(&storage, 2, i) == 2);
+        if (page.flags & 2 != 0) {
+            require(parent.userLeaf(page).* & 2 == 0);
+            require(child.userLeaf(page).* & 2 == 0);
+        }
+    }
+    // Actual user write faults split sharing before instruction retry.
+    active = 1;
+    require(!desktopPageFault(7, service_image.entry));
+    require(desktopPageFault(7, first_touch));
+    require(frames.free == remaining - 1 and frames.duplicates == parent.committed() - 2);
+    require(byte(child, first_touch, false).?.* == 0x5a);
+    active = 6;
     require(byte(child, memory.base, false).?.* == 0x41);
     require(byte(child, memory.base + 4096, false) == null);
     require(response == handle(2) and child.admitted and !parent.frozen);
@@ -413,6 +460,11 @@ pub fn main(init: std.process.Init) !void {
     _ = execOperation(&invalid);
     require(response == -9 and child.frozen and child.image_commit.sequence == 0);
     checkFork(parent, child);
+    const before_kernel_write = frames.free;
+    byte(child, memory.base, true).?.* = 0x99;
+    require(frames.free == before_kernel_write - 1);
+    require(byte(parent, memory.base, false).?.* == 0x41);
+    require(byte(child, memory.base, false).?.* == 0x99);
     byte(child, first_touch, true).?.* = 0x99;
     require(byte(parent, first_touch, false).?.* == 0x5a);
     _ = execOperation(&exec);

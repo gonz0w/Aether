@@ -48,7 +48,6 @@ pub const application_backing_pages = 8192 + process_count * application_pages +
 pub const desktop_owner_stack_pages = 16;
 pub const desktop_owner_stack_top = 0x802000;
 pub const desktop_owner_stack_base = desktop_owner_stack_top - desktop_owner_stack_pages * 4096;
-pub const desktop_pages = 40960;
 pub const mawk_owner_pages = 192;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {

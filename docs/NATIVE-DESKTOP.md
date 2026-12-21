@@ -31,21 +31,16 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
   -Dnative-fs-application-profile=true -Dnative-desktop=true
 ```
 
-The kernel validates the complete boot memory map and selects the largest
-page-aligned usable extent between 1 MiB and 4 GiB. It needs at least
-64 MiB contiguous. It adds half the surplus in whole pages, up to the
-capacity of the kernel's sparse mappings. Fragmented and high RAM do not
-contribute to this pool.
+The kernel validates the complete boot memory map and collects page-aligned
+usable ranges above 1 MiB, including fragmented memory above 4 GiB. The
+supervisor reserves 128 contiguous pages, and the engine reserves 8,192 pages
+across the usable ranges. Half the remaining pages are retained as system
+headroom. Application frames, ledgers and page tables share the other half.
+The former fixed 40,960-frame application ceiling no longer applies. The
+supervisor mappings and metadata share an architectural 512 GiB virtual window.
+Five application slots share the resulting pool, with no guaranteed per-slot
+share. The host loader fixture uses 45,500 frames.
 
-The engine keeps 8,192 frames and the Owner keeps 128 in the original
-64 MiB. Five application slots draw from the other 8,064 frames plus the
-extension. This provides 31.5 to 160 MiB (40,960 frames) for applications.
-All slots can use idle capacity. No slot has a guaranteed share.
-
-The host loader uses a 12,160-frame example. The manager used 994 pages.
-After three stack faults, two anonymous pages and replacement of a private
-child with the 93-page module, 11,068 pages remained available. Each
-image count includes a 16-page startup stack.
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
 Page tables, virtual ranges and process slots remain bounded.
@@ -78,7 +73,7 @@ The initial stack is eager. Its 8 MiB virtual range does not guarantee
 A desktop application reserves virtual addresses, page-table space and
 one unit of capacity per page at mmap time. Query `0x22000` reports
 unreserved capacity in RAX. This equals free physical frames minus
-untouched reservations. The total in R8 is the boot-sized application
+untouched reservations and credits held for shared frame copies. The total in R8 is the boot-sized application
 pool. Other mappings or processes can consume the remaining capacity
 between calls. Over-budget requests return ENOMEM without publication.
 
@@ -88,13 +83,14 @@ fetch or access to PROT_NONE cannot allocate a frame. Protection can
 change before or after first access. Kernel copies require resident user
 buffers, so callers must touch new buffers before passing them to syscalls.
 
-Fork reserves the child's full commitment before publication. It copies
-resident data privately and leaves untouched pages absent in the child.
-Exec can reuse the outgoing image's capacity after detachment. Unmap,
-replacement and reclamation cancel unused reservations and scrub and
-verify resident pages before returning their frames. Translation flushes
-precede reuse. General VM objects and copy-on-write remain under
-[VM-01](https://github.com/gonz0w/Aether/issues/31).
+Fork reserves the child's full commitment before publication. Resident
+frames, including read-only pages, are shared with write-protected translations
+while each process retains its logical permissions. A permitted user or kernel
+write creates a private frame. Untouched anonymous pages remain absent in the
+child. Exec can reuse outgoing capacity after detachment. Unmap, replacement
+and reclamation cancel unused reservations. The last reference to a resident
+frame is scrubbed and verified before reuse. Translation flushes precede reuse.
+General VM objects remain under [VM-01](https://github.com/gonz0w/Aether/issues/31).
 
 ## Launch contract
 
@@ -107,7 +103,12 @@ The Owner adapter in
 `sys-init/prototypes/native-filesystem-session/desktop_exec.rs` packs
 512-byte argument records for a first-generation manager in slot 1
 (`0x23002`) and module replacement in its copied child in slot 2
-(`0x23006`, then `0x23007`). Each process needs a fresh Owner RPC pair.
+(`0x23006`, then `0x23007`). Each process needs a fresh Owner RPC pair. A
+supervisor copy request with destination zero selects an available application
+slot from 2 through 5. The source must be frozen with its current token, and
+each child needs a fresh channel pair. Reclaimed slots can be reused with a new
+generation. Exhausted generations are refused. Module replacement remains
+limited to image `0xc002`.
 The manager starts on display `:0` with a module path and a StartFunction
 for FvwmMFL. The module receives its path, write FD, read FD, `none`,
 window and context in lowercase hexadecimal. The integrated test uses
@@ -163,6 +164,7 @@ partial updates, private copies and clean replacement. To verify the memory
 planner, startup contract, Owner mapping and stack inspector separately, run
 
 ```sh
+zig test kernel/desktop_vm_tests.zig
 zig test kernel/boot_backing.zig
 zig test kernel/arch/x86_64/backing_pool.zig
 zig test kernel/native_memory.zig
@@ -195,15 +197,12 @@ The probe selects `-Dnative-desktop-vm-probe=true` with the desktop profile.
 Each boot uses one TCG CPU, disposable firmware variables, no network and
 no data disk. The harness allows 60 seconds per boot. It requires the
 same kernel and workload with higher application capacity on the larger
-guest. The two processes run concurrently on the single CPU.
-
-The probe checks stack faults, sparse first access, refusal, unmap and
-zeroed reuse. After private copy the supervisor must see both parent and
-child parked after writing the same virtual addresses. They check their
-distinct data after thaw. A guard read and a protected read must each
-terminate with status 142. The supervisor checks both stale handles.
-The kernel requires every frame and reservation returned before reporting
-`AETHER DESKTOP VM PASS`.
+guest. The probe runs multiple processes on the single CPU. It checks stack faults,
+sparse access, refusal, unmap and zeroed reuse. Three forks exercise concurrent
+children, inherited data, independent writes, slot recycling and generation
+changes. A larger guest also exercises a 161 MiB reservation. Guard and
+protected reads must terminate, stale handles must be refused, and all frames
+and reservations must return before `AETHER DESKTOP VM PASS`.
 
 ## Remaining integration
 

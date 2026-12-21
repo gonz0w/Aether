@@ -1,102 +1,114 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Local desktop frame pool. Each process has a sparse kernel window.
-// Its PTE is the only alias and records the frame backing a ledger slot.
+// Each PTE is supervisor-only and records the frame backing a ledger slot.
 const std = @import("std");
-const geometry = @import("backing_geometry.zig");
 const roles = @import("native_fs_roles.zig");
-const Table = [512]u64;
-pub const first = 8192;
-pub const initial = geometry.pages - first - 128;
-pub const capacity = roles.desktop_pages;
-const tables = (capacity + 511) / 512;
-comptime {
-    if (geometry.leaves + roles.process_count * tables > 512 or
-        first + capacity + 128 > std.math.maxInt(u16))
-        @compileError("desktop frame window exceeds mapping or index capacity");
-}
-
-pub fn alias(owner: usize) usize {
-    std.debug.assert(roles.process(owner));
-    return geometry.base + geometry.bytes + (owner - 1) * tables * 512 * geometry.page;
-}
-
 pub const Frames = struct {
-    leaves: [roles.process_count][tables]Table align(4096) = @splat(@splat(@splat(0))),
-    unused: [capacity]u16 = undefined,
+    leaves: []u64 = undefined,
+    refs: []u16 = undefined,
+    unused: []u32 = undefined,
+    recycled: usize = 0,
+    next: usize = 0,
     free: usize = 0,
     total: usize = 0,
+    duplicates: usize = 0,
 
-    pub fn init(self: *Frames, total: usize) void {
-        std.debug.assert(self.free == 0 and self.total == 0 and total >= initial and total <= capacity);
-        for (self.unused[0..total], 0..) |*slot, i| {
-            const ordinal = total - 1 - i;
-            // Leave the original supervisor reservation at its fixed location.
-            slot.* = @intCast(first + ordinal + (if (ordinal >= initial) @as(usize, 128) else 0));
-        }
-        self.total = total;
-        self.free = total;
+    // Bind only. Zero-filled storage becomes accessible on native CR3.
+    pub fn init(self: *Frames, total: usize, unused: []u32, refs: []u16, leaves: []u64) void {
+        std.debug.assert(total > 0 and total <= std.math.maxInt(u32) and
+            unused.len == total and refs.len == total and leaves.len == roles.process_count * std.mem.alignForward(usize, total, 512));
+        self.* = .{ .total = total, .free = total, .unused = unused, .refs = refs, .leaves = leaves };
     }
-
     pub fn entry(self: *Frames, owner: usize, slot: usize) *u64 {
-        std.debug.assert(roles.process(owner) and slot < capacity);
-        return &self.leaves[owner - 1][slot / 512][slot % 512];
+        std.debug.assert(roles.process(owner) and slot < self.total);
+        return &self.leaves[(owner - 1) * (self.leaves.len / roles.process_count) + slot];
     }
-
-    pub fn claim(self: *Frames, plan: geometry.Plan, owner: usize, slot: usize) void {
-        const pte = self.entry(owner, slot);
-        std.debug.assert(pte.* == 0 and self.free > 0);
+    pub fn claim(self: *Frames, storage: anytype, owner: usize, slot: usize) void {
+        const leaf = self.entry(owner, slot);
+        std.debug.assert(leaf.* == 0 and self.free > 0);
+        const index: usize = if (self.recycled > 0) blk: {
+            self.recycled -= 1;
+            break :blk self.unused[self.recycled];
+        } else blk: {
+            self.next += 1;
+            break :blk self.next - 1;
+        };
+        std.debug.assert(self.refs[index] == 0);
+        self.refs[index] = 1;
         self.free -= 1;
-        const physical = plan.physical + @as(u64, self.unused[self.free]) * geometry.page;
-        std.debug.assert(physical < 1 << 32);
-        pte.* = physical | 3 | (@as(u64, 1) << 63);
+        leaf.* = storage.frame(index) | 3 | (@as(u64, 1) << 63);
     }
-
     pub fn frame(self: *Frames, owner: usize, slot: usize) u64 {
         const value = self.entry(owner, slot).*;
         std.debug.assert(value & 1 != 0);
         return value & 0x000f_ffff_ffff_f000;
     }
 
-    // User translation detached and page scrubbed. The caller invalidates
-    // the local alias before any allocation or dispatch can intervene.
-    pub fn release(self: *Frames, plan: geometry.Plan, owner: usize, slot: usize) void {
-        const index = (self.frame(owner, slot) - plan.physical) / geometry.page;
-        std.debug.assert(self.free < self.total and
-            ((index >= first and index < first + initial) or
-                (index >= geometry.pages and index < geometry.pages + self.total - initial)));
+    pub fn count(self: *Frames, storage: anytype, owner: usize, slot: usize) usize {
+        return self.refs[storage.index(self.frame(owner, slot)) catch unreachable];
+    }
+    pub fn share(self: *Frames, storage: anytype, source: usize, owner: usize, slot: usize) void {
+        const index = storage.index(self.frame(source, slot)) catch unreachable;
+        const leaf = self.entry(owner, slot);
+        const parent = self.entry(source, slot);
+        std.debug.assert(self.refs[index] > 0 and self.refs[index] < roles.process_count and leaf.* == 0);
+        self.refs[index] += 1;
+        self.duplicates += 1;
+        parent.* &= ~@as(u64, 2);
+        leaf.* = parent.*;
+    }
+    // Caller detached the user translation and scrubbed any last reference.
+    pub fn release(self: *Frames, storage: anytype, owner: usize, slot: usize) void {
+        const index = storage.index(self.frame(owner, slot)) catch unreachable;
         self.entry(owner, slot).* = 0;
-        self.unused[self.free] = @intCast(index);
+        self.refs[index] -= 1;
+        if (self.refs[index] != 0) {
+            self.duplicates -= 1;
+            return;
+        }
+        self.unused[self.recycled] = @intCast(index);
+        self.recycled += 1;
         self.free += 1;
     }
 };
 
-test "desktop consumes its RAM-sized pool and returns frames across applications" {
-    const plan = try geometry.Plan.init(0x100000, geometry.bytes, 0xffff800000100000);
-    const pool = try std.testing.allocator.create(Frames);
-    defer std.testing.allocator.destroy(pool);
-    try std.testing.expect(alias(1) + capacity * 4096 <= alias(2));
-    for ([_]usize{ initial, initial + 1, capacity }) |total| {
-        pool.* = .{};
-        pool.init(total);
-        try std.testing.expectEqual(total, pool.total);
-        for (0..total) |i| {
-            pool.claim(plan, 1, i);
-            const expected = first + i + (if (i >= initial) @as(usize, 128) else 0);
-            try std.testing.expectEqual(plan.physical + expected * geometry.page, pool.frame(1, i));
-            try std.testing.expect(pool.entry(1, i).* & 3 == 3);
-            try std.testing.expect(pool.entry(1, i).* & (@as(u64, 1) << 63) != 0);
+test "three shares, split credit, last-reference recycling beyond 160 MiB" {
+    const backing = struct {
+        fn frame(_: @This(), i: usize) u64 {
+            return 0x100000000 + i * 4096;
         }
-        try std.testing.expectEqual(0, pool.free);
-        const moved = pool.frame(1, total - 1);
-        pool.release(plan, 1, total - 1);
-        pool.claim(plan, 2, 6);
-        try std.testing.expectEqual(moved, pool.frame(2, 6));
-        try std.testing.expectEqual(0, pool.entry(1, total - 1).*);
-        try std.testing.expectEqual(0, pool.free);
-        pool.release(plan, 2, 6);
-        for (0..total - 1) |i| pool.release(plan, 1, i);
-        try std.testing.expectEqual(total, pool.free);
-        for (&pool.leaves) |window| for (window) |table| for (table) |pte|
-            try std.testing.expectEqual(0, pte);
-    }
+        fn index(_: @This(), address: u64) !usize {
+            return (address - 0x100000000) / 4096;
+        }
+    }{};
+    const n = 45056;
+    const allocator = std.testing.allocator;
+    const stack = try allocator.alloc(u32, n);
+    defer allocator.free(stack);
+    const refs = try allocator.alloc(u16, n);
+    defer allocator.free(refs);
+    const leaves = try allocator.alloc(u64, n * roles.process_count);
+    defer allocator.free(leaves);
+    @memset(refs, 0);
+    @memset(leaves, 0);
+    var pool = Frames{};
+    pool.init(n, stack, refs, leaves);
+    for (0..n - 2) |i| pool.claim(backing, 1, i);
+    const k = n - 3;
+    pool.share(backing, 1, 2, k);
+    pool.share(backing, 2, 3, k);
+    try std.testing.expectEqual(pool.free, pool.duplicates);
+    for (1..4) |owner| try std.testing.expect(pool.entry(owner, k).* & 3 == 1);
+    pool.release(backing, 2, k);
+    pool.claim(backing, 2, k);
+    try std.testing.expect(pool.frame(1, k) != pool.frame(2, k));
+    try std.testing.expectEqual(2, pool.count(backing, 3, k));
+    pool.release(backing, 1, k);
+    pool.release(backing, 2, k);
+    pool.release(backing, 3, k);
+    try std.testing.expectEqual(0, pool.duplicates);
+    for (0..k) |i| pool.release(backing, 1, i);
+    for (0..n) |i| pool.claim(backing, 1, i);
+    try std.testing.expectEqual(0, pool.free);
+    for (refs) |r| try std.testing.expectEqual(1, r);
 }

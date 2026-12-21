@@ -5,59 +5,75 @@ freestanding workload for the opt-in desktop VM probe kernel. It uses Clang,
 LLD and llvm-objcopy 21 from the local Homebrew installation. The builder
 refuses to replace an existing output and never launches QEMU.
 
-The supervisor uses the existing channel factory and packed launch record to
-start application slot 1. The engine is a valid tiny ELF that exits if launched.
+The supervisor uses the channel factory and packed launch record to start
+application slot 1. The engine is a valid tiny ELF that exits if launched.
 Its role is framing only in this workload.
 
-The application reads its memory capability from the actual startup auxiliary
-vector, accesses absent stack pages at both ends of the extension, and checks
-zero fill and write/readback. It reserves 2,048 anonymous pages and accesses
-only the first and last. Reservation consumes capacity. First access commits
-physical pages without consuming further capacity. The probe checks the free
-count before and after access, rejects a request above the remaining capacity,
-unmaps, verifies restored capacity and remaps at the same address. A fresh read
-must return zero.
+The application reads its memory capability from the startup auxiliary vector,
+accesses absent stack pages at both ends of the extension, and checks zero fill
+and write/readback. It reserves 2,048 anonymous pages and touches only the first
+and last. It verifies capacity accounting, refusal above available capacity,
+unmap and zeroed reuse. When the initial free capacity exceeds 43,520 pages,
+it also reserves 161 MiB, checks its last page at `0x1a0ff000`, verifies unchanged
+capacity on touch and unmaps it before the ordinary 8 MiB workload.
 
-The remapped first page contains `0x55`. The following pages remain untouched.
-The application parks through the ordinary freeze operation. The supervisor
-observes token 1 and privately copies it into slot 2 using fresh channels.
-The copied child captures its new memory capability from the fork return
-register. The copy contains 21 resident pages and 2,047 reserved anonymous pages
-with no backing yet.
+The remapped first page contains `0x55` and the following pages remain untouched.
+The parent parks. The supervisor observes token 1 and requests a dynamic fork
+with destination zero and fresh channels. The kernel chooses slot 2, generation
+1. The fork initially shares 21 resident pages and preserves 2,047 deferred
+anonymous pages. Both processes verify inherited data and write distinct values
+at the first two anonymous addresses. They park again.
 
-Both processes write distinct values at the same two virtual addresses, then
-park again. The supervisor observes parent token 2 and child token 1 before
-thawing either process. After thaw, each process checks that its own values and
-stack data survived the other process's writes. The parent reads the lower
-stack guard at `0x0780ffff`. The child applies PROT_NONE to an untouched page
-at `0x10002000` and reads it. Both accesses must terminate with page-fault kind
-2 and status 142. The supervisor collects both, reclaims both, rejects both
-stale handles and requests completion.
+The supervisor waits for parent token 2 and child token 1, then dynamically
+forks the parent into slot 3, generation 1. This child verifies the current
+parent values before writing its own. The parent writes new values and parks
+with token 3. Once both children and the parent are parked, the supervisor
+emits 202 and thaws only the first child. That child verifies its values, applies
+PROT_NONE to an untouched page at `0x10002000` and reads it. The supervisor checks
+page-fault kind 2 and status 142, reclaims it and rejects the old handle.
+
+A third dynamic fork recycles slot 2 at generation 2. The supervisor checks the
+new handle and rejects the first generation handle again. The parent and new
+child verify inherited data, write distinct values and park. The supervisor
+observes parent token 4 and new child token 1, emits 203 and thaws all three
+survivors. Each verifies its private data after all competing writes. The parent
+reads the stack guard at `0x0780ffff`. Both surviving children protect and read
+their untouched `0x10002000` page. All four terminals must report kind 2 and
+status 142. The supervisor reclaims each process and rejects its stale handle.
+
+The application uses fork return PIDs 10, 11 and 17 for the parent and captures
+each child's new memory capability from the fork return register. Child slot 6
+is never selected because it belongs to the supervisor. Four channel pairs
+cover the initial admission and three forks.
 
 Eight-byte native observations identify completed checks. Their first bytes
-appear in the kernel serial log. The two processes may interleave within each
-phase.
+appear in the serial log. Parent offsets advance by eight bytes, with an extra
+eight-byte observation when the large reservation runs. Child offsets restart
+at zero for each generation.
 
-| Slot | Generation | Offset | Byte | Completed check |
-| --- | --- | --- | --- | --- |
-| 1 | 1 | 0 | 101 | Demand-zero stack reads and write/readback |
-| 1 | 1 | 8 | 102 | Sparse 2,048-page reservation and stable touch accounting |
-| 1 | 1 | 16 | 103 | Pressure refused without changing free capacity |
-| 1 | 1 | 24 | 104 | Unmap capacity restored and remapped page zeroed |
-| 1 | 1 | 32 | 105 | Parent wrote its private values |
-| 2 | 1 | 0 | 115 | Child wrote its private values |
-| 6 | 0 | 0 | 202 | Both processes observed parked after their writes |
-| 1 | 1 | 40 | 106 | Parent private values verified after thaw |
-| 2 | 1 | 8 | 116 | Child private values verified and untouched page protected |
-| 6 | 0 | 8 | 201 | Both expected faults collected and both processes reclaimed |
+| Process | Bytes in order | Completed checks |
+| --- | --- | --- |
+| Parent slot 1, generation 1 | 101, optional 108, 102, 103, 104 | Stack, optional 161 MiB, sparse mapping, pressure, zeroed reuse |
+| Parent slot 1, generation 1 | 105, 107, 109, 110 | Writes after each fork, final isolation check |
+| First child slot 2, generation 1 | 115, 116 | Private writes, isolation check before PROT_NONE fault |
+| Second child slot 3, generation 1 | 125, 126 | Inherited and private data, final isolation check |
+| Recycled child slot 2, generation 2 | 135, 136 | Inherited and private data, final isolation check |
+| Supervisor slot 6, generation 0 | 202, 203, 201 | First barrier, recycling barrier, all four reclaimed |
 
-Before the copy, permitted faults are stack pages `0x07fff000` and `0x07810000`,
-first mapping pages `0x10000000` and `0x107ff000`, and remapped `0x10000000`.
-After the copy each process faults on its own `0x10001000`. The guard and
-PROT_NONE faults must allocate no backing.
+The first barrier follows 105, 115, 107 and 125. Observation 116 and the first
+child's reclamation precede the third fork. The second barrier follows 109 and
+135. Final observations 110, 126 and 136 follow the second barrier and may
+interleave. Observation 201 follows all terminal collection and reclamation.
 
-The probe-only kernel completion additionally verifies its required accounting
-and prints `AETHER DESKTOP VM PASS`. Failure observations range from 221 through
-252 and end with an invalid instruction. The dedicated guest harness checks
-ordering, permitted interleaving, expected faults and completion. Building or
-parsing this envelope alone supplies no guest evidence.
+Initial allowed faults cover stack pages `0x07fff000` and `0x07810000`, optional
+large mapping page `0x1a0ff000`, the first mapping pages `0x10000000` and
+`0x107ff000`, and remapped `0x10000000`. Both processes fault on deferred
+`0x10001000` after the first fork. Later forks share both resident anonymous
+pages and writes require COW. Startup stack writes may require COW in
+`[0x08000000, 0x08010000)`. Guard and PROT_NONE faults allocate no backing.
+
+The probe-only kernel completion verifies its accounting and prints
+`AETHER DESKTOP VM PASS`. Failure observations use bytes 221 through 255 and
+end with an invalid instruction. The guest harness verifies phases, allowed
+interleaving, expected faults, generation changes and completion. Building this
+envelope alone supplies no guest evidence.

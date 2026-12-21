@@ -37,7 +37,7 @@ def build(output):
     if output.exists():
         raise ValueError('refusing to overwrite an existing payload')
     output.parent.mkdir(parents=True, exist_ok=True)
-    scratch = ROOT / '.tmp/probe425'
+    scratch = ROOT / '.tmp/probe427'
     scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
     with tempfile.TemporaryDirectory(dir=scratch) as temporary:

@@ -39,31 +39,6 @@ fn validate(entries: []const Entry) Error!void {
     }
 }
 
-// Retain half of the complete-page surplus for other system consumers.
-// The returned contiguous reservation includes the original service pool.
-pub fn selectDesktop(entries: []const Entry, extra_limit_bytes: u64) Error!Region {
-    try validate(entries);
-    if (extra_limit_bytes % page != 0) return error.Malformed;
-    const minimum = 64 * 1024 * 1024;
-    var best: ?Region = null;
-    var largest: u64 = 0;
-    for (entries) |entry| {
-        if (entry.kind != 0) continue;
-        const end = @min(high, entry.base + entry.length) & ~(page - 1);
-        const start = @max(low, entry.base);
-        const rounded = std.math.add(u64, start, page - 1) catch continue;
-        const base = rounded & ~(page - 1);
-        if (base >= end or minimum > end - base) continue;
-        const surplus = ((end - base - minimum) / page / 2) * page;
-        const candidate = Region{ .physical = base, .bytes = minimum + @min(surplus, extra_limit_bytes) };
-        if (end - base > largest) {
-            best = candidate;
-            largest = end - base;
-        }
-    }
-    return best orelse error.Exhausted;
-}
-
 // Only the initial Limine HHDM is used by the isolated probe. Native roots must
 // later install their own supervisor RW/NX aliases; this is not that binding.
 pub fn bootAlias(offset: u64, region: Region) Error!usize {
@@ -131,48 +106,85 @@ test "boot alias is canonical, bounded and cannot enter the kernel window" {
     }) |bad| try std.testing.expectError(error.Malformed, bootAlias(0xffff800000000000, bad));
 }
 
-test "desktop grows from usable RAM with page-rounded system headroom" {
-    const minimum = 64 * 1024 * 1024;
-    const small = [_]Entry{.{ .base = low, .length = minimum + 5 * page, .kind = 0 }};
-    try std.testing.expectEqualDeep(Region{ .physical = low, .bytes = minimum + 2 * page }, try selectDesktop(&small, 128 * 1024 * 1024));
-    const large = [_]Entry{.{ .base = low, .length = 512 * 1024 * 1024, .kind = 0 }};
-    try std.testing.expectEqual(minimum + 128 * 1024 * 1024, (try selectDesktop(&large, 128 * 1024 * 1024)).bytes);
-    try std.testing.expectEqual(minimum, (try selectDesktop(&large, 0)).bytes);
-    const rounded = [_]Entry{.{ .base = low + 1, .length = minimum + 6 * page - 1, .kind = 0 }};
-    try std.testing.expectEqualDeep(Region{ .physical = low + page, .bytes = minimum + 2 * page }, try selectDesktop(&rounded, 8 * page));
+// Scatter indices are reservation-local and carry no mapping authority.
+pub const Scatter = struct {
+    extents: [entry_limit]Region = undefined,
+    count: usize = 0,
+    total: usize = 0,
+    supervisor: Region = undefined,
+
+    pub fn frame(self: *const Scatter, ordinal: usize) Error!u64 {
+        if (ordinal >= self.total) return error.Exhausted;
+        var remaining = ordinal;
+        for (self.extents[0..self.count]) |region| {
+            const pages = region.bytes / page;
+            if (remaining < pages) return region.physical + remaining * page;
+            remaining -= @intCast(pages);
+        }
+        unreachable;
+    }
+    pub fn index(self: *const Scatter, physical: u64) Error!usize {
+        if (physical % page != 0) return error.Malformed;
+        var first: usize = 0;
+        for (self.extents[0..self.count]) |region| {
+            if (physical >= region.physical and physical - region.physical < region.bytes)
+                return first + @as(usize, @intCast((physical - region.physical) / page));
+            first += @intCast(region.bytes / page);
+        }
+        return error.Exhausted;
+    }
+};
+
+pub fn scatter(entries: []const Entry) Error!Scatter {
+    try validate(entries);
+    var result = Scatter{};
+    var supervisor = false;
+    for (entries) |entry| {
+        if (entry.kind != 0) continue;
+        const end = @min(@as(u64, 1) << 52, entry.base + entry.length) & ~(page - 1);
+        const start = @max(low, entry.base);
+        const rounded = std.math.add(u64, start, page - 1) catch continue;
+        const base = rounded & ~(page - 1);
+        if (base >= end) continue;
+        result.extents[result.count] = .{ .physical = base, .bytes = end - base };
+        result.count += 1;
+    }
+    std.mem.sort(Region, result.extents[0..result.count], {}, struct {
+        fn less(_: void, a: Region, b: Region) bool {
+            return a.physical < b.physical;
+        }
+    }.less);
+    for (result.extents[0..result.count]) |*region| {
+        if (!supervisor and region.bytes >= 128 * page) {
+            result.supervisor = .{ .physical = region.physical, .bytes = 128 * page };
+            region.physical += 128 * page;
+            region.bytes -= 128 * page;
+            supervisor = true;
+        }
+        result.total = std.math.add(usize, result.total, @intCast(region.bytes / page)) catch return error.Malformed;
+    }
+    if (!supervisor) return error.Exhausted;
+    return result;
 }
 
-test "desktop selects largest usable low region and rejects invalid complete maps" {
-    const minimum = 64 * 1024 * 1024;
+test "scatter uses fragmented high RAM without any contiguous 64 MiB requirement" {
     const entries = [_]Entry{
-        .{ .base = low, .length = minimum, .kind = 0 },
-        .{ .base = 256 * 1024 * 1024, .length = 2 * minimum, .kind = 0 },
-        .{ .base = 512 * 1024 * 1024, .length = 4 * minimum, .kind = 1 },
-        .{ .base = high, .length = 8 * minimum, .kind = 0 },
+        .{ .base = high, .length = 48 * 1024 * 1024, .kind = 0 },
+        .{ .base = low + 1, .length = 8 * page, .kind = 0 },
+        .{ .base = 32 * 1024 * 1024, .length = 48 * 1024 * 1024, .kind = 0 },
     };
-    const before = entries;
-    try std.testing.expectEqualDeep(Region{ .physical = entries[1].base, .bytes = minimum + minimum / 2 }, try selectDesktop(&entries, minimum));
-    try std.testing.expectEqualDeep(before, entries);
-    // The capacity cap must not make an earlier smaller region win.
-    const capped = [_]Entry{
-        .{ .base = low, .length = minimum + 4 * page, .kind = 0 },
-        .{ .base = 256 * 1024 * 1024, .length = 2 * minimum, .kind = 0 },
-    };
-    try std.testing.expectEqual(capped[1].base, (try selectDesktop(&capped, page)).physical);
-    const low_end = [_]Entry{.{ .base = high - minimum - 3 * page, .length = minimum + 8 * page, .kind = 0 }};
-    try std.testing.expectEqual(minimum + page, (try selectDesktop(&low_end, minimum)).bytes);
-    const insufficient = [_]Entry{.{ .base = low, .length = minimum - 1, .kind = 0 }};
-    try std.testing.expectError(error.Exhausted, selectDesktop(&insufficient, minimum));
-    for ([_]Entry{
-        .{ .base = low + page, .length = page, .kind = 1 },
-        .{ .base = high, .length = 0, .kind = 0 },
-        .{ .base = std.math.maxInt(u64), .length = page, .kind = 1 },
-    }) |bad| {
-        const mixed = [_]Entry{ entries[0], bad };
-        try std.testing.expectError(error.Malformed, selectDesktop(&mixed, minimum));
+    const plan = try scatter(&entries);
+    try std.testing.expectEqual(@as(usize, 24576 + 7 - 128), plan.total);
+    try std.testing.expectEqual(@as(u64, 32 * 1024 * 1024), plan.supervisor.physical);
+    for (0..plan.total) |i| {
+        const address = try plan.frame(i);
+        try std.testing.expectEqual(i, try plan.index(address));
+        try std.testing.expect(address < plan.supervisor.physical or address >= plan.supervisor.physical + plan.supervisor.bytes);
     }
-    try std.testing.expectError(error.Malformed, selectDesktop(&.{}, minimum));
-    try std.testing.expectError(error.Malformed, selectDesktop(&entries, 1));
-    const too_many = [_]Entry{entries[0]} ** (entry_limit + 1);
-    try std.testing.expectError(error.Malformed, selectDesktop(&too_many, minimum));
+    try std.testing.expectEqual(high + 48 * 1024 * 1024 - page, try plan.frame(plan.total - 1));
+    try std.testing.expectError(error.Exhausted, plan.frame(plan.total));
+    try std.testing.expectError(error.Exhausted, plan.index(plan.supervisor.physical));
+    try std.testing.expectError(error.Malformed, plan.index(low + 1));
+    try std.testing.expectError(error.Malformed, scatter(&.{ entries[0], entries[0] }));
+    try std.testing.expectError(error.Exhausted, scatter(&.{.{ .base = low, .length = page, .kind = 0 }}));
 }

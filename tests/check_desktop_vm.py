@@ -31,11 +31,11 @@ service-activation service-zpl-budget process-freeze process-copy process-exec
 signal-actions signal-public copy-signals runner-local parent-identity
 pipeline-capacity session-lifecycle fs-session fs-session-init fs-owner-data
 fs-owner-stack fs-application-profile desktop desktop-vm-probe'''.split()
-# Per-process stages remain ordered while the two runnable workers interleave.
-STAGES = {1: (101, 102, 103, 104, 105, 106), 2: (115, 116), 6: (202, 201)}
-TOUCHES = {(1, 0x7fff000): 1, (1, 0x7810000): 1,
-           (1, 0x10000000): 2, (1, 0x107ff000): 1,
-           (1, 0x10001000): 1, (2, 0x10001000): 1}
+# Process generations distinguish recycled slots in the dynamic fork probe.
+CHILDREN = ((2, 1), (3, 1), (2, 2))
+BASE_TOUCHES = {(1, 0x7fff000): 1, (1, 0x7810000): 1,
+                (1, 0x10000000): 2, (1, 0x107ff000): 1,
+                (1, 0x10001000): 1, (2, 0x10001000): 1}
 
 
 def digest(path):
@@ -159,89 +159,154 @@ def observe(data, complete=False):
         raise RuntimeError('guest serial exceeded output bound')
     pool = None
     touches = {}
-    stages = {slot: [] for slot in STAGES}
+    stages = {(1, 1): [], (6, 0): [], **{key: [] for key in CHILDREN}}
+    expected = {(1, 1): [101, 102, 103, 104, 105, 107, 109, 110],
+                (2, 1): [115, 116], (3, 1): [125, 126], (2, 2): [135, 136],
+                (6, 0): [202, 203, 201]}
+    generations = {1: 1, 6: 0}
     denied = []
     faults = 0
     released = []
-    copied = False
+    forks = []
+    cows = {}
+    cow_pages = set()
     finished = False
 
     def require(ok, message):
         if not ok:
             raise RuntimeError(message)
 
+    def seen(value):
+        return any(value in values for values in stages.values())
+
     for line in data[:data.rfind(b'\n') + 1].splitlines():
         if line.startswith(b'NATIVE VM pool '):
-            match = re.fullmatch(rb'NATIVE VM pool pages=(\d+)', line)
+            match = re.fullmatch(rb'NATIVE VM pool pages=(\d+) ranges=(\d+)', line)
             require(match is not None and pool is None, 'invalid pool observation')
             pool = int(match[1])
-            require(8064 <= pool <= 40960, 'pool outside supported capacity')
+            require(8064 <= pool < (1 << 20) and int(match[2]) >= 2,
+                    'pool lacks validated fragmented capacity')
+            if pool > 43520:
+                expected[(1, 1)].insert(1, 108)
+        elif line.startswith(b'NATIVE VM fork '):
+            match = re.fullmatch(rb'NATIVE VM fork slot=([23]) generation=([12]) shared=(\d+) reserved=(\d+)', line)
+            require(pool is not None and match is not None and len(forks) < 3, 'invalid dynamic fork')
+            slot, generation, resident, reserved = map(int, match.groups())
+            key = (slot, generation)
+            require(key == CHILDREN[len(forks)] and (resident, reserved) ==
+                    ((21, 2047) if not forks else (22, 2046)), 'incorrect child or fork accounting')
+            require(seen((104, 105, 107)[len(forks)]), 'fork before parent checkpoint')
+            if len(forks) == 1:
+                require(seen(115) and seen(105), 'second fork before private writes')
+            if len(forks) == 2:
+                require((2, 1) in released and seen(125) and seen(202), 'slot recycled before collection')
+            forks.append(key)
+            generations[slot] = generation
+        elif line.startswith(b'NATIVE VM cow '):
+            match = re.fullmatch(rb'NATIVE VM cow slot=([123]) generation=([12]) page=([0-9a-f]+)', line)
+            require(match is not None and forks, 'invalid COW observation')
+            slot, generation = int(match[1]), int(match[2])
+            page = int(match[3], 16)
+            key = (slot, generation)
+            require(generations.get(slot) == generation and key not in released,
+                    'COW used a stale process generation')
+            require(page in (0x10000000, 0x10001000) or 0x08000000 <= page < 0x08010000,
+                    'COW outside private data and stack')
+            require(page % 4096 == 0, 'unaligned COW page')
+            epoch = len(forks) if slot == 1 else CHILDREN.index(key) + 1
+            event = (key, page, epoch)
+            require(event not in cow_pages, 'duplicate COW in one fork generation')
+            cow_pages.add(event)
+            if page in (0x10000000, 0x10001000):
+                ident = (key, page)
+                cows[ident] = cows.get(ident, 0) + 1
+                maximum = len(forks) - (page == 0x10001000) if slot == 1 else 1
+                require(cows[ident] <= maximum, 'duplicate private COW')
         elif line.startswith(b'NATIVE VM fault '):
             match = re.fullmatch(rb'NATIVE VM fault slot=([12]) page=([0-9a-f]+)', line)
             require(pool is not None and match is not None, 'invalid demand-zero observation')
             key = (int(match[1]), int(match[2], 16))
+            limits = dict(BASE_TOUCHES)
+            if pool > 43520:
+                limits[(1, 0x1a0ff000)] = 1
             touches[key] = touches.get(key, 0) + 1
-            require(key in TOUCHES and touches[key] <= TOUCHES[key], 'unexpected page touch')
+            require(key in limits and touches[key] <= limits[key], 'unexpected page touch')
             if key[1] == 0x10001000:
-                require(copied and 202 not in stages[6], 'second page touched outside copy stage')
+                require(len(forks) == 1 and not seen(202), 'lazy page touched outside first fork')
             if key[0] == 2:
-                require(copied, 'child touched before private copy')
-        elif line.startswith(b'NATIVE VM copied '):
-            require(line == b'NATIVE VM copied reserved=2047 resident=21' and
-                    not copied and stages[1] == list(STAGES[1][:4]), 'invalid private copy accounting')
-            require(touches.get((1, 0x10000000)) == 2, 'copy lacks one resident anonymous page')
-            copied = True
+                require(generations.get(2) == 1, 'recycled child lost resident inheritance')
         elif line.startswith(b'NATIVE observation '):
-            match = re.fullmatch(rb'NATIVE observation slot=([126]) generation=(\d+) offset=(\d+) byte=(\d+)', line)
+            match = re.fullmatch(rb'NATIVE observation slot=([1236]) generation=(\d+) offset=(\d+) byte=(\d+)', line)
             require(pool is not None and match is not None, 'invalid probe observation')
             slot, generation, offset, value = map(int, match.groups())
-            prior = stages[slot]
-            require(generation == (0 if slot == 6 else 1) and offset == len(prior) * 8 and
-                    len(prior) < len(STAGES[slot]) and STAGES[slot][len(prior)] == value,
-                    'unexpected probe stage or failed assertion')
+            key = (slot, generation)
+            require(generations.get(slot) == generation and key in stages and key not in released,
+                    'stale observation generation')
+            prior = stages[key]
+            require(offset == len(prior) * 8 and len(prior) < len(expected[key]) and
+                    expected[key][len(prior)] == value, 'unexpected probe stage or failed assertion')
             if value == 101:
                 require(touches.get((1, 0x7fff000)) == 1 and touches.get((1, 0x7810000)) == 1,
                         'stack checks lack native faults')
+            if value == 108:
+                require(touches.get((1, 0x1a0ff000)) == 1, 'large map lacks final-page fault')
             if value == 102:
                 require(touches.get((1, 0x10000000)) == 1 and touches.get((1, 0x107ff000)) == 1,
-                        'sparse map lacks first and last native faults')
+                        'sparse map lacks first and last faults')
             if value == 104:
                 require(touches.get((1, 0x10000000)) == 2, 'replacement lacks zero-fill fault')
-            if value in (105, 115):
-                require(copied and touches.get((slot, 0x10001000)) == 1, 'private write lacks own fault')
+            if value in (105, 107, 109, 115, 125, 135):
+                phase = {105: 1, 107: 2, 109: 3, 115: 1, 125: 2, 135: 3}[value]
+                require(len(forks) == phase and cows.get((key, 0x10000000)) == (phase if slot == 1 else 1),
+                        'private write lacks generation-bound COW')
+                if phase == 1:
+                    require(touches.get((slot, 0x10001000)) == 1, 'private lazy write lacks fault')
+                else:
+                    require(cows.get((key, 0x10001000)) == (phase - 1 if slot == 1 else 1),
+                            'resident write lacks COW')
             if value == 202:
-                require(105 in stages[1] and 115 in stages[2], 'workers not both checked before thaw')
-            if value in (106, 116):
-                require(202 in stages[6], 'isolation checked before both workers parked')
+                require(seen(107) and seen(125) and seen(115), 'workers not checked before collection')
+            if value == 203:
+                require(seen(109) and seen(135) and len(forks) == 3, 'recycled process not checked')
+            if value == 116:
+                require(seen(202), 'first child not released by supervisor')
+            if value in (110, 126, 136):
+                require(seen(203), 'final isolation checked before all workers parked')
             if value == 201:
-                require(len(released) == 2, 'completion before both processes reclaimed')
+                require(len(released) == 4, 'completion before all generations reclaimed')
             prior.append(value)
         elif line.startswith(b'NATIVE VM denied '):
-            match = re.fullmatch(rb'NATIVE VM denied slot=([12]) address=([0-9a-f]+)', line)
+            match = re.fullmatch(rb'NATIVE VM denied slot=([123]) address=([0-9a-f]+)', line)
             require(match is not None, 'invalid denied fault')
             slot, address = int(match[1]), int(match[2], 16)
-            require(address == (0x780ffff if slot == 1 else 0x10002000) and
-                    slot not in denied and STAGES[slot][-1] in stages[slot] and
+            key = (slot, generations.get(slot))
+            require(key in expected and address == (0x780ffff if slot == 1 else 0x10002000) and
+                    key not in denied and expected[key][-1] in stages[key] and
                     faults == len(denied), 'unexpected guard or protection fault')
-            denied.append(slot)
+            denied.append(key)
         elif line.startswith(b'NATIVE fault '):
             require(re.fullmatch(rb'NATIVE fault vector=14 rip=[0-9a-f]+ error=4', line) is not None and
                     faults < len(denied), 'unexpected user fault')
             faults += 1
         elif line.startswith(b'NATIVE VM release '):
-            match = re.fullmatch(rb'NATIVE VM release slot=([12]) free=(\d+)', line)
+            match = re.fullmatch(rb'NATIVE VM release slot=([123]) free=(\d+)', line)
             require(pool is not None and match is not None, 'invalid release observation')
             slot, free = map(int, match.groups())
-            require(slot in denied and slot not in released and faults == len(denied),
-                    'reclaimed before expected terminal faults')
-            require(free == (pool if released else pool - 22), 'reclamation did not return resident capacity')
-            released.append(slot)
+            key = (slot, generations.get(slot))
+            require(key in denied and key not in released and faults == len(denied),
+                    'reclaimed before expected terminal fault')
+            require(free == pool if len(released) == 3 else 0 <= free < pool,
+                    'reclamation did not return all physical capacity')
+            released.append(key)
         elif line.startswith(b'NATIVE VM '):
             raise RuntimeError('unexpected VM observation')
         elif line == b'AETHER DESKTOP VM PASS':
-            require(not finished and pool is not None and touches == TOUCHES and faults == 2 and
-                    copied and len(released) == 2 and
-                    all(stages[slot] == list(expected) for slot, expected in STAGES.items()),
+            limits = dict(BASE_TOUCHES)
+            if pool is not None and pool > 43520:
+                limits[(1, 0x1a0ff000)] = 1
+            require(not finished and pool is not None and touches == limits and faults == 4 and
+                    forks == list(CHILDREN) and len(released) == 4 and
+                    all(stages[key] == values for key, values in expected.items()),
                     'incomplete VM completion')
             finished = True
     if complete and not finished:
@@ -361,8 +426,10 @@ def compare(small, large):
     for name in ('install/bin/aether', 'native-c.bin', 'code.fd', 'vars-seed.fd'):
         if first['files'][name] != second['files'][name]:
             raise ValueError('RAM comparison needs matching kernel, probe and firmware')
-    pools = [int(re.search(rb'NATIVE VM pool pages=(\d+)\n', data)[1])
+    pools = [int(re.search(rb'NATIVE VM pool pages=(\d+) ranges=\d+\n', data)[1])
              for data in (first_data, second_data)]
+    if pools[1] <= 43520:
+        raise ValueError('larger guest did not exceed the former memory ceiling')
     if pools[1] <= pools[0]:
         raise ValueError('larger guest did not provide more application pages')
     print('PASS RAM capacity increased from ' + str(pools[0]) + ' to ' + str(pools[1]) + ' pages')

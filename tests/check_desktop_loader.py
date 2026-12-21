@@ -24,7 +24,9 @@ def harness():
         importEnabled queryEnabled hashLastSlot
     '''.split()
     source = (ROOT / 'tests/desktop_loader.zig').read_text()
-    methods = ('reservePage', 'cancelPage', 'copyDesktop', 'releaseImage')
+    methods = ('reservePage', 'cancelPage', 'copyDesktop', 'releaseImage',
+               'dropPage', 'ensurePrivate', 'userLeaf', 'publishLeaf',
+               'anonOperation', 'desktopDestination')
     source = source.replace('// DESKTOP_METHODS', '\n'.join(
         block(native, 'fn ' + name + '(') for name in methods))
     source += '\n'.join(block(native, 'fn ' + name + '(') for name in functions)

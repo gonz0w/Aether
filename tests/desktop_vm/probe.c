@@ -61,6 +61,19 @@ static void collect(u64 handle)
     check(call(0x20002, handle, 0, 0, 0, 0, 0).value == 0, 244);
     check(call(0x20001, handle, 0, 0, 0, 0, 0).value == -9, 245);
 }
+static long copy_child(u64 parent, long token)
+{
+    long reader = call(0x24000, 0xd001, 0, 0, 0, 0, 0).value;
+    long reply = call(0x24000, 0xd001, 0, 0, 0, 0, 0).value;
+    check(reader > 0 && reply > 0, 241);
+    return call(0x23006, 0xa001, parent, 0, (u64)token, (u64)reader,
+                (u64)reply + 1)
+        .value;
+}
+static void thaw(u64 handle, long token)
+{
+    check(call(0x23005, handle, (u64)token, 0, 0, 0, 0).value == 0, 247);
+}
 void run(u64 *entry)
 {
     (void)entry;
@@ -77,20 +90,29 @@ void run(u64 *entry)
             .value;
     check(parent == 0xb0000102, 242);
     wait_frozen((u64)parent, 1);
-    reader = call(0x24000, 0xd001, 0, 0, 0, 0, 0).value;
-    reply = call(0x24000, 0xd001, 0, 0, 0, 0, 0).value;
-    check(reader > 0 && reply > 0, 241);
-    long child =
-        call(0x23006, 0xa001, (u64)parent, 2, 1, (u64)reader, (u64)reply + 1)
-            .value;
-    check(child == 0xb0000103, 242);
+    long first = copy_child((u64)parent, 1);
+    check(first == 0xb0000103, 242);
     wait_frozen((u64)parent, 2);
-    wait_frozen((u64)child, 1);
+    wait_frozen((u64)first, 1);
+    long second = copy_child((u64)parent, 2);
+    check(second == 0xb0000104, 242);
+    wait_frozen((u64)parent, 3);
+    wait_frozen((u64)second, 1);
     emit(202);
-    check(call(0x23005, (u64)parent, 2, 0, 0, 0, 0).value == 0, 247);
-    check(call(0x23005, (u64)child, 1, 0, 0, 0, 0).value == 0, 248);
+    thaw((u64)first, 1);
+    collect((u64)first);
+    long third = copy_child((u64)parent, 3);
+    check(third == 0xb0000203, 242);
+    check(call(0x20001, (u64)first, 0, 0, 0, 0, 0).value == -9, 245);
+    wait_frozen((u64)parent, 4);
+    wait_frozen((u64)third, 1);
+    emit(203);
+    thaw((u64)parent, 4);
+    thaw((u64)second, 1);
+    thaw((u64)third, 1);
     collect((u64)parent);
-    collect((u64)child);
+    collect((u64)second);
+    collect((u64)third);
     emit(201);
     call(0x20006, 100, 0, 0, 0, 0, 0);
     fail(246);
@@ -99,6 +121,24 @@ void run(u64 *entry)
 static long mem(u64 op, u64 cap, u64 a, u64 b)
 {
     return call(op, cap, a, b, 0, 0, 0).value;
+}
+static void child_run(u64 cap, volatile u8 *map, u8 before_a, u8 before_b,
+                      u8 after_a, u8 after_b, u8 written, u8 verified)
+{
+    check(cap && cap != 0x40000102, 238);
+    check(map[0] == before_a && map[4096] == before_b, 239);
+    map[0] = after_a;
+    map[4096] = after_b;
+    emit(written);
+    check(call(0x23003, 0, 0, 0, 0, 0, 0).value == -11, 249);
+    check(map[0] == after_a && map[4096] == after_b, 250);
+    check(*(volatile u8 *)0x07ffffff == 0x5a &&
+              *(volatile u8 *)0x07810000 == 0x6b,
+          251);
+    check(call(0x22002, cap, (u64)map + 8192, 4096, 0, 0, 0).value == 0, 252);
+    emit(verified);
+    (void)map[8192];
+    fail(236);
 }
 void run(u64 *entry)
 {
@@ -120,6 +160,18 @@ void run(u64 *entry)
     emit(101);
     long free = mem(0x22000, cap, 0, 0);
     check(free > 2048, 224);
+    if (free > 43520) {
+        const u64 size = 161UL * 1024 * 1024;
+        long large = mem(0x22001, cap, size, 3);
+        check(large == 0x10000000, 253);
+        volatile u8 *last = (volatile u8 *)((u64)large + size - 4096);
+        check(*last == 0, 254);
+        *last = 0x77;
+        check(*last == 0x77 && mem(0x22000, cap, 0, 0) == free - 41216, 255);
+        check(mem(0x22003, cap, (u64)large, size) == 0, 253);
+        check(mem(0x22000, cap, 0, 0) == free, 254);
+        emit(108);
+    }
     long address = mem(0x22001, cap, 2048UL * 4096, 3);
     check(address == 0x10000000, 225);
     volatile u8 *map = (volatile u8 *)(u64)address;
@@ -143,32 +195,33 @@ void run(u64 *entry)
     map[0] = 0x55;
     check(*top == 0x5a && *low == 0x6b, 235);
     emit(104);
-    /* Owner copies only after this thread has actually parked. */
+    /* Each Owner copy resumes this exact parked frame in both processes. */
     struct reply fork = call(0x23003, 0, 0, 0, 0, 0, 0);
-    int child = fork.value == 0;
-    check(child || fork.value == 10, 237);
-    if (child) {
-        cap = fork.cap;
-        check(cap != 0 && cap != 0x40000102, 238);
-    }
-    check(map[0] == 0x55 && map[4096] == 0, 239);
-    map[0] = child ? 0xa2 : 0xa1;
-    map[4096] = child ? 0xb2 : 0xb1;
-    emit(child ? 115 : 105);
+    if (!fork.value)
+        child_run(fork.cap, map, 0x55, 0, 0xa2, 0xb2, 115, 116);
+    check(fork.value == 10 && map[0] == 0x55 && map[4096] == 0, 237);
+    map[0] = 0xa1;
+    map[4096] = 0xb1;
+    emit(105);
+    fork = call(0x23003, 0, 0, 0, 0, 0, 0);
+    if (!fork.value)
+        child_run(fork.cap, map, 0xa1, 0xb1, 0xa3, 0xb3, 125, 126);
+    check(fork.value == 11 && map[0] == 0xa1 && map[4096] == 0xb1, 237);
+    map[0] = 0xa4;
+    map[4096] = 0xb4;
+    emit(107);
+    fork = call(0x23003, 0, 0, 0, 0, 0, 0);
+    if (!fork.value)
+        child_run(fork.cap, map, 0xa4, 0xb4, 0xa5, 0xb5, 135, 136);
+    check(fork.value == 17 && map[0] == 0xa4 && map[4096] == 0xb4, 237);
+    map[0] = 0xa6;
+    map[4096] = 0xb6;
+    emit(109);
     check(call(0x23003, 0, 0, 0, 0, 0, 0).value == -11, 249);
-    check(map[0] == (child ? 0xa2 : 0xa1) && map[4096] == (child ? 0xb2 : 0xb1),
+    check(map[0] == 0xa6 && map[4096] == 0xb6 && *top == 0x5a && *low == 0x6b,
           250);
-    check(*top == 0x5a && *low == 0x6b, 251);
-    if (child) {
-        /* Protect a reservation whose physical page was never committed. */
-        check(call(0x22002, cap, (u64)map + 8192, 4096, 0, 0, 0).value == 0,
-              252);
-        emit(116);
-        (void)map[8192];
-    } else {
-        emit(106);
-        (void)*(volatile u8 *)0x0780ffff;
-    }
+    emit(110);
+    (void)*(volatile u8 *)0x0780ffff;
     fail(236);
 }
 #endif
