@@ -614,7 +614,7 @@
       "owner": "kernel, sys-init and userland",
       "budget_seconds": 300,
       "command": "Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL on matched process images. This includes tests/check_desktop_traffic.py, sys-init/scripts/check-desktop-owner.py and sys-init/scripts/measure-desktop-owner.py. Run sys-init/scripts/check-desktop-exec.py separately for the original startup consumer. Select -Dnative-desktop=true for kernel-check. Run the focused native_memory, native_launch, test_fs_owner_stack and test_owner_stack_constants checks in docs/NATIVE-DESKTOP.md.",
-      "invariants": "RAM-sized scattered desktop frames with reserved service capacity, copy-on-write, guarded 64 KiB ABI31 Owner, demand-zero desktop stack extension, first manager, authenticated copy and replacement, two inherited nonblocking pipe ends and queued startup before publication.",
+      "invariants": "RAM-sized scattered desktop frames with reserved service capacity, copy-on-write, guarded 64 KiB ABI31 Owner, demand-zero desktop stack extension, first manager, authenticated copy and replacement, staged executable admission, application threads, two inherited nonblocking pipe ends and queued startup before publication.",
       "oracle": "Replay C requests and Rust replies in both directions. Check actual loaded segments, sparse zeroed stack growth, guards, exhaustion, shared fork, isolated first writes and clean exec, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
@@ -625,7 +625,7 @@
       "budget_seconds": 300,
       "command": "Run the desktop_vm_tests, boot_backing, backing_pool and native_memory Zig tests and test_desktop_vm host controls. Follow docs/NATIVE-DESKTOP.md for tests/check_desktop_vm.py --prepare NEW_DIR --ram-mib SIZE at 256 and 512 MiB. Review both candidates before --boot DIR --sha256 DIGEST. Allow 60 seconds each, then --compare SMALL_DIR LARGE_DIR.",
       "invariants": "Private desktop probe, single CPU, guarded stack, fragmented RAM backing, guaranteed anonymous reservations, copy-on-write isolation, dynamic slot reuse and full reclamation.",
-      "oracle": "Require capacity growth on matched boots, sparse 8 MiB mapping, atomic refusal, zeroed remap, concurrent copy-on-write isolation verified after thaw and generation-bound slot reuse, expected guard and PROT_NONE faults, stale handle refusal and all frames and reservations returned.",
+      "oracle": "Require capacity growth on matched boots, sparse 8 MiB mapping, atomic refusal, zeroed remap, concurrent copy-on-write isolation verified after thaw and generation-bound slot reuse, staged ELF and thread lifecycle, expected guard and PROT_NONE faults, stale handle refusal and all frames and reservations returned.",
       "gaps": "Dedicated freestanding supervisor and application. Guest execution of the real desktop and physical hardware qualification remain open."
     },
     {

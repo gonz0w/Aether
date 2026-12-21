@@ -443,6 +443,7 @@ const combined_operator_note = @hasDecl(@import("build_options"), "native_zsh_op
 const Storage = @import("desktop_storage.zig");
 const DesktopMetadata = @import("desktop_metadata.zig");
 var storage: if (desktop_profile) Storage.Storage else void = undefined;
+const DesktopRoles = @import("desktop_roles.zig");
 const Desktop = @import("desktop_frames.zig");
 const vm_probe = @hasDecl(@import("build_options"), "native_desktop_vm_probe") and @import("build_options").native_desktop_vm_probe;
 var frames: if (desktop_profile) Desktop.Frames else void = if (desktop_profile) .{} else {};
@@ -452,6 +453,8 @@ const desktop_profile = @hasDecl(@import("build_options"), "native_desktop") and
 comptime {
     if (desktop_profile) {
         const opts = @import("build_options");
+        if (!opts.native_entropy or !opts.native_threads or !opts.native_service_workers or !opts.native_thread_pair or !opts.native_thread_reuse)
+            @compileError("desktop needs runtime entropy and reusable worker records");
         if (opts.native_exec_early or opts.native_exec_token or opts.native_exec_copy or
             opts.native_freeze_ignore_token or opts.native_freeze_skip_park or
             opts.native_copy_share or opts.native_copy_lose_anonymous or opts.native_copy_skip_zero or
@@ -474,6 +477,7 @@ fn threadedSlot(slot: usize) bool {
     return @import("build_options").native_threads and (!combined_profile or FsRoles.threaded(slot));
 }
 fn processSlot(slot: usize) bool {
+    if (@hasDecl(State, "desktopDomain") and @import("build_options").native_desktop) return State.desktopDomain(slot);
     return !combined_profile or FsRoles.process(slot);
 }
 
@@ -498,12 +502,12 @@ const State = struct {
     root: Table align(4096) = @splat(0),
     pdpt: Table align(4096) = @splat(0),
     pd: Table align(4096) = @splat(0),
-    pts: [user_tables]Table align(4096) = @splat(@splat(0)),
+    pts: if (desktop_profile) []align(4096) Table else [user_tables]Table align(4096) = if (desktop_profile) undefined else @splat(@splat(0)),
     pt_index: [user_tables]usize = @splat(0),
     pt_count: usize = 0,
     kpdp: Table align(4096) = @splat(0),
     kpd: Table align(4096) = @splat(0),
-    kpt: [if (@import("build_options").native_memory_large) 32 else 8]Table align(4096) = @splat(@splat(0)),
+    kpt: [if (desktop_profile) 0 else if (@import("build_options").native_memory_large) 32 else 8]Table align(4096) = @splat(@splat(0)),
     backing: (if (service_memory) []align(4096) [4096]u8 else if (external_backing) *align(4096) Payload else Payload) align(4096) = if (external_backing) undefined else @splat(@splat(0)),
     pages: (if (service_memory) []Page else [arena.page_count]Page) = if (service_memory) undefined else @splat(.{}),
     count: usize = 0,
@@ -552,8 +556,79 @@ const State = struct {
     generation: u64 = 0,
     status: u64 = 0,
     terminal_kind: u64 = 0,
+    fn randomize(s: *State, address: usize) void {
+        // Runtime admission is independent of the boot bundle's seed count.
+        var seed: [16]u8 = undefined;
+        @import("entropy.zig").draw(&seed);
+        defer @import("entropy.zig").clear(&seed);
+        copy(s, address, &seed);
+    }
+    fn traceImage(s: *State, comptime op: []const u8, slot: usize) void {
+        if (vm_probe) {
+            var note: [96]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE VM " ++ op ++ " slot={d} generation={d}\n", .{ slot, s.generation }) catch unreachable);
+        }
+    }
+    fn runtimeImage(grant: u64) bool {
+        return desktop_profile and staged.sealed and staged.matches(grant);
+    }
+    fn threadBusy(s: *const State) bool {
+        if (!s.shared()) return false;
+        for (s.children) |*c| if (c.used) return true;
+        return false;
+    }
+    fn threadPinned(s: *const State, plan: arena.Plan) bool {
+        if (!desktop_profile) unreachable;
+        return @import("desktop_threads.zig").pinned(s.children, plan);
+    }
+    fn threadRange(s: *State, base: usize, length: usize, stack: bool) memory.Error!arena.Plan {
+        if (!desktop_profile) unreachable;
+        return @import("desktop_threads.zig").range(s.pages[0..s.count], base, length, stack);
+    }
+    fn desktopThread(s: *State) bool {
+        return s.shared();
+    }
+    fn desktopTid(s: *State, ordinal: u32) u32 {
+        const tid = @import("desktop_threads.zig").id(active, s.generation, ordinal);
+        if (vm_probe) {
+            var note: [96]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE VM thread slot={d} tid={d}\n", .{ active, tid }) catch unreachable);
+        }
+        return tid;
+    }
+    fn runtimeChannelRange(factory: u64) ?FsRoles.ChannelRange {
+        if (!desktop_profile) return FsRoles.channelRange(factory);
+        const end = channelCount();
+        return switch (factory) {
+            0xd001 => .{ .first = 0, .end = end - 2 },
+            0xd002 => .{ .first = end - 2, .end = end },
+            else => null,
+        };
+    }
+
+    fn bindDesktopThreads(s: *State, owner: usize) void {
+        if (!desktop_profile) unreachable;
+        s.children = DesktopMetadata.children(&storage, owner);
+    }
+    fn scheduleLimit() usize {
+        return @max(workerCount(), supervisorSlot() + 1);
+    }
+    fn desktopDomain(slot: usize) bool {
+        if (!desktop_profile) return false;
+        return DesktopRoles.process(slot) and slot < workerCount();
+    }
+    // Preserve the original PIDs. Additional slots use a disjoint range.
+    fn pid(s: *const State, slot: usize) u64 {
+        if (!desktop_profile) return s.generation * states.len + slot + 1;
+        if (slot < 7) return s.generation * 7 + slot + 1;
+        return 0x100000 + s.generation * 128 + slot;
+    }
+    fn bindTables(s: *State, owner: usize) void {
+        if (!desktop_profile) unreachable;
+        s.pts = if (owner == 0) &boot_tables[0] else if (owner == FsRoles.owner_slot) &boot_tables[1] else DesktopMetadata.tables(&storage, owner);
+    }
     fn shared(s: *const State) bool {
-        return desktop_profile and FsRoles.process(backingOwner(s));
+        return desktop_profile and desktopDomain(backingOwner(s));
     }
     fn bindCapacity(s: *State) void {
         if (!desktop_profile) unreachable;
@@ -661,7 +736,7 @@ const State = struct {
     fn desktopDestination() ?usize {
         for (2..workerCount()) |slot| {
             const target = &states[slot];
-            if (FsRoles.process(slot) and !target.admitted and target.generation < lifetimeLimit()) return slot;
+            if (processSlot(slot) and !target.admitted and target.generation < lifetimeLimit()) return slot;
         }
         return null;
     }
@@ -745,7 +820,7 @@ const State = struct {
         if (address < memory.base or stop > arenaEnd(s)) return memoryError(s, error.Denied);
         const plan = arena.Plan{ .address = address, .count = n };
         plan.checkPins(s.execution.fs, s.execution.clear_tid) catch |err| return memoryError(s, err);
-        require(s.children.len == 0);
+        if (@hasDecl(State, "threadPinned") and s.threadPinned(plan)) return memoryError(s, error.Denied);
         const key = s.execution.wait.address;
         if (key != 0 and address < key + 4 and stop > key) return memoryError(s, error.Denied);
         for (0..n) |j| if (s.anonLeaf(address + j * 4096).* == 0) return memoryError(s, error.Exhausted);
@@ -807,7 +882,9 @@ const State = struct {
     }
 };
 const pipeline_capacity = @import("build_options").native_pipeline_capacity;
-var states: [if (combined_profile) FsRoles.domain_count else if (firewall) Firewall.workers + 1 else if (pipeline_capacity) 6 else 4]State = @splat(.{});
+var boot_tables: if (desktop_profile) [2][user_tables]Table else void align(4096) = if (desktop_profile) @splat(@splat(@splat(0))) else {};
+var desktop_kernel_tables: if (desktop_profile) [32]Table else void align(4096) = if (desktop_profile) @splat(@splat(0)) else {};
+var states: [if (desktop_profile) DesktopRoles.domain_count else if (combined_profile) FsRoles.domain_count else if (firewall) Firewall.workers + 1 else if (pipeline_capacity) 6 else 4]State = @splat(.{});
 var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
 var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
@@ -818,6 +895,7 @@ var small_children: if (service_workers and !combined_profile) [3][2]Child else 
 fn bindChildren(state: *State) void {
     if (!service_workers) return;
     const owner = backingOwner(state);
+    if (@hasDecl(State, "bindDesktopThreads") and state.shared()) return state.bindDesktopThreads(owner);
     state.children = if (owner == 0) &service_children else if (combined_profile) &.{} else &small_children[owner - 1];
     require(state.children.len == (if (owner == 0) @as(usize, 82) else if (combined_profile) 0 else 2));
 }
@@ -827,6 +905,7 @@ fn arenaEnd(s: *const State) usize {
 fn bindRecords(state: *State) void {
     if (!service_memory) return;
     const owner = backingOwner(state);
+    if (@hasDecl(State, "bindTables") and @import("build_options").native_desktop) state.bindTables(owner);
     if (@hasDecl(State, "bindCapacity") and state.shared()) return state.bindCapacity();
     state.pages = if (owner == 0) &service_records else if (combined_application_profile and FsRoles.process(owner)) &application_records[owner - 1] else &small_records[if (combined_application_profile) 0 else owner - 1];
     require(state.pages.len == backing_partitions[owner].count);
@@ -846,7 +925,7 @@ var backing_boot_alias: usize = 0;
 var backing_boot_views = false;
 
 fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig").Entry) void {
-    const layout = Storage.plan(ranges, FsRoles.process_count, DesktopMetadata.bytesFor) catch @panic("desktop memory reservation rejected");
+    const layout = Storage.planDesktop(ranges) catch @panic("desktop memory reservation rejected");
     const bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
     require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and physical < 1 << 32 and bytes <= (1 << 32) - physical);
     for (ranges) |range| if (range.kind == 0) {
@@ -855,8 +934,9 @@ fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig")
     backing_pool.initializeTables(physical);
     storage = Storage.build(layout, hhdm, &backing_pool.pdpt) catch @panic("desktop storage mapping rejected");
     DesktopMetadata.bind(&frames, &storage);
-    for (&states, 0..) |*state, owner| {
-        const part = @import("backing_pool.zig").Partition.filesystemDesktop(owner, states.len) catch unreachable;
+    for (states[0..workerCount()], 0..) |*state, owner| {
+        const ServicePart = @import("backing_pool.zig").Partition;
+        const part = if (DesktopRoles.process(owner)) ServicePart{ .first = 0, .count = 0 } else ServicePart.filesystemDesktop(owner, FsRoles.domain_count) catch unreachable;
         backing_partitions[owner] = part;
         for (0..part.count) |i| {
             const frame = if (owner == 0) layout.engineFrame(i) else layout.supervisorFrame(i);
@@ -874,6 +954,7 @@ fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig")
     if (vm_probe) {
         var note: [96]u8 = undefined;
         serial.write(std.fmt.bufPrint(&note, "NATIVE VM pool pages={d} ranges={d}\n", .{ frames.total, layout.scatter.count }) catch unreachable);
+        serial.write(std.fmt.bufPrint(&note, "NATIVE VM limits processes={d} threads={d}\n", .{ layout.processes, DesktopRoles.threadLimit(layout.processes) }) catch unreachable);
     }
 }
 fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) void {
@@ -909,7 +990,7 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
 fn nativeBackingViews() void {
     if (!external_backing) return;
     require(backing_boot_views);
-    for (&states, 0..) |*state, owner| bindPayload(state, backing_partitions[owner].alias());
+    for (states[0..if (desktop_profile) workerCount() else states.len], 0..) |*state, owner| bindPayload(state, backing_partitions[owner].alias());
     backing_boot_views = false;
 }
 fn backingOwner(state: *const State) usize {
@@ -927,6 +1008,7 @@ fn resetState(state: *State) void {
         bindPayload(state, backing_partitions[backingOwner(state)].alias());
         if (service_memory) {
             bindRecords(state);
+            if (@hasDecl(State, "bindTables") and @import("build_options").native_desktop) @memset(state.pts, @splat(0));
             @memset(state.records(), .{});
             if (service_workers and !@import("build_options").native_service_workers_skip_rebind) {
                 bindChildren(state);
@@ -1058,14 +1140,17 @@ fn supervisorSlot() usize {
     return if (combined_profile) FsRoles.owner_slot else if (firewall) Firewall.supervisor else if (pipeline_capacity) 5 else if (program_profile) 3 else 2;
 }
 fn workerCount() usize {
+    // Desktop uses an exclusive table bound with the supervisor at six.
+    if (desktop_profile) return storage.layout.processes + 2;
     return supervisorSlot();
 }
 const application_image_bytes = if (desktop_profile) elf.desktop_limits.file_bytes else if (combined_application_profile) elf.application_limits.file_bytes else 1024 * 1024;
+var staged: @import("../../desktop_executable.zig").Upload = .{};
 var third_bytes: [application_image_bytes]u8 = undefined;
 var third_len: usize = 0;
 var third_image: elf.Image = undefined;
 var observation: @import("../../native_wait.zig").Wait = .{};
-const Channels = [if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
+const Channels = [if (desktop_profile) DesktopRoles.max_processes * 2 + 2 else if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
 var channels: Channels = initChannels();
 fn initChannels() Channels {
     var result_channels: Channels = @splat(.{});
@@ -1073,6 +1158,7 @@ fn initChannels() Channels {
     return result_channels;
 }
 fn channelCount() usize {
+    if (desktop_profile) return storage.layout.processes * 2 + 2;
     return if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (@import("build_options").native_service_channel) 2 else if (pipeline_capacity) 10 else if (connections_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 4) else 6) else if (coexist_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 2) else 4) else if (file_profile) 2 else 1;
 }
 var second_bytes: [application_image_bytes]u8 = undefined;
@@ -1171,6 +1257,8 @@ var total_ticks: usize = 0;
 var physical: u64 = 0;
 var virtual: u64 = 0;
 fn phys(p: anytype) u64 {
+    if (desktop_profile and @intFromPtr(p) >= Storage.metadata_base and @intFromPtr(p) < virtual)
+        return storage.metadataFrame(@intFromPtr(p));
     return @intFromPtr(p) - virtual + physical;
 }
 fn require(ok: bool) void {
@@ -1179,17 +1267,23 @@ fn require(ok: bool) void {
 fn mapKernel(s: *State) void {
     const kstart = @intFromPtr(&kernel_start);
     const end = @intFromPtr(&kernel_end);
-    require(kstart == 0xffffffff80000000 and virtual == kstart and end - kstart <= s.kpt.len * memory.leaf_span);
+    const tables = if (desktop_profile) &desktop_kernel_tables else &s.kpt;
+    require(kstart == 0xffffffff80000000 and virtual == kstart and end - kstart <= tables.len * memory.leaf_span);
     if (external_backing) backing_pool.attach(&s.root, physical);
+    if (desktop_profile and s != &states[FsRoles.owner_slot]) {
+        s.root[511] = states[FsRoles.owner_slot].root[511];
+        if (s.root[511] & 1 == 0) @panic("desktop supervisor kernel mapping absent");
+        return;
+    }
     s.root[511] = phys(&s.kpdp) | 3;
     s.kpdp[510] = phys(&s.kpd) | 3;
     if (@import("build_options").native_clock) @import("clock.zig").attach(&s.kpdp);
-    for (&s.kpt, 0..) |*pt, i| s.kpd[i] = phys(pt) | 3;
+    for (tables, 0..) |*pt, i| s.kpd[i] = phys(pt) | 3;
     var a = kstart;
     while (a < end) : (a += 4096) {
         const f: u64 = if (a >= @intFromPtr(&text_start) and a < @intFromPtr(&text_end)) 1 else if (a >= @intFromPtr(&rodata_start) and a < @intFromPtr(&rodata_end)) 1 | nx else 3 | nx;
         const n = (a - kstart) / 4096;
-        s.kpt[n / 512][n % 512] = a - kstart + physical | f;
+        tables[n / 512][n % 512] = a - kstart + physical | f;
     }
 }
 fn addPage(s: *State, a: usize, flags: u64) void {
@@ -1568,6 +1662,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     if (channel_profile and frame.rax >= 0x24000 and frame.rax <= 0x24004) return channelOperation(frame);
+    if (desktop_profile and frame.rax >= 0x2300c and frame.rax <= 0x2300f) return imageOperation(frame);
     if (desktop_profile and frame.rax >= 0x23000 and frame.rax <= 0x2300b and !desktopOperationAllowed(frame)) {
         result(s, -13);
         return select();
@@ -1589,7 +1684,7 @@ pub fn exception(frame: *const Frame) *const Frame {
     }
     if (pipeline_session and frame.rax == 0x2000a) return sessionObservation(frame);
     if (supervised and frame.rax >= 0x20000 and frame.rax <= 0x20007) return control(frame);
-    if (threadedSlot(active) and frame.rax >= 0x28000 and frame.rax <= 0x28011) return threadOperation(frame);
+    if ((threadedSlot(active) or s.shared()) and frame.rax >= 0x28000 and frame.rax <= 0x28011) return threadOperation(frame);
     if (frame.rax == 0x29003) return ttySignalOperation(frame);
     if (frame.rax == 0x29000 or frame.rax == 0x1000f) return signalFrameOperation(frame);
     if (frame.rax == 0x29002) {
@@ -1654,7 +1749,7 @@ pub fn exception(frame: *const Frame) *const Frame {
                 result(s, -38);
             } else {
                 const parent = supervisorSlot();
-                result(s, if (active == parent) 0 else if (@import("build_options").native_process_copy and s.parent_pid != 0) @intCast(s.parent_pid) else @intCast(states[parent].generation * states.len + parent + 1));
+                result(s, if (active == parent) 0 else if (@import("build_options").native_process_copy and s.parent_pid != 0) @intCast(s.parent_pid) else @intCast(states[parent].pid(parent)));
             }
         },
         0x10000 + 39 => {
@@ -1663,7 +1758,7 @@ pub fn exception(frame: *const Frame) *const Frame {
             if (!connections_profile or (!@import("build_options").native_runner_local and !@import("build_options").native_process_copy)) {
                 result(s, -38);
             } else {
-                result(s, @intCast(s.generation * states.len + active + 1));
+                result(s, @intCast(s.pid(active)));
             }
         },
         0x1fffe => {
@@ -1688,8 +1783,8 @@ pub fn exception(frame: *const Frame) *const Frame {
                 result(s, -14);
             } else {
                 s.context().clear_tid = p;
-                result(s, @intCast(if (@import("build_options").native_process_copy and connections_profile and !threadedSlot(active) and !@import("build_options").native_copy_slot_tid)
-                    s.generation * states.len + active + 1
+                result(s, @intCast(if (s.shared() and s.on_child) s.child().id else if (@import("build_options").native_process_copy and connections_profile and !threadedSlot(active) and !@import("build_options").native_copy_slot_tid)
+                    s.pid(active)
                 else if (s.on_child and s.child().execution.tls_bytes != 0) s.child().id else active + 1));
             }
         },
@@ -1938,7 +2033,7 @@ fn notifyParent(child: *const State) void {
     if (!@import("build_options").native_signal_suspend or threadedSlot(active)) return;
     if (child.parent_pid == 0) return;
     for (states[0..workerCount()], 0..) |*parent, slot| {
-        if (parent.admitted and !parent.terminal and child.parent_pid == parent.generation * states.len + slot + 1) {
+        if (parent.admitted and !parent.terminal and child.parent_pid == parent.pid(slot)) {
             parent.signal_actions.post(17) catch unreachable;
             return;
         }
@@ -2077,6 +2172,9 @@ fn threadOperation(f: *const Frame) *const Frame {
     const s = &states[active];
     if (!s.admitted or s.terminal or s.thread_cap == 0 or f.rdi != s.thread_cap) {
         result(s, -13);
+    } else if (@hasDecl(State, "desktopThread") and s.desktopThread() and (f.rax == 0x28000 or f.rax == 0x28005)) {
+        // Only the descriptor with explicit TLS and stack extents is valid here.
+        result(s, -95);
     } else if (f.rax == 0x28011) {
         if (!@import("build_options").native_rtc) {
             result(s, -38);
@@ -2207,7 +2305,7 @@ fn threadOperation(f: *const Frame) *const Frame {
         if (f.rsi != 0 or f.rdx != 0 or f.r10 != 0 or f.r8 != 0 or f.r9 != 0) {
             result(s, -22);
         } else {
-            result(s, @intCast(if (!s.on_child) active + 1 else s.child().id));
+            result(s, @intCast(if (s.on_child) s.child().id else if (@hasDecl(State, "desktopTid") and s.desktopThread()) s.pid(active) else active + 1));
         }
     } else if (f.rax == 0x28003 or f.rax == 0x28004 or f.rax == 0x28008) {
         if (f.rsi == 0 or f.rsi % 4 != 0 or f.r8 != 0 or f.r9 != 0 or
@@ -2246,7 +2344,8 @@ fn threadOperation(f: *const Frame) *const Frame {
             available = i;
             break;
         };
-        if (available == null or s.child_admissions >= @import("native_execution.zig").admissionLimit(@import("build_options").native_thread_reuse)) {
+        const app_thread = @hasDecl(State, "desktopThread") and s.desktopThread();
+        if (available == null or s.child_admissions >= (if (app_thread) @as(u32, 65536) else @import("native_execution.zig").admissionLimit(@import("build_options").native_thread_reuse))) {
             result(s, -28);
             return select();
         }
@@ -2311,7 +2410,11 @@ fn threadOperation(f: *const Frame) *const Frame {
                 return select();
             }
         }
-        const stack_plan = arena.range(s.records(), r.rdx, stack_bytes, 0, 0) catch {
+        if (app_thread and @import("native_execution.zig").overlaps(r.rdx, stack_bytes, tls_base, tls_bytes)) {
+            result(s, -22);
+            return select();
+        }
+        const stack_plan = (if (@hasDecl(State, "threadRange") and app_thread) s.threadRange(r.rdx, stack_bytes, true) else arena.range(s.records(), r.rdx, stack_bytes, 0, 0)) catch {
             result(s, -14);
             return select();
         };
@@ -2331,7 +2434,7 @@ fn threadOperation(f: *const Frame) *const Frame {
             return select();
         }
         if (uses_storage) {
-            const tls_plan = arena.range(s.records(), tls_base, tls_bytes, 0, 0) catch {
+            const tls_plan = (if (@hasDecl(State, "threadRange") and app_thread) s.threadRange(tls_base, tls_bytes, false) else arena.range(s.records(), tls_base, tls_bytes, 0, 0)) catch {
                 result(s, -14);
                 return select();
             };
@@ -2369,7 +2472,7 @@ fn threadOperation(f: *const Frame) *const Frame {
         std.mem.writeInt(u32, c.execution.fp[24..28], 0x1f80, .little);
         word(s, c.execution.frame.rsp, 0);
         const ordinal = if (@import("build_options").native_child_same_id) 0 else s.child_admissions;
-        const tid = @import("native_execution.zig").childIdForProfile(ordinal, active, uses_storage, @import("build_options").native_thread_reuse).?;
+        const tid = if (@hasDecl(State, "desktopTid") and app_thread) s.desktopTid(ordinal) else @import("native_execution.zig").childIdForProfile(ordinal, active, uses_storage, @import("build_options").native_thread_reuse).?;
         c.id = tid;
         s.child_admissions += 1;
         var tid_bytes: [4]u8 = undefined;
@@ -2512,7 +2615,7 @@ fn imagePreflight(s: *const State, image: *const elf.Image) bool {
     const count = launch.backingPages(image) catch return false;
     if (count > s.pages.len or count > s.backing.len) return false;
     launch.layout(image) catch return false;
-    if (combined_application_profile and FsRoles.process(backingOwner(s))) {
+    if (combined_application_profile and (FsRoles.process(backingOwner(s)) or (@hasDecl(State, "desktopDomain") and s.shared()))) {
         if (@hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop) {
             // Exec may reuse its own resident frames after detachment.
             if (count > elf.desktop_limits.pages or count > s.available() + s.committed()) return false;
@@ -2551,7 +2654,9 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
     const data = stack_start + 0xe000;
     copy(s, data, "native-probe\x00check\x00AETHER_PROBE=reference\x00");
     (byte(s, data + 11, true) orelse unreachable).* = @intCast('1' + instance);
-    copy(s, data + 128, entropy[(if (combined_profile and instance != 0) instance - 1 else instance) * 16 ..][0..16]);
+    if (@hasDecl(State, "randomize") and s.shared()) {
+        s.randomize(data + 128);
+    } else copy(s, data + 128, entropy[(if (combined_profile and instance != 0) instance - 1 else instance) * 16 ..][0..16]);
     const rsp = stack_start + 0xc000;
     if (@import("build_options").native_memory and !@import("build_options").native_memory_no_grant)
         s.memory_cap = 0x40000000 | (s.generation << 8) | (instance + 1);
@@ -2622,7 +2727,7 @@ fn rotate() void {
     refreshSustained();
     refreshChannelWaits();
     idle = false;
-    const limit: usize = if (supervised) supervisorSlot() + 1 else 2;
+    const limit: usize = if (supervised) (if (@hasDecl(State, "scheduleLimit")) State.scheduleLimit() else supervisorSlot() + 1) else 2;
     var waiting: ?usize = null;
     for (1..limit + 1) |offset| {
         const candidate = (active + offset) % limit;
@@ -2664,7 +2769,9 @@ fn rotate() void {
 }
 
 fn aliases(owner: *State, writable: bool) void {
-    for (&states) |*mapping| {
+    if (@hasDecl(State, "desktopDomain") and owner.count == 0) return;
+    // The external pool is attached to every root once.
+    for (states[0..if (@hasDecl(State, "desktopDomain") and @import("build_options").native_desktop) 1 else states.len]) |*mapping| {
         for (owner.pages[0..owner.count], 0..) |page, i| {
             if (page.address == 0 or page.deferred) continue;
             setBackingAlias(mapping, owner, i, writable or page.flags & 2 != 0);
@@ -2925,8 +3032,14 @@ fn startSupervised(envelope: []const u8) noreturn {
         @memcpy(bootstrap[0..32], envelope[16..48]);
         supervisor_code = envelope[48 + @as(usize, len) ..];
     }
-    for (&states) |*state| mapKernel(state);
     const s = &states[supervisorSlot()];
+    // The desktop supervisor owns the shared kernel tables. Other domains
+    // attach them on admission in load() or copyOperation(), after reset.
+    if (desktop_profile) {
+        mapKernel(s);
+    } else {
+        for (&states) |*state| mapKernel(state);
+    }
     s.root[0] = phys(&s.pdpt) | 7;
     s.pdpt[0] = phys(&s.pd) | 7;
     for (0..(supervisor_code.len + 4095) / 4096) |i| addPage(s, 0x400000 + i * 4096, 5);
@@ -2999,7 +3112,7 @@ fn handle(slot: usize) u64 {
     return 0xb0000000 | (states[slot].generation << 8) | (slot + 1);
 }
 fn lookup(value: u64) ?usize {
-    for (0..workerCount()) |slot| if (states[slot].admitted and value == handle(slot)) return slot;
+    for (0..workerCount()) |slot| if (slot != supervisorSlot() and states[slot].admitted and value == handle(slot)) return slot;
     return null;
 }
 fn control(frame: *const Frame) *const Frame {
@@ -3026,18 +3139,22 @@ fn control(frame: *const Frame) *const Frame {
     if (frame.rax == 0x20006) {
         if (vm_probe) {
             const app = &states[1];
-            require(frame.rdi == 100 and reclaimed == 4 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
+            require(frame.rdi == 100 and reclaimed == 10 and staged.size == 0 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
             require(app.terminal_kind == 2 and app.status == 142 and app.output_count == (if (frames.total > 43520) @as(usize, 72) else 64));
             const stages = [_]u8{ 101, 102, 103, 104, 105, 107, 109, 110 };
             for (stages, 0..) |stage, i| require(app.output[(i + @as(usize, @intFromBool(i > 0 and frames.total > 43520))) * 8] == stage);
             if (frames.total > 43520) require(app.output[8] == 108);
-            for ([_]u8{ 135, 125 }, 2..) |stage, i| {
+            for ([_]usize{ 2, 3, 4, 5, 7, 8 }) |i| {
                 const child = &states[i];
-                require(child.terminal_kind == 2 and child.status == 142 and child.output_count == 16);
-                require(child.output[0] == stage and child.output[8] == stage + 1);
+                require(child.terminal_kind == 1 and child.status == 0);
+                if (i == 2) require(child.output_count == 8 and child.output[0] == 141 and child.child_admissions == 3);
+                for (child.children) |*c| require(!c.used and !c.running);
             }
-            require(caller.output_count == 24 and caller.output[0] == 202 and caller.output[8] == 203 and caller.output[16] == 201);
-            for (states[0..workerCount()]) |*worker| require(!worker.admitted);
+            const markers = [_]u8{ 202, 203, 201, 207, 208, 209, 210 };
+            require(caller.output_count == markers.len * 8);
+            for (markers, 0..) |mark, i| require(caller.output[i * 8] == mark);
+            for (channels[0..channelCount()]) |*c| require(c.owners[0] == null and c.owners[1] == null);
+            for (states[0..workerCount()], 0..) |*worker, i| if (i != supervisorSlot()) require(!worker.admitted);
             serial.write("AETHER DESKTOP VM PASS\n");
             serial.halt();
         }
@@ -3061,7 +3178,7 @@ fn control(frame: *const Frame) *const Frame {
         } else if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
         } else require(reclaimed == (if (firewall_restart) @as(usize, 10) else if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
-        for (states[0..workerCount()]) |*worker| require(!worker.admitted);
+        for (states[0..workerCount()], 0..) |*worker, i| if (i != supervisorSlot()) require(!worker.admitted);
         if (channel_profile) for (channels[0..channelCount()]) |*c| {
             require(c.owners[0] == null and c.owners[1] == null);
             for (c.stream.bytes) |value| require(value == 0);
@@ -3113,7 +3230,7 @@ fn control(frame: *const Frame) *const Frame {
                 result(caller, -22);
                 return select();
             }
-            if (@import("../../native_channel.zig").connectionPair(channels[(if (combined_profile) FsRoles.process_channels else 0)..channelCount()], active, frame.rdx, frame.r10) == null) {
+            if (@import("../../native_channel.zig").connectionPair(channels[(if (combined_profile) channelCount() - 2 else 0)..channelCount()], active, frame.rdx, frame.r10) == null) {
                 result(caller, -13);
                 return select();
             }
@@ -3125,7 +3242,7 @@ fn control(frame: *const Frame) *const Frame {
         if (@import("build_options").native_service_channel) {
             // IF=0 and no fallible operation remains. Publish the worker only
             // after both retained endpoint bindings and its auxv are complete.
-            const pair = @import("../../native_channel.zig").connectionPair(channels[(if (combined_profile) FsRoles.process_channels else 0)..channelCount()], active, frame.rdx, frame.r10).?;
+            const pair = @import("../../native_channel.zig").connectionPair(channels[(if (combined_profile) channelCount() - 2 else 0)..channelCount()], active, frame.rdx, frame.r10).?;
             require(pair.request.transfer(active, frame.rdx, slot));
             require(pair.reply.transfer(active, frame.r10, slot));
             s.channel_cap = frame.rdx;
@@ -3749,7 +3866,7 @@ fn memoryError(s: *State, err: memory.Error) *const Frame {
     return select();
 }
 fn memoryAlias(s: *State, index: usize, writable: bool) void {
-    for (&states) |*mapping| setBackingAlias(mapping, s, index, writable);
+    for (states[0..if (desktop_profile) 1 else states.len]) |*mapping| setBackingAlias(mapping, s, index, writable);
 }
 fn flushMemory() void {
     asm volatile ("mov %[p], %%cr3"
@@ -3763,7 +3880,7 @@ fn flushMemory() void {
 fn desktopPageFault(code: u64, fault: usize) bool {
     // Accept exact user data faults only. A present write must additionally
     // match a live, logically writable COW record.
-    if (!desktop_profile or (code != 4 and code != 6 and code != 7) or !FsRoles.process(active)) return false;
+    if (!desktop_profile or (code != 4 and code != 6 and code != 7) or !processSlot(active)) return false;
     const s = &states[active];
     if (!s.admitted or s.terminal or s.frozen or s.image_commit.pending or s.generation == 0 or
         s.memory_cap != 0x40000000 | (s.generation << 8) | (active + 1)) return false;
@@ -4023,7 +4140,7 @@ fn freezeOperation(f: *const Frame) *const Frame {
             return select();
         }
         var error_code: i64 = 0;
-        if (active == supervisorSlot()) error_code = -13 else if (f.rdi | f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) error_code = -22 else if (threadedSlot(active) or (@import("build_options").native_signal_actions and !@import("build_options").native_copy_signals)) error_code = -95 else if (caller.frozen) error_code = -16 else if (caller.freeze_sequence == std.math.maxInt(i64)) error_code = -28;
+        if (active == supervisorSlot()) error_code = -13 else if (f.rdi | f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) error_code = -22 else if (threadedSlot(active) or (@import("build_options").native_signal_actions and !@import("build_options").native_copy_signals)) error_code = -95 else if (caller.frozen or (@hasDecl(State, "threadBusy") and caller.threadBusy())) error_code = -16 else if (caller.freeze_sequence == std.math.maxInt(i64)) error_code = -28;
         if (error_code != 0) {
             result(caller, error_code);
             return select();
@@ -4111,7 +4228,7 @@ fn copyOperation(f: *const Frame) *const Frame {
     }
     const slot: usize = @intCast(destination);
     const child = &states[slot];
-    if (source.terminal or !source.frozen or child.admitted or
+    if (source.terminal or !source.frozen or child.admitted or (@hasDecl(State, "threadBusy") and source.threadBusy()) or
         (@import("build_options").native_process_exec and source.image_commit.pending and !@import("build_options").native_exec_copy))
     {
         result(caller, -16);
@@ -4216,7 +4333,7 @@ fn copyOperation(f: *const Frame) *const Frame {
         child.tty_signal_owner_generation = null;
     }
     child.import_callback = importEnabled() and source.import_find;
-    child.parent_pid = source.generation * states.len + from + 1;
+    child.parent_pid = if (@hasDecl(State, "pid")) source.pid(from) else source.generation * states.len + from + 1;
     child.memory_cap = 0x40000000 | (child.generation << 8) | (slot + 1);
     child.channel_cap = f.r8;
     child.channel_reply_cap = f.r9;
@@ -4224,13 +4341,17 @@ fn copyOperation(f: *const Frame) *const Frame {
     child.execution.frame.rdi = child.memory_cap;
     child.execution.frame.rsi = child.channel_cap;
     child.execution.frame.rdx = child.channel_reply_cap;
+    if (@hasDecl(State, "runtimeImage") and child.shared()) {
+        child.thread_cap = 0x50000000 | (child.generation << 8) | (slot + 1);
+        child.execution.frame.r8 = child.thread_cap;
+    }
     // Protect every domain's immutable aliases and flush before publication.
     for (&states) |*owner| aliases(owner, false);
     require(reader.transfer(active, f.r8, slot) and writer.transfer(active, f.r9, slot));
     child.admitted = true;
     if (af09_enabled) af09Bind(from, slot);
     source.frozen = false;
-    result(source, @intCast(child.generation * states.len + slot + 1));
+    result(source, @intCast(if (@hasDecl(State, "pid")) child.pid(slot) else child.generation * states.len + slot + 1));
     result(caller, @intCast(handle(slot)));
     return select();
 }
@@ -4312,7 +4433,7 @@ fn execOperation(f: *const Frame) *const Frame {
     }
     if (((comptime queryEnabled()) and (f.rdx != 0xc001 or !hashProcessValid(slot, true) or (importEnabled() and
         (s.import_find or (make_development and !disk_development and s.import_callback))))) or
-        (f.rdx != 0xc001 and f.rdx != 0xc002 and f.rdx != 0xc003))
+        (f.rdx != 0xc001 and f.rdx != 0xc002 and f.rdx != 0xc003 and !(@hasDecl(State, "runtimeImage") and State.runtimeImage(f.rdx))))
     {
         result(caller, -13);
         return select();
@@ -4321,7 +4442,7 @@ fn execOperation(f: *const Frame) *const Frame {
         result(caller, -22);
         return select();
     }
-    if (!s.frozen or s.image_commit.pending) {
+    if (!s.frozen or s.image_commit.pending or (@hasDecl(State, "threadBusy") and s.threadBusy())) {
         result(caller, -16);
         return select();
     }
@@ -4365,7 +4486,7 @@ fn execOperation(f: *const Frame) *const Frame {
     @memset(std.mem.asBytes(&s.root), 0);
     @memset(std.mem.asBytes(&s.pdpt), 0);
     @memset(std.mem.asBytes(&s.pd), 0);
-    @memset(std.mem.asBytes(&s.pts), 0);
+    if (@hasDecl(State, "bindTables") and @import("build_options").native_desktop) @memset(s.pts, @splat(0)) else @memset(std.mem.asBytes(&s.pts), 0);
     @memset(std.mem.asBytes(&s.pt_index), 0);
     if (@hasDecl(State, "shared") and s.shared()) s.releaseImage() else @memset(s.payloadBytes(), 0);
     @memset(s.recordBytes(), 0);
@@ -4380,6 +4501,7 @@ fn execOperation(f: *const Frame) *const Frame {
     s.import_find = false;
     s.import_callback = false;
     s.image_commit = .{ .sequence = f.r10, .image = f.rdx, .pending = true };
+    if (@hasDecl(State, "traceImage")) s.traceImage("exec", slot);
     s.frozen = !@import("build_options").native_exec_early;
     for (&states) |*owner| aliases(owner, false);
     if (af09_enabled and af09.engine_bound) af09Fail(slot, -6);
@@ -4549,7 +4671,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     @memset(std.mem.asBytes(&s.root), 0);
     @memset(std.mem.asBytes(&s.pdpt), 0);
     @memset(std.mem.asBytes(&s.pd), 0);
-    @memset(std.mem.asBytes(&s.pts), 0);
+    if (@hasDecl(State, "bindTables") and @import("build_options").native_desktop) @memset(s.pts, @splat(0)) else @memset(std.mem.asBytes(&s.pts), 0);
     @memset(std.mem.asBytes(&s.pt_index), 0);
     @memset(s.payloadBytes(), 0);
     @memset(s.recordBytes(), 0);
@@ -4861,6 +4983,43 @@ fn networkOwner(comptime slot: usize) bool {
 
 // Additional restrictions on the ordinary lifecycle gates. The process
 // channels carry Owner RPCs, not the pipe bytes as ambient kernel grants.
+// No path or service lookup here. The supervisor streams its authorized
+// executable into the otherwise inaccessible third desktop cache. IF=0
+// protects the whole grant check and the copy of each bounded fragment.
+fn imageOperation(f: *const Frame) *const Frame {
+    const caller = &states[active];
+    const rc: i64 = blk: {
+        if (active != supervisorSlot() or !caller.admitted or caller.terminal or f.rdi != 0xa001) break :blk -13;
+        if (f.r9 != 0 or (f.rax != 0x2300d and f.rdx | f.r10 | f.r8 != 0)) break :blk -22;
+        if (f.rax == 0x2300c) break :blk staged.begin(f.rsi);
+        if (!staged.matches(f.rsi)) break :blk -9;
+        switch (f.rax) {
+            0x2300d => {
+                if (!staged.accepts(f.r8, f.r10)) break :blk -22;
+                const out = third_bytes[staged.used..][0..f.r10];
+                if (!readUserBytes(caller, f.rdx, out)) {
+                    @memset(out, 0);
+                    break :blk -14;
+                }
+                staged.used += out.len;
+            },
+            0x2300e => {
+                if (staged.sealed) break :blk -16;
+                third_image = staged.seal(third_bytes[0..staged.size]) catch break :blk -8;
+                third_len = staged.size;
+            },
+            0x2300f => {
+                staged.revoke(&third_bytes);
+                third_len = 0;
+                third_image = undefined;
+            },
+            else => break :blk -22,
+        }
+        break :blk 0;
+    };
+    result(caller, rc);
+    return select();
+}
 fn desktopOperationAllowed(f: *const Frame) bool {
     if (f.rax >= 0x23003 and f.rax <= 0x23005) return true; // existing freeze protocol
     if (active != supervisorSlot() or !states[active].admitted or states[active].terminal or f.rdi != 0xa001)
@@ -4870,23 +5029,29 @@ fn desktopOperationAllowed(f: *const Frame) bool {
     switch (f.rax) {
         0x23002, 0x23006 => {
             if (f.rax == 0x23002) {
-                if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
+                if (State.runtimeImage(f.rsi)) {
+                    if (f.rdx != 0) return false;
+                } else if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
             } else {
                 const from = lookup(f.rsi) orelse return false;
-                if (!FsRoles.process(from) or states[from].terminal or (f.rdx != 0 and (from != 1 or f.rdx != 2))) return false;
+                if (!processSlot(from) or states[from].terminal or (f.rdx != 0 and (from != 1 or f.rdx != 2))) return false;
             }
-            const pair = @import("../../native_channel.zig").connectionPair(channels[0..FsRoles.process_channels], active, f.r8, f.r9) orelse return false;
+            const pair = @import("../../native_channel.zig").connectionPair(channels[0 .. channelCount() - 2], active, f.r8, f.r9) orelse return false;
             return !pair.request.read_started and !pair.request.write_started and
                 !pair.reply.read_started and !pair.reply.write_started;
         },
         0x23007, 0x23008, 0x23009 => {
             const slot = lookup(f.rsi) orelse return false;
-            if (!FsRoles.process(slot) or slot == 1) return false;
+            if (!processSlot(slot) or slot == 1) return false;
             if (f.rax == 0x23008) return true;
             const target = &states[slot];
+            // A supervisor launch has no application parent. A committed
+            // image is private and may be published after grant revocation.
+            if (f.rax == 0x23009 and target.image_commit.image > 0xffffffff) return target.image_commit.pending;
+            if (f.rax == 0x23007 and State.runtimeImage(f.rdx)) return true;
             for (1..workerCount()) |parent| {
                 const source = &states[parent];
-                if (parent == slot or !source.admitted or source.terminal or target.parent_pid != source.generation * states.len + parent + 1) continue;
+                if (parent == slot or parent == supervisorSlot() or !source.admitted or source.terminal or target.parent_pid != source.pid(parent)) continue;
                 return if (f.rax == 0x23007) f.rdx == 0xc002 and target.image_commit.sequence == 0 else target.image_commit.pending;
             }
             return false;
@@ -4901,16 +5066,21 @@ fn launchOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
+    const runtime = @hasDecl(State, "runtimeImage") and State.runtimeImage(f.rsi);
+    const destination = if (runtime) State.desktopDestination() orelse {
+        result(caller, -28);
+        return select();
+    } else f.rdx;
     var failure: i64 = 0;
     const paired = f.rax == 0x23002;
     const transferring = f.rax == 0x23001 or paired;
-    if (!processSlot(@intCast(f.rdx)) or active != supervisorSlot() or f.rdi != 0xa001 or (f.rsi != 0xc001 and f.rsi != 0xc002 and !(program_profile and f.rsi == 0xc003)) or (transferring and ownedChannel(active, f.r8) == null) or (paired and (f.r8 == f.r9 or ownedChannel(active, f.r9) == null))) {
+    if (!processSlot(@intCast(destination)) or active != supervisorSlot() or f.rdi != 0xa001 or (!runtime and f.rsi != 0xc001 and f.rsi != 0xc002 and !(program_profile and f.rsi == 0xc003)) or (transferring and ownedChannel(active, f.r8) == null) or (paired and (f.r8 == f.r9 or ownedChannel(active, f.r9) == null))) {
         failure = -13;
-    } else if (f.rdx >= workerCount() or (!transferring and f.r8 != 0) or (!paired and f.r9 != 0)) {
+    } else if (destination >= workerCount() or (!transferring and f.r8 != 0) or (!paired and f.r9 != 0)) {
         failure = -22;
-    } else if (states[@intCast(f.rdx)].admitted) {
+    } else if (states[@intCast(destination)].admitted) {
         failure = -16;
-    } else if (states[@intCast(f.rdx)].generation >= lifetimeLimit()) {
+    } else if (states[@intCast(destination)].generation >= lifetimeLimit()) {
         failure = -28;
     }
     if ((loopback or virtio_net) and failure == 0 and !networkLaunch(f)) failure = -13;
@@ -4935,10 +5105,10 @@ fn launchOperation(f: *const Frame) *const Frame {
         result(caller, -22);
         return select();
     };
-    const slot: usize = @intCast(f.rdx);
+    const slot: usize = @intCast(destination);
     const s = &states[slot];
     const second = f.rsi == 0xc002;
-    const third = program_profile and f.rsi == 0xc003;
+    const third = runtime or (program_profile and f.rsi == 0xc003);
     const image = if (third) &third_image else if (second) &second_image else &service_image;
     if (!imagePreflight(s, image)) {
         result(caller, -12);
@@ -4973,6 +5143,7 @@ fn launchOperation(f: *const Frame) *const Frame {
     }
     launchStack(s, &args, image);
     for (&states) |*owner| aliases(owner, false);
+    if (@hasDecl(State, "traceImage") and runtime) s.traceImage("launch", slot);
     publishSustained();
     result(caller, @intCast(handle(slot)));
     return select();
@@ -4987,11 +5158,13 @@ fn launchStack(s: *State, args: anytype, image: *const elf.Image) void {
     } else {
         for (&args.strings, 0..) |*value, i| copy(s, strings + i * 32, value);
     }
+    if (@hasDecl(State, "runtimeImage") and s.shared()) s.thread_cap = 0x50000000 | (s.generation << 8) | (backingOwner(s) + 1);
     var auxiliary = launch.StackAuxiliary{
         .memory = if (@import("build_options").native_memory) s.memory_cap else null,
         .reader = if (s.channel_cap != 0) s.channel_cap else null,
         .writer = if (s.channel_reply_cap != 0) s.channel_reply_cap else null,
     };
+    if (@hasDecl(State, "runtimeImage") and s.shared()) auxiliary.thread = s.thread_cap;
     if (s.app_binding.bound() and !(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)) {
         const startup = s.app_binding.startup();
         copy(s, App.startup_address, &startup);
@@ -5009,7 +5182,8 @@ fn channelOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x24000) {
-        if (active != supervisorSlot() or (if (combined_profile) FsRoles.channelRange(f.rdi) == null else f.rdi != 0xd001)) {
+        const factory_range = if (!combined_profile) null else if (@hasDecl(State, "runtimeChannelRange")) State.runtimeChannelRange(f.rdi) else FsRoles.channelRange(f.rdi);
+        if (active != supervisorSlot() or (if (combined_profile) factory_range == null else f.rdi != 0xd001)) {
             result(s, -13);
             return select();
         }
@@ -5023,13 +5197,13 @@ fn channelOperation(f: *const Frame) *const Frame {
         }
         var free: ?*@import("../../native_channel.zig").Channel = null;
         var busy = false;
-        const range = if (combined_profile) FsRoles.channelRange(f.rdi).? else FsRoles.ChannelRange{ .first = 0, .end = channelCount() };
+        const range = if (combined_profile) factory_range.? else FsRoles.ChannelRange{ .first = 0, .end = channelCount() };
         for (channels[range.first..range.end]) |*c| {
             if (c.owners[0] != null or c.owners[1] != null) {
                 busy = true;
                 continue;
             }
-            if (c.generation < (if (combined_profile and range.first == FsRoles.process_channels) @as(u64, 3) else if (cc_development) @as(u64, 192) else if (importEnabled()) @as(u64, 96) else lifetimeLimit())) {
+            if (c.generation < (if (combined_profile and range.first != 0) @as(u64, 3) else if (cc_development) @as(u64, 192) else if (importEnabled()) @as(u64, 96) else lifetimeLimit())) {
                 free = c;
                 break;
             }
@@ -5053,7 +5227,10 @@ fn channelOperation(f: *const Frame) *const Frame {
     };
     const end = selected.lookup(active, f.rdi).?;
     if (f.rax == 0x24004) {
-        if (@import("build_options").native_service_channel_wait and s.on_child) {
+        // A channel wait parks the entire domain. Do not strand a runnable peer.
+        if ((@import("build_options").native_service_channel_wait and s.on_child) or
+            (@hasDecl(State, "threadBusy") and s.threadBusy()))
+        {
             result(s, -22);
             return select();
         }

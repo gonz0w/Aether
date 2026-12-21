@@ -81,7 +81,7 @@ class FilesystemSession(unittest.TestCase):
         for old,new,marker in (
             ('if (bundle.supervisor.len > limit)', 'if (false)', 'oversized_owner'),
             ('elf.parse(process_bytes)', 'elf.parseWithLimits(process_bytes, elf.large_limits)', 'oversized_process'),
-            ('if (!std.mem.eql(u8, nested[0..8], if (profile == .application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009"))', 'if (false)', 'wrong_nested'),
+            ('if (!std.mem.eql(u8, nested[0..8], if (profile == .desktop) "AENMX013" else if (application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009"))', 'if (false)', 'wrong_nested'),
         ):
             with self.subTest(omission=old):
                 self.assertEqual(original.count(old),1)
@@ -169,7 +169,7 @@ test "both block delegation operations deny process roles before changing author
  }
 }
 """
-        variants=[('positive',source),('exec-role',source.replace('!processSlot(slot)','false',1)),('launch-role',source.replace('!processSlot(@intCast(f.rdx))','false',1)),('copy-role',source.replace('!processSlot(slot)','false',1)),('block-role',source.replace('combined_profile and slot != FsRoles.engine_slot','false'))]
+        variants=[('positive',source),('exec-role',source.replace('!processSlot(slot)','false',1)),('launch-role',source.replace('!processSlot(@intCast(destination))','false',1)),('copy-role',source.replace('!processSlot(slot)','false',1)),('block-role',source.replace('combined_profile and slot != FsRoles.engine_slot','false'))]
         # Select each exact operation when making omissions (the combined source
         # also contains the copy slot guard before launch's separate guard).
         variants[3]=('copy-role',source.replace('threadedSlot(from) or !processSlot(from) or !processSlot(slot)','threadedSlot(from) or !processSlot(from) or false',1))
@@ -221,6 +221,9 @@ const Frame=struct{rax:u64=0x24000,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u6
 const State=struct{frame:Frame=.{},fn context(s:*@This())*@This(){return s;}};
 var states:[7]State=@splat(.{});var channels:[12]C.Channel=@splat(.{});var active:usize=6;
 const combined_profile=true;const sustained=false;const pipeline_session=true;
+const firewall_restart=false;const Firewall=@compileError("unexpected firewall");
+const Net=@compileError("unexpected network");const reclaimed=@compileError("unexpected restart");
+const cc_development=false;fn importEnabled()bool{return false;}
 fn supervisorSlot()usize{return 6;}fn channelCount()usize{return 12;}fn lifetimeLimit()u64{return 15;}
 fn result(s:*State,v:i64)void{s.frame.rax=@bitCast(v);}fn select()*const Frame{return &states[active].frame;}fn publishSustained()void{}
 fn create(f:*const Frame)*const Frame{const s=&states[active];'''+branch+'''return select();}

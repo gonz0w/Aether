@@ -3,6 +3,7 @@
 // Limine's HHDM only. The returned virtual storage is valid after native CR3.
 const std = @import("std");
 const boot = @import("../../boot_backing.zig");
+const roles = @import("desktop_roles.zig");
 const geometry = @import("backing_geometry.zig");
 const Table = [512]u64;
 const page = 4096;
@@ -43,8 +44,8 @@ pub const Layout = struct {
         return (self.scatter.frame(engine_pages + (address - metadata_base) / page) catch unreachable) + (address - metadata_base) % page;
     }
     pub fn alias(self: *const Layout, owner: usize) usize {
-        std.debug.assert(owner > 0 and owner <= self.processes);
-        return geometry.base + self.alias_start * gib + (owner - 1) * self.leaf_tables * 512 * page;
+        std.debug.assert(roles.process(owner) and roles.ordinal(owner) <= self.processes);
+        return geometry.base + self.alias_start * gib + (roles.ordinal(owner) - 1) * self.leaf_tables * 512 * page;
     }
     pub fn leavesBase(self: *const Layout) usize {
         return metadata_base + self.payload_pages * page;
@@ -58,9 +59,9 @@ pub const Layout = struct {
 fn ceil(value: usize, unit: usize) usize {
     return value / unit + @intFromBool(value % unit != 0);
 }
-fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, comptime bytesFor: fn (usize) usize) boot.Error!Layout {
+fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, payload_bytes: usize) boot.Error!Layout {
     if (processes == 0 or total == 0) return error.Exhausted;
-    const payload = ceil(bytesFor(total), page);
+    const payload = ceil(payload_bytes, page);
     const leaves = ceil(total, 512);
     const all_leaves = std.math.mul(usize, processes, leaves) catch return error.Exhausted;
     const mapped = std.math.add(usize, payload, all_leaves) catch return error.Exhausted;
@@ -87,7 +88,7 @@ fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, comptime byt
 // Half the pages remaining after engine and supervisor reservation are left
 // outside this pool. Metadata and paging structures are charged to its half.
 // bytesFor is an internal monotonic, overflow-checked layout calculation.
-pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: fn (usize) usize) boot.Error!Layout {
+pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: anytype) boot.Error!Layout {
     const ranges = try boot.scatter(entries);
     if (ranges.total <= engine_pages) return error.Exhausted;
     const budget = (ranges.total - engine_pages) / 2;
@@ -96,7 +97,8 @@ pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: fn
     var best: ?Layout = null;
     while (low <= high) {
         const mid = low + (high - low) / 2;
-        const candidate = layoutFor(ranges, processes, mid, bytesFor) catch {
+        const bytes = if (@typeInfo(@TypeOf(bytesFor)).@"fn".params.len == 1) bytesFor(mid) else bytesFor(mid, processes);
+        const candidate = layoutFor(ranges, processes, mid, bytes) catch {
             high = mid - 1;
             continue;
         };
@@ -106,6 +108,10 @@ pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: fn
         } else high = mid - 1;
     }
     return best orelse error.Exhausted;
+}
+
+pub fn planDesktop(entries: []const boot.Entry) boot.Error!Layout {
+    return plan(entries, try roles.capacity(entries), @import("desktop_metadata.zig").bytesFor);
 }
 
 pub const Storage = struct {
@@ -248,4 +254,18 @@ test "bootstrap metadata and sparse leaf tables use disjoint scattered frames" {
     try std.testing.expectError(error.Malformed, build(layout, 0xfffffffffffff000, &empty));
     for (empty) |entry| try std.testing.expectEqual(0, entry);
     try std.testing.expectEqual(layout.metadataFrame(metadata_base) + 37, layout.metadataFrame(metadata_base + 37));
+}
+
+test "desktop planning scales application capacity and retains the large mapping" {
+    const small = [_]boot.Entry{.{ .base = 1 << 20, .length = 200 << 20, .kind = 0 }};
+    const large = [_]boot.Entry{.{ .base = 1 << 20, .length = 456 << 20, .kind = 0 }};
+    const a = try planDesktop(&small);
+    const b = try planDesktop(&large);
+    try std.testing.expectEqual(7, a.processes);
+    try std.testing.expect(b.processes > a.processes);
+    try std.testing.expect(b.total > 43520);
+    try std.testing.expectEqual(b.alias(5) + b.leaf_tables * 512 * page, b.alias(7));
+    try std.testing.expectEqual(b.alias(7) + b.leaf_tables * 512 * page, b.alias(8));
+    const max = try plan(&large, roles.max_processes, @import("desktop_metadata.zig").bytesFor);
+    try std.testing.expect(max.alias(127) + max.total * page <= geometry.base + 512 * gib);
 }

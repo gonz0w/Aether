@@ -11,7 +11,8 @@ import check_desktop_vm as vm
 
 
 def trace(pages=12288, reverse=False):
-    lines = [f'NATIVE VM pool pages={pages} ranges=2']
+    lines = [f'NATIVE VM pool pages={pages} ranges=2',
+             f'NATIVE VM limits processes={8 if pages <= 43520 else 16} threads=2']
     offsets = {}
 
     def emit(slot, generation, value):
@@ -62,6 +63,29 @@ def trace(pages=12288, reverse=False):
     for i, (slot, generation, stage) in enumerate(final):
         terminal(slot, generation, stage, pages if i == 2 else pages - (2 - i) * 20)
     emit(6, 0, 201)
+    emit(6, 0, 207)
+    for slot, generation in vm.RUNTIME_LAUNCHES:
+        lines.append(f'NATIVE VM launch slot={slot} generation={generation}')
+    emit(6, 0, 208)
+    lines.append(f'NATIVE VM release slot=2 free={pages - 120}')
+    lines.append('NATIVE VM exec slot=2 generation=3')
+    emit(6, 0, 209)
+    for page in vm.HELPER_TOUCHES[:2]:
+        fault(2, page)
+    lines.append('NATIVE VM thread slot=2 tid=31')
+    for page in vm.HELPER_TOUCHES[2:]:
+        fault(2, page)
+    lines.append('NATIVE VM thread slot=2 tid=32')
+    lines.append('NATIVE VM thread slot=2 tid=33')
+    emit(2, 3, 141)
+    final = list(vm.RUNTIME_LAUNCHES)
+    if reverse:
+        final.reverse()
+    for i, (slot, generation) in enumerate(final):
+        lines.append(f'NATIVE terminal slot={slot} generation={generation} kind=1 detail=0')
+        free = pages if i == 5 else pages - (5 - i) * 20
+        lines.append(f'NATIVE VM release slot={slot} free={free}')
+    emit(6, 0, 210)
     lines.append('AETHER DESKTOP VM PASS')
     return ('\n'.join(lines) + '\n').encode()
 
@@ -111,6 +135,22 @@ class DesktopVm(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'duplicate COW'):
             vm.observe(TRACE.replace(before, extra * 2 + before), complete=True)
 
+    def test_helpers_can_exit_while_thread_checks_are_running(self):
+        lines = TRACE.splitlines(keepends=True)
+        at = lines.index(b'NATIVE terminal slot=3 generation=2 kind=1 detail=0\n')
+        pair = lines[at:at + 2]
+        del lines[at:at + 2]
+        before = lines.index(b'NATIVE observation slot=6 generation=0 offset=40 byte=209\n') + 1
+        lines[before:before] = pair
+        self.assertTrue(vm.observe(b''.join(lines), complete=True))
+        # A replacement release is distinct from a normal terminal reclaim.
+        at = lines.index(b'NATIVE VM exec slot=2 generation=3\n')
+        premature = lines.pop(at)
+        before = lines.index(b'NATIVE observation slot=6 generation=0 offset=32 byte=208\n')
+        lines.insert(before, premature)
+        with self.assertRaisesRegex(RuntimeError, 'replacement outside'):
+            vm.observe(b''.join(lines), complete=True)
+
     def test_wrong_fault_copy_reclaim_and_failure_markers(self):
         for before, after in [(b'page=7810000', b'page=780f000'),
                               (b'byte=103', b'byte=229'),
@@ -122,6 +162,13 @@ class DesktopVm(unittest.TestCase):
                               (b'fork slot=2 generation=2', b'fork slot=2 generation=1'),
                               (b'cow slot=2 generation=2', b'cow slot=2 generation=1'),
                               (b'slot=6 generation=0', b'slot=6 generation=1'),
+                              (b'processes=8', b'processes=6'),
+                              (b'threads=2', b'threads=1'),
+                              (b'launch slot=2 generation=3', b'launch slot=2 generation=2'),
+                              (b'exec slot=2 generation=3', b'exec slot=2 generation=2'),
+                              (b'tid=32', b'tid=31'),
+                              (b'page=10005000', b'page=10006000'),
+                              (b'kind=1 detail=0', b'kind=1 detail=1'),
                               (b'PASS', b'PASS\nPANIC')]:
             with self.subTest(after=after), self.assertRaises(RuntimeError):
                 vm.observe(TRACE.replace(before, after), complete=True)
@@ -141,7 +188,7 @@ class DesktopVm(unittest.TestCase):
             same_large = Path(directory) / 'same-large'
             candidate(same_small, 256, 65536)
             candidate(same_large, 512, 65536)
-            with self.assertRaisesRegex(ValueError, 'more application pages'):
+            with self.assertRaisesRegex(ValueError, 'process budget'):
                 vm.compare(same_small, same_large)
             (large / 'native-c.bin').write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError, 'artifact changed'):

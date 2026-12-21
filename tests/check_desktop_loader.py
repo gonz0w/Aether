@@ -20,13 +20,14 @@ def harness():
     functions = '''
         addPage byte desktopPageFault memoryOperation memoryError arenaEnd readUserBytes copy word load imagePreflight copyPreflight
         processSlot threadedSlot handle lookup ownedChannel desktopOperationAllowed
-        launchOperation copyOperation execOperation launchStack
+        launchOperation copyOperation execOperation launchStack imageOperation
         importEnabled queryEnabled hashLastSlot
     '''.split()
     source = (ROOT / 'tests/desktop_loader.zig').read_text()
     methods = ('reservePage', 'cancelPage', 'copyDesktop', 'releaseImage',
                'dropPage', 'ensurePrivate', 'userLeaf', 'publishLeaf',
-               'anonOperation', 'desktopDestination')
+               'anonOperation', 'desktopDestination', 'pid', 'desktopDomain',
+               'runtimeImage')
     source = source.replace('// DESKTOP_METHODS', '\n'.join(
         block(native, 'fn ' + name + '(') for name in methods))
     source += '\n'.join(block(native, 'fn ' + name + '(') for name in functions)
