@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "fd-libc.h"
+#ifdef AEFD_DESKTOP
+#include "aether_desktop_socket.h"
+#endif
 #if defined(AEFD_ZSH_DIAGNOSTIC) || defined(AEFD_ZSH_PROCESS_BINDINGS)
 #include "fd-zsh-external.h"
 #endif
@@ -232,6 +235,10 @@ int fcntl(int fd, int command, ...)
         argument = va_arg(ap, int);
         va_end(ap);
     }
+#ifdef AEFD_DESKTOP
+    if (fd >= 16)
+        return aether_desktop_socket_fcntl(fd, command, argument);
+#endif
     return (int)checked(aefd_libc_fcntl(&shell.context, fd, command, argument),
                         saved);
 }

@@ -71,13 +71,43 @@ grants before updating any inherited entry. The fourth output comes from
 r8. The child must still be single threaded. Musl completes its own TID
 and list repair. The session-runtime witness keeps its smaller layout.
 
-Only the joint Owner dispatches the private stream frames. Each little-endian
-32-byte request carries four 32-bit fields (0x534b, operation, handle and
-count) and up to 16 bytes of data with zero padding. The reply starts with
-a signed result and can carry receive data at offset 16. The module listens
-on the fixed name `/tmp/f` after its first confirmed exec. The manager
-connects. Each direction has 32 bytes of buffering. A reader drains queued
-bytes before EOF. A writer gets EPIPE after peer close. Listener and
-accepted endpoint have independent lifetimes. The client retires on an
-uncertain exchange or malformed reply. Handles are separate from FDs,
-and the service does not create a filesystem socket or expose poll readiness.
+### Local stream descriptors
+
+The joint Owner serves the original manager and its first confirmed
+module replacement. The process adapter assigns FDs 16 through 31,
+separate from the 16 inherited descriptor slots. Create sockets after
+fork and exec. Socket inheritance, duplication, blocking mode, descriptor
+passing, datagrams and filesystem nodes are outside this profile.
+
+The session has six endpoint slots, including pending connections.
+Absolute names use 2–16 non-NUL bytes in a session-local namespace.
+A listener admits up to two pending peers, subject to available endpoints.
+Closing it releases its name and pending peers. Accepted streams remain
+independent. Each endpoint buffers 16 bytes. Readers drain queued bytes
+before EOF. Full queues return EAGAIN and disconnected writes return EPIPE.
+Socketpair joins two fresh descriptors directly. F_GETFL reports nonblocking
+mode. SO_KEEPALIVE and SO_REUSEADDR are local flags without network probes
+or an override for occupied names.
+
+Poll queries each requested endpoint without consuming data. Pipe queries
+check the holder, direction and generation. Socket queries check process
+identity and a non-recycled handle. Positive waits use the monotonic
+clock and short sleeps between scans. At most 32 entries are accepted.
+Ppoll accepts a null signal mask and rounds positive timeouts up to
+milliseconds. The client does not provide signal-mask replacement or
+a kernel event subscription.
+
+Each 32-byte request uses four little-endian 32-bit fields (0x534b,
+operation, handle and argument) followed by up to 16 bytes with zero
+padding. The signed reply is followed by twelve zeros and receive data
+only for reads. The client retires on malformed or uncertain completion.
+
+| Operation | Argument |
+| --- | --- |
+| 1 socket | Zero |
+| 2 bind, 4 connect | Name length, followed by name bytes |
+| 3 listen | Backlog |
+| 5 accept, 8 close, 9 status | Zero |
+| 6 send, 7 receive | Transfer size |
+| 10 pipe status | Generation, with pipe selector in the handle field |
+| 11 pair | Second unused socket handle |

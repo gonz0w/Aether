@@ -527,7 +527,15 @@ impl<K: Control> Runtime<K> {
     fn begin_drain(&mut self) -> Result<Deadline> {
         self.step()?;
         let observed = Observation::checked(self.kernel.observe_events()).map_err(Error::Native)?;
-        let deadline = Deadline::after(observed.tick, 500).map_err(Error::Native)?;
+        // The installed joint desktop also exports a multi-megabyte pool.
+        // Reserve one 15 s drain within its 180 s guest ceiling. Never
+        // renew on progress or change the smaller service experiments.
+        let allowance = if cfg!(native_desktop_joint_probe) {
+            1500
+        } else {
+            500
+        };
+        let deadline = Deadline::after(observed.tick, allowance).map_err(Error::Native)?;
         self.gate
             .admit(|files, _| files.configure_channel(|channel| channel.0.arm(deadline)))
             .map_err(|_| Error::Gate)?
@@ -685,7 +693,25 @@ impl<K: Control> Runtime<K> {
             } else {
                 2
             };
-            let mut reply = socket.request(role, frame);
+            let mut reply = if word(frame, 4) == 10 {
+                let selector = word(frame, 8) as usize;
+                let result = if role > 1
+                    || !(3..=6).contains(&selector)
+                    || frame[16..].iter().any(|b| *b != 0)
+                {
+                    -13
+                } else {
+                    streams
+                        .pipe_mut((selector - 3) / 2)
+                        .and_then(|p| p.readiness(caller(id), word(frame, 12), (selector - 3) % 2))
+                        .unwrap_or_else(|e| e)
+                };
+                let mut out = [0; 32];
+                put(&mut out, 0, result as u32);
+                out
+            } else {
+                socket.request(role, frame)
+            };
             owner_dispatch::reply(peer, &mut reply, remaining)?;
             return Ok(Completion::Replied);
         }
