@@ -47,6 +47,7 @@ def crates(root, program=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--traffic-dir', type=Path)
+    parser.add_argument('--joint', action='store_true')
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
@@ -78,6 +79,8 @@ def main():
 
     def build(work, desktop):
         selected = [name for name in PROFILE if desktop or name.startswith('fs_')]
+        if desktop and args.joint:
+            selected.append('native_desktop_joint_probe')
         flags = ['--edition=2024', '-Dwarnings']
         for name in selected:
             flags.extend(['--cfg', name])

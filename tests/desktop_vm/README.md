@@ -153,9 +153,17 @@ The seed writer uses fixed names and verified retained AF07 inputs. Cold images
 contain only executable pins and trapping cache entries. A separately reviewed
 matching writer can be selected with `--writer PATH --writer-sha256 DIGEST`.
 The harness selects `-Dnative-desktop-installed-probe=true` only for
-these three images. Allow up to 180 seconds and 18,000 ticks per guest.
+the installed desktop profiles. Allow up to 180 seconds and 18,000 ticks per guest.
 Keep all 4 MiB log bounds. All three guests passed with the rebuilt
 desktop runtime. The cold manager exited 0 and the standalone module
 exited 1. Each guest exported and halted before the host verified its disk.
 See the [native desktop guide](../../docs/NATIVE-DESKTOP.md#installed-desktop-executables)
-for commands, evidence and the remaining manager-driven session check.
+for commands, evidence and remaining session work.
+
+With the matched process build, add `--joint` to the installed pool
+preparation. This selects a fresh seed and one cold guest. It requires
+both roles to exit zero in the cold guest and checks both ends of the
+barrier exchange, EOF, child wait, engine export and reclamation. See
+[the joint profile](../../docs/NATIVE-DESKTOP.md#manager-and-module-together).
+The separate cold entry profile and its expected standalone failure stay
+available without this option.

@@ -207,7 +207,7 @@ static int exchange(struct aefd_native *n, unsigned char bytes[32])
         n->retired = 1;
     return ok;
 }
-#ifdef AEFD_TERMINAL_MODE_BINDINGS
+#if defined(AEFD_TERMINAL_MODE_BINDINGS) || defined(AEFD_DESKTOP)
 int64_t aefd_native_control(struct aefd_native *n,
                             const unsigned char request[32],
                             unsigned char reply[32])

@@ -23,7 +23,7 @@ def main():
                         help='pin persisted thread ELF bytes for Owner bootstrap')
     parser.add_argument('--desktop-manager', type=Path)
     parser.add_argument('--desktop-module', type=Path)
-    parser.add_argument('--desktop-entry', choices=('manager', 'module'))
+    parser.add_argument('--desktop-entry', choices=('manager', 'module', 'joint'))
     args = parser.parse_args()
     installed = args.desktop_manager is not None
     if installed != (args.desktop_module is not None) or (installed and args.desktop_program) or (args.desktop_entry and not installed):

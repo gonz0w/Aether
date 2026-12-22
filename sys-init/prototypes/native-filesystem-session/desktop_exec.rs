@@ -18,10 +18,12 @@ pub const MANAGER_CACHE: u64 = 0xc001;
 pub const MODULE_CACHE: u64 = 0xc002;
 pub const ARGUMENT_BYTES: usize = 512;
 pub const MODULE_PATH: &[u8] = b"/usr/local/libexec/fvwm3/1.1.6/FvwmMFL";
-const ENV: [&[u8]; 3] = [
+const ENV: &[&[u8]] = &[
     b"DISPLAY=:0",
     b"FVWM_USERDIR=/tmp/f",
     b"FVWMMFL_SOCKET_PATH=/tmp/f",
+    #[cfg(native_desktop_joint_probe)]
+    b"AETHER_IPC_CHECK=1",
 ];
 
 /// Raw kernel denial preserves holders, factory and Plan. A post-replacement
@@ -55,7 +57,9 @@ fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
 /// Standalone entry checks use the same ABI header, offsets and environment.
 #[cfg(native_desktop_installed)]
 pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
-    if module {
+    if cfg!(native_desktop_joint_probe) {
+        pack(&[b"/usr/local/bin/fvwm3", b"--aether-ipc-check"], raw);
+    } else if module {
         pack(&[MODULE_PATH], raw);
     } else {
         pack(&[b"/usr/local/bin/fvwm3", b"-V"], raw);

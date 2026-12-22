@@ -142,7 +142,7 @@ def prepare(directory, ram_mib, runtime_sdk=None):
 def guest_seconds(role, installed):
     if installed:
         from desktop_vm import persistent
-        if role not in persistent.INSTALLED:
+        if role not in persistent.INSTALLED + persistent.JOINT:
             raise ValueError('installed deadline requires a desktop pool role')
         return 180
     return 60
@@ -175,7 +175,7 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
     return hashlib.sha256(raw).hexdigest()
 
 
-def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None):
+def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *, joint=False):
     from desktop_vm import persistent
     verify()
     directory = folder(directory)
@@ -188,8 +188,9 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None):
     else:
         from desktop_vm import installed
         pair = installed.build(directory, deps.resolve(), prefix.resolve(), writer,
-                               writer_digest, run_build, env)
-    for role in persistent.INSTALLED if prefix else persistent.ROLES:
+                               writer_digest, run_build, env, joint=joint)
+    roles = persistent.INSTALLED if prefix else persistent.ROLES
+    for role in persistent.JOINT if joint else roles:
         pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
                                    installed=prefix is not None)
     raw = packed(pair)
@@ -207,6 +208,10 @@ def boot_pool(directory, expected):
     if pair['engine'] != persistent.ENGINE:
         raise ValueError('unexpected OpenZFS engine')
     roles = persistent.INSTALLED if 'installed' in pair else persistent.ROLES
+    if 'joint' in pair:
+        if 'installed' not in pair or any(k in pair for k in ('cold', 'manager', 'module')):
+            raise ValueError('mixed joint desktop roles')
+        roles = persistent.JOINT
     for role in roles:
         if (directory / role).is_symlink():
             raise ValueError('candidate role must be local')
@@ -847,6 +852,7 @@ def main():
     mode.add_argument('--prepare-pool', type=Path, metavar='NEW_DIR')
     mode.add_argument('--boot-pool', type=Path, metavar='DIR')
     parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
+    parser.add_argument('--joint', action='store_true', help='cold manager forks the installed module')
     parser.add_argument('--desktop-prefix', type=Path, help='staged /usr/local for installed pool guests')
     parser.add_argument('--writer', type=Path, help='reuse a separately linked desktop writer ELF')
     parser.add_argument('--writer-sha256', help='expected SHA-256 of that writer ELF')
@@ -866,13 +872,15 @@ def main():
         parser.error('--runtime-sdk is permitted only with --prepare')
     if bool(args.prepare_pool) != bool(args.deps):
         parser.error('--deps is required only with --prepare-pool')
+    if args.joint and not args.desktop_prefix:
+        parser.error('--joint requires --desktop-prefix')
     if args.desktop_prefix and not args.prepare_pool:
         parser.error('--desktop-prefix requires --prepare-pool')
     if bool(args.writer) != bool(args.writer_sha256) or (args.writer and not args.desktop_prefix):
         parser.error('supply --writer and --writer-sha256 together with --desktop-prefix')
     if args.prepare_pool:
         prepare_pool(args.prepare_pool, args.deps, args.desktop_prefix, args.writer,
-                     args.writer_sha256)
+                     args.writer_sha256, joint=args.joint)
     elif args.boot_pool:
         boot_pool(args.boot_pool, args.sha256)
     elif args.prepare:

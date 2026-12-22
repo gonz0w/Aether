@@ -275,6 +275,8 @@ fn run_traffic(mode: &str) {
                 );
             }
             assert!(!s.published);
+            #[cfg(native_desktop_joint_probe)]
+            assert!(!runtime.socket.committed);
             assert!(s.calls.iter().filter(|op| **op == 0x23007).count() <= 1);
             std::println!("PASS Owner control: {mode}");
             return;
@@ -296,4 +298,99 @@ fn run_traffic(mode: &str) {
     std::fs::write(dir.join("module-replies.bin"), &s.outputs[1][368..]).unwrap();
     std::fs::write(dir.join("manager-arguments.bin"), &s.launch).unwrap();
     std::fs::write(dir.join("exec-arguments.bin"), &s.arguments).unwrap();
+    drop(s);
+    #[cfg(native_desktop_joint_probe)]
+    joint_socket_checks(runtime, &kernel, &mut workspace);
+}
+
+
+#[cfg(native_desktop_joint_probe)]
+fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &mut [u8; 4096]) {
+    fn request(
+        runtime: &mut Runtime<Mock>,
+        kernel: &Mock,
+        workspace: &mut [u8; 4096],
+        index: usize,
+        op: u32,
+        handle: u32,
+        data: &[u8],
+        count: usize,
+    ) -> [u8; 32] {
+        let mut raw = [0; 32];
+        for (at, value) in [(0, 0x534b), (4, op), (8, handle), (12, count as u32)] {
+            raw[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        raw[16..16 + data.len()].copy_from_slice(data);
+        let start = {
+            let mut seen = kernel.0.borrow_mut();
+            if index == 0 {
+                seen.parent.extend(raw);
+            } else {
+                seen.child.extend(raw);
+            }
+            seen.outputs[index].len()
+        };
+        assert_eq!(runtime.poll(index, workspace), Ok(true));
+        kernel.0.borrow().outputs[index][start..start + 32]
+            .try_into()
+            .unwrap()
+    }
+    let code = |r: [u8; 32]| i32::from_le_bytes(r[..4].try_into().unwrap());
+    assert!(runtime.socket.committed);
+    let generation = runtime.records[1].generation;
+    runtime.records[1].generation += 1;
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 1, 0, b"/tmp/f", 6)),
+        -13
+    );
+    runtime.records[1].generation = generation;
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 0, 1, 0, b"/tmp/f", 6)),
+        -13
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 0, 2, 0, b"/tmp/f", 6)),
+        -11
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 1, 0, b"/tmp/f", 6)),
+        1
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 0, 2, 0, b"/tmp/f", 6)),
+        2
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 3, 1, b"", 0)),
+        3
+    );
+    for (writer, fd, reader, other) in [(0, 2, 1, 3), (1, 3, 0, 2)] {
+        assert_eq!(
+            code(request(
+                runtime, kernel, workspace, writer, 4, fd, b"socket", 6
+            )),
+            6
+        );
+        let reply = request(runtime, kernel, workspace, reader, 5, other, b"", 16);
+        assert_eq!(code(reply), 6);
+        assert_eq!(&reply[16..22], b"socket");
+        assert!(reply[22..].iter().all(|b| *b == 0));
+    }
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 0, 6, 2, b"", 0)),
+        0
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 5, 3, b"", 16)),
+        0
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 6, 3, b"", 0)),
+        0
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 6, 1, b"", 0)),
+        0
+    );
+    std::println!("PASS authenticated joint socket, generation refusal and duplex bytes");
 }
