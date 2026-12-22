@@ -1443,3 +1443,19 @@ poll-driven callbacks, exit status and export. See the
 [native result](../../../docs/NATIVE-DESKTOP.md#manager-and-module-together)
 for shutdown timing and uncertainty. Socket inheritance, filesystem nodes,
 a general POSIX claim and graphical use remain open.
+
+## Issue #444 socket nodes, descriptor lifetime and command dispatch
+
+The installed manager and module need one pathname and an inherited stream.
+The session Owner controls a volatile /tmp directory for sockets and admits
+the same two processes. Separate directory entries and per-process FD slots
+let the client unlink a name without disconnecting streams and close one
+copy without losing the other. The native copy and replacement receipts
+control inheritance. The C adapter restores confirmed slots before the new
+image uses libevent. The ordinary pipe table and OpenZFS reader stay intact.
+
+Check stale names, permissions, independent close, failed descriptor flag
+changes and malformed replies. Verify startup through the production
+command engine, the resulting environment and final ENOENT using the
+[installed guest check](../../../docs/NATIVE-DESKTOP.md#manager-and-module-together).
+Keep generic filesystem support and graphical qualification separate.

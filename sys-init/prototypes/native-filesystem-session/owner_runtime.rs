@@ -617,6 +617,11 @@ impl<K: Control> Runtime<K> {
                     .admit(child(id)?)
                     .map_err(|_| Error::Protocol)?;
                 self.install(index, id, process, pair)?;
+                #[cfg(native_desktop_joint_probe)]
+                if index == 1 && self.socket_generation == 0 {
+                    self.socket.inherit();
+                    self.socket_generation = pair[0];
+                }
                 plan.identity = id;
                 plan.parent = parent.pid;
                 plan.generation = pair[0];
@@ -867,10 +872,11 @@ impl<K: Control> Runtime<K> {
                             if committed
                                 && index == 1
                                 && id.epoch == 1
-                                && self.socket_generation == 0
+                                && self.socket_generation == generation
+                                && !self.socket.committed
                             {
                                 self.socket_generation = self.records[index].generation;
-                                self.socket.committed = true;
+                                self.socket.exec();
                             }
                         }
                         #[cfg(not(native_desktop_joint_probe))]

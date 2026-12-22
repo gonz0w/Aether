@@ -46,16 +46,20 @@ class Persistent(TestCase):
 
         parent, engine, halt, done = trace('cold')[1:]
         child = parent.replace(b'slot=1', b'slot=2')
-        for parent_at in range(3):
-            for first_exit in (True, False):
-                start = [mark(2, 0, 163), mark(2, 8, 169)]
+        for parent_at in range(4):
+            for mask in range(8):
+                start = [mark(2, 0, 172), mark(2, 8, 163), mark(2, 16, 169)]
                 start.insert(parent_at, mark(1, 8, 162))
-                end = [child, mark(1, 40, 167)]
-                lines = [mark(1, 0, 161), *start, mark(1, 16, 170),
-                         mark(1, 24, 171), mark(2, 16, 164),
-                         mark(1, 32, 165), mark(2, 24, 166),
-                         *(end if first_exit else reversed(end)),
-                         mark(1, 48, 168), parent, engine,
+                pairs = [[mark(2, 24, 164), mark(1, 32, 173)],
+                         [mark(1, 40, 165), mark(2, 32, 166)],
+                         [child, mark(1, 48, 167)]]
+                for bit, pair in enumerate(pairs):
+                    if mask & (1 << bit):
+                        pair.reverse()
+                lines = [mark(1, 0, 161), *start,
+                         mark(1, 16, 170), mark(1, 24, 171),
+                         *pairs[0], *pairs[1], *pairs[2],
+                         mark(1, 56, 168), mark(1, 64, 174), parent, engine,
                          halt.replace(b'reclaimed=2', b'reclaimed=3'), done]
                 good = b''.join(lines)
                 self.assertTrue(pool.observe('joint', good, complete=True))
@@ -68,9 +72,10 @@ class Persistent(TestCase):
                             good.replace(b'offset=16', b'offset=24', 1),
                             good.replace(b'generation=1', b'generation=2', 1),
                             good.replace(b'reclaimed=3', b'reclaimed=2'),
-                            good.replace(lines[3]+lines[4], lines[4]+lines[3]),
+                            good.replace(lines[4]+lines[5], lines[5]+lines[4]),
                             good.replace(lines[5]+lines[6], lines[6]+lines[5]),
-                            good.replace(lines[7]+lines[8], lines[8]+lines[7]),
+                            good.replace(lines[8]+lines[9], lines[9]+lines[8]),
+                            good.replace(lines[13]+lines[14], lines[14]+lines[13]),
                             good + b'NATIVE fault '):
                     with self.assertRaises(RuntimeError):
                         pool.observe('joint', bad, True)

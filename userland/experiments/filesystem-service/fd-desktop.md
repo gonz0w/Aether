@@ -6,12 +6,15 @@ X.Org, guest qualification or a general executable search path.
 
 Compile the existing descriptor client closure with `AEFD_DESKTOP`,
 `AEFD_FORK_BINDINGS` and `AEFD_EXEC_BINDINGS`. Add `fd-desktop.c` and
-`fd-desktop-native.c`, `fd-desktop-io.c`, the real `fd-fork-native.c`, `fd-fork-stage.c`,
+`fd-desktop-native.c`, `fd-desktop-io.c`, `fd-desktop-socket.c`, the real `fd-fork-native.c`, `fd-fork-stage.c`,
 `fd-fork-frame.c`, `fd-exec.c` and `fd-exec-native.c`. Use
 `fd-desktop-native.c` instead of `fd-shell-entry.c`. Retain the matched public
 musl fork, runtime and `copy_rebind` implementation. Link with
 `--wrap=main`, `--wrap=__aether_io`, `--wrap=_exit`, `--wrap=read`,
 `--wrap=write`, `--wrap=close`, `--wrap=readv` and `--wrap=writev`.
+For the process build also wrap socket, socketpair, bind, listen, connect,
+accept, accept4, send, recv, sendto, recvfrom, poll, ppoll, getsockopt,
+setsockopt, stat, lstat, chmod and unlink. Non-/tmp paths still use libc.
 The wrapped I/O symbol is `__wrap___aether_io`; runtime retains its raw
 `__aether_io` definition. The explicit scalar and vector wrappers call the
 authenticated client entry directly. They are required because the pinned
@@ -73,18 +76,29 @@ and list repair. The session-runtime witness keeps its smaller layout.
 
 ### Local stream descriptors
 
-The joint Owner serves the original manager and its first confirmed
-module replacement. The process adapter assigns FDs 16 through 31,
-separate from the 16 inherited descriptor slots. Create sockets after
-fork and exec. Socket inheritance, duplication, blocking mode, descriptor
-passing, datagrams and filesystem nodes are outside this profile.
+The joint Owner serves the authenticated manager and first child. Sockets
+use FDs 16–31, separate from the ordinary file and pipe table. After a
+successful native copy the child gets its own references and close-on-exec
+flags. The confirmed replacement drops flagged references before accepting
+requests from the new image. After startup the child restores the remaining
+descriptors at their original numbers. Closing one copy preserves other
+holders. The last close or process retirement releases the endpoint.
 
-The session has six endpoint slots, including pending connections.
-Absolute names use 2–16 non-NUL bytes in a session-local namespace.
+The session has six endpoint slots including pending connections and six
+volatile directory entries. Bind creates a socket inode with mode 0600 in
+the session’s /tmp. Each absolute path is one nonempty component under
+/tmp, up to 16 bytes including the prefix. Stat and lstat report the inode
+and mode. Both peers use the owner write bit for connect. Only the creator
+can chmod or unlink. Last close leaves a stale node until unlink. Unlink
+allows a fresh inode at the same path without redirecting existing streams.
+The namespace ends with the session. There is no durable OpenZFS socket
+type, cross-session access, descriptor passing, duplication or blocking mode.
+
 A listener admits up to two pending peers, subject to available endpoints.
-Closing it releases its name and pending peers. Accepted streams remain
-independent. Each endpoint buffers 16 bytes. Readers drain queued bytes
-before EOF. Full queues return EAGAIN and disconnected writes return EPIPE.
+Last close drops pending peers and leaves any linked inode in place.
+Accepted streams remain independent. Each endpoint buffers 16 bytes. Readers
+drain queued bytes before EOF. Full queues return EAGAIN and disconnected
+writes return EPIPE.
 Socketpair joins two fresh descriptors directly. F_GETFL reports nonblocking
 mode. SO_KEEPALIVE and SO_REUSEADDR are local flags without network probes
 or an override for occupied names.
@@ -99,15 +113,20 @@ a kernel event subscription.
 
 Each 32-byte request uses four little-endian 32-bit fields (0x534b,
 operation, handle and argument) followed by up to 16 bytes with zero
-padding. The signed reply is followed by twelve zeros and receive data
-only for reads. The client retires on malformed or uncertain completion.
+padding. A signed result starts each reply. Reads return bytes at offset 16.
+Stat returns a positive inode and a mode word at offset 4. Unused bytes
+must be zero. The client retires on malformed or uncertain completion.
 
 | Operation | Argument |
 | --- | --- |
-| 1 socket | Zero |
+| 1 socket | FD in handle field, close-on-exec bit in argument |
 | 2 bind, 4 connect | Name length, followed by name bytes |
 | 3 listen | Backlog |
-| 5 accept, 8 close, 9 status | Zero |
+| 5 accept | FD plus 32 if close-on-exec |
+| 8 close, 9 status | Zero |
 | 6 send, 7 receive | Transfer size |
 | 10 pipe status | Generation, with pipe selector in the handle field |
 | 11 pair | Second unused socket handle |
+| 12 set descriptor flags | Close-on-exec bit |
+| 13 restore | FD in handle field, zero argument. Returns token or zero for empty |
+| 14 stat, 15 chmod, 16 unlink | Path length and bytes. Mode in handle field for chmod, otherwise zero |

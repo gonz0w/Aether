@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #ifndef SOCK_NONBLOCK
 #define SOCK_NONBLOCK 04000
 #endif
@@ -20,7 +21,7 @@
 #include <time.h>
 
 enum { SOCKET = 1, BIND, LISTEN, CONNECT, ACCEPT, SEND, RECEIVE, CLOSE,
-       READY, PIPE_READY, PAIR };
+       READY, PIPE_READY, PAIR, SETFD, RESTORE, STAT, CHMOD, UNLINK };
 enum { FIRST = 16, SLOTS = 16 };
 struct descriptor { int handle, flags, keepalive, reuseaddr; };
 static struct descriptor sockets[SLOTS];
@@ -62,7 +63,9 @@ static int exchange(unsigned op, int handle, const void *input,
     memcpy(&result, reply, sizeof(result));
     if (result < 0)
         valid &= result >= -4095;
-    else if (op == SOCKET || op == ACCEPT)
+    else if (op == RESTORE)
+        valid &= result >= 0;
+    else if (op == SOCKET || op == ACCEPT || op == STAT)
         valid &= result > 0;
     else if (op == RECEIVE || op == SEND)
         valid &= (size_t)result <= count && (op != SEND || !count || result);
@@ -71,8 +74,17 @@ static int exchange(unsigned op, int handle, const void *input,
     else
         valid &= result == 0;
     for (unsigned i = 4; i < sizeof(reply); ++i)
-        if (i < 16 || op != RECEIVE || result <= 0 || i - 16 >= (unsigned)result)
+        if (op == STAT && result > 0 && i < 8)
+            continue;
+        else if (i < 16 || op != RECEIVE || result <= 0 || i - 16 >= (unsigned)result)
             valid &= reply[i] == 0;
+    if (op == STAT && valid && result > 0) {
+        uint32_t mode;
+        memcpy(&mode, reply + 4, sizeof(mode));
+        valid &= !(mode & ~0777u);
+        if (valid && output)
+            memcpy(output, &mode, sizeof(mode));
+    }
     if (!valid)
         aefd_client_abort(&boot->context.client);
     else if (op == RECEIVE && result > 0)
@@ -83,6 +95,74 @@ static int exchange(unsigned op, int handle, const void *input,
     errno = saved;
     return result;
 }
+/* A new executable has zeroed process-local storage. The Owner has already
+ * applied close-on-exec to its inherited table before this ready-time scan. */
+int aether_desktop_socket_restore(void)
+{
+    struct descriptor restored[SLOTS] = {0};
+    for (int at = 0; at < SLOTS; ++at) {
+        int token = exchange(RESTORE, FIRST + at, NULL, NULL, 0);
+        if (token < 0)
+            return -1;
+        restored[at].handle = token;
+    }
+    memcpy(sockets, restored, sizeof(sockets));
+    return 0;
+}
+
+/* Path operations are served by the session /tmp filesystem. Other paths
+ * continue through libc's existing filesystem route. */
+int __real_stat(const char *, struct stat *);
+int __real_lstat(const char *, struct stat *);
+int __real_chmod(const char *, mode_t);
+int __real_unlink(const char *);
+static int temporary(const char *path)
+{
+    return path && !strncmp(path, "/tmp/", 5);
+}
+static int path_call(unsigned op, const char *path, unsigned mode, void *output)
+{
+    if (!path)
+        return fail(EFAULT);
+    size_t length = strnlen(path, 17);
+    if (length > 16)
+        return fail(ENAMETOOLONG);
+    return exchange(op, mode, path, output, length);
+}
+static int socket_stat(const char *path, struct stat *out)
+{
+    if (!out)
+        return fail(EFAULT);
+    memset(out, 0, sizeof(*out));
+    uint32_t mode = 0;
+    int inode = path_call(STAT, path, 0, &mode);
+    if (inode < 0)
+        return -1;
+    out->st_mode = S_IFSOCK | mode;
+    out->st_ino = (ino_t)inode;
+    out->st_nlink = 1;
+    return 0;
+}
+int __wrap_stat(const char *path, struct stat *out)
+{
+    return temporary(path) ? socket_stat(path, out) : __real_stat(path, out);
+}
+int __wrap_lstat(const char *path, struct stat *out)
+{
+    return temporary(path) ? socket_stat(path, out) : __real_lstat(path, out);
+}
+int __wrap_chmod(const char *path, mode_t mode)
+{
+    if (!temporary(path))
+        return __real_chmod(path, mode);
+    if (mode & ~0777u)
+        return fail(EINVAL);
+    return path_call(CHMOD, path, mode, NULL);
+}
+int __wrap_unlink(const char *path)
+{
+    return temporary(path) ? path_call(UNLINK, path, 0, NULL) : __real_unlink(path);
+}
 int __wrap_socket(int domain, int type, int protocol)
 {
     if (domain != AF_UNIX)
@@ -92,7 +172,7 @@ int __wrap_socket(int domain, int type, int protocol)
     int at = slot();
     if (at < 0)
         return -1;
-    int handle = exchange(SOCKET, 0, NULL, NULL, 0);
+    int handle = exchange(SOCKET, FIRST + at, NULL, NULL, !!(type & SOCK_CLOEXEC));
     if (handle < 0)
         return -1;
     sockets[at] = (struct descriptor){.handle = handle, .flags = type & SOCK_CLOEXEC ? FD_CLOEXEC : 0};
@@ -165,7 +245,8 @@ int __wrap_accept4(int fd, struct sockaddr *addr, socklen_t *len, int flags)
     int at = slot();
     if (at < 0)
         return -1;
-    int handle = exchange(ACCEPT, d->handle, NULL, NULL, 0);
+    int handle = exchange(ACCEPT, d->handle, NULL, NULL,
+                          FIRST + at + (flags & SOCK_CLOEXEC ? 32 : 0));
     if (handle < 0)
         return -1;
     sockets[at] = (struct descriptor){.handle = handle, .flags = flags & SOCK_CLOEXEC ? FD_CLOEXEC : 0};
@@ -242,6 +323,8 @@ int aether_desktop_socket_fcntl(int fd, int command, int argument)
     case F_GETFD: return d->flags;
     case F_SETFD:
         if (argument & ~FD_CLOEXEC) return fail(EINVAL);
+        if (exchange(SETFD, d->handle, NULL, NULL, !!argument) < 0)
+            return -1;
         d->flags = argument; return 0;
     case F_GETFL: return O_RDWR | O_NONBLOCK;
     case F_SETFL:

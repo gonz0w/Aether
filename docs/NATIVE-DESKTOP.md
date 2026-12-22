@@ -141,7 +141,7 @@ generation. Exhausted generations are refused. The existing module image `0xc002
 The manager starts on display `:0` with a module path and a StartFunction
 for FvwmMFL. The module receives its path, write FD, read FD, `none`,
 window and context in lowercase hexadecimal. The integrated test uses
-`6 3 none 0 8` after the path. Only those two pipe ends may survive exec. A console
+`6 3 none 0 8` after the path. Only those two pipe ends may survive exec in the pipe table. A console
 would require a separate inheritance decision.
 
 The Owner must authenticate the fork and keep admission closed through
@@ -330,26 +330,31 @@ The guarded writer runs first. After verified export and shutdown, one cold
 guest imports the disk. The installed profile limits apply to both guests.
 
 Sys-init starts `fvwm3 --aether-ipc-check` with a fixed environment.
-The manager creates two nonblocking pipes, forks and execs the selected
-FvwmMFL with exactly the two surviving ends. The module reads its usual
-argument format, creates a libevent poll base and listens with an AF_UNIX
-stream socket. Both pipes use libevent buffered I/O. A socket pair supplies
-the event backend's wakeup channel without a third pipe.
+The manager creates two nonblocking pipes and a socket pair before fork.
+Across exec the child keeps its two module pipe ends and socket 17.
+Socket 16 has close-on-exec set. Before libevent can reuse an FD, the
+module checks both slots, sends a tag on 17 and closes it. The manager
+requires the tag and EOF on 16 after dropping its own copy of 17.
 
-The manager validates SetEnv, two masks and the startup response, then
-connects and checks the version greeting. A JSON barrier goes through
-the normal module request handler. The manager verifies its Send_Reply
-command and uses the core packet encoder to send MX_REPLY over the
-other pipe. The client requires the matching processed response before
-closing module input. Stream and pipe EOF and child wait must succeed.
+The module uses its libevent poll base, wakeup pair and buffered callbacks.
+It binds `/tmp/f` in the session’s volatile socket filesystem and sets mode
+0600. The manager receives normal startup frames and checks the environment,
+message mask and socket metadata. It connects, verifies the greeting and
+sends a SetEnv command and JSON barrier. The headless check admits only its
+expected display-independent commands. The regular module dispatcher uses
+a context without a window or pointer. FVWM must actually change the
+environment and execute Send_Reply. The client checks the correlated
+MX_REPLY result. Shutdown requires socket and pipe EOF, exact child wait,
+and ENOENT for the removed node.
 
-The oracle binds all eleven observations to slot, generation and offset.
-The listener (169) and parent return (162) must precede verified startup
-(170), greeting (171), request (164), command (165) and reply (166).
-Parent return can race module argument parsing (163) and listener setup.
-EOF (167) can race child termination. Both must precede successful wait
-(168). The manager must exit zero before the engine completes export.
-All three processes must be reclaimed.
+The oracle checks fourteen observations by slot, generation and offset.
+The child checks inheritance (172), arguments (163) and listener setup
+(169) in order. Parent return (162) may interleave. Startup (170) and
+greeting (171) precede the queued barrier (164) and observed edit (173).
+Those two observations can race, as can the completed dispatch (165) and
+processed response (166) after flushing. EOF (167) can race child exit.
+Both must precede wait (168) and node removal verification (174).
+Manager exit precedes engine export completion and three reclaims.
 
 Only the joint profile reserves one non-renewable 1,500-tick shutdown
 window from authenticated manager termination through export and halt.
@@ -357,8 +362,20 @@ The 18,000-tick guest ceiling and 180-second host timeout still apply.
 Other profiles retain the 500-tick drain. Installed guests print a separate
 exit tick for each process so the manager-to-engine interval can be checked.
 
-The joint Owner measured 61,888 of 65,536 code bytes, 3,936 of 4,096
-runtime bytes and an estimated 11,536 of 65,528 usable stack bytes.
+The joint Owner measured 63,376 of 65,536 code bytes, 4,032 of 4,096
+runtime bytes and an estimated 11,560 of 65,528 usable stack bytes.
+
+The first installed dispatch run reached listener setup, then fvwm3
+faulted in monitor_get_current while expanding a literal command before
+opening a display. The corrected Aether build skips that query for
+literals when no display is open. A fresh reviewed pair passed all
+fourteen observations. The writer halted at 5,017 ticks. In the cold
+guest FvwmMFL, fvwm3 and the engine exited zero at 4,873, 4,875 and
+5,254 ticks. Export and three reclaims completed by halt at 5,256 ticks.
+See [#444](https://github.com/gonz0w/Aether/issues/444) for both pairs.
+This check excludes commands that require a graphical session.
+
+### Earlier stream descriptor check
 
 The first joint run with socket descriptors completed the protocol and
 both applications exited zero, then the supervisor faulted while waiting
@@ -438,5 +455,5 @@ The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
 describes descriptor admission, socket limits and the closed exec request.
 The joint check uses real module frames with a headless manager peer.
-Full command dispatch, filesystem socket nodes, socket inheritance, X.Org,
-Go, installation and release qualification remain open.
+Display-dependent commands, wider client access, persistent socket nodes
+and installed graphical qualification with Go and X.Org remain open.

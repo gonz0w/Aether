@@ -4,6 +4,7 @@
 #include "fd-fork-stage.h"
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <poll.h>
 #include <time.h>
 #include <fcntl.h>
@@ -19,6 +20,20 @@ static struct aefd_fork stage;
 static int calls, busy, transport, dirty, pairing;
 static int32_t result;
 static unsigned char captured[32];
+static int restoring, pathname, real_calls;
+static uint32_t mode_reply = 0600;
+int __real_stat(const char *p, struct stat *s)
+{ assert(p && s); ++real_calls; return 23; }
+int __real_lstat(const char *p, struct stat *s)
+{ assert(p && s); ++real_calls; return 24; }
+int __real_chmod(const char *p, mode_t mode)
+{ assert(p && mode == 0600); ++real_calls; return 25; }
+int __real_unlink(const char *p)
+{ assert(p); ++real_calls; return 26; }
+int __wrap_stat(const char *, struct stat *);
+int __wrap_lstat(const char *, struct stat *);
+int __wrap_chmod(const char *, mode_t);
+int __wrap_unlink(const char *);
 
 struct aefd_fork *aefd_shell_fork_context(void) { return &stage; }
 int64_t aefd_native_enter(struct aefd_native *n)
@@ -49,7 +64,13 @@ int64_t aefd_native_control(struct aefd_native *n, const unsigned char req[32],
     ++calls;
     memcpy(captured, req, 32);
     int32_t answer = pairing ? (req[4] == 1 ? 100 + pairing++ : 0) : result;
+    if (restoring) {
+        assert(req[4] == 13 && req[8] >= 16 && req[8] <= 31);
+        answer = req[8] == 17 ? 91 : 0;
+    }
     memcpy(reply, &answer, 4);
+    if (pathname && req[4] == 14 && answer > 0)
+        memcpy(reply + 4, &mode_reply, 4);
     if (req[4] == 7 && result == 2)
         memcpy(reply + 16, "ok", 2);
     reply[31] = dirty;
@@ -81,10 +102,16 @@ int main(void)
     result = 42;
     int fd = __wrap_socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     assert(fd == 16);
+    assert(captured[8] == 16 && captured[12] == 1);
     assert(aether_desktop_socket_fcntl(fd, F_GETFD, 0) == FD_CLOEXEC);
     assert(aether_desktop_socket_fcntl(fd, F_SETFL, 0) == -1 && errno == EINVAL);
     assert(aether_desktop_socket_fcntl(fd, F_SETFL, O_RDWR | O_NONBLOCK) == 0);
+    result = 0;
     assert(aether_desktop_socket_fcntl(fd, F_SETFD, 0) == 0);
+    assert(captured[4] == 12 && captured[8] == 42 && captured[12] == 0);
+    assert(!aether_desktop_socket_fcntl(fd, F_GETFD, 0));
+    result = -EACCES;
+    assert(aether_desktop_socket_fcntl(fd, F_SETFD, FD_CLOEXEC) == -1 && errno == EACCES);
     assert(!aether_desktop_socket_fcntl(fd, F_GETFD, 0));
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
     memcpy(addr.sun_path, "/tmp/one", 9);
@@ -98,7 +125,13 @@ int main(void)
     assert(__wrap_accept4(fd, NULL, NULL, SOCK_NONBLOCK) == -1 && errno == 11);
     result = 77;
     int accepted = __wrap_accept4(fd, NULL, NULL, SOCK_NONBLOCK);
-    assert(accepted == 17);
+    assert(accepted == 17 && captured[12] == 17);
+    result = 78;
+    int filtered = __wrap_accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+    assert(filtered == 18 && captured[12] == 50);
+    assert(aether_desktop_socket_fcntl(filtered, F_GETFD, 0) == FD_CLOEXEC);
+    result = 0;
+    assert(!aether_desktop_socket_close(filtered));
     result = 5;
     assert(__wrap_send(accepted, data, 24, MSG_DONTWAIT) == 5 && captured[12] == 16);
     assert(!memcmp(captured + 16, data, 16));
@@ -139,6 +172,33 @@ int main(void)
     pairing = 0;
     assert(!aether_desktop_socket_close(pair[0]));
     assert(!aether_desktop_socket_close(pair[1]));
+    pathname = 1;
+    struct stat info;
+    result = 8;
+    errno = E2BIG;
+    assert(!__wrap_stat("/tmp/one", &info));
+    assert(errno == E2BIG && S_ISSOCK(info.st_mode) &&
+           (info.st_mode & 0777) == 0600 && info.st_ino == 8 && info.st_nlink == 1);
+    assert(captured[4] == 14 && captured[12] == 8);
+    assert(!__wrap_lstat("/tmp/one", &info));
+    result = 0;
+    assert(!__wrap_chmod("/tmp/one", 0640) && captured[4] == 15);
+    uint32_t requested_mode;
+    memcpy(&requested_mode, captured + 8, 4);
+    assert(requested_mode == 0640);
+    assert(!__wrap_unlink("/tmp/one") && captured[4] == 16);
+    result = -ENOENT;
+    memset(&info, 0xff, sizeof(info));
+    assert(__wrap_stat("/tmp/one", &info) == -1 && errno == ENOENT && !info.st_mode);
+    assert(__wrap_stat("/tmp/one", NULL) == -1 && errno == EFAULT);
+    assert(__wrap_stat("/tmp/longer-than-sixteen", &info) == -1 && errno == ENAMETOOLONG);
+    assert(__wrap_chmod("/tmp/one", 01000) == -1 && errno == EINVAL);
+    assert(__wrap_stat("/usr/f", &info) == 23);
+    assert(__wrap_lstat("/usr/f", &info) == 24);
+    assert(__wrap_chmod("/usr/f", 0600) == 25);
+    assert(__wrap_unlink("/usr/f") == 26 && real_calls == 4);
+    pathname = 0;
+    result = 0;
     assert(!aether_desktop_socket_close(fd));
     assert(aether_desktop_socket_close(fd) == -1 && errno == EBADF);
     for (int i = 0; i < 4; ++i) {
@@ -151,5 +211,20 @@ int main(void)
         assert(!busy && !stage.boot.context.client.live);
         assert(aether_desktop_socket_close(accepted) == -1 && calls == before + 1);
     }
+    transport = dirty = 0;
+    stage.boot.context.client.live = 1;
+    restoring = 1;
+    int restore_calls = calls;
+    assert(!aether_desktop_socket_restore() && calls == restore_calls + 16);
+    restoring = 0;
+    assert(aether_desktop_socket_fcntl(16, F_GETFD, 0) == -1 && errno == EBADF);
+    assert(aether_desktop_socket_fcntl(17, F_GETFD, 0) == 0);
+    result = 0;
+    assert(!aether_desktop_socket_close(17) && captured[8] == 91);
+    pathname = 1;
+    result = 8;
+    mode_reply = 01000;
+    assert(__wrap_stat("/tmp/one", &info) == -1 && errno == EIO);
+    assert(!stage.boot.context.client.live && !info.st_mode);
     return 0;
 }

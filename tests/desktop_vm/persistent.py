@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Two isolated desktop payloads, joined only by a stopped OpenZFS pool."""
 import hashlib
+import itertools
 from pathlib import Path
 import re
 import struct
@@ -93,19 +94,23 @@ def media(directory, expected, *, pristine):
 
 
 def joint_traces():
-    # Fork return and child startup may race. EOF may be observed between
-    # the module closing its descriptors and recording its terminal event.
-    parent = (1, 1, 8, 162)
-    child, listening = (2, 1, 0, 163), (2, 1, 8, 169)
-    eof, exited = (1, 1, 40, 167), ('exit', 2)
-    for start in ((parent, child, listening), (child, parent, listening),
-                  (child, listening, parent)):
-        for end in ((eof, exited), (exited, eof)):
-            # Startup frames precede connect. The normal version greeting
-            # precedes client dispatch, Send_Reply and the matching MX_REPLY.
+    # The child proves exec inheritance before parsing args and binding.
+    # Parent fork return may interleave, but startup requires both paths.
+    child = [(2, 1, 0, 172), (2, 1, 8, 163), (2, 1, 16, 169)]
+    queued, applied = (2, 1, 24, 164), (1, 1, 32, 173)
+    dispatched, processed = (1, 1, 40, 165), (2, 1, 32, 166)
+    eof, exited = (1, 1, 48, 167), ('exit', 2)
+    # SetEnv can run before the module queues the next frame. After a
+    # flush, either side can report completion first. EOF races exit.
+    for at in range(len(child) + 1):
+        start = child[:at] + [(1, 1, 8, 162)] + child[at:]
+        for command, reply, end in itertools.product(
+                ((queued, applied), (applied, queued)),
+                ((dispatched, processed), (processed, dispatched)),
+                ((eof, exited), (exited, eof))):
             yield [(1, 1, 0, 161), *start, (1, 1, 16, 170), (1, 1, 24, 171),
-                   (2, 1, 16, 164), (1, 1, 32, 165), (2, 1, 24, 166), *end,
-                   (1, 1, 48, 168), ('exit', 1), ('exit', 0), ('halt', 3), 'pass']
+                   *command, *reply, *end, (1, 1, 56, 168), (1, 1, 64, 174),
+                   ('exit', 1), ('exit', 0), ('halt', 3), 'pass']
 
 
 def observe(role, data, complete=False):
