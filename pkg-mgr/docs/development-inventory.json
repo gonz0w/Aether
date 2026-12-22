@@ -69,7 +69,7 @@
     },
     {
       "id": "session-runtime-package",
-      "sources": ["mk/session_package.py", "mk/session_state.py", "../userland/experiments/session-runtime/package_link.py"],
+      "sources": ["mk/session_package.py", "mk/session_state.py", "tests/session_package_test.py", "tests/session_state_test.py", "../userland/experiments/session-runtime/package_link.py"],
       "references": ["docs/SESSION-PACKAGE.md", "docs/PACKAGE-STATE.md", "docs/SDK-REBUILD-PLAN.md", "../userland/docs/SESSION-SDK-BOUNDARY.md"],
       "tests": ["tests/session_package_test.py", "tests/session_state_test.py", "../userland/experiments/session-runtime/test-package-link.py"],
       "oracle": "Import the original musl SDK, register the ABI24 runtime, reject stale or incomplete inputs and verify both relinked images.",
@@ -85,7 +85,7 @@
     },
     {
       "id": "native-xxd",
-      "sources": ["recipes/xxd/Makefile", "recipes/xxd/xxd.c", "recipes/xxd/LICENSE"],
+      "sources": ["recipes/xxd/Makefile", "recipes/xxd/xxd.c", "recipes/xxd/LICENSE", "tests/xxd_test.py"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
       "tests": ["tests/xxd_test.py", "../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
       "oracle": "Build and install Toybox xxd on Aether. Check input seeking, backward output patches across buffered writes, cold readback, reverse conversion and exclusive creation.",
@@ -93,7 +93,7 @@
     },
     {
       "id": "native-comm",
-      "sources": ["recipes/comm/Makefile", "recipes/comm/comm.c", "recipes/comm/LICENSE"],
+      "sources": ["recipes/comm/Makefile", "recipes/comm/comm.c", "recipes/comm/LICENSE", "tests/comm_test.py"],
       "references": ["../sys-init/docs/DEVELOPMENT-IMAGE.md"],
       "tests": ["tests/comm_test.py", "../sys-init/tests/test_development_cc.py", "../sys-init/tests/test_development_cc_builder.py"],
       "oracle": "Build and install the Toybox comm port on Aether. Verify two simultaneous reads, three exclusive outputs, persisted results, cold filtering and denied replacement.",
@@ -210,7 +210,7 @@
         "tests/removal-preflight.py",
         "tests/check-manuals.py"
       ],
-      "oracle": "Records/world, regular file hashes/modes, dependency and ownership views",
+      "oracle": "Records/world, regular file hashes and modes, Toybox filesystem operand collision, special-bit and failed-read rejection, dependency and ownership views",
       "gap": "Concurrent writers and hostile path races unsupported"
     },
     {
