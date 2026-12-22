@@ -1428,3 +1428,18 @@ and [guest record](https://github.com/gonz0w/Aether/issues/437).
 The corrected seed and cold guest passed. Both installed applications
 exited zero, the manager confirmed child status and the engine exported
 cleanly. This does not qualify a graphical session or release.
+
+## Issue #439 local stream descriptors and readiness
+
+The single-threaded process client maps socket FDs separately from the
+inherited descriptor table. The session Owner verifies each peer and
+pipe generation. Pending peers stay inaccessible before accept. Both
+directions drain before EOF and uncertain transport failures retire the
+client. Host checks covered descriptor reuse, multiple names and clients,
+short transfers, stale handles, socketpair, pipe readiness and both Owner
+profiles. The first cold guest completed the protocol but failed before
+export. The independently reviewed fresh pair passed normal module frames,
+poll-driven callbacks, exit status and export. See the
+[native result](../../../docs/NATIVE-DESKTOP.md#manager-and-module-together)
+for shutdown timing and uncertainty. Socket inheritance, filesystem nodes,
+a general POSIX claim and graphical use remain open.

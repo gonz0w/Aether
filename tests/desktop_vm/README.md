@@ -162,8 +162,9 @@ for commands, evidence and remaining session work.
 
 With the matched process build, add `--joint` to the installed pool
 preparation. This selects a fresh seed and one cold guest. It requires
-both roles to exit zero in the cold guest and checks both ends of the
-barrier exchange, EOF, child wait, engine export and reclamation. See
+both roles to exit zero in the cold guest and checks the
+libevent listener, startup frames, version greeting, barrier command,
+native reply packet, EOF, child wait, engine export and reclamation. See
 [the joint profile](../../docs/NATIVE-DESKTOP.md#manager-and-module-together).
 The separate cold entry profile and its expected standalone failure stay
 available without this option.

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #define _POSIX_C_SOURCE 200809L
 #include "fd-libc.h"
+#include "aether_desktop_socket.h"
 #include <assert.h>
 #include <errno.h>
 #include <limits.h>
@@ -19,6 +20,22 @@ static unsigned calls;
 static unsigned long expected_op, expected_fd, expected_count;
 static void *expected_buffer;
 static long outcome;
+
+ssize_t aether_desktop_socket_read(int fd, void *buf, size_t len)
+{
+    assert(fd >= 16);
+    return __wrap___aether_io(0, fd, (uintptr_t)buf, len);
+}
+ssize_t aether_desktop_socket_write(int fd, const void *buf, size_t len)
+{
+    assert(fd >= 16);
+    return __wrap___aether_io(1, fd, (uintptr_t)buf, len);
+}
+int aether_desktop_socket_close(int fd)
+{
+    assert(fd >= 16);
+    return __wrap___aether_io(3, fd, 0, 0);
+}
 
 long __wrap___aether_io(unsigned long op, unsigned long fd,
                         unsigned long pointer, unsigned long count)

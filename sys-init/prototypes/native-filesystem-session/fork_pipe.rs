@@ -118,6 +118,23 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
         }
     }
 
+    /// Non-consuming readiness of an authenticated endpoint in this generation.
+    pub fn readiness(&self, caller: Caller, generation: u32, end: usize) -> Result<i32, i32> {
+        let who = self.caller(caller).ok_or(EACCES)?;
+        if !self.active || self.generation != generation || end > 1 || !self.holders[who][end] {
+            return Err(EBADF);
+        }
+        Ok(if end == 0 {
+            i32::from(self.len != 0 || !self.has_holder(1))
+                | if !self.has_holder(1) { 16 } else { 0 }
+        } else if !self.has_holder(0) {
+            8
+        } else if self.len < CAPACITY {
+            4
+        } else {
+            0
+        })
+    }
     pub(crate) fn generations(&self) -> u32 {
         self.generation
     }
@@ -423,5 +440,36 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
             }
             reply(n as i32)
         }
+    }
+}
+
+#[cfg(test)]
+mod readiness_tests {
+    use super::*;
+    #[test]
+    fn status_preserves_bytes_and_tracks_holders_and_generation() {
+        let mut pipe = SharedPipe::<2, false>::new();
+        pipe.active = true;
+        pipe.generation = 1;
+        pipe.holders[0] = [true, true];
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 0), Ok(0));
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 1), Ok(4));
+        assert_eq!(pipe.readiness(Caller::Parent, 0, 0), Err(EBADF));
+        assert_eq!(pipe.readiness(Caller::Child(1), 1, 0), Err(EACCES));
+        pipe.len = 3;
+        pipe.bytes[..3].copy_from_slice(b"abc");
+        for _ in 0..2 {
+            assert_eq!(pipe.readiness(Caller::Parent, 1, 0), Ok(1));
+        }
+        assert_eq!(pipe.len, 3);
+        assert_eq!(&pipe.bytes[..3], b"abc");
+        pipe.holders[0][1] = false;
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 0), Ok(17));
+        pipe.holders[0] = [false, true];
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 1), Ok(8));
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 0), Err(EBADF));
+        pipe.holders[0] = [true, true];
+        pipe.len = CAPACITY;
+        assert_eq!(pipe.readiness(Caller::Parent, 1, 1), Ok(0));
     }
 }

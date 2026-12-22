@@ -2,6 +2,7 @@
 #ifdef AEFD_DESKTOP
 #define _POSIX_C_SOURCE 200809L
 #include "fd-libc.h"
+#include "aether_desktop_socket.h"
 #include <errno.h>
 #include <limits.h>
 #include <sys/uio.h>
@@ -60,17 +61,21 @@ static ssize_t transfer(unsigned long op, int fd, const void *buffer,
 
 ssize_t __wrap_read(int fd, void *buffer, size_t length)
 {
-    return transfer(0, fd, buffer, length);
+    return fd >= 16 ? aether_desktop_socket_read(fd, buffer, length) :
+                      transfer(0, fd, buffer, length);
 }
 
 ssize_t __wrap_write(int fd, const void *buffer, size_t length)
 {
-    return transfer(1, fd, buffer, length);
+    return fd >= 16 ? aether_desktop_socket_write(fd, buffer, length) :
+                      transfer(1, fd, buffer, length);
 }
 
 int __wrap_close(int fd)
 {
     int saved = errno;
+    if (fd >= 16)
+        return aether_desktop_socket_close(fd);
     long result = __wrap___aether_io(3, (unsigned long)fd, 0, 0);
     return (int)finish(result, 0, saved);
 }
@@ -104,9 +109,9 @@ static ssize_t vector_transfer(unsigned long op, int fd,
     /* One confirmed prefix is valid for these nonblocking streams. Never
      * retry or touch a second vector after EOF, partial progress or failure.
      * Even an empty request visits the authenticated context for fd checks. */
-    return first < 0
-               ? transfer(op, fd, NULL, 0)
-               : transfer(op, fd, parts[first].iov_base, parts[first].iov_len);
+    void *data = first < 0 ? NULL : parts[first].iov_base;
+    size_t length = first < 0 ? 0 : parts[first].iov_len;
+    return op ? __wrap_write(fd, data, length) : __wrap_read(fd, data, length);
 }
 
 ssize_t __wrap_readv(int fd, const struct iovec *parts, int count)

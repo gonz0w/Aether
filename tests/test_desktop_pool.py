@@ -46,14 +46,16 @@ class Persistent(TestCase):
 
         parent, engine, halt, done = trace('cold')[1:]
         child = parent.replace(b'slot=1', b'slot=2')
-        for a, b in [(1, 2), (2, 1)]:
+        for parent_at in range(3):
             for first_exit in (True, False):
-                start = {1: mark(1, 8, 162), 2: mark(2, 0, 163)}
-                end = [child, mark(1, 24, 167)]
-                lines = [mark(1, 0, 161), start[a], start[b], mark(2, 8, 164),
-                         mark(1, 16, 165), mark(2, 16, 166),
+                start = [mark(2, 0, 163), mark(2, 8, 169)]
+                start.insert(parent_at, mark(1, 8, 162))
+                end = [child, mark(1, 40, 167)]
+                lines = [mark(1, 0, 161), *start, mark(1, 16, 170),
+                         mark(1, 24, 171), mark(2, 16, 164),
+                         mark(1, 32, 165), mark(2, 24, 166),
                          *(end if first_exit else reversed(end)),
-                         mark(1, 32, 168), parent, engine,
+                         mark(1, 48, 168), parent, engine,
                          halt.replace(b'reclaimed=2', b'reclaimed=3'), done]
                 good = b''.join(lines)
                 self.assertTrue(pool.observe('joint', good, complete=True))
@@ -67,6 +69,8 @@ class Persistent(TestCase):
                             good.replace(b'generation=1', b'generation=2', 1),
                             good.replace(b'reclaimed=3', b'reclaimed=2'),
                             good.replace(lines[3]+lines[4], lines[4]+lines[3]),
+                            good.replace(lines[5]+lines[6], lines[6]+lines[5]),
+                            good.replace(lines[7]+lines[8], lines[8]+lines[7]),
                             good + b'NATIVE fault '):
                     with self.assertRaises(RuntimeError):
                         pool.observe('joint', bad, True)

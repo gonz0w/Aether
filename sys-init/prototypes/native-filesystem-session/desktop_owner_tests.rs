@@ -163,6 +163,24 @@ fn setup() -> (Mock, std::boxed::Box<MaybeUninit<Runtime<Mock>>>) {
     (kernel, std::boxed::Box::new(MaybeUninit::uninit()))
 }
 #[test]
+fn drain_is_profile_bound_and_never_renews() {
+    let (kernel, mut slot) = setup();
+    let channel = Framed(Endpoints::new(kernel.clone(), 100, 101).ok().unwrap());
+    let runtime =
+        Runtime::connect_in_place(&mut slot, kernel.clone(), 99, channel, 77, 10000).unwrap();
+    let deadline = runtime.begin_drain().unwrap();
+    let ticks = if cfg!(native_desktop_joint_probe) {
+        1500
+    } else {
+        500
+    };
+    assert_eq!(deadline.get(), ticks);
+    assert_eq!(deadline.check((0, 17, ticks - 1)), Ok(17));
+    assert_eq!(deadline.check((0, 18, ticks)), Err(-110));
+    assert!(runtime.begin_drain().is_err());
+}
+
+#[test]
 fn compact_request_is_exact_and_preserves_full_hex() {
     let mut extra = [0; 304];
     extra[..7].copy_from_slice(b"FvwmMFL");
@@ -303,7 +321,6 @@ fn run_traffic(mode: &str) {
     joint_socket_checks(runtime, &kernel, &mut workspace);
 }
 
-
 #[cfg(native_desktop_joint_probe)]
 fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &mut [u8; 4096]) {
     fn request(
@@ -340,56 +357,71 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
     let generation = runtime.records[1].generation;
     runtime.records[1].generation += 1;
     assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 1, 0, b"/tmp/f", 6)),
+        code(request(runtime, kernel, workspace, 1, 1, 0, b"", 0)),
         -13
     );
     runtime.records[1].generation = generation;
+    let listener = code(request(runtime, kernel, workspace, 1, 1, 0, b"", 0)) as u32;
     assert_eq!(
-        code(request(runtime, kernel, workspace, 0, 1, 0, b"/tmp/f", 6)),
-        -13
+        code(request(
+            runtime, kernel, workspace, 1, 2, listener, b"/mfl", 4
+        )),
+        0
     );
     assert_eq!(
-        code(request(runtime, kernel, workspace, 0, 2, 0, b"/tmp/f", 6)),
-        -11
+        code(request(runtime, kernel, workspace, 1, 3, listener, b"", 2)),
+        0
+    );
+    let client = code(request(runtime, kernel, workspace, 0, 1, 0, b"", 0)) as u32;
+    assert_eq!(
+        code(request(
+            runtime, kernel, workspace, 0, 4, client, b"/mfl", 4
+        )),
+        0
     );
     assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 1, 0, b"/tmp/f", 6)),
+        code(request(runtime, kernel, workspace, 1, 9, listener, b"", 0)),
         1
     );
-    assert_eq!(
-        code(request(runtime, kernel, workspace, 0, 2, 0, b"/tmp/f", 6)),
-        2
-    );
-    assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 3, 1, b"", 0)),
-        3
-    );
-    for (writer, fd, reader, other) in [(0, 2, 1, 3), (1, 3, 0, 2)] {
+    let server = code(request(runtime, kernel, workspace, 1, 5, listener, b"", 0)) as u32;
+    for (writer, fd, reader, other) in [(0, client, 1, server), (1, server, 0, client)] {
         assert_eq!(
             code(request(
-                runtime, kernel, workspace, writer, 4, fd, b"socket", 6
+                runtime, kernel, workspace, writer, 6, fd, b"socket", 6
             )),
             6
         );
-        let reply = request(runtime, kernel, workspace, reader, 5, other, b"", 16);
+        for _ in 0..2 {
+            assert_eq!(
+                code(request(
+                    runtime, kernel, workspace, reader, 9, other, b"", 0
+                )),
+                5
+            );
+        }
+        let reply = request(runtime, kernel, workspace, reader, 7, other, b"", 16);
         assert_eq!(code(reply), 6);
         assert_eq!(&reply[16..22], b"socket");
         assert!(reply[22..].iter().all(|b| *b == 0));
     }
     assert_eq!(
-        code(request(runtime, kernel, workspace, 0, 6, 2, b"", 0)),
+        code(request(runtime, kernel, workspace, 0, 8, client, b"", 0)),
         0
     );
     assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 5, 3, b"", 16)),
+        code(request(runtime, kernel, workspace, 1, 9, server, b"", 0)),
+        17
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 7, server, b"", 16)),
         0
     );
     assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 6, 3, b"", 0)),
+        code(request(runtime, kernel, workspace, 1, 8, server, b"", 0)),
         0
     );
     assert_eq!(
-        code(request(runtime, kernel, workspace, 1, 6, 1, b"", 0)),
+        code(request(runtime, kernel, workspace, 1, 8, listener, b"", 0)),
         0
     );
     std::println!("PASS authenticated joint socket, generation refusal and duplex bytes");
