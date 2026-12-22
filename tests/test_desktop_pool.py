@@ -39,6 +39,38 @@ class Persistent(TestCase):
             with self.assertRaises(RuntimeError):
                 pool.observe('cold' if role == 'seed' else 'seed', good)
 
+    def test_joint_order_and_completion(self):
+        def mark(slot, offset, value):
+            return (f'NATIVE observation slot={slot} generation=1 '
+                    f'offset={offset} byte={value}\n').encode()
+
+        parent, engine, halt, done = trace('cold')[1:]
+        child = parent.replace(b'slot=1', b'slot=2')
+        for a, b in [(1, 2), (2, 1)]:
+            for first_exit in (True, False):
+                start = {1: mark(1, 8, 162), 2: mark(2, 0, 163)}
+                end = [child, mark(1, 24, 167)]
+                lines = [mark(1, 0, 161), start[a], start[b], mark(2, 8, 164),
+                         mark(1, 16, 165), mark(2, 16, 166),
+                         *(end if first_exit else reversed(end)),
+                         mark(1, 32, 168), parent, engine,
+                         halt.replace(b'reclaimed=2', b'reclaimed=3'), done]
+                good = b''.join(lines)
+                self.assertTrue(pool.observe('joint', good, complete=True))
+                for i, line in enumerate(lines):
+                    self.assertFalse(pool.observe('joint', b''.join(lines[:i])))
+                    for change in ([], [line, line]):
+                        with self.assertRaises(RuntimeError):
+                            pool.observe('joint', b''.join(lines[:i] + change + lines[i+1:]), True)
+                for bad in (good[:-1], good.replace(b'detail=0', b'detail=1', 1),
+                            good.replace(b'offset=16', b'offset=24', 1),
+                            good.replace(b'generation=1', b'generation=2', 1),
+                            good.replace(b'reclaimed=3', b'reclaimed=2'),
+                            good.replace(lines[3]+lines[4], lines[4]+lines[3]),
+                            good + b'NATIVE fault '):
+                    with self.assertRaises(RuntimeError):
+                        pool.observe('joint', bad, True)
+
     def test_media_guard_and_stopped_hash(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -76,7 +108,7 @@ class Persistent(TestCase):
     def test_installed_budget_is_profile_bound(self):
         for role in (None, *pool.ROLES):
             self.assertEqual(vm.guest_seconds(role, False), 60)
-        for role in pool.INSTALLED:
+        for role in pool.INSTALLED + pool.JOINT:
             self.assertEqual(vm.guest_seconds(role, True), 180)
         for role in (None, 'cold', 'other'):
             with self.assertRaises(ValueError):

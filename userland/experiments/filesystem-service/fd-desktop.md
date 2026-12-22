@@ -62,3 +62,22 @@ Follow the [integrated build and host checks](../../../docs/NATIVE-DESKTOP.md#ho
 for the matched client and Owner. Run `python3 -B tests/check_desktop_traffic.py`
 from the repository root to exercise the client and Owner transcript alone.
 The host supplies channel observations and the native copy result.
+
+## Joint desktop probe
+
+The desktop fork adapter validates the kernel's 16 auxiliary pairs plus
+the terminator. It checks the child memory, reader, writer and thread
+grants before updating any inherited entry. The fourth output comes from
+r8. The child must still be single threaded. Musl completes its own TID
+and list repair. The session-runtime witness keeps its smaller layout.
+
+Only the joint Owner dispatches the private stream frames. Each little-endian
+32-byte request carries four 32-bit fields (0x534b, operation, handle and
+count) and up to 16 bytes of data with zero padding. The reply starts with
+a signed result and can carry receive data at offset 16. The module listens
+on the fixed name `/tmp/f` after its first confirmed exec. The manager
+connects. Each direction has 32 bytes of buffering. A reader drains queued
+bytes before EOF. A writer gets EPIPE after peer close. Listener and
+accepted endpoint have independent lifetimes. The client retires on an
+uncertain exchange or malformed reply. Handles are separate from FDs,
+and the service does not create a filesystem socket or expose poll readiness.

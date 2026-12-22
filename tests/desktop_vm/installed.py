@@ -103,7 +103,7 @@ def validate_writer(engine, digest, files):
                 raise ValueError('writer lacks a selected executable chunk')
 
 
-def build(directory, deps, prefix, writer_path, writer_digest, run_build, env):
+def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False):
     from . import persistent as pool
     files = programs(prefix)
     identities = {role: dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
@@ -136,11 +136,11 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env):
         (seed / 'native-c.bin').write_bytes(pool.payload(writer, boot))
         flags = []
         for role, data in files.items():
-            # Measure both cold Owners against these same captured inputs.
+            # Measure cold Owners against these same captured inputs.
             image = work / Path(PATHS[role]).name
             image.write_bytes(data)
             flags += ['--desktop-' + role, str(image)]
-        for role in files:
+        for role in ('joint',) if joint else files:
             cold = directory / role
             cold.mkdir()
             owner = work / (role + '.bin')

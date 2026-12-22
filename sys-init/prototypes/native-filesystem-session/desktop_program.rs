@@ -138,7 +138,10 @@ pub fn initial() -> Role {
 }
 #[cfg(native_desktop_installed)]
 pub fn arguments(raw: &mut [u8; 512]) {
-    if !cfg!(native_desktop_manager_probe) && !cfg!(native_desktop_module_probe) {
+    if !cfg!(native_desktop_manager_probe)
+        && !cfg!(native_desktop_module_probe)
+        && !cfg!(native_desktop_joint_probe)
+    {
         desktop_exec::manager_arguments(raw);
         return;
     }

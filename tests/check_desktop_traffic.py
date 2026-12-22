@@ -54,12 +54,18 @@ def main():
         run([args.cc, '--version'])
         common = [args.cc, '-std=c11', '-Wall', '-Wextra', '-Werror',
                   '-isysroot', sdk, '-I', SOURCE]
+        connections = ROOT / 'user/native-connections'
+        run([*common, '-DAEFD_DESKTOP_HOST_TEST', connections / 'desktop-rebind.c',
+             connections / 'desktop-rebind-tests.c', '-o', work / 'rebind'])
+        run([work / 'rebind'])
         cases = [
             ('arguments', [], ['desktop', 'desktop-tests']),
             ('exec', ['-DAEFD_DESKTOP', '-DAEFD_DESKTOP_HOST_TEST'],
              ['desktop', 'exec-native', 'desktop-exec-tests']),
             ('entry', ['-Dfcntl=aefd_desktop_test_fcntl'],
              ['desktop', 'desktop-native', 'desktop-entry-tests']),
+            ('socket', ['-DAEFD_DESKTOP', '-DAEFD_FORK_BINDINGS', '-DAEFD_EXEC_BINDINGS'],
+             ['desktop-socket', 'desktop-socket-tests']),
             ('io', ['-DAEFD_DESKTOP'], ['desktop-io', 'desktop-io-tests']),
         ]
         for name, flags, units in cases:
@@ -76,12 +82,23 @@ def main():
         requests = {name: hashlib.sha256((work / name).read_bytes()).hexdigest()
                     for name in ('manager-requests.bin', 'child-requests.bin',
                                  'module-requests.bin', 'steps.txt')}
-        run([sys.executable, '-B', ROOT / 'sys-init/scripts/check-desktop-owner.py',
-             '--traffic-dir', work])
-        for name, digest in requests.items():
-            if hashlib.sha256((work / name).read_bytes()).hexdigest() != digest:
-                raise ValueError('Owner changed C-generated traffic: ' + name)
-        run([binary, 'replay', work])
+        # Finish with the ordinary profile so the loader receives its
+        # original argument records. Replay both sets of real replies.
+        for selection in (['--joint'], []):
+            run([sys.executable, '-B', ROOT / 'sys-init/scripts/check-desktop-owner.py',
+                 '--traffic-dir', work, *selection])
+            for name, digest in requests.items():
+                if hashlib.sha256((work / name).read_bytes()).hexdigest() != digest:
+                    raise ValueError('Owner changed C-generated traffic: ' + name)
+            run([binary, 'replay', work])
+            if selection:
+                for role in ('manager', 'exec'):
+                    raw = (work / (role + '-arguments.bin')).read_bytes()
+                    if len(raw) != 512 or struct.unpack_from('<H', raw, 2)[0] != 4:
+                        raise ValueError('missing joint environment')
+                    start = 128 + struct.unpack_from('<H', raw, 62)[0]
+                    if raw[start:].split(b'\0', 1)[0] != b'AETHER_IPC_CHECK=1':
+                        raise ValueError('wrong joint selection')
         # Pass the exact records captured at launch and replacement to the
         # kernel loader harness. No separately encoded argument fixture.
         for source, name, count in [('manager', 'manager', 7), ('exec', 'module', 6)]:

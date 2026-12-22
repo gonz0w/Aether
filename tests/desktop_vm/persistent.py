@@ -12,6 +12,7 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
+JOINT = ('seed', 'joint')
 INSTALLED = ('seed', 'manager', 'module')
 
 
@@ -91,9 +92,21 @@ def media(directory, expected, *, pristine):
     return snap['sha256']
 
 
+def joint_traces():
+    # Fork return and child startup may race. EOF may be observed between
+    # the module closing its descriptors and recording its terminal event.
+    parent, child = (1, 1, 8, 162), (2, 1, 0, 163)
+    eof, exited = (1, 1, 24, 167), ('exit', 2)
+    for start in ((parent, child), (child, parent)):
+        for end in ((eof, exited), (exited, eof)):
+            yield [(1, 1, 0, 161), *start, (2, 1, 8, 164), (1, 1, 16, 165),
+                   (2, 1, 16, 166), *end, (1, 1, 32, 168), ('exit', 1),
+                   ('exit', 0), ('halt', 3), 'pass']
+
+
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES + INSTALLED or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    if role not in ROLES + INSTALLED + JOINT or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
     for line in data[:data.rfind(b'\n') + 1].splitlines():
@@ -105,7 +118,7 @@ def observe(role, data, complete=False):
             if (slot, generation) != (0, 1):
                 events.append((slot, generation, offset, value))
         elif line.startswith(b'NATIVE terminal '):
-            match = re.fullmatch(rb'NATIVE terminal slot=([01]) generation=1 kind=1 detail=([01])', line)
+            match = re.fullmatch(rb'NATIVE terminal slot=([012]) generation=1 kind=1 detail=([01])', line)
             if not match or int(match[2]) != int(role == 'module' and match[1] == b'1'):
                 raise RuntimeError('unclean application or filesystem exit')
             events.append(('exit', int(match[1])))
@@ -122,6 +135,9 @@ def observe(role, data, complete=False):
     if role in ('manager', 'module'):
         # The sys-init ready gate must pass before the Owner can cleanly halt.
         required = [('exit', 1), ('exit', 0), ('halt', 2), 'pass']
-    if events != required[:len(events)] or (complete and events != required):
-        raise RuntimeError('invalid OpenZFS lifecycle ' + str(events))
-    return events == required
+    for trace in joint_traces() if role == 'joint' else (required,):
+        if events == trace:
+            return True
+        if not complete and events == trace[:len(events)]:
+            return False
+    raise RuntimeError('invalid OpenZFS lifecycle ' + str(events))

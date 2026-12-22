@@ -392,7 +392,7 @@ long __aether_waitpid(int pid, int *status, int options)
     return result;
 }
 
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#if defined(AEFD_ZSH_PROCESS_BINDINGS) || defined(AEFD_DESKTOP)
 pid_t waitpid(pid_t pid, int *status, int options)
 {
     int saved = errno;

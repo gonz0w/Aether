@@ -25,6 +25,8 @@ const _: () = assert!(
         && !fd_startup::TERMINAL_BINDINGS,
     "desktop Owner requires the matched two-pipe AEFDB001 factory profile"
 );
+#[cfg(native_desktop_joint_probe)]
+mod desktop_socket;
 pub type Channel<K> = Framed<Endpoints<K>>;
 type Gate<K> = Owner<Framed<DrainIo<K>>, State>;
 /// Only the sole source gets phase state; child Peers retain their old transport.
@@ -159,6 +161,10 @@ pub struct Runtime<K: Control> {
     started: bool,
     #[cfg(native_desktop)]
     parent_plan: Option<Plan>,
+    #[cfg(native_desktop_joint_probe)]
+    socket: desktop_socket::Socket,
+    #[cfg(native_desktop_joint_probe)]
+    socket_generation: u64,
     #[cfg(fs_file_write_wire)]
     last_file: Option<FileObservation>,
 }
@@ -257,6 +263,10 @@ impl<K: Control> Runtime<K> {
             core::ptr::addr_of_mut!((*pointer).started).write(false);
             #[cfg(native_desktop)]
             core::ptr::addr_of_mut!((*pointer).parent_plan).write(None);
+            #[cfg(native_desktop_joint_probe)]
+            core::ptr::addr_of_mut!((*pointer).socket).write(desktop_socket::Socket::default());
+            #[cfg(native_desktop_joint_probe)]
+            core::ptr::addr_of_mut!((*pointer).socket_generation).write(0);
             #[cfg(fs_file_write_wire)]
             core::ptr::addr_of_mut!((*pointer).last_file).write(None);
             slot.assume_init_mut()
@@ -453,6 +463,8 @@ impl<K: Control> Runtime<K> {
                 .terminal(child(id)?, value)
                 .map_err(|_| Error::Protocol)?;
         }
+        #[cfg(native_desktop_joint_probe)]
+        self.socket.retire(index);
         self.records[index].terminal = Some(value);
         self.records[index].pending = None;
         Ok(true)
@@ -652,6 +664,8 @@ impl<K: Control> Runtime<K> {
         children: &mut Children,
         records: &mut [Instance; 4],
         #[cfg(native_desktop)] parent_plan: &mut Option<Plan>,
+        #[cfg(native_desktop_joint_probe)] socket: &mut desktop_socket::Socket,
+        #[cfg(native_desktop_joint_probe)] socket_generation: u64,
         request: (usize, &[u8; 32]),
         streams: &mut State,
         peer: &mut Peer<Channel<K>>,
@@ -659,6 +673,22 @@ impl<K: Control> Runtime<K> {
     ) -> core::result::Result<Completion, i64> {
         let (index, frame) = request;
         let id = records[index].identity.ok_or(-9)?;
+        #[cfg(native_desktop_joint_probe)]
+        if word(frame, 0) == 0x534b {
+            let role = if index < 2
+                && id.epoch == 1
+                && id.slot as usize == index + 1
+                && records[index].terminal.is_none()
+                && (index == 0 || records[index].generation == socket_generation)
+            {
+                index
+            } else {
+                2
+            };
+            let mut reply = socket.request(role, frame);
+            owner_dispatch::reply(peer, &mut reply, remaining)?;
+            return Ok(Completion::Replied);
+        }
         let mut reserved = None;
         let outcome = if word(frame, 0) == 68 {
             if index != 0 || frame[12..].iter().any(|b| *b != 0) || word(frame, 8) > 1 {
@@ -750,6 +780,10 @@ impl<K: Control> Runtime<K> {
                         &mut self.records,
                         #[cfg(native_desktop)]
                         &mut self.parent_plan,
+                        #[cfg(native_desktop_joint_probe)]
+                        &mut self.socket,
+                        #[cfg(native_desktop_joint_probe)]
+                        self.socket_generation,
                         (index, &frame),
                         streams,
                         peer,
@@ -777,6 +811,10 @@ impl<K: Control> Runtime<K> {
                         &mut self.records,
                         #[cfg(native_desktop)]
                         &mut self.parent_plan,
+                        #[cfg(native_desktop_joint_probe)]
+                        &mut self.socket,
+                        #[cfg(native_desktop_joint_probe)]
+                        self.socket_generation,
                         (index, frame),
                         streams,
                         peer,
@@ -785,7 +823,7 @@ impl<K: Control> Runtime<K> {
                     #[cfg(native_desktop)]
                     owner_dispatch::Request::DesktopExec(plan, sequence, extra, scratch) => {
                         let parent = self.parent_plan.as_ref().ok_or(-13)?;
-                        execute_desktop(
+                        let committed = execute_desktop(
                             &mut self.kernel,
                             files,
                             streams,
@@ -796,6 +834,21 @@ impl<K: Control> Runtime<K> {
                             scratch,
                             budget,
                         )?;
+                        #[cfg(native_desktop_joint_probe)]
+                        {
+                            // Successful checked replacement and startup is the
+                            // only admission for the private service listener.
+                            if committed
+                                && index == 1
+                                && id.epoch == 1
+                                && self.socket_generation == 0
+                            {
+                                self.socket_generation = self.records[index].generation;
+                                self.socket.committed = true;
+                            }
+                        }
+                        #[cfg(not(native_desktop_joint_probe))]
+                        let _ = committed;
                         Ok(Completion::Replied)
                     }
                     #[cfg(not(native_desktop))]
@@ -1221,7 +1274,7 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
     request: (&mut Plan, u64, &[u8; 304]),
     scratch: &mut [u8; 816],
     remaining: &mut u32,
-) -> core::result::Result<(), i64> {
+) -> core::result::Result<bool, i64> {
     let (plan, sequence, extra) = request;
     let id = record.identity.ok_or(-9)?;
     if plan.identity != id || plan.generation != record.generation {
@@ -1329,7 +1382,7 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
                 return Err(-5);
             }
             let mut refusal = exec_frames::refusal(sequence, error).map_err(i64::from)?;
-            owner_dispatch::reply(peer, &mut refusal, remaining)
+            owner_dispatch::reply(peer, &mut refusal, remaining).map(|()| false)
         }
         Err(desktop_exec::Error::Contain(_)) => Err(-5),
         Ok(()) => {
@@ -1337,7 +1390,7 @@ fn execute_desktop<K: Control, T: filesystem_service::Channel>(
             record.exec_sequence = 0;
             fork_transport::transfer(kernel, record.writer, startup, remaining, true)?;
             startup.fill(0);
-            ready(kernel, id.handle, remaining)
+            ready(kernel, id.handle, remaining).map(|()| true)
         }
     }
 }

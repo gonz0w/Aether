@@ -319,6 +319,45 @@ The normal session Owner measured 57,816 of 65,536 code bytes and 3,656 of
 4,096 runtime bytes. Its conservative static stack estimate was 11,528 of
 65,528 usable bytes. Graphical session and release qualification remain open.
 
+## Manager and module together
+
+Use the process build paired with [#437](https://github.com/gonz0w/Aether/issues/437)
+for this separate check. To measure the joint Owner, add
+`--desktop-entry joint` to the matched two-file measurement. Add `--joint`
+to the installed `--prepare-pool` command above with a fresh directory.
+Review both sealed candidates before using the same `--boot-pool` command.
+The guarded writer runs first. After verified export and shutdown, one cold
+guest imports the disk. The installed profile limits apply to both guests.
+
+Sys-init starts `fvwm3 --aether-ipc-check` with a fixed environment.
+The manager creates two nonblocking pipes, forks and execs the selected
+FvwmMFL with exactly the two surviving ends. The module reads its usual
+argument format, listens on the private stream and parses a barrier request.
+It sends the ID over its pipe and waits for the other pipe's acknowledgement
+before sending the stream reply. The manager requires the exact reply,
+stream and pipe EOF and a successful wait for the specific child.
+
+The oracle binds observations 161–168 to slot, generation and output offset.
+Parent return can race child startup. Stream and pipe EOF can race child
+termination. Both must precede successful wait. The manager must exit zero
+before the engine completes export. All three processes must be reclaimed.
+
+The first cold attempt stopped at child exit 114. The old fork adapter
+expected the auxiliary terminator one pair too early. The corrected
+desktop adapter verifies the thread grant and updates all four grants
+before returning to musl. A separately reviewed fresh pair passed.
+The seed verified 3,744,264 bytes of fvwm3 and 325,344 bytes of FvwmMFL
+and exported at 4,993 ticks. The cold guest recorded all eight markers,
+three zero exits and three reclaims at 5,174 ticks. Both stopped media
+checks passed. [Issue #437](https://github.com/gonz0w/Aether/issues/437)
+records the exact candidate and result hashes.
+
+The joint Owner measured 59,616 of 65,536 code bytes, 3,752 of 4,096
+runtime bytes and a conservative static stack estimate of 11,536 of
+65,528 usable bytes. This headless check bypasses the graphical loop and
+normal FVWM packet protocol. General AF_UNIX descriptors, event readiness,
+the full MFL server, Go client and X session remain separate work.
+
 ## Native memory check
 
 Use the [freestanding probe](../tests/desktop_vm/README.md) with the
@@ -371,7 +410,7 @@ and interactive desktop memory demand remain open.
 
 The opt-in Clang client links the musl fork and shim and routes the selected
 module through two nonblocking pipes. The [client contract](../userland/experiments/filesystem-service/fd-desktop.md)
-describes descriptor admission and the closed exec request. The manager-driven
-fork, exec and pipe exchange have host coverage. Running both together in
-a guest still needs display and socket descriptors and X.Org. Go,
-installation and release qualification remain open.
+describes descriptor admission and the closed exec request. The joint check
+exercises a private stream. A graphical session still needs display and
+socket descriptors, event readiness and X.Org. Go, installation and
+release qualification remain open.

@@ -1410,3 +1410,21 @@ retains its initialized grant. The private OpenZFS writer and both cold
 sys-init guests exported and halted successfully. The manager exited 0
 with `-V` and the standalone module exited 1. This covers separate entry
 through the installed files. Live module IPC and release remain open.
+
+## Issue #437 joint desktop check
+
+The matched manager and module use a private stream and two inherited
+nonblocking pipes. The client checks canonical replies before copying bytes,
+retires on ambiguity and keeps stream handles separate from descriptor
+operations. The Owner binds service access to the original manager and the
+first confirmed module replacement. Host checks cover request framing,
+short transfers, drain and EOF, refused exec, stale context, all four child
+grants and the ordinary profile. The first cold run stopped at child exit
+114. The previous fork adapter could not reach the terminator after the
+desktop thread grant. The desktop adapter verifies all four grants before
+changing the copied auxiliary vector. See the
+[joint guest procedure](../../../docs/NATIVE-DESKTOP.md#manager-and-module-together)
+and [guest record](https://github.com/gonz0w/Aether/issues/437).
+The corrected seed and cold guest passed. Both installed applications
+exited zero, the manager confirmed child status and the engine exported
+cleanly. This does not qualify a graphical session or release.

@@ -72,6 +72,8 @@ fn word(bytes: &[u8], at: usize) -> u32 {
 }
 fn stream_header(header: &[u8; 64], parent: bool) -> bool {
     match word(header, 0) {
+        #[cfg(native_desktop_joint_probe)]
+        0x534b => true,
         1..=3 => word(header, 4) != 0 && word(header, 8) < 7 && word(header, 12) <= 16,
         82 => {
             parent && word(header, 4) == 0x76050001 && word(header, 8) == 1 && word(header, 12) == 0
