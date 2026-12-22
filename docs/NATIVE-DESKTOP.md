@@ -476,6 +476,57 @@ activating anything.
 | X.Org | usr/libexec/aether/Xvfb | Xvfb | 3 |
 | Go command client | usr/libexec/aether/go-command-client | go-command-client | 4 |
 
+### Rebuild the installed package inputs
+
+Use the local [Origins #26](https://github.com/gonz0w/Aether-origins/issues/26)
+selection `packages/inputs/aether-desktop-installed.json`, the guarded SDK,
+the source archives reviewed there and a fresh output directory. No build
+uses a sibling checkout implicitly. Build the libraries, rendering dependencies
+and keymap as described in the [X.Org recipe](../userland/experiments/x11/README.md).
+From the system root build the installed descriptor archive.
+
+```sh
+mkdir -p zig-out/installed
+python3 -B userland/experiments/filesystem-service/desktop-service.py \
+  --sdk "$SDK" --output zig-out/installed/descriptor.a
+```
+
+Check the archive against
+`055f9677370feae6a4639847ca85ad994e00891162451b52ce27f62f169a8c40`.
+Follow the installed X.Org recipe to seal the local inputs and link Xvfb.
+Build the [Go helper](../userland/experiments/go-runtime/installed/README.md)
+with the same selected compiler archive used for its license. The helper
+performs a finite read-only exchange and exits. The server has an embedded
+keymap and listens only on the session's X11 endpoint.
+
+Supply absolute physical paths. PAIR is Desktop #52's dispatch-444 candidate B
+directory containing stage and compiler-rt-LICENSE.TXT. LICENSES is the
+matching client overlay's sysroot/usr/share/licenses directory. The overlay
+tree digest in that build receipt is
+`5b1a0bd79f441e949bc758a5885cf83261b6751f025dc85d5d6f5cecff6588e7`.
+BUNDLE must be absent. The collector checks each input against the reviewed
+receipt before writing any payload. It reads named regular notice members
+without unpacking the source trees.
+
+```sh
+ORIGINS_SHA=57561d005e1444a1396e835f02bcb7e46760b7deaae1c3612d406bf9b297f729
+RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
+RECEIPT_SHA=af2d0633bad770fa21b066ee7d9a4d545657f1048b6aee46f6c36a8d16f160f8
+python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
+  --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
+  --xserver userland/build/xvfb-installed/Xvfb.elf \
+  --go zig-out/installed/go-command-client --pair "$PAIR" --licenses "$LICENSES" \
+  --sdk "$SDK" --x11 "$X11_ARCHIVES" --compiler "$GO_ARCHIVE" --bundle "$BUNDLE"
+```
+
+This receipt exercises build and package admission. The available manager
+pair predates the installed X11 alias and ioctl changes. Track its rebuild
+in [Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52#issuecomment-7960911772).
+Review replacement hashes before changing the receipt. Live X11, command
+exchange and shutdown still need guest evidence.
+
+### Stage and prepare
+
 Run from the system root. Supply a new private pkg-mgr root, a fresh
 preparation directory and the existing pinned OpenZFS build dependencies.
 

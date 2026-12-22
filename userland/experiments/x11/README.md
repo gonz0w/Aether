@@ -560,3 +560,54 @@ both replies are settled and all returned allocations freed. The native
 link verifies both request/reply paths and application loader admission.
 Live extension acceptance and pixels still need the separately reviewed
 AENDSK01 guest. A library link alone supplies no server execution evidence.
+
+## Installed X.Org service for #246
+
+The installed build uses the authenticated filesystem Owner's AF_UNIX
+namespace and AEFDB001 startup record for slot 3. It receives the conventional
+X11 address through the checked /tmp/X0 alias. The pkg-mgr input uses
+usr/libexec/aether/Xvfb and launch_abi aether-installed-af-unix-v1.
+The service entry calls the installed desktop runtime initializer before
+entering dix_main. Memory allocation uses the installed runtime's checked
+mapping calls. The runtime provides monotonic clock reads and bounded sleeps.
+The pinned XKB keymap remains embedded and Xtrans directory creation is omitted
+because the session Owner creates and authorizes its private socket namespace.
+
+Build libraries, rendering dependencies and the keymap with the existing
+commands above. Build the service descriptor archive using
+userland/experiments/filesystem-service/desktop-service.py. Take its reviewed
+archive SHA-256 from the descriptor build receipt. From the system root, run
+these commands with absent output paths.
+
+```sh
+python3 -B userland/experiments/x11/installed.py \
+  --descriptor zig-out/installed/descriptor.a \
+  --descriptor-sha256 "$DESCRIPTOR_SHA256" --output "$NEW_MANIFEST"
+python3 -B userland/experiments/x11/server.py --inputs .deps/x11 \
+  --sdk ../native-current/sdk --installed-manifest "$NEW_MANIFEST" \
+  --installed-sha256 "$MANIFEST_SHA256"
+```
+
+The first command prints MANIFEST_SHA256. The build pins the external archive,
+descriptor and runtime source inputs, then compiles the installed runtime
+against the checked SDK. It produces userland/build/xvfb-installed/Xvfb.elf
+and source notices. No fixed-address diskless allocator, private clock token
+or diskless stream transport is linked. Keep the notices alongside the Origins
+package payload. The installed build and diskless flags cannot be combined.
+
+For the application admission check, copy the resulting ELF to
+zig-out/installed/Xvfb and run the following focused controls.
+
+```sh
+python3 -B -m unittest discover -s userland/experiments/x11 -p test_installed.py
+zig test --cache-dir zig-out/installed/x-cache \
+  --global-cache-dir zig-out/installed/x-global --dep native_elf \
+  -Mroot=userland/experiments/x11/installed-admission.zig \
+  -Mnative_elf=kernel/native_elf.zig
+```
+
+Link inspection requires the real installed descriptor startup, native I/O
+wrapper, Aether interrupt transport and no Linux syscall instruction, external
+imports or runtime relocations. These checks establish target artifact fit
+and build identity. Guest listener admission, real X11 exchange and session
+cleanup need the separately reviewed installed session experiment.
