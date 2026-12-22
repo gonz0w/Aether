@@ -14,7 +14,7 @@ musl fork, runtime and `copy_rebind` implementation. Link with
 `--wrap=write`, `--wrap=close`, `--wrap=readv` and `--wrap=writev`.
 For the process build also wrap socket, socketpair, bind, listen, connect,
 accept, accept4, send, recv, sendto, recvfrom, poll, ppoll, getsockopt,
-setsockopt, stat, lstat, chmod and unlink. Non-/tmp paths still use libc.
+setsockopt, ioctl, stat, lstat, chmod and unlink. Non-/tmp paths still use libc.
 The wrapped I/O symbol is `__wrap___aether_io`; runtime retains its raw
 `__aether_io` definition. The explicit scalar and vector wrappers call the
 authenticated client entry directly. They are required because the pinned
@@ -76,8 +76,23 @@ and list repair. The session-runtime witness keeps its smaller layout.
 
 ### Local stream descriptors
 
-The joint Owner serves the authenticated manager and first child. Sockets
-use FDs 16–31, separate from the ordinary file and pipe table. After a
+The installed joint probe starts the authenticated manager and first child.
+The Owner also supports two explicitly assigned service roles in the existing
+third and fourth process slots. The trusted launcher must call
+`admit_desktop_service` with the selected X server or Go client after image
+verification and channel installation. The Owner checks the process identity,
+first epoch, current generation and lifetime. A fork, a numeric slot or a
+client message cannot select a role. The two-image launcher still needs the
+installed X.Org and Go executable selection under #246. The host traffic
+control supplies their admitted channels and checks revocation.
+
+The X server binds `/tmp/X0` and the manager connects. The committed module
+binds `/tmp/f` for the Go command client and the existing manager probe.
+Neither service worker can access the other name. Reserved connections
+cannot be inherited by the module or attached to an already shared socket.
+The diskless drawing probe uses its own private transport.
+
+Sockets use FDs 16–31, separate from the ordinary file and pipe table. After a
 successful native copy the child gets its own references and close-on-exec
 flags. The confirmed replacement drops flagged references before accepting
 requests from the new image. After startup the child restores the remaining
@@ -88,7 +103,7 @@ The session has six endpoint slots including pending connections and six
 volatile directory entries. Bind creates a socket inode with mode 0600 in
 the session’s /tmp. Each absolute path is one nonempty component under
 /tmp, up to 16 bytes including the prefix. Stat and lstat report the inode
-and mode. Both peers use the owner write bit for connect. Only the creator
+and mode. Authorized clients need the owner write bit for connect. Only the creator
 can chmod or unlink. Last close leaves a stale node until unlink. Unlink
 allows a fresh inode at the same path without redirecting existing streams.
 The namespace ends with the session. There is no durable OpenZFS socket
@@ -111,6 +126,15 @@ Ppoll accepts a null signal mask and rounds positive timeouts up to
 milliseconds. The client does not provide signal-mask replacement or
 a kernel event subscription.
 
+The installed adapter translates exactly `/tmp/.X11-unix/X0` to `/tmp/X0`
+for bind, connect, stat, lstat, chmod and unlink. The Owner authorizes the
+short endpoint using the caller's role. Other display numbers, extra path
+components and spelling variations do not select this alias. A sockaddr
+may omit its terminal NUL when its supplied length ends at the last path
+character. When a NUL is supplied, every remaining byte within the supplied
+sockaddr length must be zero. Nonzero trailing bytes are refused before
+transport. The filesystem calls take an ordinary NUL-terminated C string.
+
 Each 32-byte request uses four little-endian 32-bit fields (0x534b,
 operation, handle and argument) followed by up to 16 bytes with zero
 padding. A signed result starts each reply. Reads return bytes at offset 16.
@@ -130,3 +154,13 @@ must be zero. The client retires on malformed or uncertain completion.
 | 12 set descriptor flags | Close-on-exec bit |
 | 13 restore | FD in handle field, zero argument. Returns token or zero for empty |
 | 14 stat, 15 chmod, 16 unlink | Path length and bytes. Mode in handle field for chmod, otherwise zero |
+| 17 readable bytes | Live connected socket handle, zero argument and payload. Returns the receive queue length |
+
+Xtrans can query buffered input with `ioctl(fd, FIONREAD, &count)` through
+`--wrap=ioctl`. The Owner observes the authenticated endpoint without consuming
+bytes. A successful count ranges from zero through the existing 16-byte queue
+bound. After peer close, buffered bytes remain readable until drained. An
+empty drained socket reports zero. Invalid handles and unconnected sockets
+return their ordinary descriptor or connection errors. The adapter validates
+the complete reply before changing the caller's output. Unsupported ioctl
+operations are refused.

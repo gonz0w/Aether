@@ -13,7 +13,9 @@ import tempfile
 import time
 import unittest
 
-from test_native_cleanup import block, af09_prelude, compiler_file_limit
+from test_native_cleanup import (
+    block, af09_prelude, compiler_file_limit, ordinary_worker_prelude, restart_prelude,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'sys-init/scripts'))
@@ -54,6 +56,17 @@ var combined_application_profile=false;var connections_profile=true;const sustai
 const pipeline_session=true;const pipeline_capacity=false;const session_lifecycle=true;
 const program_profile=true;var launch_profile=true;const channel_profile=true;
 const io_profile=false;const supervised=true;const init_profile=false;
+// This ordinary worker has no device, installed desktop or restart grants.
+const X11Probe=@compileError("OFFLINE_X11_PROBE");
+const installed_probe=false;const total_ticks=@compileError("OFFLINE_DESKTOP_TICKS");
+const cc_development=false;const firewall=false;const firewall_restart=false;
+const Firewall=@compileError("OFFLINE_FIREWALL");
+const partition_profile=false;const partition_owner=@compileError("OFFLINE_PARTITION");
+const partitionDriver=@compileError("OFFLINE_PARTITION_DRIVER");
+const metadata_profile=false;const metadata_owner=@compileError("OFFLINE_METADATA");
+const metadataDriver=@compileError("OFFLINE_METADATA_DRIVER");
+const claim_profile=false;const disk_claim=@compileError("OFFLINE_DISK_CLAIM");
+const block_closed=@compileError("OFFLINE_BLOCK");
 const service_memory=false;const service_workers=false;const external_backing=false;
 var service_image:elf.Image=undefined;var second_image:elf.Image=undefined;var third_image:elf.Image=undefined;
 const service_bytes=[_]u8{0};const second_bytes=service_bytes;const third_bytes=service_bytes;
@@ -411,7 +424,7 @@ class NativeApp(unittest.TestCase):
             dispatch = block(bodies, 'fn appDispatch(')
             bodies = bodies.replace(dispatch, dispatch.replace('return appLaunchOperation(frame);', 'return legacyDispatch(frame);'))
         prelude = af09_prelude(native).replace('@import("af09")', 'K.Af09')
-        text = SCAFFOLD + prelude + bodies + CASES
+        text = SCAFFOLD + ordinary_worker_prelude(native) + restart_prelude(native) + prelude + bodies + CASES
         for old, new in (('@import("../../native_channel.zig")', 'C'),
                          ('@import("../../native_clock.zig")', 'K.Clock')):
             text = text.replace(old, new)

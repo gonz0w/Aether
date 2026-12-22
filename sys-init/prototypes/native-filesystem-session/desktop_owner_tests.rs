@@ -7,7 +7,8 @@ struct Seen {
     fs: Vec<u8>,
     parent: Vec<u8>,
     child: Vec<u8>,
-    outputs: [Vec<u8>; 2],
+    services: [Vec<u8>; 2],
+    outputs: [Vec<u8>; 4],
     launch: Vec<u8>,
     arguments: Vec<u8>,
     calls: Vec<u64>,
@@ -27,6 +28,8 @@ impl af07_transport::Kernel for Mock {
             match endpoint {
                 101 => {}
                 201 => s.outputs[0].extend_from_slice(bytes),
+                401 => s.outputs[2].extend_from_slice(bytes),
+                501 => s.outputs[3].extend_from_slice(bytes),
                 301 => {
                     if !s.arguments.is_empty() {
                         assert!(s.published, "startup before publish deadlocks");
@@ -41,6 +44,8 @@ impl af07_transport::Kernel for Mock {
             100 => &mut s.fs,
             202 => &mut s.parent,
             302 => &mut s.child,
+            402 => &mut s.services[0],
+            502 => &mut s.services[1],
             _ => panic!("unexpected reader {endpoint}"),
         };
         if input.is_empty() {
@@ -342,8 +347,10 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
             let mut seen = kernel.0.borrow_mut();
             if index == 0 {
                 seen.parent.extend(raw);
-            } else {
+            } else if index == 1 {
                 seen.child.extend(raw);
+            } else {
+                seen.services[index - 2].extend(raw);
             }
             seen.outputs[index].len()
         };
@@ -354,6 +361,13 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
     }
     let code = |r: [u8; 32]| i32::from_le_bytes(r[..4].try_into().unwrap());
     assert!(runtime.socket.committed);
+    for service in [DesktopService::XServer, DesktopService::GoClient] {
+        let manager = runtime.records[0];
+        assert_eq!(
+            runtime.admit_desktop_service(service, manager.id().unwrap(), manager.generation),
+            Err(-13)
+        );
+    }
     assert_eq!(runtime.socket_generation, runtime.records[1].generation);
     let generation = runtime.records[1].generation;
     runtime.records[1].generation += 1;
@@ -494,4 +508,189 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
     std::println!(
         "PASS authenticated joint socket, generation refusal, inode cleanup and duplex bytes"
     );
+    // The existing module can serve commands but cannot bind the X11 name.
+    let listener = code(request(runtime, kernel, workspace, 1, 1, 16, b"", 0)) as u32;
+    assert_eq!(
+        code(request(
+            runtime, kernel, workspace, 1, 2, listener, b"/tmp/X0", 7
+        )),
+        -13
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 17, listener, b"", 0)),
+        -107
+    );
+    assert_eq!(
+        code(request(
+            runtime, kernel, workspace, 1, 2, listener, b"/tmp/f", 6
+        )),
+        0
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 3, listener, b"", 1)),
+        0
+    );
+    let mut previous = 0;
+    for _ in 0..3 {
+        let client = code(request(runtime, kernel, workspace, 0, 1, 16, b"", 0)) as u32;
+        assert!(client > previous);
+        assert_eq!(
+            code(request(
+                runtime, kernel, workspace, 0, 4, client, b"/tmp/f", 6
+            )),
+            0
+        );
+        let server = code(request(runtime, kernel, workspace, 1, 5, listener, b"", 17)) as u32;
+        assert!(server > 0);
+        if previous != 0 {
+            for op in [6, 7, 8, 9, 17] {
+                let bytes = if op == 6 { b"x".as_slice() } else { b"" };
+                let count = usize::from(op == 6 || op == 7);
+                assert_eq!(
+                    code(request(
+                        runtime, kernel, workspace, 0, op, previous, bytes, count
+                    )),
+                    -9
+                );
+            }
+        }
+        assert_eq!(
+            code(request(
+                runtime,
+                kernel,
+                workspace,
+                0,
+                6,
+                client,
+                b"abcdefghijklmnop",
+                16
+            )),
+            16
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 0, 9, client, b"", 0)),
+            0
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 0, 6, client, b"q", 1)),
+            -11
+        );
+        let first = request(runtime, kernel, workspace, 1, 7, server, b"", 5);
+        assert_eq!(code(first), 5);
+        assert_eq!(&first[16..21], b"abcde");
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 0, 9, client, b"", 0)),
+            4
+        );
+        assert_eq!(
+            code(request(
+                runtime,
+                kernel,
+                workspace,
+                0,
+                6,
+                client,
+                b"qrstuvwx",
+                8
+            )),
+            5
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 0, 8, client, b"", 0)),
+            0
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 1, 9, server, b"", 0)),
+            17
+        );
+        let tail = request(runtime, kernel, workspace, 1, 7, server, b"", 16);
+        assert_eq!(code(tail), 16);
+        assert_eq!(&tail[16..], b"fghijklmnopqrstu");
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 1, 7, server, b"", 1)),
+            0
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 1, 8, server, b"", 0)),
+            0
+        );
+        assert_eq!(
+            code(request(runtime, kernel, workspace, 1, 9, listener, b"", 0)),
+            0
+        );
+        previous = client;
+    }
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 8, listener, b"", 0)),
+        0
+    );
+    assert_eq!(
+        code(request(runtime, kernel, workspace, 1, 16, 0, b"/tmp/f", 6)),
+        0
+    );
+    std::println!("PASS command pathname, backpressure, ordered drain and three reconnects");
+    // Model the trusted launcher's two admitted service channels. A valid
+    // child record alone does not make that child an X server or Go client.
+    let parent = runtime.records[0].id().unwrap();
+    for (service, wrong, index, base) in [
+        (DesktopService::XServer, DesktopService::GoClient, 2, 400u64),
+        (DesktopService::GoClient, DesktopService::XServer, 3, 500u64),
+    ] {
+        let id = Identity::admitted(index as u32 + 1, 1, 0xb0000102 + index as u64).unwrap();
+        let process = runtime
+            .gate
+            .admit(|files, _| {
+                let manager = files.current(native(parent).unwrap()).unwrap();
+                files
+                    .inherited_child(manager, native(id).unwrap(), parent.pid)
+                    .unwrap()
+            })
+            .unwrap();
+        runtime
+            .install(index, id, process, [base, base + 1, base + 2, base + 3])
+            .unwrap();
+        assert_eq!(
+            code(request(runtime, kernel, workspace, index, 1, 16, b"", 0)),
+            -13
+        );
+        assert_eq!(runtime.admit_desktop_service(wrong, id, base), Err(-13));
+        assert_eq!(
+            runtime.admit_desktop_service(service, id, base + 1),
+            Err(-13)
+        );
+        assert_eq!(
+            runtime.admit_desktop_service(service, Identity { epoch: 2, ..id }, base),
+            Err(-13)
+        );
+        runtime.records[index].terminal = Some(0);
+        assert_eq!(runtime.admit_desktop_service(service, id, base), Err(-13));
+        runtime.records[index].terminal = None;
+        runtime.admit_desktop_service(service, id, base).unwrap();
+        assert_eq!(runtime.admit_desktop_service(service, id, base), Err(-13));
+        let fd = code(request(runtime, kernel, workspace, index, 1, 16, b"", 0));
+        assert!(fd > 0);
+        let fd = fd as u32;
+        assert_eq!(
+            code(request(
+                runtime, kernel, workspace, index, 2, fd, b"/tmp/X0", 7
+            )),
+            if index == 2 { 0 } else { -13 }
+        );
+        runtime.records[index].generation += 1;
+        assert_eq!(
+            code(request(runtime, kernel, workspace, index, 9, fd, b"", 0)),
+            -13
+        );
+        runtime.records[index].generation = base;
+        assert_eq!(
+            code(request(runtime, kernel, workspace, index, 8, fd, b"", 0)),
+            0
+        );
+        runtime.socket.retire(index);
+        assert_eq!(
+            code(request(runtime, kernel, workspace, index, 1, 16, b"", 0)),
+            -13
+        );
+    }
+    std::println!("PASS live service enrollment, role refusal and generation revocation");
 }

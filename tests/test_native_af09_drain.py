@@ -8,7 +8,7 @@ import sys
 import time
 import tempfile
 import unittest
-from test_native_cleanup import non_desktop_halt_prelude, block, compiler_file_limit, restart_prelude
+from test_native_cleanup import non_desktop_halt_prelude, block, compiler_file_limit, ordinary_worker_prelude, restart_prelude
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"sys-init/scripts"))
@@ -404,7 +404,7 @@ class NativeAf09Drain(unittest.TestCase):
         functions+='\nfn outputEntry(frame:*const Frame)*const Frame{const s=&states[active];switch(frame.rax){'+output+',else=>unreachable,}return select();}\n'
         select=block(native,'fn select(')
         functions+='\n'+select[:select.index('    const s = &states[active];')]+'return &states[active].context().frame;\n}\n'
-        text=SCAFFOLD+non_desktop_halt_prelude(native)+restart_prelude(native)+hooks+functions+CASES
+        text=SCAFFOLD+ordinary_worker_prelude(native)+non_desktop_halt_prelude(native)+restart_prelude(native)+hooks+functions+CASES
         for old,new in (('@import("../../native_af09_drain.zig")','K.Af09'),('@import("../../native_channel.zig")','C'),('@import("native_execution.zig")','E')):
             text=text.replace(old,new)
         return text

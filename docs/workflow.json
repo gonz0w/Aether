@@ -435,6 +435,11 @@
       "manual": "blocked-not-written",
       "reason": "Developer-facing tool has Markdown usage; mdoc and independent walkthrough are pending before documentation release."
     },
+    "scripts/desktop_smoke.py": {
+      "reference": "userland/experiments/socket-libc/README.md",
+      "manual": "blocked-not-written",
+      "reason": "Developer-facing tool has Markdown usage; mdoc and independent walkthrough are pending before documentation release."
+    },
     "scripts/native_smoke.py": {
       "reference": "docs/DEVELOPMENT.md",
       "manual": "blocked-not-written",
@@ -615,7 +620,7 @@
       "budget_seconds": 300,
       "command": "Run python3 -B tests/check_desktop_loader.py /absolute/fvwm3 /absolute/FvwmMFL on matched process images. This includes tests/check_desktop_traffic.py, sys-init/scripts/check-desktop-owner.py and sys-init/scripts/measure-desktop-owner.py. Run sys-init/scripts/check-desktop-exec.py for the original startup consumer and sys-init/scripts/check-desktop-program.py for the pinned AF07 file path. Pass --desktop-manager ELF --desktop-module ELF to also check the installed pair and both diagnostic argument records. Select -Dnative-desktop=true for kernel-check. Run the focused native_memory, native_launch, test_fs_owner_stack and test_owner_stack_constants checks in docs/NATIVE-DESKTOP.md.",
       "invariants": "RAM-sized scattered desktop frames with reserved service capacity, copy-on-write, guarded 64 KiB ABI31 Owner, demand-zero desktop stack extension, first manager, authenticated copy and replacement, staged executable admission, application threads, two inherited nonblocking pipe ends and queued startup before publication.",
-      "oracle": "Replay C requests and Rust replies in both directions with the ordinary and joint Owners. Check all four desktop fork grants and AF_UNIX stream frames, poll readiness, pending endpoint isolation, socket inode lifetime, fork references and exec filtering. Check actual loaded segments, sparse zeroed stack growth, guards, exhaustion, shared fork, isolated first writes and clean exec, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
+      "oracle": "Replay C requests and Rust replies in both directions with the ordinary and joint Owners. Check role-bound X11 and command names, FIONREAD, service enrollment, stale refusal and ordered drain. Check all four desktop fork grants and AF_UNIX stream frames, poll readiness, pending endpoint isolation, socket inode lifetime, fork references and exec filtering. Check actual loaded segments, sparse zeroed stack growth, guards, exhaustion, shared fork, isolated first writes and clean exec, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
     {
@@ -799,6 +804,26 @@
       "gaps": "No disk enumeration, installation, persistence or general shell integration."
     },
     {
+      "id": "AT-GO-GUEST",
+      "reference": "userland/experiments/go-runtime/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run the documented test_guest.py controls and guest.py --prepare with the pinned archive. Boot one reviewed digest with guest.py --boot under the 30-second I/O smoke deadline. Independently prepare the actual-module ABI17 candidate using mfl/prepare.py and only boot its reviewed digest.",
+      "invariants": "Diskless AENFD001, single CPU, no NIC, pinned cooperative Go worker with a per-launch monotonic grant, no kernel thread creation, unchanged limits, private firmware variables and two worker lifetimes.",
+      "oracle": "Check denied launch, denied clock requests, private read-only admission/query exchange, wrong-ID reply rejection, short native reads/writes, helper line framing at 1000/4096 bytes, dynamic slices, partial-write failures, suspended-stack and cycle retention, pressure collection, goroutine ordering, 20 ms sleep, exact stdout, EOF, normal exit, stale references, two reclaims, ordered serial verdict and stop.",
+      "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
+    },
+    {
+      "id": "AT-GO-RUNTIME-IO",
+      "reference": "userland/experiments/go-runtime/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run userland/experiments/go-runtime/ordinary_build.py with the pinned archive and a fresh --output. Run timeout 300 python3 -B -O userland/experiments/go-runtime/check.py and the documented guard tests. Run fit.py with the pinned Go 1.27.2 archive under a separate 300-second bound.",
+      "invariants": "Aether amd64 write and exit use the existing native traps, signed progress and a terminal exit fallback.",
+      "oracle": "Inspect production assembly and host trap capture. Require real loader refusal without mapped TLS, admission within both caps, and host storage exhaustion, tracing across contiguous objects, cleared reuse, helper line limits and write status checks.",
+      "gaps": "Host checks cover the fixed heap. AT-GO-GUEST covers the cooperative scheduler and timer. No general Go target or desktop helper qualification."
+    },
+    {
       "id": "AT-HOST",
       "reference": "docs/DEVELOPMENT.md",
       "invariants": "Loader bounds; capability/memory/IPC lifetime; frame/wait models; pure exec candidate preservation/reset without publication; standards pin rejection; pure bounded CLOEXEC descriptor preparation, local holder releases and rejected-input preservation; private pipe core FIFO/backpressure, canonical replies, staged holders, terminal release, stale-generation rejection and pending-aware retirement (host only); null-profile four-binding CLOEXEC preparation keeps null distinct from copied stdin, rejects invented counts and leaves live inputs unchanged (host-only, no native open route); suspend-frame preparation separates temporary handler mask from restored original mask, preserves EINTR and rejects invalid stack writes (host-only, no suspend syscall or scheduler integration); opt-in native suspension adds terminal-derived SIGCHLD, pending-before-entry libc checks and unchanged wait.sh helper7/parent0/backend17 twice with six reclaims; disabled route rejects parent233/owner1950; forced race, stale-parent and parked-stop controls remain pending; scratch backend canonical records, read/write rights, retained bytes, allocation-before-truncate, stale/foreign lifetime and retired-slot rejection (host transitions and no_std compilation only; not yet wired to shell); scratch open-description owner shares offsets across authenticated parent/child holders, closes backend only after final holder, reserves before truncate, rejects stale child epochs and poisons uncertain replies without replay (host composition only); private scratch descriptor gateway validates root/binding/canonical records; C open adapter checks grants, flags, capacity-before-send, CLOEXEC and malformed-reply poison (host witness only; native descriptor/fork table integration pending); private exec handshake fragments1\u201316, EAGAIN preservation, one operation per poll, idempotent completion and malformed opcode/image/slot/generation/padding rejection before reply (mock transport only)",
@@ -950,6 +975,26 @@
       "gaps": "Independent consumer adoption is separate; bounded fixtures are not general POSIX or recovery guarantees",
       "budget_seconds": 1800,
       "owner": "Aether maintainer; implementing contributor retains and triages each run"
+    },
+    {
+      "id": "AT-DESKTOP-DRAW",
+      "reference": "userland/experiments/socket-libc/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run draw-build.py, test_xcb_inputs.py, zig test kernel/native_desktop.zig and tests/test_desktop_smoke.py. Follow scripts/desktop_smoke.py --prepare and the independently reviewed --boot procedure with the matching Xvfb runtime.",
+      "invariants": "Diskless BSP, two private workers, server-only fixed RW/NX heap, no thread, filesystem or network grants.",
+      "oracle": "Require XKB 1.0 and RandR 1.5, then check all 256 libxcb pixels, completion, clean client exit, controlled server stop, two reclaims and exact candidate identity.",
+      "gaps": "Offscreen development fixture. No framebuffer scanout, interactive window manager or release qualification."
+    },
+    {
+      "id": "AT-CONNECTED-PAIR",
+      "reference": "user/native-connections/SOCKETPAIR.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run the Rust host tests and freestanding object build in SOCKETPAIR.md, then timeout 180 python3 -B userland/experiments/socket-libc/check.py --sdk <verified-development-sdk>. Use the documented X11 stage, test_xcb_inputs.py, --xcb and -Dnative-socket-clock=true for the separately reviewed diskless boot.",
+      "invariants": "Two bounded queues, authenticated callers, shared nonblocking status and nonwrapping owner references.",
+      "oracle": "Check immediate EAGAIN, partial progress, denial, exhaustion, close, drain, reuse and real libc calls through the serialized production owner. Validate poisoned replies, terminal cleanup, native client ELF and complete envelope. Check partial writev, queue readiness, private listener roles, authoritative readable-byte counts and stopped generations. The drawing profile checks real libxcb image pixels, explicit completion and two-domain cleanup. Check clock failures, elapsed timeout, wrapped storage, X11 input pins, libxcb setup and GetInputFocus. The original ABI17 guest must report six normal exits and reclaims.",
+      "gaps": "Opt-in native dispatcher only. Mixed shell descriptors and indefinite waits remain open. Guest evidence is recorded separately."
     },
     {
       "id": "AT-CHANNEL",
@@ -2372,6 +2417,26 @@
       "budget_seconds": 300
     },
     {
+      "id": "AT-DESKTOP-MANAGER",
+      "reference": "userland/experiments/x11/MANAGER.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Use manager_build.py with the reviewed session.o and digest. Run check_manager.py and test_manager_geometry.py as documented. The --full-loop selection uses the real Xlib event loop and standalone module. Check private-display admission and poll slicing with python3 -B userland/experiments/x11/test_full_loop.py.",
+      "invariants": "Pinned source and overlay, verified SDK, no network, no startup service or guest launch.",
+      "oracle": "Require actual fvwm3 startup, XCB handoff, native target calls and gravity checks.",
+      "gaps": "Full Xlib policy and installed module startup are separate."
+    },
+    {
+      "id": "AT-X11-XAU",
+      "reference": "userland/experiments/x11/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run the offline userland/experiments/x11/build.py and Zig admission test with the documented SDK and source pins. Run xvfb.py and test_xvfb.py for server objects. Run dependencies.py, test_dependencies.py and dependency-admission.zig as documented for native rendering and bitmap-font archives. Use dependencies.py --size-profile, server.py, test_server.py and server-admission.zig for full server linkage. Run keymap.py and test_keymap.py following KEYMAP.md. For the desktop runtime use the reviewed socket adapter manifest, server.py --runtime-manifest with --manifest-sha256, test_runtime_inputs.py, test_storage.c, runtime-admission.zig and the paired desktop_smoke.py in #415. For the opt-in devices DDX run test_devices.c, test_scanout.py and devices-admission.zig with --devices as documented. For the five-worker development server add --modules and test both heap limits.",
+      "invariants": "Only verified inputs and target headers, static x86_64 output, unchanged loader limits.",
+      "oracle": "Inspect libXau and XCB core, render, RandR and XKB target symbols and core transport imports. Check both static applications through real admission and corrupted header refusal. Reject mismatched source inputs. Check native pixman, zlib, fontenc and Xfont2 archive closure, Xvfb transport and retained symbols, application admission and one-byte and one-page refusals. Check the host-generated US keymap digest, sections and decoded keys. Verify bounded heap reuse, runtime admission and the separate libxcb pixel oracle.",
+      "gaps": "Guest execution needs its own reviewed two-worker profile. No session cookie, physical scanout or interactive desktop evidence."
+    },
+    {
       "id": "AT-NATIVE-CHANNEL-COPY",
       "reference": "docs/NATIVE-CHANNEL.md",
       "invariants": "Same holder/direction/buffer rights and full-request preflight before effects. Fixed16 bytes span<=2 checked pages; noncontiguous backing, IF=0 and ephemeral slices. One per-State page-record index hint rechecks current count, address, readable/user flags, write right and backing on every hit; misses scan the authoritative ledger. No cached pointer/permission, new authority, ABI or quota.",
@@ -3670,6 +3735,16 @@
       "invariants": "The default builds standalone dirname and sha256sum. The state-query profile selects nine named Toybox applets, retains the SHA correction and applies the effective-uid correction only to the no-operand numeric id -u path.",
       "oracle": "Eight SHA source controls cover data, EOF and read faults. The numeric id control checks 24 source cases with distinct real and effective ids. The target build checks applet selection, linkage, production ELF geometry and stripped load equivalence.",
       "gaps": "The native hash leaf has its own trial. Full state.sh list and files, their filesystem and process providers, and package import still need native execution."
+    },
+    {
+      "id": "AT-MFL-STANDALONE",
+      "reference": "userland/experiments/go-runtime/mfl/standalone/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "timeout 300 python3 -B userland/experiments/go-runtime/mfl/standalone/build.py SDK CLIENT_OVERLAY FRESH_OUTPUT",
+      "invariants": "Full pinned module callback/libevent loop, two one-way manager pipes, one preadmitted private Go stream, bounded monotonic poll, no X11 or action grant to Go.",
+      "oracle": "Strict native compile, descriptor isolation, empty/partial I/O, one-client listener, subscription before readiness, real elapsed timeout, Go native fit and two live-window parser controls.",
+      "gaps": "Host checks do not qualify installed module launch or R1. Joined target witness is owned by #417."
     }
   ]
 }

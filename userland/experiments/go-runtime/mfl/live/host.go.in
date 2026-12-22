@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package runtime
+var Input string
+var Fail bool
+func Receive(p *byte,n int32)int32{if Fail{return -32};if Input==""{return 0};*p=Input[0];Input=Input[1:];return 1}
+func Send(p *byte,n int32)int32{panic("unexpected command in window parser test")}
+func Channels(r,w uintptr){panic("unexpected startup in window parser test")}
+func ReceiveWrong(p *byte)int32{panic("unexpected authority call in parser test")}
+func Yield(){}
+func Exit(n int32){panic("unexpected exit in parser test")}

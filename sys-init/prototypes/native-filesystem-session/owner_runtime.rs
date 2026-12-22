@@ -27,6 +27,13 @@ const _: () = assert!(
 );
 #[cfg(native_desktop_joint_probe)]
 mod desktop_socket;
+/// Socket peers selected by the trusted installed launcher, never by a request.
+#[cfg(native_desktop_joint_probe)]
+#[derive(Clone, Copy)]
+pub enum DesktopService {
+    XServer,
+    GoClient,
+}
 pub type Channel<K> = Framed<Endpoints<K>>;
 type Gate<K> = Owner<Framed<DrainIo<K>>, State>;
 /// Only the sole source gets phase state; child Peers retain their old transport.
@@ -169,6 +176,31 @@ pub struct Runtime<K: Control> {
     last_file: Option<FileObservation>,
 }
 impl<K: Control> Runtime<K> {
+    /// After verifying and launching the selected service, bind only its
+    /// current authenticated channel. Ordinary fork cannot enroll a worker.
+    #[cfg(native_desktop_joint_probe)]
+    pub fn admit_desktop_service(
+        &mut self,
+        service: DesktopService,
+        id: Identity,
+        generation: u64,
+    ) -> core::result::Result<(), i32> {
+        let index = match service {
+            DesktopService::XServer => desktop_socket::X_SERVER,
+            DesktopService::GoClient => desktop_socket::GO_CLIENT,
+        };
+        let record = &self.records[index];
+        if id.slot as usize != index + 1
+            || id.epoch != 1
+            || record.identity != Some(id)
+            || record.generation != generation
+            || record.terminal.is_some()
+            || self.peers[index].is_none()
+        {
+            return Err(-13);
+        }
+        self.socket.admit(index, generation)
+    }
     /// Single final-slot initialization. The caller retains native obligations
     /// on every failure; no rollback or clean engine export is inferred.
     #[cfg(not(fs_home_owner))]
@@ -688,15 +720,18 @@ impl<K: Control> Runtime<K> {
         let id = records[index].identity.ok_or(-9)?;
         #[cfg(native_desktop_joint_probe)]
         if word(frame, 0) == 0x534b {
-            let role = if index < 2
-                && id.epoch == 1
+            let role = if id.epoch == 1
                 && id.slot as usize == index + 1
                 && records[index].terminal.is_none()
-                && (index == 0 || records[index].generation == socket_generation)
+                && (index == 0
+                    || (index == 1
+                        && socket_generation != 0
+                        && records[index].generation == socket_generation)
+                    || socket.current(index, records[index].generation))
             {
                 index
             } else {
-                2
+                usize::MAX
             };
             let mut reply = if word(frame, 4) == 10 {
                 let selector = word(frame, 8) as usize;

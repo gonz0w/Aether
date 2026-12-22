@@ -33,6 +33,17 @@ def compiler_file_limit(cls):
     return selected
 
 
+def ordinary_worker_prelude(native):
+    """Keep production defaults when extracting worker stop and exit paths."""
+    selectors = ('x11_probe', 'go_clock', 'socket_clock', 'development_clock')
+    return '\n'.join(
+        next(line for line in native.splitlines() if line.startswith(f'const {name} = '))
+        for name in selectors
+    ) + """
+comptime { if (x11_probe or development_clock) @compileError("OFFLINE_DEVELOPMENT_WORKER"); }
+"""
+
+
 def restart_prelude(native):
     """Reclaim-only harnesses keep the production default and have no disk grant."""
     selector = next(line for line in native.splitlines() if line.startswith('const fs_restart = '))

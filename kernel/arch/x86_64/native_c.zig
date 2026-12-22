@@ -482,7 +482,10 @@ fn processSlot(slot: usize) bool {
     return !combined_profile or FsRoles.process(slot);
 }
 
-const arena = memory.Arena(if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
+const X11Probe = @import("../../native_desktop.zig");
+const x11_probe = @hasDecl(@import("build_options"), "native_x11_probe") and @import("build_options").native_x11_probe;
+var x11_stages: if (x11_probe) usize else void = if (x11_probe) 0 else {};
+const arena = memory.Arena(if (x11_probe) X11Probe.total_pages else if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
 const launch = @import("../../native_launch.zig");
 const App = @import("../../native_app.zig");
 const Execution = @import("native_execution.zig").Execution;
@@ -508,11 +511,12 @@ const State = struct {
     pt_count: usize = 0,
     kpdp: Table align(4096) = @splat(0),
     kpd: Table align(4096) = @splat(0),
-    kpt: [if (desktop_profile) 0 else if (@import("build_options").native_memory_large) 32 else 8]Table align(4096) = @splat(@splat(0)),
+    kpt: [if (desktop_profile) 0 else if (x11_probe) 16 else if (@import("build_options").native_memory_large) 32 else 8]Table align(4096) = @splat(@splat(0)),
     backing: (if (service_memory) []align(4096) [4096]u8 else if (external_backing) *align(4096) Payload else Payload) align(4096) = if (external_backing) undefined else @splat(@splat(0)),
     pages: (if (service_memory) []Page else [arena.page_count]Page) = if (service_memory) undefined else @splat(.{}),
     count: usize = 0,
     memory_cap: u64 = 0,
+    development_clock_cap: if (development_clock) u64 else void = if (development_clock) 0 else {},
     entropy_grant: @import("../../native_entropy.zig").Grant = .{},
     channel_cap: u64 = 0,
     channel_reply_cap: u64 = 0,
@@ -581,7 +585,7 @@ const State = struct {
     }
     fn threadBusy(s: *const State) bool {
         if (!s.shared()) return false;
-        for (s.children) |*c| if (c.used) return true;
+        for (s.children[0..]) |*c| if (c.used) return true;
         return false;
     }
     fn threadPinned(s: *const State, plan: arena.Plan) bool {
@@ -1079,6 +1083,11 @@ fn idleEntry() callconv(.c) noreturn {
     while (true) asm volatile ("hlt");
 }
 // BSP-owned numeric diagnostics only; no authority or context pointer is retained.
+const GoClock = @import("../../native_go_clock.zig");
+const go_clock = @hasDecl(@import("build_options"), "native_go_clock") and @import("build_options").native_go_clock;
+const socket_clock = @hasDecl(@import("build_options"), "native_socket_clock") and @import("build_options").native_socket_clock;
+const development_clock = go_clock or socket_clock;
+const clock_source = development_clock or @import("build_options").native_clock;
 const worker_clock = service_workers and @import("build_options").native_clock;
 var clock_scan_ticks: usize = 0;
 var clock_scan_max_contexts: usize = 0;
@@ -1124,17 +1133,18 @@ fn monotonicRead() @import("../../native_clock.zig").Error!u64 {
     return @import("clock.zig").read();
 }
 fn monotonicNow() ?u64 {
-    if (!@import("build_options").native_clock) return null;
+    if (!clock_source) return null;
     return monotonicRead() catch null;
 }
 fn completeWait(context: *Execution, slot: usize, key: usize, monotonic: ?u64) void {
     const clock_wait = context.wait.monotonic;
+    const wait_key = context.wait.address;
     if (context.wait.completeAt(key, total_ticks, monotonic)) |done| {
         if (clock_wait and done.status == -110 and !(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)) {
             var note: [160]u8 = undefined;
             serial.write(std.fmt.bufPrint(&note, "NATIVE CLOCK timeout task={d} now={d} elapsed={d}\n", .{ slot, monotonic.?, done.elapsed }) catch unreachable);
         }
-        context.frame.rax = @bitCast(done.status);
+        context.frame.rax = @bitCast(if (go_clock) GoClock.completedStatus(wait_key, done.status) else done.status);
         context.frame.rdx = done.elapsed;
     }
 }
@@ -1231,6 +1241,7 @@ var pipeline_session = false;
 var session_observations: u8 = 0;
 var session_report_reclaimed: usize = 0;
 fn lifetimeLimit() u64 {
+    if (x11_probe) return 1;
     return if (firewall_restart) 2 else if (firewall) 1 else if (cc_development) 96 else if (importEnabled()) 48 else if (sustained) Sustained.generation_limit else if (pipeline_session) 15 else 3;
 }
 var console_profile = false;
@@ -1261,7 +1272,7 @@ fn restartChannelsClosed() bool {
 var block_rights: u64 = 7;
 var block_recipient: ?struct { slot: usize, generation: u64 } = null;
 var console_recipient: ?struct { slot: usize, generation: u64 } = null;
-var service_bytes: [if (@import("build_options").native_image_large and !combined_profile) 8 * 1024 * 1024 else application_image_bytes]u8 = undefined;
+var service_bytes: [if (x11_probe) elf.application_limits.file_bytes else if (@import("build_options").native_image_large and !combined_profile) 8 * 1024 * 1024 else application_image_bytes]u8 = undefined;
 var service_len: usize = 0;
 var service_image: elf.Image = undefined;
 var engine_bytes: [if (combined_profile) 8 * 1024 * 1024 else 0]u8 = undefined;
@@ -1294,7 +1305,7 @@ fn mapKernel(s: *State) void {
     }
     s.root[511] = phys(&s.kpdp) | 3;
     s.kpdp[510] = phys(&s.kpd) | 3;
-    if (@import("build_options").native_clock) @import("clock.zig").attach(&s.kpdp);
+    if (clock_source) @import("clock.zig").attach(&s.kpdp);
     for (tables, 0..) |*pt, i| s.kpd[i] = phys(pt) | 3;
     var a = kstart;
     while (a < end) : (a += 4096) {
@@ -1498,7 +1509,9 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
     console_handoff = connections_console or console_relay or std.mem.eql(u8, envelope[0..8], "AENSC002");
     console_profile = pipeline_console or console_handoff or std.mem.eql(u8, envelope[0..8], "AENSC001");
     io_profile = std.mem.eql(u8, envelope[0..8], "AENFD001");
-    connections_large = pipeline_capacity or connections_console or std.mem.eql(u8, envelope[0..8], "AENMX002");
+    if (go_clock) require(io_profile);
+    if (socket_clock) require(std.mem.eql(u8, envelope[0..8], if (x11_probe) X11Probe.magic else "AENMX002"));
+    connections_large = x11_probe or pipeline_capacity or connections_console or std.mem.eql(u8, envelope[0..8], "AENMX002");
     connections_profile = connections_large or std.mem.eql(u8, envelope[0..8], "AENMX001");
     program_profile = firewall or connections_profile or std.mem.eql(u8, envelope[0..8], "AENPG001");
     coexist_profile = program_profile or std.mem.eql(u8, envelope[0..8], "AENCO001");
@@ -1548,7 +1561,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         block_base = 0;
         block_count = @import("block.zig").sectorCount();
     }
-    if (@import("build_options").native_clock) @import("clock.zig").initialize(pbase, vbase, hhdm, map) catch @panic("native clock source rejected");
+    if (clock_source) @import("clock.zig").initialize(pbase, vbase, hhdm, map) catch @panic("native clock source rejected");
     @import("protection.zig").tables();
     const cr0 = asm volatile ("mov %%cr0, %[v]"
         : [v] "=r" (-> u64),
@@ -1692,6 +1705,20 @@ pub fn exception(frame: *const Frame) *const Frame {
     if (frame.rax == 0x2300a) return appLaunchOperation(frame);
     if (frame.rax == 0x2300b) return fileExecOperation(frame);
     if (frame.rax == 0x28012) return appClockOperation(frame);
+    if (x11_probe and frame.rax == X11Probe.stage_operation) {
+        if (active != 0 or !s.admitted or s.terminal or frame.rdi == 0 or frame.rdi > 65535 or
+            frame.rsi | frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0 or x11_stages >= X11Probe.stage_limit)
+        {
+            result(s, -13);
+        } else {
+            x11_stages += 1;
+            var line: [48]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&line, "NATIVE desktop stage={d}\n", .{frame.rdi}) catch unreachable);
+            result(s, 0);
+        }
+        return select();
+    }
+    if (frame.rax == GoClock.read_operation or frame.rax == GoClock.sleep_operation) return developmentClockOperation(frame);
     if (launch_profile and (frame.rax == 0x23000 or (channel_profile and frame.rax == 0x23001) or (file_profile and frame.rax == 0x23002))) return launchOperation(frame);
     if (frame.rax >= 0x22000 and frame.rax <= 0x22003 and @import("build_options").native_memory) return memoryOperation(frame);
     if (io_profile and frame.rax >= 0x21000 and frame.rax <= 0x21002) return streamOperation(frame);
@@ -2216,6 +2243,44 @@ fn stopContexts(s: *State) void {
     s.thread_cap = 0;
 }
 
+// The independently selected clock has no thread/memory factory or user pointer.
+fn developmentClockOperation(f: *const Frame) *const Frame {
+    const s = &states[active];
+    if (socket_clock and f.rax != GoClock.read_operation) {
+        result(s, -38);
+        return select();
+    }
+    const access = GoClock.authorize(development_clock, active < 2 and active != supervisorSlot(), s.admitted, s.terminal, if (development_clock) s.development_clock_cap else 0, f.rdi);
+    if (access != 0) {
+        result(s, access);
+    } else if (f.rdx != 0 or f.r10 != 0 or f.r8 != 0 or f.r9 != 0 or
+        (f.rax == GoClock.read_operation and f.rsi != 0))
+    {
+        result(s, -22);
+    } else {
+        const now = monotonicRead() catch |err| {
+            result(s, switch (err) {
+                error.Unavailable => -38,
+                error.Regression => -5,
+                error.Overflow => -75,
+            });
+            return select();
+        };
+        if (now > std.math.maxInt(i64)) {
+            result(s, -75);
+            return select();
+        }
+        if (f.rax == GoClock.read_operation) {
+            result(s, @intCast(now));
+        } else {
+            const status = GoClock.sleep(&s.context().wait, now, f.rsi);
+            result(s, status);
+            if (status == 0 and s.context().wait.address != 0) rotate();
+        }
+    }
+    return select();
+}
+
 // IF remains clear from pointer validation through TID write and publication.
 // The child owns no mappings: all backing and authority stay in this domain.
 fn threadOperation(f: *const Frame) *const Frame {
@@ -2602,6 +2667,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         af09.cancel(active, s.generation);
     }
     publishSustained();
+    if (development_clock) s.development_clock_cap = 0;
     s.memory_cap = 0;
     s.entropy_grant.selector = 0;
     stopContexts(s);
@@ -2766,7 +2832,14 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
             if (external_backing and backingAliasEntry(s, s, i) & 2 != 0) @panic("native backing immutable alias writable");
         }
     }
-    s.context().frame = .{ .rip = image.entry, .rsp = rsp, .cs = 0x23, .ss = 0x1b, .flags = 0x202 };
+    // Supervisor and client receive no heap. The application load window
+    // and startup stack are disjoint from this fixed, non-executable span.
+    if (x11_probe and instance == 0) {
+        require(s.count <= elf.application_limits.pages);
+        for (0..X11Probe.heap_pages) |i| addPage(s, X11Probe.heap_base + i * 4096, 7 | nx);
+    }
+    if (development_clock and instance < 2) s.development_clock_cap = GoClock.token(s.generation, instance);
+    s.context().frame = .{ .rip = image.entry, .rsp = rsp, .cs = 0x23, .ss = 0x1b, .flags = 0x202, .r12 = if (development_clock) s.development_clock_cap else 0 };
     std.mem.writeInt(u16, s.context().fp[0..2], 0x037f, .little);
     std.mem.writeInt(u32, s.context().fp[24..28], 0x1f80, .little);
     s.admitted = true;
@@ -3061,16 +3134,16 @@ fn startSupervised(envelope: []const u8) noreturn {
         supervisor_code = bundle.session.supervisor;
         hash_reference = bundle.boot_reference;
     } else if (launch_profile) {
-        const bundle = (if (firewall_restart) launch.firewallRestartBundle(envelope) else if (firewall) launch.firewallBundle(envelope) else if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
+        const bundle = (if (x11_probe) X11Probe.bundle(envelope) else if (firewall_restart) launch.firewallRestartBundle(envelope) else if (firewall) launch.firewallBundle(envelope) else if (pipeline_capacity) launch.pipelineBundle(envelope) else launch.bundle(envelope)) catch @panic("invalid launch envelope");
         service_len = bundle.images[0].len;
         second_len = bundle.images[1].len;
         @memcpy(service_bytes[0..service_len], bundle.images[0]);
         @memcpy(second_bytes[0..second_len], bundle.images[1]);
-        service_image = elf.parse(service_bytes[0..service_len]) catch @panic("invalid launch ELF");
+        service_image = (if (x11_probe) elf.parseApplication(service_bytes[0..service_len]) else elf.parse(service_bytes[0..service_len])) catch @panic("invalid launch ELF");
         second_image = elf.parse(second_bytes[0..second_len]) catch @panic("invalid launch ELF");
         launch.layout(&service_image) catch @panic("invalid launch layout");
         launch.layout(&second_image) catch @panic("invalid launch layout");
-        if (program_profile) {
+        if (program_profile and !x11_probe) {
             third_len = bundle.images[2].len;
             @memcpy(third_bytes[0..third_len], bundle.images[2]);
             third_image = elf.parse(third_bytes[0..third_len]) catch @panic("invalid launch ELF");
@@ -3249,7 +3322,7 @@ fn control(frame: *const Frame) *const Frame {
             require(partition_owner.phase == .closed and reclaimed == 1 and states[0].terminal_kind == 1 and states[0].status == 0);
         } else if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
-        } else require(reclaimed == (if (firewall_restart) @as(usize, 10) else if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
+        } else require(reclaimed == (if (firewall_restart) @as(usize, 10) else if (pipeline_capacity) @as(usize, 15) else if (@import("build_options").native_exec_denial) @as(usize, 4) else if (@import("build_options").native_process_copy) @as(usize, 6) else if (@import("build_options").native_runner_local) (if (@import("build_options").native_runner_files) @as(usize, 6) else 4) else if (x11_probe) @as(usize, 2) else if (connections_profile) @as(usize, 6) else if (program_profile) @as(usize, 5) else if (io_profile) @as(usize, 2) else 3));
         for (states[0..workerCount()], 0..) |*worker, i| if (i != supervisorSlot()) require(!worker.admitted);
         if (channel_profile) for (channels[0..channelCount()]) |*c| {
             require(c.owners[0] == null and c.owners[1] == null);
@@ -3401,11 +3474,12 @@ fn control(frame: *const Frame) *const Frame {
                 s.terminal = true;
                 s.revision += 1;
                 publishSustained();
+                if (development_clock) s.development_clock_cap = 0;
                 s.memory_cap = 0;
                 s.entropy_grant.selector = 0;
                 s.status = 143;
                 s.terminal_kind = 3;
-                if (pipeline_session) {
+                if (pipeline_session or x11_probe) {
                     var note: [100]u8 = undefined;
                     serial.write(std.fmt.bufPrint(&note, "NATIVE terminal slot={d} generation={d} kind=3 detail=143\n", .{ slot, s.generation }) catch unreachable);
                 }
@@ -5148,6 +5222,10 @@ fn launchOperation(f: *const Frame) *const Frame {
     var failure: i64 = 0;
     const paired = f.rax == 0x23002;
     const transferring = f.rax == 0x23001 or paired;
+    if (x11_probe and !X11Probe.permitted(f.rax, f.rsi, f.rdx)) {
+        result(caller, -13);
+        return select();
+    }
     if (!processSlot(@intCast(destination)) or active != supervisorSlot() or f.rdi != 0xa001 or (!runtime and f.rsi != 0xc001 and f.rsi != 0xc002 and !(program_profile and f.rsi == 0xc003)) or (transferring and ownedChannel(active, f.r8) == null) or (paired and (f.r8 == f.r9 or ownedChannel(active, f.r9) == null))) {
         failure = -13;
     } else if (destination >= workerCount() or (!transferring and f.r8 != 0) or (!paired and f.r9 != 0)) {
@@ -5503,6 +5581,7 @@ fn closeInit() noreturn {
     for (&states, 0..) |*s, i| {
         s.terminal = true;
         s.admitted = false;
+        if (development_clock) s.development_clock_cap = 0;
         s.memory_cap = 0;
         s.entropy_grant.selector = 0;
         s.channel_cap = 0;
