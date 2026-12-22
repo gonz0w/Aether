@@ -46,18 +46,25 @@ static void answer(u64 handle, u64 kind, u64 size, u64 txg, u64 state)
     queued = consumed = 0;
     push(value, 64);
 }
+#ifdef DESKTOP_INSTALLED
+static unsigned file_step;
+#endif
 static void frame(void)
 {
 #ifdef DESKTOP_INSTALLED
     if (body) {
-        const u8 names[2][64] = {"fvwm3", "FvwmMFL"};
-        const u64 sizes[2] = {MANAGER_BYTES, MODULE_BYTES};
-        unsigned index = phase / 2;
-        assert(phase == 0 || phase == 2);
+        const u8 names[][64] = {"fvwm3", "FvwmMFL", "Xvfb", "go-command-client"};
+        const u64 sizes[] = {MANAGER_BYTES, MODULE_BYTES,
+#ifdef XSERVER_BYTES
+                             XSERVER_BYTES, GOCLIENT_BYTES,
+#endif
+        };
+        unsigned index = file_step / 2;
+        assert(!(file_step % 2) && index < sizeof(sizes) / sizeof(sizes[0]));
         assert(!memcmp(incoming, names[index], 64));
         answer(mode == 1 ? 1 : 2 + index, 2,
                sizes[index] + (mode == 2 && index), 0, 0);
-        ++phase;
+        ++file_step;
         body = 0;
         return;
     }
@@ -104,12 +111,12 @@ static void frame(void)
 #ifdef DESKTOP_INSTALLED
     case 1:
         assert(command[3] == 1 && command[4] == 2);
-        assert(command[5] == (phase ? 7 : 5));
+        assert(command[5] == ((unsigned[]){5, 7, 4, 17})[file_step / 2]);
         body = 1;
         break;
     case 3:
-        assert((phase == 1 || phase == 3) && command[3] == 2 + phase / 2);
-        ++phase;
+        assert(file_step % 2 && command[3] == 2 + file_step / 2);
+        ++file_step;
 #else
     case 7:
     case 1:
@@ -149,7 +156,15 @@ static void frame(void)
         answer(mode == 3 ? 1 : 0, 0, 0, 0, 0);
         break;
     case 4:
+#ifdef DESKTOP_INSTALLED
+#ifdef XSERVER_BYTES
+        assert(file_step == 8);
+#else
+        assert(file_step == 4);
+#endif
+#else
         assert(phase == 4);
+#endif
         phase = 5;
         answer(0, 0, 0, 0, 0);
         break;

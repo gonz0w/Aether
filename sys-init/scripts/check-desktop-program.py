@@ -19,7 +19,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop-manager', type=Path)
     parser.add_argument('--desktop-module', type=Path)
+    parser.add_argument('--desktop-xserver', type=Path)
+    parser.add_argument('--desktop-goclient', type=Path)
     args = parser.parse_args()
+    services = args.desktop_xserver is not None
+    if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
+        parser.error('all four installed programs required for services')
+    roles = [('manager', args.desktop_manager), ('module', args.desktop_module)]
+    if services:
+        roles += [('xserver', args.desktop_xserver), ('goclient', args.desktop_goclient)]
     installed = args.desktop_manager is not None
     if installed != (args.desktop_module is not None):
         parser.error('supply both installed executables')
@@ -34,8 +42,8 @@ def main():
         pin.write_bytes((4).to_bytes(8, 'little') + hashlib.sha256(b'abcd').digest())
         env['AETHER_DESKTOP_PROGRAM_PIN'] = str(pin)
         if installed:
-            manifest = bytearray(b'AEDSK001' + bytes(8))
-            for role, path in [('manager', args.desktop_manager), ('module', args.desktop_module)]:
+            manifest = bytearray((b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            for role, path in roles:
                 data = path.resolve(strict=True).read_bytes()
                 manifest.extend(role.encode().ljust(8,b'\0') + len(data).to_bytes(8,'little') + hashlib.sha256(data).digest() + bytes(8))
                 env['AETHER_TEST_' + role.upper()] = str(path.resolve(strict=True))
@@ -44,6 +52,8 @@ def main():
         flags = ['--edition=2024', '-Dwarnings']
         for name in (*config['PROFILE'], 'native_desktop_file', *(['native_desktop_installed'] if installed else [])):
             flags += ['--cfg', name]
+        if services:
+            flags += ['--cfg', 'native_desktop_services', '--cfg', 'native_desktop_joint_probe']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):
@@ -70,7 +80,7 @@ def main():
              '--crate-name=owner_control', OWNER / 'owner_control.rs', '-o', controls])
         run([controls])
         variants = [None]
-        if installed:
+        if installed and not services:
             variants.extend(['native_desktop_manager_probe', 'native_desktop_module_probe'])
         for variant in variants:
             extra = ['--cfg', variant] if variant else []
@@ -78,6 +88,11 @@ def main():
             run(['rustc', *flags, *extra, *deps, '--test', '--crate-name=desktop_program',
                  OWNER / 'desktop_program.rs', '-Clink-arg=' + str(digest), '-o', binary])
             run([binary])
+        if services:
+            runtime = work / 'launcher'
+            run(['rustc', *flags, *deps, '--test', '--crate-name=owner_runtime',
+                 OWNER / 'owner_runtime.rs', '-Clink-arg=' + str(digest), '-o', runtime])
+            run([runtime, 'installed_services_wait_for_x_and_bind_fresh_channels'])
 
 
 if __name__ == '__main__':

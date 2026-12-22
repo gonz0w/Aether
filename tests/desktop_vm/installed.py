@@ -2,6 +2,7 @@
 """Provision the real desktop programs in a private OpenZFS test pool."""
 import hashlib
 from pathlib import Path
+import runpy
 import shutil
 import sys
 import tempfile
@@ -13,6 +14,11 @@ CHUNK = 512 * 1024
 LIMIT = 5 * 1024 * 1024
 PATHS = {'manager': 'bin/fvwm3', 'module': 'libexec/fvwm3/1.1.6/FvwmMFL'}
 VOLUME = ROOT / 'user/storage/openzfs-volume'
+
+
+def package_programs(root, pins):
+    pkg = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))
+    return pkg['installed_programs'](root, *pins)
 
 
 def programs(prefix):
@@ -40,8 +46,8 @@ def encode(work, files):
               '    const struct desktop_chunk *chunks; size_t count; };']
     assembly = ['.section .rodata.desktop,"a",@progbits']
     table = []
-    for role, path in PATHS.items():
-        data = files[role]
+    for role, data in files.items():
+        path = PATHS.get(role) or {'xserver': 'Xvfb', 'goclient': 'go-command-client'}[role]
         name = Path(path).name
         chunks = []
         for offset in range(0, len(data), CHUNK):
@@ -103,9 +109,11 @@ def validate_writer(engine, digest, files):
                 raise ValueError('writer lacks a selected executable chunk')
 
 
-def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False):
+def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False, package_pins=None):
     from . import persistent as pool
-    files = programs(prefix)
+    if package_pins and not joint:
+        raise ValueError('packaged services require joint dispatch')
+    files = package_programs(prefix, package_pins) if package_pins else programs(prefix)
     identities = {role: dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
                   for role, raw in files.items()}
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
@@ -137,7 +145,7 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
         flags = []
         for role, data in files.items():
             # Measure cold Owners against these same captured inputs.
-            image = work / Path(PATHS[role]).name
+            image = work / (role + '.elf')
             image.write_bytes(data)
             flags += ['--desktop-' + role, str(image)]
         for role in ('joint',) if joint else files:

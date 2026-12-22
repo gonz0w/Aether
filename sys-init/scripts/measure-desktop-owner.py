@@ -24,7 +24,15 @@ def main():
     parser.add_argument('--desktop-manager', type=Path)
     parser.add_argument('--desktop-module', type=Path)
     parser.add_argument('--desktop-entry', choices=('manager', 'module', 'joint'))
+    parser.add_argument('--desktop-xserver', type=Path)
+    parser.add_argument('--desktop-goclient', type=Path)
     args = parser.parse_args()
+    services = args.desktop_xserver is not None
+    if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
+        parser.error('all four installed programs required for services')
+    roles = [('manager', args.desktop_manager), ('module', args.desktop_module)]
+    if services:
+        roles += [('xserver', args.desktop_xserver), ('goclient', args.desktop_goclient)]
     installed = args.desktop_manager is not None
     if installed != (args.desktop_module is not None) or (installed and args.desktop_program) or (args.desktop_entry and not installed):
         parser.error('supply a manager/module pair, separately from --desktop-program')
@@ -33,6 +41,10 @@ def main():
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
     selected = (*config['PROFILE'], *(['native_desktop_file'] if loading else []), *(['native_desktop_installed'] if installed else []), *(['native_desktop_' + args.desktop_entry + '_probe'] if args.desktop_entry else []))
+    if services:
+        if args.desktop_entry != 'joint':
+            parser.error('services require joint dispatch')
+        selected += ('native_desktop_services',)
     cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}
@@ -62,8 +74,8 @@ def main():
         program = None
         identities = {}
         if installed:
-            manifest = bytearray(b'AEDSK001' + bytes(8))
-            for role, path in [('manager', args.desktop_manager), ('module', args.desktop_module)]:
+            manifest = bytearray((b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            for role, path in roles:
                 data = path.resolve(strict=True).read_bytes()
                 if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
                     raise SystemExit('installed executable exceeds ELF budget')

@@ -26,7 +26,7 @@ def harness():
     source = (ROOT / 'tests/desktop_loader.zig').read_text()
     methods = ('reservePage', 'cancelPage', 'copyDesktop', 'releaseImage',
                'dropPage', 'ensurePrivate', 'userLeaf', 'publishLeaf',
-               'anonOperation', 'desktopDestination', 'pid', 'desktopDomain',
+               'anonOperation', 'launchDestination', 'desktopDestination', 'pid', 'desktopDomain',
                'runtimeImage')
     source = source.replace('// DESKTOP_METHODS', '\n'.join(
         block(native, 'fn ' + name + '(') for name in methods))

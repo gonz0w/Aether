@@ -223,6 +223,26 @@ impl<T: Channel> ProcessFiles<T> {
         };
         Ok(process)
     }
+    /// A new service receives an empty view, never a snapshot of FVWM's files.
+    #[cfg(native_desktop_services)]
+    pub fn admitted_service(&mut self, identity: NativeIdentity) -> Result<Process> {
+        self.active()?;
+        if !matches!(identity.slot, 3 | 4) || identity.epoch != 1 {
+            return Err(ProcessError::Stale);
+        }
+        let view = identity.slot as usize - 1;
+        if self.records[view].last_generation != 0 || self.records[view].process.is_some() {
+            return Err(ProcessError::Busy);
+        }
+        let process = Process { service_epoch: self.epoch, identity };
+        self.records[view] = Record {
+            process: Some(process),
+            last_generation: identity.epoch,
+            #[cfg(fs_cwd)]
+            cwd: None,
+        };
+        Ok(process)
+    }
     /// AFTER confirmed native copy/admission. Caller freezes parent between
     /// native copy and this local binding copy, and owns failed native cleanup.
     /// No native admission, endpoint transfer or extra AF07 lookup is performed.

@@ -29,6 +29,11 @@ var anon_leaves: []u64 = undefined;
 var anon_stride: usize = 0;
 var frames: Desktop.Frames = .{};
 const vm_probe = false;
+const installed_probe = true;
+const development_clock = false;
+const GoClock = @compileError("development clock disabled");
+const x11_probe = false;
+const X11Probe = @compileError("diskless X11 disabled");
 const nx = memory.nx;
 const combined_profile = true;
 const combined_application_profile = true;
@@ -62,6 +67,7 @@ const Frame = struct {
     rsi: u64 = 0,
     rdx: u64 = 0,
     r10: u64 = 0,
+    r12: u64 = 0,
     r8: u64 = 0,
     r9: u64 = 0,
     rip: u64 = 0,
@@ -453,7 +459,15 @@ fn checkImages(owner: *State, module: *const [512]u8) !void {
     fixed.rdx = 1;
     require(!desktopOperationAllowed(&fixed));
     require(desktopOperationAllowed(&start));
-    _ = launchOperation(&start);
+    if (states[0].ready) {
+        fixed.rdx = 3;
+        require(desktopOperationAllowed(&fixed));
+        _ = launchOperation(&fixed);
+        require(states[3].parent_pid == 9 and !desktopOperationAllowed(&fixed));
+    } else {
+        _ = launchOperation(&start);
+        require(states[3].parent_pid == 0);
+    }
     require(response == handle(3) and states[3].admitted);
     try checkStack(&states[3], module, &snapshot, 0);
     var flags: [states.len]bool = undefined;
@@ -557,6 +571,15 @@ pub fn main(init: std.process.Init) !void {
     if (from_file and response != handle(1)) return error.StagedManagerMisplaced;
     require(response == handle(1) and parent.admitted and !desktopOperationAllowed(&start));
     if (from_file) {
+        var request = initial;
+        for ([_]usize{ 1, 2, 3, 4, 5 }) |slot| {
+            request.rdx = slot;
+            require((State.launchDestination(&request) != null) == (slot == 3 or slot == 4));
+        }
+        request.rdx = 3;
+        states[3].generation = 1;
+        require(State.launchDestination(&request) == null);
+        states[3].generation = 0;
         require(imageCall(0x2300f, initial.rsi, 0, 0, 0) == 0);
         std.debug.print("PASS staged first-generation manager in slot 1\n", .{});
     }

@@ -22,7 +22,7 @@ const ENV: &[&[u8]] = &[
     b"DISPLAY=:0",
     b"FVWM_USERDIR=/tmp/f",
     b"FVWMMFL_SOCKET_PATH=/tmp/f",
-    #[cfg(native_desktop_joint_probe)]
+    #[cfg(all(native_desktop_joint_probe, not(native_desktop_services)))]
     b"AETHER_IPC_CHECK=1",
 ];
 
@@ -37,7 +37,7 @@ pub enum Error {
 fn put16(raw: &mut [u8; ARGUMENT_BYTES], at: usize, value: usize) {
     raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
 }
-fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
+pub fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     raw.fill(0);
     put16(raw, 0, argv.len());
     put16(raw, 2, ENV.len());

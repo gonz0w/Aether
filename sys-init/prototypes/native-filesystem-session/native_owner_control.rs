@@ -98,6 +98,7 @@ impl Control for Native {
     #[cfg(native_desktop_file)]
     fn launch_desktop_image(
         &mut self,
+        destination: u64,
         image: u64,
         arguments: &[u8; 512],
         reader: u64,
@@ -107,7 +108,7 @@ impl Control for Native {
             0x23002,
             // Staged images request placement, unlike the fixed boot cache.
             // The Owner checks the returned first-generation identity.
-            [0xa001, image, 0, arguments.as_ptr() as u64, reader, writer],
+            [0xa001, image, destination, arguments.as_ptr() as u64, reader, writer],
         )
     }
 

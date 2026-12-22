@@ -58,10 +58,20 @@ static void send_name(u64 writer, u64 epoch, u64 opcode, u64 rights)
 #else
 static void check_installed(u64 writer, u64 reader, u64 epoch)
 {
-    u8 names[2][64] = {"fvwm3", "FvwmMFL"};
-    const u64 sizes[2] = {MANAGER_BYTES, MODULE_BYTES};
-    for (unsigned i = 0; i < 2; ++i) {
-        u64 frame[8], lookup[8] = {MAGIC, 1, epoch, 1, 2, i ? 7 : 5};
+    u8 names[][64] = {"fvwm3", "FvwmMFL",
+#ifdef XSERVER_BYTES
+                      "Xvfb", "go-command-client",
+#endif
+    };
+    const u64 sizes[] = {MANAGER_BYTES, MODULE_BYTES,
+#ifdef XSERVER_BYTES
+                         XSERVER_BYTES, GOCLIENT_BYTES,
+#endif
+    };
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+        unsigned length = 0;
+        while (names[i][length]) ++length;
+        u64 frame[8], lookup[8] = {MAGIC, 1, epoch, 1, 2, length};
         transfer(writer, lookup, sizeof(lookup), 1);
         transfer(writer, names[i], sizeof(names[i]), 1);
         response(reader, epoch, frame);

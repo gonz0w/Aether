@@ -91,6 +91,17 @@ int main(void)
     role = 3;
     run(3, manager);
     assert(!main_calls && !ready_calls && exit_status == 143);
+    char *server[] = {"/usr/libexec/aether/Xvfb", ":0", NULL};
+    char *helper[] = {"/usr/libexec/aether/go-command-client", NULL};
+    run(2, server);
+    assert(main_calls == 1 && ready_calls == 1 && !restore_calls);
+    run(1, helper);
+    assert(!main_calls && !ready_calls);
+    role = 4;
+    run(2, server);
+    assert(!main_calls && !ready_calls);
+    run(1, helper);
+    assert(main_calls == 1 && ready_calls == 1 && !restore_calls);
     role = 1;
     bad_stdio = 1;
     run(3, manager);

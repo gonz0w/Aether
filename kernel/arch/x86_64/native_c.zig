@@ -744,6 +744,17 @@ const State = struct {
         }
         s.release(slot);
     }
+    fn launchDestination(f: *const Frame) ?usize {
+        if (f.rdx == 0) return desktopDestination();
+        // Only the installed Owner may reserve the two service identities.
+        // Keep slot 2 free for the manager's first copy and exec.
+        if (!installed_probe or active != supervisorSlot() or f.rax != 0x23002 or
+            (f.rdx != 3 and f.rdx != 4) or !states[1].admitted or
+            states[1].terminal or states[1].generation != 1) return null;
+        const slot: usize = @intCast(f.rdx);
+        if (slot >= workerCount() or !processSlot(slot) or states[slot].generation != 0) return null;
+        return slot;
+    }
     fn desktopDestination() ?usize {
         // The first file-backed session needs the same manager identity as
         // the cached boot path. A fork always has an admitted source, so it
@@ -5178,7 +5189,7 @@ fn desktopOperationAllowed(f: *const Frame) bool {
         0x23002, 0x23006 => {
             if (f.rax == 0x23002) {
                 if (State.runtimeImage(f.rsi)) {
-                    if (f.rdx != 0) return false;
+                    if (f.rdx != 0 and State.launchDestination(f) == null) return false;
                 } else if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
             } else {
                 const from = lookup(f.rsi) orelse return false;
@@ -5215,7 +5226,7 @@ fn launchOperation(f: *const Frame) *const Frame {
         return select();
     }
     const runtime = @hasDecl(State, "runtimeImage") and State.runtimeImage(f.rsi);
-    const destination = if (runtime) State.desktopDestination() orelse {
+    const destination = if (runtime) State.launchDestination(f) orelse {
         result(caller, -28);
         return select();
     } else f.rdx;
@@ -5275,6 +5286,9 @@ fn launchOperation(f: *const Frame) *const Frame {
     s.generation = generation;
     const entropy: []const u8 = if (firewall_restart) bootstrap[(generation - 1) * 80 ..][0..80] else &bootstrap;
     load(s, if (third) third_bytes[0..third_len] else if (second) second_bytes[0..second_len] else service_bytes[0..service_len], image, entropy, slot);
+    // Explicit service launches join the live manager's session. getppid
+    // must agree with the descriptor greeting. This label grants no rights.
+    if (installed_probe and runtime and f.rdx != 0) s.parent_pid = states[1].pid(1);
     if (transferring) {
         require(ownedChannel(active, f.r8).?.transfer(active, f.r8, slot));
         s.channel_cap = f.r8;

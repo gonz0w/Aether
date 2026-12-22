@@ -92,6 +92,29 @@ fn installed_bytes_stream_and_seal_under_exact_roles() {
         assert_eq!(kernel.bytes, bytes.len());
     }
 }
+#[cfg(native_desktop_services)]
+#[test]
+fn service_images_are_distinct_and_verified_before_seal() {
+    for (role, data) in [
+        (
+            Role::XServer,
+            &include_bytes!(env!("AETHER_TEST_XSERVER"))[..],
+        ),
+        (
+            Role::GoClient,
+            &include_bytes!(env!("AETHER_TEST_GOCLIENT"))[..],
+        ),
+    ] {
+        let (_, pin) = selected(role).unwrap();
+        assert_eq!(run(role, data, pin).0, Ok(71));
+        let mut changed = data.to_vec();
+        changed[0] ^= 1;
+        let (result, kernel) = run(role, &changed, pin);
+        assert_eq!(result, Err(-8));
+        assert!(kernel.revoked && !kernel.sealed);
+    }
+}
+
 #[test]
 fn wrong_role_and_changed_tail_never_seal() {
     let (_, pin) = selected(Role::Module).unwrap();

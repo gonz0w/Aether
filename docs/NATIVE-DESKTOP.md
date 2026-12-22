@@ -457,3 +457,72 @@ describes descriptor admission, socket limits and the closed exec request.
 The joint check uses real module frames with a headless manager peer.
 Display-dependent commands, wider client access, persistent socket nodes
 and installed graphical qualification with Go and X.Org remain open.
+
+## Four installed programs for #246
+
+This build-only path selects an installed descriptor ABI separately from the
+two-image IPC check. The trusted build inputs are an Origins manifest and
+a payload receipt with independently reviewed SHA-256 digests. The manifest
+uses the desktop development schema with launch_abi set to
+`aether-installed-af-unix-v1`. The receipt binds every payload to that
+manifest. Keep the source notices and dependency records in the staged root.
+The staging tool invokes pkg-mgr registration and verification without
+activating anything.
+
+| Program | Package path | File in the private test pool | Slot |
+| --- | --- | --- | --- |
+| FVWM | usr/local/bin/fvwm3 | fvwm3 | 1 |
+| FvwmMFL | usr/local/libexec/fvwm3/1.1.6/FvwmMFL | FvwmMFL | 2 |
+| X.Org | usr/libexec/aether/Xvfb | Xvfb | 3 |
+| Go command client | usr/libexec/aether/go-command-client | go-command-client | 4 |
+
+Run from the system root. Supply a new private pkg-mgr root, a fresh
+preparation directory and the existing pinned OpenZFS build dependencies.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-development.py \
+  --manifest "$ORIGINS_MANIFEST" --manifest-sha256 "$ORIGINS_SHA" \
+  --payload-receipt "$RECEIPT" --payload-sha256 "$RECEIPT_SHA" \
+  --bundle "$BUNDLE" --root "$PKG_ROOT"
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --joint --desktop-prefix "$PKG_ROOT" --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Preparation checks ownership, permissions, distinct bytes and pins. It
+captures the same four images for the writer and the compiled AEDSK002
+selection. The private OpenZFS fixture contains four flattened executables.
+Full installed package state, notices and directory layout on OpenZFS still
+require installer integration. Diskless programs under aether-development
+have a different startup and transport contract. The existing two-process
+guest oracle cannot evaluate this selection and refuses it before boot.
+
+Sys-init validates file size and SHA-256 while streaming each program from
+the held filesystem connection. Only a verified image may seal. The Owner
+revokes each staging grant after its launch attempt. The supervisor uses
+paired launch 0x23002 with RDX zero for ordinary placement. On the installed
+profile only, 3 or 4 selects an unused first-generation service slot while
+the first manager is live. The manager PID is the session parent reported
+by getppid. Sys-init retains termination and cleanup responsibility. These
+services get fresh channels and empty descriptor maps. They cannot acquire
+the fork factory, access FILE operations or inherit manager pipes.
+
+The manager waits for its startup record while Xvfb starts with display :0.
+Sys-init releases the manager when the authenticated server listens on
+/tmp/X0. FVWM forks the module into slot 2. Once FvwmMFL commits and listens
+on /tmp/f, sys-init starts the Go command client. A socket path never grants
+membership. Failure during startup retires admission and retains outstanding
+native cleanup obligations. The limits remain 65,536 code bytes, 4,096
+runtime bytes and 65,528 usable stack bytes. Check every final link.
+
+For focused checks, pass the same four image paths to both tools. Use
+`--desktop-manager`, `--desktop-module`, `--desktop-xserver` and
+`--desktop-goclient` with `sys-init/scripts/check-desktop-program.py` and
+`sys-init/scripts/measure-desktop-owner.py`. Add `--desktop-entry joint` to
+the measurement only. These direct paths are test inputs. Only the package
+command above selects the installed build. Run the following host controls.
+
+```sh
+python3 -B -m unittest discover -s pkg-mgr/tests -p desktop_development_test.py
+python3 -B -m unittest discover -s tests -p test_desktop_seed.py
+python3 -B -m unittest discover -s tests -p test_desktop_pool.py
+```

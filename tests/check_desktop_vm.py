@@ -52,7 +52,7 @@ def packed(value):
 def source_hashes():
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
                                      '--exclude-standard'], cwd=ROOT).decode().split('\0')
-    names += ['tests/check_desktop_vm.py']
+    names += ['tests/check_desktop_vm.py', 'pkg-mgr/tools/desktop-development.py']
     names += [str(p.relative_to(ROOT)) for p in (ROOT / 'tests/desktop_vm').rglob('*')
               if p.is_file() and p.suffix in ('.c', '.h', '.S', '.ld', '.py')]
     return {name: digest(ROOT / name) for name in sorted(set(names)) if name}
@@ -175,7 +175,7 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
     return hashlib.sha256(raw).hexdigest()
 
 
-def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *, joint=False):
+def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *, joint=False, package_pins=None):
     from desktop_vm import persistent
     verify()
     directory = folder(directory)
@@ -188,7 +188,7 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, 
     else:
         from desktop_vm import installed
         pair = installed.build(directory, deps.resolve(), prefix.resolve(), writer,
-                               writer_digest, run_build, env, joint=joint)
+                               writer_digest, run_build, env, joint=joint, package_pins=package_pins)
     roles = persistent.INSTALLED if prefix else persistent.ROLES
     for role in persistent.JOINT if joint else roles:
         pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
@@ -205,6 +205,8 @@ def boot_pool(directory, expected):
     if manifest.stat().st_size > 4096 or digest(manifest) != expected:
         raise ValueError('OpenZFS pair digest changed')
     pair = json.loads(manifest.read_bytes())
+    if 'xserver' in pair.get('installed', {}):
+        raise ValueError('four-program session needs its own guest oracle before boot')
     if pair['engine'] != persistent.ENGINE:
         raise ValueError('unexpected OpenZFS engine')
     roles = persistent.INSTALLED if 'installed' in pair else persistent.ROLES
@@ -853,6 +855,7 @@ def main():
     mode.add_argument('--boot-pool', type=Path, metavar='DIR')
     parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
     parser.add_argument('--joint', action='store_true', help='cold manager forks the installed module')
+    parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS_SHA256', 'RECEIPT_SHA256'))
     parser.add_argument('--desktop-prefix', type=Path, help='staged /usr/local for installed pool guests')
     parser.add_argument('--writer', type=Path, help='reuse a separately linked desktop writer ELF')
     parser.add_argument('--writer-sha256', help='expected SHA-256 of that writer ELF')
@@ -872,6 +875,8 @@ def main():
         parser.error('--runtime-sdk is permitted only with --prepare')
     if bool(args.prepare_pool) != bool(args.deps):
         parser.error('--deps is required only with --prepare-pool')
+    if args.package_pins and not (args.prepare_pool and args.joint and args.desktop_prefix):
+        parser.error('--package-pins requires a joint pool and staged pkg-mgr root')
     if args.joint and not args.desktop_prefix:
         parser.error('--joint requires --desktop-prefix')
     if args.desktop_prefix and not args.prepare_pool:
@@ -880,7 +885,7 @@ def main():
         parser.error('supply --writer and --writer-sha256 together with --desktop-prefix')
     if args.prepare_pool:
         prepare_pool(args.prepare_pool, args.deps, args.desktop_prefix, args.writer,
-                     args.writer_sha256, joint=args.joint)
+                     args.writer_sha256, joint=args.joint, package_pins=args.package_pins)
     elif args.boot_pool:
         boot_pool(args.boot_pool, args.sha256)
     elif args.prepare:
