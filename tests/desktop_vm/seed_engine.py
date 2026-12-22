@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def build(deps, source, extra_objects, output, run_build, env):
-    """Link a seed-only engine. The supplied provider owns aether_seed_desktop.
+    """Link an isolated desktop engine. The supplied provider owns aether_seed_desktop.
 
     All generated source and intermediates stay under the new output directory.
     Existing dependency closures are verified by their original builders.
@@ -98,7 +98,8 @@ def command(argv,log,rejection=None):
  if lifetime.exists() and not patched:
   text=lifetime.read_text()
   if text.count('expected > 4096')!=2:raise ValueError('seed retirement bounds changed')
-  lifetime.write_text(text.replace('expected > 4096','expected > 524288'))
+  if options['objects']:
+   lifetime.write_text(text.replace('expected > 4096','expected > 524288'))
   patched=True
  if args[-1:]==[str(work/'metadata-provider.o')]:
   original=str(launch.metadata.VOLUME/'zpl-metadata.c')
@@ -140,7 +141,7 @@ try:
  elf=destination/'filesystem.elf'
  if elf.stat().st_size>8*1024**2:raise ValueError('seed engine exceeds8MiB')
  record.update(status='pass',elf_sha256=sha(elf),elf_bytes=elf.stat().st_size,
-               selected_inputs=selected,scope='seed-only host link; native verification required')
+               selected_inputs=selected,scope=('seed' if options['objects'] else 'cold')+' host link; native verification required')
  output.write_bytes(elf.read_bytes())
  print(json.dumps({k:record[k] for k in ('status','elf_sha256','elf_bytes','structural_loader')}))
 except BaseException as error:

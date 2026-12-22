@@ -539,11 +539,57 @@ python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
   --joint --desktop-prefix "$PKG_ROOT" --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
 ```
 
-Preparation checks ownership, permissions, distinct bytes and pins. It
-captures the same four images for the writer and the compiled AEDSK002
-selection. The private OpenZFS fixture contains four flattened executables.
-Full installed package state, notices and directory layout on OpenZFS still
-require installer integration. Diskless programs under aether-development
+Preparation reconstructs the package records using the current pkg-mgr
+recipe and the two reviewed pins. It compares the original staging tree
+against that reconstruction before capturing the four AEDSK002 images.
+A pending replacement, changed recipe, changed dependency, extra record or
+unlisted payload stops the build. The package profile requires a fresh
+writer and cold verifier. Supplying an external writer is refused.
+
+### Installed OpenZFS layout
+
+The isolated desktop pool stores the four executables at the package paths
+above and the notices under `/usr/share/licenses`. The dataset also carries
+`/var/db/pkg-mgr/state/world`, the four v2 records in
+`/var/db/pkg-mgr/state/packages` and the manifests, dependencies, build
+records, origins, receipt and result in `/var/db/pkg-mgr/desktop-evidence`.
+There is one file per installed path. The staged directory structure and
+fixture marker stay on the host. The current selection has 145 files and
+66 directories. Directory creation keeps the existing single-user owner
+1000 and mode 0700. Program modes are 0755, notices 0644 and records 0600.
+
+Only the seed engine contains compressed payloads. Use Python 3.14 with
+zstd 1.5.7 for this build. A 320 KiB output region and 192 KiB static
+OpenZFS decoder workspace share the original 512 KiB seed buffer. Identical
+chunks share compressed storage. Each namespace and write operation retires
+before buffer reuse. The writer creates the result record last. Neither
+that record alone nor a partial tree admits a session. A failed seed needs
+a fresh private fixture. In-place repair and upgrade are outside this profile.
+
+The filesystem service checks the tree before its AF07 handoff on both
+seed and cold import. The cold table has only component names, parent
+indices, metadata, file sizes and digests. Checks cover parent and link
+counts, directory membership, UID/GID, ACLs, modes and SHA-256, including
+zero-length files. The four existing single-component launcher queries
+resolve through the verified parents. A competing flat file fails import.
+Sys-init still streams and checks the selected executable hashes separately.
+
+To verify a private extracted desktop tree on the host, use the following
+command with the reviewed pins. It requires no staging directory, never
+mounts a disk and does not modify the tree. See [pkg-mgr package
+state](../pkg-mgr/docs/PACKAGE-STATE.md#installed-desktop-verification).
+The original AF07 pair and the installed four-program selection have
+different engine identities. The latter still needs guest boot, export,
+reimport and live service evidence. Native package queries and changes to
+the installed state remain separate work.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-snapshot.py --installed "$EXTRACTED_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+python3 -B -m unittest discover -s tests -p test_desktop_package_tree.py
+```
+
+Diskless programs under aether-development
 have a different startup and transport contract. The existing two-process
 guest oracle cannot evaluate this selection and refuses it before boot.
 

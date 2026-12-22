@@ -16,11 +16,6 @@ PATHS = {'manager': 'bin/fvwm3', 'module': 'libexec/fvwm3/1.1.6/FvwmMFL'}
 VOLUME = ROOT / 'user/storage/openzfs-volume'
 
 
-def package_programs(root, pins):
-    pkg = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))
-    return pkg['installed_programs'](root, *pins)
-
-
 def programs(prefix):
     files = {}
     for role, path in PATHS.items():
@@ -110,10 +105,20 @@ def validate_writer(engine, digest, files):
 
 
 def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False, package_pins=None):
-    from . import persistent as pool
     if package_pins and not joint:
         raise ValueError('packaged services require joint dispatch')
-    files = package_programs(prefix, package_pins) if package_pins else programs(prefix)
+    state = {}
+    if package_pins:
+        if writer_path is not None or writer_digest is not None:
+            raise ValueError('package selection requires matched seed and cold builds')
+        from . import package_tree
+        snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+        tree, files = snapshot['capture'](prefix, *package_pins)
+        state['package_state'] = dict(sha256=snapshot['identity'](tree), files=len(tree),
+                                      origins=package_pins[0], receipt=package_pins[1])
+    else:
+        files = programs(prefix)
+    from . import persistent as pool
     identities = {role: dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
                   for role, raw in files.items()}
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
@@ -123,7 +128,13 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
     seed.mkdir()
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         work = Path(temp)
-        if writer_path is None:
+        if package_pins:
+            writer = package_tree.link(work / 'writer', tree, deps, run_build, env, cold=False)
+            writer_digest = hashlib.sha256(writer).hexdigest()
+            shutil.copyfile(work / 'writer/filesystem.json', seed / 'engine.json')
+            engine = package_tree.link(work / 'reader', tree, deps, run_build, env, cold=True)
+            shutil.copyfile(work / 'reader/filesystem.json', directory / 'reader.json')
+        elif writer_path is None:
             writer = seed_engine(work, files, deps, run_build, env)
             writer_digest = hashlib.sha256(writer).hexdigest()
             shutil.copyfile(work / 'filesystem.json', seed / 'engine.json')
@@ -132,7 +143,8 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
                     writer_path.stat().st_size > 8 * 1024**2):
                 raise ValueError('bounded regular writer file required')
             writer = writer_path.read_bytes()
-        validate_writer(writer, writer_digest, files)
+        if not package_pins:
+            validate_writer(writer, writer_digest, files)
         (work / 'program.h').write_text(
             '#define DESKTOP_INSTALLED 1\n' +
             ''.join(f'#define {role.upper()}_BYTES {len(raw)}\n'
@@ -163,5 +175,5 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
             (cold / 'native-c.bin').write_bytes(payload)
     fixture = deps / 'native-current' / pool.FIXTURE.relative_to(pool.CURRENT)
     initial = pool.prepare_native_fixture(directory, archive=fixture)
-    return dict(engine=pool.ENGINE, installed=identities, writer=writer_digest,
+    return dict(engine=hashlib.sha256(engine).hexdigest(), installed=identities, writer=writer_digest, **state,
                 pristine=initial['sha256'])

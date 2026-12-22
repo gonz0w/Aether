@@ -2,6 +2,7 @@
 """Exercise the real manifest/state tools with compact synthetic payloads."""
 import importlib.util
 import json
+import runpy
 from pathlib import Path
 import tempfile
 import unittest
@@ -62,6 +63,32 @@ class Development(unittest.TestCase):
         (self.root / 'stage/client' / consumer.PROGRAMS['xserver']).write_bytes(files['goclient'])
         with self.assertRaises(ValueError):
             consumer.installed_programs(self.root, *pins)
+
+    def test_installed_snapshot_requires_canonical_records(self):
+        capture = runpy.run_path(str(SOURCE.with_name('desktop-snapshot.py')))['capture']
+        self.data['launch_abi'] = 'aether-installed-af-unix-v1'
+        for role, path in consumer.PROGRAMS.items():
+            self.data['packages'][0]['files'].append(dict(input=role, path=path, mode='0755'))
+            (self.bundle / role).write_bytes(b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode())
+        self.pin()
+        self.payload['files'].update({r: consumer.digest((self.bundle / r).read_bytes())
+                                      for r in consumer.PROGRAMS})
+        self.pin_receipt()
+        self.stage()
+        pins = (self.manifest_sha, self.receipt_sha)
+        files, programs = capture(self.root, *pins)
+        self.assertEqual(files['var/db/pkg-mgr/state/world'], (0o600, b''))
+        self.assertEqual(files['usr/lib/base.a'], (0o644, b'base bytes'))
+        for role, name in consumer.PROGRAMS.items():
+            self.assertEqual(files[name], (0o755, programs[role]))
+        for relative in ('state/world', 'state/packages/client.tsv',
+                         'desktop-evidence/client/dependencies'):
+            path = self.root / relative
+            saved = path.read_bytes()
+            path.write_bytes(saved + b'base\n')
+            with self.assertRaisesRegex(ValueError, 'changed package file'):
+                capture(self.root, *pins)
+            path.write_bytes(saved)
 
     def test_real_registration_owners_dependencies_and_tampering(self):
         result = self.stage()
