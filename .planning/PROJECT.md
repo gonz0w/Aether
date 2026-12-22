@@ -9,11 +9,23 @@ and runtime authority boundaries intact, original histories and released pins
 preserved. See [the repository guide](../docs/REPOSITORY.md).
 
 
-Updated: 2026-10-19. VM direction accepted; first-release scope revised by the maintainer on 2026-09-06.
+Updated: 2026-12-22. The integrated desktop mission builds on the accepted VM direction and existing release boundaries.
 
 ## Purpose
 
-Build a new OS kernel to learn systems engineering and attract a community through a runnable, understandable POC. Explore whether a small capability kernel with explicit per-core ownership makes a useful foundation for cooperating services.
+Build an integrated, Unix-inspired desktop operating system for everyday work.
+Aether combines its capability kernel and services with the FVWM-based Aether
+Desktop, OpenZFS, Zsh and native packages. Develop application compatibility
+alongside source and binary packaging so people can use a broad range of open-source
+software. Tune the assembled system for a responsive desktop and recovery.
+
+People should be able to delegate selected work to agents, inspect proposals,
+retain control of changes, interrupt work and reuse tools offline. Design shared
+structured actions for desktop, shell and agents around explicit grants and
+revocation. Ordinary work remains possible with agents disabled. Agent services,
+snapshot-based recovery and the wider software ecosystem each need separate
+acceptance. The [integrated desktop priorities](ROADMAP.md#integrated-desktop-priorities) connect
+these goals to the existing releases and work owners.
 
 Aether's swarm is a collection of kernel instances on CPU cores or hardware threads, not a separate kernel per application thread. Measure the benefits and costs of that structure rather than assume superior performance or fault tolerance.
 

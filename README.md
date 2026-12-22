@@ -2,9 +2,14 @@
 
 [![Source checks](https://github.com/gonz0w/Aether/actions/workflows/ci.yml/badge.svg)](https://github.com/gonz0w/Aether/actions/workflows/ci.yml)
 
-Aether is an experimental x86_64 operating system built for people who want
-to understand how an OS works, from the kernel to the shell. It pairs a
-**Zig multikernel** with **Rust user-space services**.
+Aether is an experimental x86_64 operating system. We’re building an
+[agentic desktop](https://github.com/gonz0w/Aether/issues/442) around the
+FVWM-based [Aether Desktop](https://github.com/gonz0w/aether-desktop),
+OpenZFS, Zsh and a native package manager for open-source software.
+
+Our goal is a responsive workstation where you can work offline, delegate a
+task, inspect a change and take over at any point. The [roadmap](.planning/ROADMAP.md#integrated-desktop-priorities)
+shows how the Zig multikernel and Rust services support that goal.
 
 Boot Aether in QEMU and you’ll get an interactive **Zsh** prompt over a
 serial console. Save a file on **OpenZFS**, install a native program, then

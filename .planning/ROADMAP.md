@@ -1,4 +1,4 @@
-# Roadmap: x86_64 swarm POC
+# Aether desktop OS roadmap
 
 This file owns capability gates and accepted product constraints. The
 [system index](STATE.md#system-work-index) selects work and links its owning record
@@ -10,14 +10,77 @@ one repository. Stable component backlog IDs still apply; another folder's work
 is locally actionable. Aether-standards remains separate. Repository consolidation
 is not a release milestone or a replacement for the persistent Zsh acceptance below.
 
+## Integrated desktop priorities
 
-[GitHub Issues](https://github.com/gonz0w/Aether/issues) track current progress.
+The [product mission](PROJECT.md#purpose) puts an integrated, agentic
+workstation first. Judge system work by what someone can do on the installed
+desktop. Prefer an interface that unlocks several real applications over a
+special path for one demo. The [workstation epic](https://github.com/gonz0w/Aether/issues/442)
+connects the owners and the evidence for each step. Each milestone requires
+executable evidence. [GitHub Issues](https://github.com/gonz0w/Aether/issues)
+track current progress.
 
-[R1](https://github.com/gonz0w/Aether/issues/5) requires persistent serial Zsh,
-a runner, native package management and interactive Aether Desktop on the boot
-framebuffer. Develop the [application runtime](#production-application-runtime)
-alongside Go and X.Org. Physical GPU support remains separate. Each milestone
-requires executable evidence.
+### Boot and use one system
+
+[R1](https://github.com/gonz0w/Aether/issues/5) requires **both** persistent
+serial Zsh and [interactive Aether Desktop](https://github.com/gonz0w/Aether/issues/244)
+in x86_64 QEMU. Keep the runner, native package lifecycle and OpenZFS on the
+same image. Develop the [application runtime](#production-application-runtime)
+alongside Cam’s [Go](https://github.com/gonz0w/Aether/issues/411) and
+[X.Org](https://github.com/gonz0w/Aether/issues/247) ports.
+
+The package manager installs the desktop. sys-init starts and supervises the
+session separately. X.Org presents through the [display and input service](https://github.com/gonz0w/Aether/issues/249).
+The FVWM-based desktop manages windows and isolated modules. In the
+[installed session](https://github.com/gonz0w/Aether/issues/246), run a command
+in graphical Zsh, change focus and resize windows. Save a preference and a
+home file, reboot and check both. Recover the serial shell after a failed
+session. Qualify the [assembled image](https://github.com/gonz0w/Aether/issues/29)
+independently of headless tests and Desktop’s own release checks.
+
+### Grow the software catalog and make changes recoverable
+
+After that baseline, select upstream applications that expose shared gaps.
+Start with a terminal tool and a graphical editor. Use their actual needs
+to prioritize POSIX behavior, dynamic linking, shared libraries, fonts,
+clipboard, networking and audio. Work toward a browser workload. Track
+[desktop performance](https://github.com/gonz0w/Aether/issues/324) through
+launch time, input latency, memory under load and idle wakeups. Compare
+the same workload with agents off and on. The [R3 hardware goal](https://github.com/gonz0w/Aether/issues/245)
+has separate physical display and driver evidence.
+
+- Connect [source recipes and dependency resolution](https://github.com/gonz0w/Aether/issues/47)
+  to [signed binary packages](https://github.com/gonz0w/Aether/issues/46).
+  Find a package, inspect its plan, install it, launch it from the shell and
+  desktop, update and remove it. Check offline installation, failed verification,
+  dependency conflicts and interruption before broadening distribution.
+- Coordinate [package and service changes](https://github.com/gonz0w/Aether/issues/44)
+  with [generations and rollback](https://github.com/gonz0w/Aether/issues/48).
+  After R1, test OpenZFS snapshots before upgrades, booting a previous
+  environment, browsing file history and trying edits in a project clone.
+  Show which changes can be undone and preserve unrelated home files.
+
+### Design for delegation from the start
+
+As each service evolves, describe the actions it supports, required grants,
+expected effects and observable results. Reuse those operations from the
+desktop, Zsh tools and authorized agents. Keep policy in the service that
+owns the resource. Keep the kernel focused on capability enforcement and
+the window manager responsive while helpers run.
+
+The [human control work](https://github.com/gonz0w/Aether/issues/398) starts
+with [one manual task](https://github.com/gonz0w/aether-desktop/issues/456)
+and [its decision model](https://github.com/gonz0w/Aether/issues/399).
+If a writer chooses Blue Lake while a helper suggests Copper Ridge for a
+cover, the late proposal must leave Blue Lake intact. Give a helper only the
+selected inputs and a way to return a proposal. Show the change, let the
+person pause, reject or take over, and recheck the target and grant when
+applying it. Record completed, refused and uncertain effects across restart.
+
+Use that pattern for a file edit and package plan. An offline recipe needs
+fresh permission on each run. Test manual recovery with all agents disabled.
+Evaluate isolated builds and optional model providers separately. These
+design priorities add no provider, network, snapshot or AI requirement to R1.
 
 ## Filesystem service lifetime acceptance — 2026-10-20
 
