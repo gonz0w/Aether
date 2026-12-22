@@ -9,14 +9,24 @@ const PENDING: u8 = 4;
 #[derive(Default)]
 struct Endpoint {
     handle: u32,
-    name: [u8; 16],
+    fds: [u8; 2],
+    cloexec: u8,
+    bound: bool,
     bytes: [u8; 16],
     len: u8,
-    role: u8,
     peer: u8,
     listener: u8,
     state: u8,
     backlog: u8,
+}
+// Directory entries outlive the bound endpoint. A new bind gets a new inode.
+#[derive(Default)]
+struct Node {
+    name: [u8; 16],
+    inode: u32,
+    endpoint: u32,
+    mode: u16,
+    owner: u8,
 }
 #[derive(Default)]
 pub struct Socket {
@@ -24,9 +34,11 @@ pub struct Socket {
     retired: [bool; 2],
     sequence: u32,
     ends: [Endpoint; ENDS],
+    nodes: [Node; ENDS],
+    inherited: bool,
 }
 impl Socket {
-    fn allocate(&mut self, role: usize) -> Result<usize, i32> {
+    fn allocate(&mut self) -> Result<usize, i32> {
         let at = self.ends.iter().position(|e| e.state == FREE).ok_or(-24)?;
         let next = self
             .sequence
@@ -36,7 +48,6 @@ impl Socket {
         self.sequence = next;
         self.ends[at] = Endpoint {
             handle: next,
-            role: role as u8,
             state: OPEN,
             peer: ENDS as u8,
             listener: ENDS as u8,
@@ -62,15 +73,60 @@ impl Socket {
         }
         self.ends[at] = Endpoint::default();
     }
+    fn release(&mut self, at: usize, role: usize) {
+        self.ends[at].fds[role] = 0;
+        self.ends[at].cloexec &= !(1 << role);
+        if self.ends[at].fds == [0; 2] {
+            self.close(at);
+        }
+    }
+    // Called only after native copy succeeds and before publishing child startup.
+    pub fn inherit(&mut self) {
+        self.inherited = true;
+        for e in &mut self.ends {
+            e.fds[1] = e.fds[0];
+            e.cloexec = (e.cloexec & 1) * 3;
+        }
+    }
+    // The Owner calls this once replacement is committed, before servicing child I/O.
+    pub fn exec(&mut self) {
+        for at in 0..ENDS {
+            if self.ends[at].fds[1] != 0 && self.ends[at].cloexec & 2 != 0 {
+                self.release(at, 1);
+            }
+        }
+        self.committed = true;
+    }
     pub fn retire(&mut self, role: usize) {
         if role < 2 {
             self.retired[role] = true;
             for at in 0..ENDS {
-                if self.ends[at].state != FREE && self.ends[at].role as usize == role {
-                    self.close(at);
+                if self.ends[at].fds[role] != 0 {
+                    self.release(at, role);
                 }
             }
         }
+    }
+    fn fd(&self, role: usize, fd: usize) -> Result<u8, i32> {
+        if !(16..32).contains(&fd) {
+            return Err(-22);
+        }
+        if self.ends.iter().any(|e| e.fds[role] as usize == fd) {
+            return Err(-24);
+        }
+        Ok(fd as u8)
+    }
+    fn name(raw: &[u8; 32], count: usize) -> Result<[u8; 16], i32> {
+        if !(6..=16).contains(&count)
+            || &raw[16..21] != b"/tmp/"
+            || raw[21..16 + count].iter().any(|c| *c == 0 || *c == b'/')
+            || matches!(&raw[21..16 + count], b"." | b"..")
+        {
+            return Err(-22);
+        }
+        let mut name = [0; 16];
+        name[..count].copy_from_slice(&raw[16..16 + count]);
+        Ok(name)
     }
     pub fn request(&mut self, role: usize, raw: &[u8; 32]) -> [u8; 32] {
         let mut out = [0; 32];
@@ -81,49 +137,90 @@ impl Socket {
     fn apply(&mut self, role: usize, raw: &[u8; 32], out: &mut [u8; 32]) -> Result<i32, i32> {
         let word = |at| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
         let (op, handle, count) = (word(4), word(8), word(12) as usize);
-        if role > 1 || self.retired[role] || (role == 1 && !self.committed) {
+        if role > 1 || self.retired[role] || (role == 1 && !self.committed && !self.inherited) {
             return Err(-13);
         }
-        if word(0) != 0x534b || (op != 11 && count > 16) {
+        let data = if matches!(op, 2 | 4 | 6 | 14..=16) {
+            count
+        } else {
+            0
+        };
+        if word(0) != 0x534b || data > 16 || raw[16 + data..].iter().any(|b| *b != 0) {
             return Err(-22);
         }
-        let data = if matches!(op, 2 | 4 | 6) { count } else { 0 };
-        if raw[16 + data..].iter().any(|b| *b != 0) {
-            return Err(-22);
-        }
-        if op == 1 {
-            if handle != 0 || count != 0 {
+        if op == 13 {
+            if count != 0 || !(16..32).contains(&handle) || role != 1 || !self.committed {
                 return Err(-22);
             }
-            let at = self.allocate(role)?;
+            return Ok(self
+                .ends
+                .iter()
+                .find(|e| e.fds[role] as u32 == handle)
+                .map_or(0, |e| e.handle as i32));
+        }
+        if matches!(op, 14..=16) {
+            let name = Self::name(raw, count)?;
+            if (op != 15 && handle != 0) || (op == 15 && handle > 0o777) {
+                return Err(-22);
+            }
+            let node = self
+                .nodes
+                .iter_mut()
+                .find(|n| n.inode != 0 && n.name == name)
+                .ok_or(-2)?;
+            if op == 14 {
+                out[4..8].copy_from_slice(&(node.mode as u32).to_le_bytes());
+                return Ok(node.inode as i32);
+            }
+            if node.owner as usize != role {
+                return Err(-13);
+            }
+            if op == 15 {
+                node.mode = handle as u16;
+            } else {
+                *node = Node::default();
+            }
+            return Ok(0);
+        }
+        if op == 1 {
+            if count > 1 {
+                return Err(-22);
+            }
+            let fd = self.fd(role, handle as usize)?;
+            let at = self.allocate()?;
+            self.ends[at].fds[role] = fd;
+            self.ends[at].cloexec = (count as u8) << role;
             return Ok(self.ends[at].handle as i32);
         }
         let at = self
             .ends
             .iter()
             .position(|e| {
-                e.state != FREE
-                    && e.state != PENDING
-                    && e.handle == handle
-                    && e.role as usize == role
+                e.state != FREE && e.state != PENDING && e.handle == handle && e.fds[role] != 0
             })
             .ok_or(-9)?;
-        if matches!(op, 5 | 8 | 9) && count != 0 {
+        if matches!(op, 8 | 9) && count != 0 {
             return Err(-22);
         }
         match op {
+            12 => {
+                if count > 1 {
+                    return Err(-22);
+                }
+                self.ends[at].cloexec =
+                    (self.ends[at].cloexec & !(1 << role)) | ((count as u8) << role);
+                Ok(0)
+            }
             11 => {
                 let other = self
                     .ends
                     .iter()
-                    .position(|e| {
-                        e.state == OPEN && e.handle == count as u32 && e.role as usize == role
-                    })
+                    .position(|e| e.state == OPEN && e.handle == count as u32 && e.fds[role] != 0)
                     .ok_or(-9)?;
                 if at == other
                     || self.ends[at].state != OPEN
-                    || self.ends[at].name[0] != 0
-                    || self.ends[other].name[0] != 0
+                    || self.ends[at].bound
+                    || self.ends[other].bound
                 {
                     return Err(-22);
                 }
@@ -137,24 +234,41 @@ impl Socket {
                 if self.ends[at].state != OPEN {
                     return Err(if op == 4 { -106 } else { -22 });
                 }
-                if count < 2 || raw[16] != b'/' || raw[16..16 + count].contains(&0) {
-                    return Err(-22);
-                }
-                let mut name = [0; 16];
-                name[..count].copy_from_slice(&raw[16..16 + count]);
+                let name = Self::name(raw, count)?;
                 if op == 2 {
-                    if self.ends[at].name[0] != 0 {
+                    if self.ends[at].bound {
                         return Err(-22);
                     }
-                    if self.ends.iter().any(|e| e.state != FREE && e.name == name) {
+                    if self.nodes.iter().any(|n| n.inode != 0 && n.name == name) {
                         return Err(-98);
                     }
-                    self.ends[at].name = name;
+                    let node = self.nodes.iter_mut().find(|n| n.inode == 0).ok_or(-28)?;
+                    self.sequence = self
+                        .sequence
+                        .checked_add(1)
+                        .filter(|n| *n <= i32::MAX as u32)
+                        .ok_or(-28)?;
+                    *node = Node {
+                        name,
+                        inode: self.sequence,
+                        endpoint: handle,
+                        mode: 0o600,
+                        owner: role as u8,
+                    };
+                    self.ends[at].bound = true;
                 } else {
+                    let node = self
+                        .nodes
+                        .iter()
+                        .find(|n| n.inode != 0 && n.name == name)
+                        .ok_or(-2)?;
+                    if node.mode & 0o200 == 0 {
+                        return Err(-13);
+                    }
                     let listener = self
                         .ends
                         .iter()
-                        .position(|e| e.state == LISTENING && e.name == name)
+                        .position(|e| e.state == LISTENING && e.handle == node.endpoint)
                         .ok_or(-111)?;
                     let pending = self
                         .ends
@@ -164,7 +278,7 @@ impl Socket {
                     if pending >= self.ends[listener].backlog as usize {
                         return Err(-11);
                     }
-                    let remote = self.allocate(self.ends[listener].role as usize)?;
+                    let remote = self.allocate()?;
                     self.ends[remote].state = PENDING;
                     self.ends[remote].listener = listener as u8;
                     self.ends[remote].peer = at as u8;
@@ -174,7 +288,7 @@ impl Socket {
                 Ok(0)
             }
             3 => {
-                if self.ends[at].state != OPEN || self.ends[at].name[0] == 0 || count == 0 {
+                if self.ends[at].state != OPEN || !self.ends[at].bound || count == 0 || count > 16 {
                     return Err(-22);
                 }
                 self.ends[at].state = LISTENING;
@@ -182,6 +296,10 @@ impl Socket {
                 Ok(0)
             }
             5 => {
+                if count & !63 != 0 {
+                    return Err(-22);
+                }
+                let fd = self.fd(role, count & 31)?;
                 if self.ends[at].state != LISTENING {
                     return Err(-22);
                 }
@@ -194,9 +312,14 @@ impl Socket {
                     .map(|(i, _)| i)
                     .ok_or(-11)?;
                 self.ends[pending].state = CONNECTED;
+                self.ends[pending].fds[role] = fd;
+                self.ends[pending].cloexec = (((count >> 5) & 1) as u8) << role;
                 Ok(self.ends[pending].handle as i32)
             }
             6 | 7 => {
+                if count > 16 {
+                    return Err(-22);
+                }
                 if self.ends[at].state != CONNECTED {
                     return Err(-107);
                 }
@@ -230,7 +353,7 @@ impl Socket {
                 }
             }
             8 => {
-                self.close(at);
+                self.release(at, role);
                 Ok(0)
             }
             9 => {
@@ -281,7 +404,12 @@ mod tests {
         i32::from_le_bytes(r[..4].try_into().unwrap())
     }
     fn socket(s: &mut Socket, r: usize) -> u32 {
-        code(call(s, r, 1, 0, b"", 0)) as u32
+        {
+            let fd = (16..32)
+                .find(|fd| !s.ends.iter().any(|e| e.fds[r] == *fd))
+                .unwrap();
+            code(call(s, r, 1, fd as u32, b"", 0)) as u32
+        }
     }
     #[test]
     fn multiple_names_connections_readiness_and_retirement() {
@@ -290,22 +418,22 @@ mod tests {
         s.committed = true;
         let l = socket(&mut s, 1);
         let l2 = socket(&mut s, 0);
-        assert_eq!(code(call(&mut s, 1, 2, l, b"/one", 4)), 0);
+        assert_eq!(code(call(&mut s, 1, 2, l, b"/tmp/one", 8)), 0);
         assert_eq!(code(call(&mut s, 1, 3, l, b"", 2)), 0);
-        assert_eq!(code(call(&mut s, 0, 2, l2, b"/two", 4)), 0);
+        assert_eq!(code(call(&mut s, 0, 2, l2, b"/tmp/two", 8)), 0);
         assert_eq!(code(call(&mut s, 0, 3, l2, b"", 1)), 0);
         let a = socket(&mut s, 0);
-        assert_eq!(code(call(&mut s, 0, 4, a, b"/one", 4)), 0);
+        assert_eq!(code(call(&mut s, 0, 4, a, b"/tmp/one", 8)), 0);
         let unpublished = s.ends.iter().find(|e| e.state == PENDING).unwrap().handle;
         for op in [5, 7, 8, 9] {
             assert_eq!(code(call(&mut s, 1, op, unpublished, b"", 0)), -9);
         }
         assert_eq!(code(call(&mut s, 1, 9, l, b"", 0)), 1);
-        let b = code(call(&mut s, 1, 5, l, b"", 0)) as u32;
+        let b = code(call(&mut s, 1, 5, l, b"", 17)) as u32;
         let c = socket(&mut s, 1);
-        assert_eq!(code(call(&mut s, 1, 4, c, b"/two", 4)), 0);
-        let d = code(call(&mut s, 0, 5, l2, b"", 0)) as u32;
-        assert_eq!(code(call(&mut s, 1, 5, l, b"", 0)), -11);
+        assert_eq!(code(call(&mut s, 1, 4, c, b"/tmp/two", 8)), 0);
+        let d = code(call(&mut s, 0, 5, l2, b"", 18)) as u32;
+        assert_eq!(code(call(&mut s, 1, 5, l, b"", 20)), -11);
         for (r, w, rr, rd) in [(0, a, 1, b), (1, c, 0, d)] {
             assert_eq!(code(call(&mut s, r, 9, w, b"", 0)), 4);
             assert_eq!(code(call(&mut s, r, 6, w, b"abcdefghijklmnop", 16)), 16);
@@ -353,10 +481,10 @@ mod tests {
         let l = socket(&mut s, 1);
         let a = socket(&mut s, 0);
         assert_eq!(code(call(&mut s, 1, 2, l, b"relative", 8)), -22);
-        assert_eq!(code(call(&mut s, 1, 2, l, b"/x", 2)), 0);
+        assert_eq!(code(call(&mut s, 1, 2, l, b"/tmp/x", 6)), 0);
         assert_eq!(code(call(&mut s, 1, 3, l, b"", 1)), 0);
-        assert_eq!(code(call(&mut s, 0, 4, a, b"/missing", 8)), -111);
-        assert_eq!(code(call(&mut s, 0, 4, a, b"/x", 2)), 0);
+        assert_eq!(code(call(&mut s, 0, 4, a, b"/tmp/missing", 12)), -2);
+        assert_eq!(code(call(&mut s, 0, 4, a, b"/tmp/x", 6)), 0);
         assert_eq!(code(call(&mut s, 1, 8, l, b"", 0)), 0);
         assert_eq!(code(call(&mut s, 0, 9, a, b"", 0)), 17);
         assert_eq!(code(call(&mut s, 0, 7, a, b"", 1)), 0);
@@ -368,5 +496,76 @@ mod tests {
         bad[31] = 1;
         assert_eq!(code(s.request(0, &bad)), -22);
         assert_eq!(code(call(&mut s, 2, 1, 0, b"", 0)), -13);
+    }
+    #[test]
+    fn filesystem_names_modes_inode_lifetime_and_rebind() {
+        let mut s = Socket::default();
+        s.committed = true;
+        let a = socket(&mut s, 0);
+        let b = socket(&mut s, 1);
+        assert_eq!(code(call(&mut s, 0, 2, a, b"/tmp/mfl", 8)), 0);
+        let stat = call(&mut s, 1, 14, 0, b"/tmp/mfl", 8);
+        let inode = code(stat);
+        assert!(inode > 0);
+        assert_eq!(u32::from_le_bytes(stat[4..8].try_into().unwrap()), 0o600);
+        assert_eq!(code(call(&mut s, 1, 2, b, b"/tmp/mfl", 8)), -98);
+        assert_eq!(code(call(&mut s, 1, 15, 0, b"/tmp/mfl", 8)), -13);
+        assert_eq!(code(call(&mut s, 1, 16, 0, b"/tmp/mfl", 8)), -13);
+        assert_eq!(code(call(&mut s, 0, 3, a, b"", 1)), 0);
+        assert_eq!(code(call(&mut s, 0, 15, 0, b"/tmp/mfl", 8)), 0);
+        assert_eq!(code(call(&mut s, 1, 4, b, b"/tmp/mfl", 8)), -13);
+        assert_eq!(code(call(&mut s, 0, 15, 0o600, b"/tmp/mfl", 8)), 0);
+        assert_eq!(code(call(&mut s, 1, 4, b, b"/tmp/mfl", 8)), 0);
+        let accepted = code(call(&mut s, 0, 5, a, b"", 17)) as u32;
+        assert!(accepted > 0);
+        assert_eq!(code(call(&mut s, 0, 16, 0, b"/tmp/mfl", 8)), 0);
+        assert_eq!(code(call(&mut s, 1, 14, 0, b"/tmp/mfl", 8)), -2);
+        assert_eq!(code(call(&mut s, 1, 6, b, b"live", 4)), 4);
+        assert_eq!(code(call(&mut s, 0, 7, accepted, b"", 4)), 4);
+        let rebound = socket(&mut s, 1);
+        assert_eq!(code(call(&mut s, 1, 2, rebound, b"/tmp/mfl", 8)), 0);
+        assert!(code(call(&mut s, 0, 14, 0, b"/tmp/mfl", 8)) > inode);
+        assert_eq!(code(call(&mut s, 0, 8, a, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, 1, 8, rebound, b"", 0)), 0);
+        let c = socket(&mut s, 0);
+        assert_eq!(code(call(&mut s, 0, 4, c, b"/tmp/mfl", 8)), -111);
+        assert_eq!(code(call(&mut s, 0, 2, c, b"/tmp/mfl", 8)), -98);
+        assert_eq!(code(call(&mut s, 1, 16, 0, b"/tmp/mfl", 8)), 0);
+        assert_eq!(code(call(&mut s, 0, 2, c, b"/tmp/mfl", 8)), 0);
+        for path in [b"/tmp/..".as_slice(), b"/tmp/.", b"/tmp/a/b", b"/home/x"] {
+            assert_eq!(code(call(&mut s, 0, 14, 0, path, path.len())), -22);
+        }
+        std::println!("Socket resident bytes {}", core::mem::size_of::<Socket>());
+    }
+    #[test]
+    fn inherited_descriptions_close_on_exec_and_last_close() {
+        let mut s = Socket::default();
+        let a = socket(&mut s, 0);
+        let b = socket(&mut s, 0);
+        assert_eq!(code(call(&mut s, 0, 11, a, b"", b as usize)), 0);
+        assert_eq!(code(call(&mut s, 0, 12, a, b"", 1)), 0);
+        assert_eq!(code(call(&mut s, 0, 13, 16, b"", 0)), -22);
+        s.inherit();
+        assert_eq!(code(call(&mut s, 1, 13, 17, b"", 0)), -22);
+        assert_eq!(code(call(&mut s, 0, 8, b, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, 0, 6, a, b"pre", 3)), 3);
+        // Changing the parent's flags after fork cannot alter the child's copy.
+        assert_eq!(code(call(&mut s, 0, 12, a, b"", 0)), 0);
+        s.exec();
+        assert_eq!(code(call(&mut s, 1, 13, 16, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, 1, 13, 17, b"", 0)), b as i32);
+        assert_eq!(code(call(&mut s, 1, 9, a, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, 1, 7, b, b"", 3)), 3);
+        assert_eq!(code(call(&mut s, 1, 6, b, b"post", 4)), 4);
+        let reply = call(&mut s, 0, 7, a, b"", 4);
+        assert_eq!(&reply[16..20], b"post");
+        s.retire(1);
+        assert_eq!(code(call(&mut s, 0, 9, a, b"", 0)), 17);
+        assert_eq!(code(call(&mut s, 0, 8, a, b"", 0)), 0);
+        assert!(s.ends.iter().all(|e| e.state == FREE));
+        let fresh = socket(&mut s, 0);
+        assert!(fresh > b);
+        assert_eq!(code(call(&mut s, 0, 9, a, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, 1, 9, fresh, b"", 0)), -13);
     }
 }

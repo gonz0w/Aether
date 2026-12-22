@@ -354,6 +354,7 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
     }
     let code = |r: [u8; 32]| i32::from_le_bytes(r[..4].try_into().unwrap());
     assert!(runtime.socket.committed);
+    assert_eq!(runtime.socket_generation, runtime.records[1].generation);
     let generation = runtime.records[1].generation;
     runtime.records[1].generation += 1;
     assert_eq!(
@@ -361,10 +362,17 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
         -13
     );
     runtime.records[1].generation = generation;
-    let listener = code(request(runtime, kernel, workspace, 1, 1, 0, b"", 0)) as u32;
+    let listener = code(request(runtime, kernel, workspace, 1, 1, 16, b"", 0)) as u32;
     assert_eq!(
         code(request(
-            runtime, kernel, workspace, 1, 2, listener, b"/mfl", 4
+            runtime,
+            kernel,
+            workspace,
+            1,
+            2,
+            listener,
+            b"/tmp/mfl",
+            8
         )),
         0
     );
@@ -372,10 +380,17 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
         code(request(runtime, kernel, workspace, 1, 3, listener, b"", 2)),
         0
     );
-    let client = code(request(runtime, kernel, workspace, 0, 1, 0, b"", 0)) as u32;
+    let client = code(request(runtime, kernel, workspace, 0, 1, 16, b"", 0)) as u32;
     assert_eq!(
         code(request(
-            runtime, kernel, workspace, 0, 4, client, b"/mfl", 4
+            runtime,
+            kernel,
+            workspace,
+            0,
+            4,
+            client,
+            b"/tmp/mfl",
+            8
         )),
         0
     );
@@ -383,7 +398,7 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
         code(request(runtime, kernel, workspace, 1, 9, listener, b"", 0)),
         1
     );
-    let server = code(request(runtime, kernel, workspace, 1, 5, listener, b"", 0)) as u32;
+    let server = code(request(runtime, kernel, workspace, 1, 5, listener, b"", 17)) as u32;
     for (writer, fd, reader, other) in [(0, client, 1, server), (1, server, 0, client)] {
         assert_eq!(
             code(request(
@@ -424,5 +439,59 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
         code(request(runtime, kernel, workspace, 1, 8, listener, b"", 0)),
         0
     );
-    std::println!("PASS authenticated joint socket, generation refusal and duplex bytes");
+    // Closing the listener leaves its filesystem inode until explicit unlink.
+    assert!(
+        code(request(
+            runtime,
+            kernel,
+            workspace,
+            0,
+            14,
+            0,
+            b"/tmp/mfl",
+            8
+        )) > 0
+    );
+    assert_eq!(
+        code(request(
+            runtime,
+            kernel,
+            workspace,
+            0,
+            16,
+            0,
+            b"/tmp/mfl",
+            8
+        )),
+        -13
+    );
+    assert_eq!(
+        code(request(
+            runtime,
+            kernel,
+            workspace,
+            1,
+            16,
+            0,
+            b"/tmp/mfl",
+            8
+        )),
+        0
+    );
+    assert_eq!(
+        code(request(
+            runtime,
+            kernel,
+            workspace,
+            0,
+            14,
+            0,
+            b"/tmp/mfl",
+            8
+        )),
+        -2
+    );
+    std::println!(
+        "PASS authenticated joint socket, generation refusal, inode cleanup and duplex bytes"
+    );
 }

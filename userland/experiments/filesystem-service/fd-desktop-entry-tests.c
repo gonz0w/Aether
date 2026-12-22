@@ -14,6 +14,7 @@ int aefd_desktop_test_fcntl(int, int, ...);
 static jmp_buf stopped;
 static int startup_error, ready_error, bad_stdio, direct_exit, exit_status;
 static int expected_argc, main_calls, ready_calls, checked_fds;
+static int restore_calls, restore_error;
 static int64_t role;
 static char **expected_argv;
 
@@ -30,9 +31,16 @@ int aefd_desktop_test_fcntl(int fd, int command, ...)
     ++checked_fds;
     return fd == bad_stdio ? 0 : FD_CLOEXEC;
 }
+int aether_desktop_socket_restore(void)
+{
+    assert(role == 2 && ready_calls == 1);
+    ++restore_calls;
+    return restore_error;
+}
 int __real_main(int argc, char **argv)
 {
     assert(argc == expected_argc && argv == expected_argv && ready_calls == 1);
+    assert(restore_calls == (role == 2));
     ++main_calls;
     return 42;
 }
@@ -51,7 +59,7 @@ static void run(int argc, char **argv)
 {
     expected_argc = argc;
     expected_argv = argv;
-    main_calls = ready_calls = checked_fds = direct_exit = 0;
+    main_calls = ready_calls = checked_fds = direct_exit = restore_calls = 0;
     if (!setjmp(stopped)) {
         (void)__wrap_main(argc, argv);
         abort();
@@ -70,6 +78,14 @@ int main(void)
     run(6, module);
     assert(main_calls == 1 && !checked_fds && exit_status == 42 &&
            !direct_exit);
+    restore_error = -1;
+    run(6, module);
+    assert(!main_calls && restore_calls == 1 && ready_calls == 1 && exit_status == 143);
+    restore_error = 0;
+    ready_error = -5;
+    run(6, module);
+    assert(!main_calls && !restore_calls && ready_calls == 1 && exit_status == 143);
+    ready_error = 0;
     run(5, module);
     assert(!main_calls && !ready_calls && exit_status == 143);
     role = 3;

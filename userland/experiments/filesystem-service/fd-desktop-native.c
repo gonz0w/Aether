@@ -2,6 +2,7 @@
 #include "fd-desktop.h"
 #include "fd-libc.h"
 #include "fd-exec.h"
+#include "aether_desktop_socket.h"
 
 int __real_main(int, char **);
 _Noreturn void __real__exit(int);
@@ -26,6 +27,8 @@ int __wrap_main(int argc, char **argv)
             __wrap__exit(143);
     }
     if (aefd_shell_ready())
+        __wrap__exit(143);
+    if (role == 2 && aether_desktop_socket_restore())
         __wrap__exit(143);
     __wrap__exit(__real_main(argc, argv));
 }
