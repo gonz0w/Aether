@@ -2579,6 +2579,11 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
     const s = &states[active];
     var note: [100]u8 = undefined;
     serial.write(std.fmt.bufPrint(&note, "NATIVE terminal slot={d} generation={d} kind={d} detail={d}\n", .{ active, s.generation, kind, status }) catch "terminal\n");
+    if (installed_probe) {
+        // Separate from the terminal record so exit and export timing can
+        // be compared without changing the service protocol or its oracle.
+        serial.write(std.fmt.bufPrint(&note, "NATIVE desktop exit slot={d} ticks={d}\n", .{ active, total_ticks }) catch unreachable);
+    }
 
     if (channel_profile) closeChannels(active);
     s.status = status;

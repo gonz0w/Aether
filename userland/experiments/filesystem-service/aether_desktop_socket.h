@@ -3,13 +3,10 @@
 #define AETHER_DESKTOP_SOCKET_H
 #include <stddef.h>
 #include <sys/types.h>
-
-/* Private local stream handles. Never pass these to the FD table. */
-int aether_socket_listen(const char *name);
-int aether_socket_connect(const char *name);
-int aether_socket_accept(int listener);
-ssize_t aether_socket_send(int handle, const void *data, size_t len);
-ssize_t aether_socket_recv(int handle, void *data, size_t len);
-int aether_socket_close(int handle);
-void aether_ipc_mark(unsigned char mark);
+/* FDs 16 through 31 belong to the desktop socket adapter. */
+ssize_t aether_desktop_socket_read(int, void *, size_t);
+ssize_t aether_desktop_socket_write(int, const void *, size_t);
+int aether_desktop_socket_close(int);
+int aether_desktop_socket_fcntl(int, int, int);
+void aether_ipc_mark(unsigned char);
 #endif

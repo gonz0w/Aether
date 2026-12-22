@@ -95,13 +95,17 @@ def media(directory, expected, *, pristine):
 def joint_traces():
     # Fork return and child startup may race. EOF may be observed between
     # the module closing its descriptors and recording its terminal event.
-    parent, child = (1, 1, 8, 162), (2, 1, 0, 163)
-    eof, exited = (1, 1, 24, 167), ('exit', 2)
-    for start in ((parent, child), (child, parent)):
+    parent = (1, 1, 8, 162)
+    child, listening = (2, 1, 0, 163), (2, 1, 8, 169)
+    eof, exited = (1, 1, 40, 167), ('exit', 2)
+    for start in ((parent, child, listening), (child, parent, listening),
+                  (child, listening, parent)):
         for end in ((eof, exited), (exited, eof)):
-            yield [(1, 1, 0, 161), *start, (2, 1, 8, 164), (1, 1, 16, 165),
-                   (2, 1, 16, 166), *end, (1, 1, 32, 168), ('exit', 1),
-                   ('exit', 0), ('halt', 3), 'pass']
+            # Startup frames precede connect. The normal version greeting
+            # precedes client dispatch, Send_Reply and the matching MX_REPLY.
+            yield [(1, 1, 0, 161), *start, (1, 1, 16, 170), (1, 1, 24, 171),
+                   (2, 1, 16, 164), (1, 1, 32, 165), (2, 1, 24, 166), *end,
+                   (1, 1, 48, 168), ('exit', 1), ('exit', 0), ('halt', 3), 'pass']
 
 
 def observe(role, data, complete=False):

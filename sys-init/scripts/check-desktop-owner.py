@@ -103,6 +103,8 @@ def main():
         if desktop and args.traffic_dir:
             options.append('--include-ignored')
         test('owner_runtime', options=options)
+        if desktop and args.joint:
+            test('fork_streams')
         if desktop:
             test('desktop_exec')
             test('owner_control', extra=['--cfg', 'owner_control_host_trap'])
