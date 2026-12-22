@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: BSD-2-Clause
+
+package runtime
+
+import "unsafe"
+
+var Writes, Exits int
+var Result, Status int32
+var Payload string
+
+func write1(fd uintptr, p unsafe.Pointer, n int32) int32 {
+	if fd != 1 || n < 0 || n > 16 {
+		panic("invalid write")
+	}
+	Writes++
+	Payload = string(unsafe.Slice((*byte)(p), n))
+	return Result
+}
+
+func exit(code int32) {
+	Exits++
+	Status = code
+}
+
+var CommandInput, CommandOutput string
+var CommandFailed bool
+var CommandWaits, CommandYields int
+func Send(p *byte,n int32) int32 {
+ if CommandFailed {return -32}
+ n=min(n,3)
+ CommandOutput+=string(unsafe.Slice(p,n))
+ return n
+}
+func Receive(p *byte,n int32) int32 {
+ if CommandWaits>0 {CommandWaits--;return -11}
+ if CommandFailed {return -32}
+ n=min(n,2,int32(len(CommandInput)))
+ for i:=int32(0);i<n;i++ {if CommandInput[i]=='\n' {n=i+1;break}}
+ copy(unsafe.Slice(p,n),CommandInput[:n])
+ CommandInput=CommandInput[n:]
+ return n
+}
+func ReceiveWrong(p *byte) int32 {return -9}
+func Yield() {CommandYields++}

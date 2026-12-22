@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Bounded local streams. The Owner supplies authenticated process identities.
 const ENDS: usize = 6;
+// Indices are supplied by the Owner after checking its live process record.
+const MANAGER: usize = 0;
+const MODULE: usize = 1;
+pub const X_SERVER: usize = 2;
+pub const GO_CLIENT: usize = 3;
+const ROLES: usize = 4;
 const FREE: u8 = 0;
 const OPEN: u8 = 1;
 const LISTENING: u8 = 2;
@@ -9,7 +15,8 @@ const PENDING: u8 = 4;
 #[derive(Default)]
 struct Endpoint {
     handle: u32,
-    fds: [u8; 2],
+    fds: [u8; ROLES],
+    restricted: bool,
     cloexec: u8,
     bound: bool,
     bytes: [u8; 16],
@@ -31,13 +38,33 @@ struct Node {
 #[derive(Default)]
 pub struct Socket {
     pub committed: bool,
-    retired: [bool; 2],
+    retired: [bool; ROLES],
+    services: [u64; 2],
     sequence: u32,
     ends: [Endpoint; ENDS],
     nodes: [Node; ENDS],
     inherited: bool,
 }
 impl Socket {
+    // Only trusted image selection can assign these roles. The wire format
+    // contains no operation for registering a service or choosing a slot.
+    pub fn admit(&mut self, role: usize, generation: u64) -> Result<(), i32> {
+        if !(X_SERVER..=GO_CLIENT).contains(&role)
+            || self.retired[role]
+            || generation == 0
+            || self.services[role - X_SERVER] != 0
+        {
+            return Err(-13);
+        }
+        self.services[role - X_SERVER] = generation;
+        Ok(())
+    }
+    pub fn current(&self, role: usize, generation: u64) -> bool {
+        (X_SERVER..=GO_CLIENT).contains(&role)
+            && !self.retired[role]
+            && generation != 0
+            && self.services[role - X_SERVER] == generation
+    }
     fn allocate(&mut self) -> Result<usize, i32> {
         let at = self.ends.iter().position(|e| e.state == FREE).ok_or(-24)?;
         let next = self
@@ -76,7 +103,7 @@ impl Socket {
     fn release(&mut self, at: usize, role: usize) {
         self.ends[at].fds[role] = 0;
         self.ends[at].cloexec &= !(1 << role);
-        if self.ends[at].fds == [0; 2] {
+        if self.ends[at].fds == [0; ROLES] {
             self.close(at);
         }
     }
@@ -84,6 +111,10 @@ impl Socket {
     pub fn inherit(&mut self) {
         self.inherited = true;
         for e in &mut self.ends {
+            // The module cannot inherit the manager's X connection.
+            if e.restricted || e.fds[MANAGER] == 0 {
+                continue;
+            }
             e.fds[1] = e.fds[0];
             e.cloexec = (e.cloexec & 1) * 3;
         }
@@ -98,7 +129,7 @@ impl Socket {
         self.committed = true;
     }
     pub fn retire(&mut self, role: usize) {
-        if role < 2 {
+        if role < ROLES {
             self.retired[role] = true;
             for at in 0..ENDS {
                 if self.ends[at].fds[role] != 0 {
@@ -137,7 +168,11 @@ impl Socket {
     fn apply(&mut self, role: usize, raw: &[u8; 32], out: &mut [u8; 32]) -> Result<i32, i32> {
         let word = |at| u32::from_le_bytes(raw[at..at + 4].try_into().unwrap());
         let (op, handle, count) = (word(4), word(8), word(12) as usize);
-        if role > 1 || self.retired[role] || (role == 1 && !self.committed && !self.inherited) {
+        if role >= ROLES
+            || self.retired[role]
+            || (role == MODULE && !self.committed && !self.inherited)
+            || (role >= X_SERVER && self.services[role - X_SERVER] == 0)
+        {
             return Err(-13);
         }
         let data = if matches!(op, 2 | 4 | 6 | 14..=16) {
@@ -148,6 +183,30 @@ impl Socket {
         if word(0) != 0x534b || data > 16 || raw[16 + data..].iter().any(|b| *b != 0) {
             return Err(-22);
         }
+        // Only the two authenticated participants can even inspect a service
+        // name. A name by itself never gives a caller the other service.
+        let restricted = if matches!(op, 2 | 4 | 14..=16) {
+            let path = &raw[16..16 + count];
+            let (server, client) = match path {
+                b"/tmp/X0" => (role == X_SERVER, role == MANAGER),
+                b"/tmp/f" => (
+                    role == MODULE && self.committed,
+                    role == GO_CLIENT || role == MANAGER,
+                ),
+                _ if role >= X_SERVER => return Err(-13),
+                _ => (true, true),
+            };
+            if !match op {
+                4 => client,
+                14 => client || server,
+                _ => server,
+            } {
+                return Err(-13);
+            }
+            matches!(path, b"/tmp/X0" | b"/tmp/f")
+        } else {
+            false
+        };
         if op == 13 {
             if count != 0 || !(16..32).contains(&handle) || role != 1 || !self.committed {
                 return Err(-22);
@@ -199,10 +258,17 @@ impl Socket {
                 e.state != FREE && e.state != PENDING && e.handle == handle && e.fds[role] != 0
             })
             .ok_or(-9)?;
-        if matches!(op, 8 | 9) && count != 0 {
+        if matches!(op, 8 | 9 | 17) && count != 0 {
             return Err(-22);
         }
         match op {
+            17 => {
+                let end = &self.ends[at];
+                if end.state != CONNECTED {
+                    return Err(-107);
+                }
+                Ok(end.len as i32)
+            }
             12 => {
                 if count > 1 {
                     return Err(-22);
@@ -235,6 +301,9 @@ impl Socket {
                     return Err(if op == 4 { -106 } else { -22 });
                 }
                 let name = Self::name(raw, count)?;
+                if restricted && self.ends[at].fds.iter().filter(|fd| **fd != 0).count() != 1 {
+                    return Err(-13);
+                }
                 if op == 2 {
                     if self.ends[at].bound {
                         return Err(-22);
@@ -280,11 +349,13 @@ impl Socket {
                     }
                     let remote = self.allocate()?;
                     self.ends[remote].state = PENDING;
+                    self.ends[remote].restricted = restricted;
                     self.ends[remote].listener = listener as u8;
                     self.ends[remote].peer = at as u8;
                     self.ends[at].state = CONNECTED;
                     self.ends[at].peer = remote as u8;
                 }
+                self.ends[at].restricted = restricted;
                 Ok(0)
             }
             3 => {
@@ -410,6 +481,83 @@ mod tests {
                 .unwrap();
             code(call(s, r, 1, fd as u32, b"", 0)) as u32
         }
+    }
+    #[test]
+    fn authenticated_roles_cannot_cross_services_or_inherit_x11() {
+        let mut s = Socket::default();
+        assert_eq!(s.admit(X_SERVER, 0), Err(-13));
+        assert_eq!(s.admit(MODULE, 1), Err(-13));
+        assert_eq!(s.admit(X_SERVER, 10), Ok(()));
+        assert_eq!(s.admit(GO_CLIENT, 11), Ok(()));
+        assert_eq!(s.admit(GO_CLIENT, 12), Err(-13));
+        assert!(!s.current(X_SERVER, 11));
+        assert!(s.current(GO_CLIENT, 11));
+        let server = socket(&mut s, X_SERVER);
+        let wm = socket(&mut s, MANAGER);
+        let go = socket(&mut s, GO_CLIENT);
+        assert_eq!(code(call(&mut s, X_SERVER, 17, server, b"", 0)), -107);
+        assert_eq!(code(call(&mut s, X_SERVER, 2, server, b"/tmp/f", 6)), -13);
+        assert_eq!(code(call(&mut s, X_SERVER, 2, server, b"/tmp/X0", 7)), 0);
+        assert_eq!(code(call(&mut s, X_SERVER, 3, server, b"", 1)), 0);
+        for op in [2, 4, 14, 15, 16] {
+            assert_eq!(code(call(&mut s, GO_CLIENT, op, go, b"/tmp/X0", 7)), -13);
+        }
+        assert_eq!(code(call(&mut s, MANAGER, 4, wm, b"/tmp/X0", 7)), 0);
+        let x = code(call(&mut s, X_SERVER, 5, server, b"", 17)) as u32;
+        s.inherit();
+        s.exec();
+        assert_eq!(code(call(&mut s, MODULE, 17, wm, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, MODULE, 13, 16, b"", 0)), 0);
+        let module = socket(&mut s, MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 2, module, b"/tmp/X0", 7)), -13);
+        assert_eq!(code(call(&mut s, MODULE, 2, module, b"/tmp/f", 6)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 3, module, b"", 1)), 0);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 4, go, b"/tmp/f", 6)), 0);
+        let command = code(call(&mut s, MODULE, 5, module, b"", 17)) as u32;
+        assert_eq!(code(call(&mut s, GO_CLIENT, 1, 17, b"", 0)), -24);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 6, go, b"query", 5)), 5);
+        assert_eq!(code(call(&mut s, X_SERVER, 17, command, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, X_SERVER, 17, x, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 17, command, b"", 1)), -22);
+        assert_eq!(code(call(&mut s, MODULE, 17, command, b"", 0)), 5);
+        s.retire(GO_CLIENT);
+        assert!(!s.current(GO_CLIENT, 11));
+        assert_eq!(s.admit(GO_CLIENT, 12), Err(-13));
+        assert_eq!(code(call(&mut s, GO_CLIENT, 9, go, b"", 0)), -13);
+        assert_eq!(code(call(&mut s, MODULE, 17, command, b"", 0)), 5);
+        assert_eq!(&call(&mut s, MODULE, 7, command, b"", 16)[16..21], b"query");
+        assert_eq!(code(call(&mut s, MODULE, 17, command, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, MANAGER, 6, wm, b"x", 1)), 1);
+        for role in [X_SERVER, MODULE, MANAGER] {
+            s.retire(role);
+        }
+        assert!(s.ends.iter().all(|e| e.state == FREE && e.bytes == [0; 16]));
+    }
+    #[test]
+    fn session_instances_do_not_share_names_or_queued_bytes() {
+        let mut first = Socket::default();
+        let mut second = Socket::default();
+        first.committed = true;
+        second.committed = true;
+        let listener = socket(&mut first, 0);
+        assert_eq!(code(call(&mut first, 0, 2, listener, b"/tmp/ok", 7)), 0);
+        assert_eq!(code(call(&mut first, 0, 3, listener, b"", 1)), 0);
+        let outsider = socket(&mut second, 1);
+        assert_eq!(code(call(&mut second, 1, 4, outsider, b"/tmp/ok", 7)), -2);
+        let client = socket(&mut first, 1);
+        assert_eq!(code(call(&mut first, 1, 4, client, b"/tmp/ok", 7)), 0);
+        assert_eq!(code(call(&mut first, 1, 6, client, b"secret", 6)), 6);
+        let accepted = code(call(&mut first, 0, 5, listener, b"", 17)) as u32;
+        assert_eq!(code(call(&mut second, 1, 7, accepted, b"", 6)), -9);
+        let reply = call(&mut first, 0, 7, accepted, b"", 16);
+        assert_eq!(code(reply), 6);
+        assert_eq!(&reply[16..22], b"secret");
+        // Tokens are local to their authenticated Owner context. A pathname
+        // never looks up an endpoint in another context, even with equal FDs.
+        assert_eq!(code(call(&mut second, 1, 2, outsider, b"/tmp/ok", 7)), 0);
+        assert_eq!(code(call(&mut second, 1, 3, outsider, b"", 1)), 0);
+        assert_eq!(code(call(&mut second, 1, 9, outsider, b"", 0)), 0);
+        assert_eq!(code(call(&mut first, 2, 9, accepted, b"", 0)), -13);
     }
     #[test]
     fn multiple_names_connections_readiness_and_retirement() {

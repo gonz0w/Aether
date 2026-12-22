@@ -5,6 +5,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #include <poll.h>
 #include <time.h>
 #include <fcntl.h>
@@ -87,6 +88,7 @@ ssize_t __wrap_recv(int, void *, size_t, int);
 int __wrap_poll(struct pollfd *, nfds_t, int);
 int __wrap_setsockopt(int, int, int, const void *, socklen_t);
 int __wrap_getsockopt(int, int, int, void *, socklen_t *);
+int __wrap_ioctl(int, unsigned long, ...);
 
 int main(void)
 {
@@ -121,6 +123,28 @@ int main(void)
     assert(!memcmp(captured, header, 16));
     assert(!memcmp(captured + 16, "/tmp/one", 8));
     assert(!__wrap_listen(fd, 2) && captured[12] == 2);
+    memcpy(addr.sun_path, "/tmp/.X11-unix/X0", 18);
+    assert(!__wrap_bind(fd, (struct sockaddr *)&addr, sizeof(addr)));
+    assert(captured[4] == 2 && captured[12] == 7 &&
+           !memcmp(captured + 16, "/tmp/X0", 7));
+    assert(!__wrap_connect(fd, (struct sockaddr *)&addr, sizeof(addr)));
+    assert(captured[4] == 4 && captured[12] == 7 &&
+           !memcmp(captured + 16, "/tmp/X0", 7));
+    assert(!__wrap_connect(fd, (struct sockaddr *)&addr,
+                          offsetof(struct sockaddr_un, sun_path) + 17));
+    int alias_calls = calls;
+    addr.sun_path[18] = 'x';
+    assert(__wrap_connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1 && errno == EINVAL);
+    addr.sun_path[18] = 0;
+    const char *bad_paths[] = {"/tmp/.X11-unix/X1", "/tmp/.X11-unix/X00",
+                              "/tmp/.X11-unix/X0/", "/tmp//.X11-unix/X0"};
+    for (unsigned i = 0; i < sizeof(bad_paths) / sizeof(*bad_paths); ++i) {
+        memset(addr.sun_path, 0, sizeof(addr.sun_path));
+        strcpy(addr.sun_path, bad_paths[i]);
+        assert(__wrap_bind(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1 && errno == ENAMETOOLONG);
+        assert(__wrap_connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1 && errno == ENAMETOOLONG);
+    }
+    assert(calls == alias_calls);
     result = -11;
     assert(__wrap_accept4(fd, NULL, NULL, SOCK_NONBLOCK) == -1 && errno == 11);
     result = 77;
@@ -141,6 +165,31 @@ int main(void)
     assert(!__wrap_recv(accepted, data, 1, 0));
     assert(__wrap_recv(accepted, NULL, 1, 0) == -1 && errno == EFAULT);
     assert(__wrap_recv(accepted, data, 1, MSG_PEEK) == -1 && errno == EOPNOTSUPP);
+    int readable = -1, before_ioctl = calls;
+    assert(__wrap_ioctl(99, FIONREAD, &readable) == -1 && errno == EBADF);
+    assert(__wrap_ioctl(accepted, 0) == -1 && errno == EOPNOTSUPP);
+    assert(__wrap_ioctl(accepted, FIONREAD, NULL) == -1 && errno == EFAULT);
+    assert(calls == before_ioctl && readable == -1);
+    for (result = 0; result <= 16; ++result) {
+        errno = ERANGE;
+        assert(!__wrap_ioctl(accepted, FIONREAD, &readable) && readable == result);
+        assert(captured[4] == 17 && captured[8] == 77 && !captured[12]);
+        for (unsigned i = 16; i < 32; ++i) assert(!captured[i]);
+        assert(errno == ERANGE);
+    }
+    result = -ENOTCONN;
+    assert(__wrap_ioctl(accepted, FIONREAD, &readable) == -1 && errno == ENOTCONN);
+    assert(readable == 16 && stage.boot.context.client.live);
+    result = 17;
+    assert(__wrap_ioctl(accepted, FIONREAD, &readable) == -1 && errno == EIO);
+    assert(readable == 16 && !stage.boot.context.client.live);
+    stage.boot.context.client.live = 1;
+    result = 0;
+    dirty = 1;
+    assert(__wrap_ioctl(accepted, FIONREAD, &readable) == -1 && errno == EIO);
+    assert(readable == 16 && !stage.boot.context.client.live);
+    stage.boot.context.client.live = 1;
+    dirty = 0;
     result = POLLIN | POLLHUP;
     struct pollfd fds[] = {{fd, POLLIN, 0}, {-1, POLLIN, 0}, {99, POLLIN, 0}};
     assert(__wrap_poll(fds, 3, 0) == 2);
@@ -181,7 +230,21 @@ int main(void)
            (info.st_mode & 0777) == 0600 && info.st_ino == 8 && info.st_nlink == 1);
     assert(captured[4] == 14 && captured[12] == 8);
     assert(!__wrap_lstat("/tmp/one", &info));
+    assert(!__wrap_stat("/tmp/.X11-unix/X0", &info));
+    assert(captured[4] == 14 && captured[12] == 7 &&
+           !memcmp(captured + 16, "/tmp/X0", 7));
+    assert(!__wrap_lstat("/tmp/.X11-unix/X0", &info));
     result = 0;
+    assert(!__wrap_chmod("/tmp/.X11-unix/X0", 0600) && captured[4] == 15 && captured[12] == 7);
+    assert(!__wrap_unlink("/tmp/.X11-unix/X0") && captured[4] == 16 && captured[12] == 7);
+    alias_calls = calls;
+    for (unsigned i = 0; i < sizeof(bad_paths) / sizeof(*bad_paths); ++i) {
+        assert(__wrap_stat(bad_paths[i], &info) == -1 && errno == ENAMETOOLONG);
+        assert(__wrap_lstat(bad_paths[i], &info) == -1 && errno == ENAMETOOLONG);
+        assert(__wrap_chmod(bad_paths[i], 0600) == -1 && errno == ENAMETOOLONG);
+        assert(__wrap_unlink(bad_paths[i]) == -1 && errno == ENAMETOOLONG);
+    }
+    assert(calls == alias_calls);
     assert(!__wrap_chmod("/tmp/one", 0640) && captured[4] == 15);
     uint32_t requested_mode;
     memcpy(&requested_mode, captured + 8, 4);

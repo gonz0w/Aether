@@ -24,6 +24,9 @@ mod scratch_owner;
 #[cfg(shared_files)]
 #[path = "../native-shared/owner.rs"]
 mod shared;
+#[cfg(socket_pair)]
+#[path = "socket-native.rs"]
+mod socket_native;
 #[repr(C)]
 struct Args {
     argc: u64,
@@ -232,7 +235,8 @@ pub extern "C" fn _start(
                     22
                 } else if cfg!(shell_console) {
                     18
-                } else if cfg!(shell_prelude)
+                } else if cfg!(socket_pair)
+                    || cfg!(shell_prelude)
                     || cfg!(pipe_probe)
                     || cfg!(scratch_owner_probe)
                     || cfg!(scratch_client)
@@ -249,6 +253,8 @@ pub extern "C" fn _start(
             ),
         949,
     );
+    #[cfg(socket_pair)]
+    socket_native::run(factory, [first, second, third]);
     #[cfg(exec_streams)]
     inherit::exec_streams::run(factory, first, second, third);
     #[cfg(process_exec)]

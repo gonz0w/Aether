@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: BSD-2-Clause
+func TestSingleTerminal(t *testing.T) {
+    for _, tc := range []struct { input string; status int32 } {
+        {event("0x123", "Aether Terminal"), 0},
+        {event("0x456", "Aether Status"), 80},
+        {event("0x0", "Aether Terminal"), 80},
+        {"{}\n", 80}, {"", 80},
+    } {
+        runtime.Input = tc.input
+        if got := windowPair(); got != tc.status { t.Fatal(got, tc.status) }
+    }
+}

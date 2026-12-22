@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package runtimeprobe
+
+import (
+	"testing"
+	"unsafe"
+)
+
+func write1(fd uintptr, p unsafe.Pointer, n int32) int32
+func exit(code int32)
+
+var calls, operation, arg0, arg1, arg2 uint64
+var response int64
+
+func TestWriteABI(t *testing.T) {
+	buffer := [33]byte{}
+	for _, fd := range []uintptr{1, 2, 3} {
+		for _, n := range []int32{0, 1, 15, 16, 17, 256, 257, 2147483647} {
+			for _, result := range []int64{0, 1, 7, 16, -9, -11, -13, -14, -38} {
+				calls, response = 0, result
+				got := write1(fd, unsafe.Pointer(&buffer[0]), n)
+				wantCount := n
+				if wantCount > 16 {
+					wantCount = 16
+				}
+				if got != int32(result) || calls != 1 || operation != 0x21001 ||
+					arg0 != uint64(fd) || arg1 != uint64(uintptr(unsafe.Pointer(&buffer[0]))) || arg2 != uint64(wantCount) {
+					t.Fatalf("fd=%d n=%d result=%d got=%d calls=%d operation=%x args=%x,%x,%x", fd, n, result, got, calls, operation, arg0, arg1, arg2)
+				}
+			}
+		}
+	}
+	for _, n := range []int32{-1, -2147483648} {
+		calls = 0
+		if got := write1(1, nil, n); got != -22 || calls != 0 {
+			t.Fatalf("negative n=%d got=%d calls=%d", n, got, calls)
+		}
+	}
+}
+
+func TestExitABI(t *testing.T) {
+	for _, code := range []int32{0, 1, 23, 255, -1, -2147483648} {
+		calls = 0
+		exit(code)
+		if calls != 1 || operation != 0x100e7 || arg0 != uint64(uint32(code)) {
+			t.Fatalf("code=%d calls=%d operation=%x arg0=%x", code, calls, operation, arg0)
+		}
+	}
+}

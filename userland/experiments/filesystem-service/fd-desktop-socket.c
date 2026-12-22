@@ -7,10 +7,12 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/ioctl.h>
 #ifndef SOCK_NONBLOCK
 #define SOCK_NONBLOCK 04000
 #endif
@@ -21,7 +23,7 @@
 #include <time.h>
 
 enum { SOCKET = 1, BIND, LISTEN, CONNECT, ACCEPT, SEND, RECEIVE, CLOSE,
-       READY, PIPE_READY, PAIR, SETFD, RESTORE, STAT, CHMOD, UNLINK };
+       READY, PIPE_READY, PAIR, SETFD, RESTORE, STAT, CHMOD, UNLINK, READABLE };
 enum { FIRST = 16, SLOTS = 16 };
 struct descriptor { int handle, flags, keepalive, reuseaddr; };
 static struct descriptor sockets[SLOTS];
@@ -69,6 +71,8 @@ static int exchange(unsigned op, int handle, const void *input,
         valid &= result > 0;
     else if (op == RECEIVE || op == SEND)
         valid &= (size_t)result <= count && (op != SEND || !count || result);
+    else if (op == READABLE)
+        valid &= result <= 16;
     else if (op == READY || op == PIPE_READY)
         valid &= !(result & ~(POLLIN | POLLOUT | POLLERR | POLLHUP));
     else
@@ -120,11 +124,24 @@ static int temporary(const char *path)
 {
     return path && !strncmp(path, "/tmp/", 5);
 }
+/* Xtrans uses this conventional spelling. Authority remains with the Owner's
+ * short endpoint and authenticated role, not the spelling supplied here. */
+static const char x11_path[] = "/tmp/.X11-unix/X0";
+static const char *socket_path(const char *path, size_t *length)
+{
+    if (*length == sizeof(x11_path) - 1 &&
+        !memcmp(path, x11_path, sizeof(x11_path) - 1)) {
+        *length = 7;
+        return "/tmp/X0";
+    }
+    return path;
+}
 static int path_call(unsigned op, const char *path, unsigned mode, void *output)
 {
     if (!path)
         return fail(EFAULT);
-    size_t length = strnlen(path, 17);
+    size_t length = strnlen(path, sizeof(x11_path));
+    path = socket_path(path, &length);
     if (length > 16)
         return fail(ENAMETOOLONG);
     return exchange(op, mode, path, output, length);
@@ -216,9 +233,12 @@ static int named(unsigned op, int fd, const struct sockaddr *addr, socklen_t len
         return fail(EAFNOSUPPORT);
     size_t count = len - offsetof(struct sockaddr_un, sun_path);
     size_t size = strnlen(un->sun_path, count);
+    for (size_t i = size < count ? size + 1 : count; i < count; ++i)
+        if (un->sun_path[i]) return fail(EINVAL);
+    const char *path = socket_path(un->sun_path, &size);
     if (!size || size > 16)
         return fail(ENAMETOOLONG);
-    return exchange(op, d->handle, un->sun_path, NULL, size);
+    return exchange(op, d->handle, path, NULL, size);
 }
 int __wrap_bind(int fd, const struct sockaddr *addr, socklen_t len)
 { return named(BIND, fd, addr, len); }
@@ -278,6 +298,21 @@ ssize_t aether_desktop_socket_read(int fd, void *data, size_t len)
 { return transfer(RECEIVE, fd, NULL, data, len); }
 ssize_t aether_desktop_socket_write(int fd, const void *data, size_t len)
 { return transfer(SEND, fd, data, NULL, len); }
+int __wrap_ioctl(int fd, unsigned long operation, ...)
+{
+    struct descriptor *d = lookup(fd);
+    if (!d) return fail(EBADF);
+    if (operation != FIONREAD) return fail(EOPNOTSUPP);
+    va_list args;
+    va_start(args, operation);
+    int *out = va_arg(args, int *);
+    va_end(args);
+    if (!out) return fail(EFAULT);
+    int count = exchange(READABLE, d->handle, NULL, NULL, 0);
+    if (count < 0) return -1;
+    *out = count;
+    return 0;
+}
 ssize_t __wrap_send(int fd, const void *data, size_t len, int flags)
 {
     if (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))

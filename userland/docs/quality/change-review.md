@@ -1,5 +1,261 @@
 # Change review outline
 
+[#417](https://github.com/gonz0w/Aether/issues/417) selects a diskless
+manager linked to the pinned command and XCB objects. Verify static call
+paths and geometry before packaging. Keep the SDK, allocator bound,
+server-only grants and installed-session gates intact. The handoff at
+display open deliberately excludes normal Xlib policy and filesystem setup.
+Independent review and a one-shot development guest are separate steps.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) adds the
+opt-in devices DDX. It copies the real checked screen pixmap into a bounded
+boot framebuffer and translates a read-only PS/2 byte stream into DIX
+keyboard/pointer events. Use explicit grants and a captured caller token.
+The existing off-screen witness cannot prove visible output or input.
+Check raw-byte framing, signed motion, key transitions, malformed input,
+projection bounds, pixel format and the known application rectangle.
+The [procedure](../../experiments/x11/README.md#checked-framebuffer-and-ps2-development-profile)
+keeps host substitutions separate from actual QMP and screenshot evidence.
+Use a bounded block-handler batch and 10 ms idle delay without allocation.
+Preserve the earlier runtime selection and all release qualification inputs.
+Private Experience/standards conformance remains unavailable in the public
+checkout. No new general input authority or XTEST path is introduced.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) pairs an
+opt-in native Xvfb runtime with the private Xtrans adapter and libxcb
+drawing client in [#415](https://github.com/gonz0w/Aether/issues/415).
+Keep the ordinary link witness. Run one virtual screen on explicit grants
+with a digest-pinned embedded map, a fixed 1 MiB heap and a monotonic clock.
+No ambient listener, external keymap compiler, device or filesystem access.
+The allocator handles alignment, exhaustion, splitting, coalescing and copy
+bounds in user space. Check the allocator, real ELF admission and refusal,
+then use the separately reviewed guest to compare all 256 pixels and require
+both processes reclaimed. A host link cannot establish rendering. Keep
+visible desktop and existing qualification evidence separate.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) builds the full
+software server and selects the approved precompiled-keymap path. Reuse
+upstream source lists, parsers, SHA-1 and DDX stubs. The previous object-only
+checkpoint cannot show real link closure or image fit. The [recipe](../../experiments/x11/README.md#full-xvfb-static-link-experiment)
+keeps actual compile/link failures, verifies target inputs and archive hashes,
+and checks source refusal, actual linked symbols and loader limits. The
+fixed US selection refuses runtime compilation requests and missing required
+map sections. The [host keymap recipe](../../experiments/x11/KEYMAP.md)
+keeps compiler tools off the target. Verify upstream pins, deterministic
+output, malformed sections, decoded keys and retained notices. The decoder
+checks host artifacts only. A guest still needs a read-only file grant. The development device
+array override and size flags require review against runtime device bounds.
+Guest keymap behavior, descriptor ownership and release qualification remain
+separate. No quota or kernel grant changes.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) builds native
+pixman, zlib, fontenc and bitmap/built-in Xfont2 dependencies. The existing
+[recipe](../../experiments/x11/README.md#software-rendering-and-bitmap-font-dependencies)
+verifies source and SDK pins before extraction, preserves notices and uses
+upstream source lists. Generic pixman and bitmap fonts meet the first
+software framebuffer requirement. FreeType and optimized rendering can wait
+for a demonstrated need. A real static consumer exposes archive closure
+and loader fit while explicit ENOSYS prevents fabricated I/O success.
+Check target members, exported/imported symbols, no Linux syscall, bad input,
+corrupt ELF and unchanged image admission. No new runtime authority, profile
+or qualification input is selected. Separate review and native behavior
+remain with the integrating lead.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) starts the native
+Xvfb server with nine original source units and verified external headers.
+The [recipe](../../experiments/x11/README.md#xvfb-server-compilation) uses the
+existing SDK verifier and clean target compiler environment. The prior XCB
+link does not exercise server headers or configuration. Compile this bounded
+subset before assembling the remaining libraries and build generators.
+Check source refusal, target machine, expected exports/imports and preserved
+notices. No runtime boundary, authority, unsafe adapter or default build changes.
+Keep unresolved symbols visible and do not substitute successful stubs.
+The full server build and guest behavior remain open. Private quality inputs
+and separate integration review remain required at their applicable boundary.
+
+2026-12-18 [#247](https://github.com/gonz0w/Aether/issues/247) extends the existing
+[offline X11 recipe](../../experiments/x11/README.md) with the XCB bindings
+needed for core requests, Render, RandR and XKB. Generate from verified XML
+with isolated Python and compile against the development SDK. This reuses
+upstream transport code without adding a configure environment or granting
+any connection. Check missing and changed archives, static closure, core
+transport imports, loader admission and corrupt ELF refusal. The link-only
+descriptor hook always refuses requests. Peer source review distinguished
+libXau's single-threaded build from XCB's pthread dependencies. Native
+descriptor dispatch, server interaction and private checks remain open.
+
+
+
+## Full FVWM development event loop (#247, #417)
+
+The owner selected the upstream FVWM event loop, two managed windows and the
+standalone FvwmMFL module. This lane owns the native manager build and X.Org
+dependencies. The lead owns package assembly, execution and interface integration.
+Use the actual XOpenDisplay, AddWindow, HandleEvents and module queues. Preserve
+the earlier XCB handoff as a separate experiment. Forbidden outcomes include a
+fake Display, no-op event dispatch, ambient device access and R1 claims.
+
+Focused checks inspect linked native calls, TLS and measured ELF footprint, plus
+real allocator and build controls. Host builds have 180-second subprocess limits
+and the assigned 300-second build bound. Keep short failure receipts. No guest
+execution is assigned here. Minimal startup configuration uses built-in bitmap
+fonts and explicitly supplied commands. One bounded transport adapter composes
+with existing stream primitives, avoiding a second window manager implementation.
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) connects
+a native Go client to pinned actual FvwmMFL parser, local-dispatch and
+reply code. Select only read-only admission and connection queries, with
+actual action refusal and malformed-request controls. Keep the two programs
+in independent ABI17 domains with explicit endpoint transfers. Avoid a
+mixed Go/C ABI and keep the existing Go runtime regression profile intact.
+The C side uses a 32 KiB arena and checks complete release per request.
+Source refusals, exact selected spans, actual host dispatch, Go response
+matching, native ELF fit and full-envelope controls precede the independently
+reviewed diskless boot. No X11, core command or R1 authority follows. The
+[recipe](../../experiments/go-runtime/README.md#actual-fvwmmfl-command-dispatcher)
+records resource and replay limits.
+
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) connects
+the closed Go helper to an independent sys-init peer through AENFD001
+streams. Require read-only admission and exact version/ID/status replies.
+Allow only the selected appearance queries, reject action input before IO
+and reject a wrong-ID response in the actual exchange. The peer compares
+every request byte before responding and implements no effects. Preserve
+the 256-byte stream bound, one-page peer, two lifetimes and existing grants.
+Check short IO, EAGAIN, malformed replies, EOF and failures on the host, then
+prepare one separately reviewed diskless native candidate. Unsafe assembly
+uses the existing pointer-validated read ABI. No kernel change is needed.
+General JSON/networking and desktop server integration remain open.
+
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) expands
+the fixed heap into bounded contiguous objects and adds compiler byte-slice
+allocation, growth and concatenation. The requirement comes from Aether
+Desktop FvwmCommand transport sendLine. Keep its adapted framing under
+GPL-2.0-or-later with source identity and license text. Check 1000/4096-byte
+limits, forbidden line bytes, partial-write accounting, zero progress and
+failure after partial progress. The unsafe allocation and copying paths
+need bounds, interior-root retention, tail tracing, cleared reuse and ELF
+fit checks. No endpoint lookup or command authority follows. The existing
+cooperative scheduler and monotonic grant suffice. Host controls and the
+separately reviewed diskless witness cover the expansion. Full standard
+libraries, JSON and real helper transport remain open.
+
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) extends
+the [freestanding runtime](../../experiments/go-runtime/README.md) within
+the 2.5 MiB cap. Keep GC, four fixed stacks and deadline selection in
+userland. Limit the kernel change to an opt-in per-generation monotonic
+grant and bounded waits. Forbid thread creation, RTC access, stale grants
+and ordinary boot changes. Review the assembly switch, conservative roots,
+slot reuse, checked stack use and deadline completion. Host checks cover
+the heap, loader, clock denials and disabled build. One separately reviewed
+diskless boot exercised two launches, each with allocation pressure, a
+suspended root, a cycle, ordered yields and a 20 ms sleep. The loader
+charged 49 pages including startup. Keep the persistent runner, general
+Go libraries, actual desktop helpers and release qualification separate.
+
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) selects one
+diskless development boot for the closed Go image. The earlier host tests
+cannot verify set-FS, native output or reclamation. Reuse the inspected
+worker, AENFD001, existing smoke runner and a one-page sys-init observer
+to avoid new kernel state or a data disk. Its unsafe interrupt boundary
+passes scalars only. Verify ISO readback, digest mismatch, one-attempt
+guard, ordered serial verdict and the two-launch in-guest oracle. Separate
+peer review checked the boot candidate before execution. Record exact hashes
+and outcome in the issue. The [recipe](../../experiments/go-runtime/README.md)
+keeps the release image, persistent runner and general Go port separate.
+
+2026-12-18 [#414](https://github.com/gonz0w/Aether/issues/414) limits the first Go
+image to a single nosplit write/exit path and fixed process-lifetime storage.
+The stock allocator index exceeds the entire application quota. Use the
+pinned compiler, a closed import table and a checked TLS header adjustment
+instead of changing loader or thread authority. Review pointer lifetimes,
+set-FS, ABI0 registers, mapped BSS and failure on short writes. The
+[runtime recipe](../../experiments/go-runtime/README.md) covers malformed
+headers, loader admission, code inspection and host exhaustion. Peer source
+review and the host checks cover this subset only. Keep GC, desktop helper,
+native launch, restart, cleanup and full private checks open.
+
+
+## Standalone FvwmMFL and Go development continuation
+
+Issues #414, #416 and #417 require the actual module process and two live window
+observations. The affected owner remains userland for module/Go adaptation and
+sys-init for process admission. The new adapter exposes only its two pipe ends,
+one private listener/client and a monotonic clock. Unknown descriptors fail.
+The full upstream request, packet and libevent callbacks remain selected.
+Forbidden outcomes include synthetic window packets, action authority for Go,
+ambient filesystem/listener access and R1 qualification changes. Bounded partial
+I/O, module heap and cooperative waits require final native resource review.
+The standalone recipe checks native closure/admission and host framing, isolation,
+timeouts and two-window parsing. Build4 passes these checks. The lead owns the
+joined QEMU evidence, package admission and separate implementation review.
+2026-12-18 [#415](https://github.com/gonz0w/Aether/issues/415) adapts real
+upstream Xtrans to the private listener and adds a real libxcb drawing client.
+Use exact pathname translation and authoritative buffered-byte queries instead
+of a second transport implementation. The owner selects exactly one server
+and one client, validates explicit completion and normal client exit before
+stopping/reclaiming the server. Check all 256 returned pixels against a known
+pattern, endpoint and role denial, elapsed startup limits, loader admission,
+Xtrans pathname refusal and existing stream regressions. Keep target build,
+combined native evidence and R1 qualification distinct. Server memory and
+nontransport OS adaptation remain with #247. Separate review is required.
+
+2026-12-18 [#415](https://github.com/gonz0w/Aether/issues/415) adds
+bounded polling and a real libxcb exchange. Use the existing per-lifetime
+monotonic token with a default-off ABI17 read selector. Reject missing
+authority, sleep, clock regression and excessive waits. Keep queue state
+and deadline policy with their existing owners. Review R12 startup,
+arena bounds and alignment, short transfers, close and stale references.
+Check host controls, stage pins, the actual target ELF, full bundle and
+one independently reviewed diskless boot with three client lifetimes.
+The [recipe](../../experiments/socket-libc/README.md#real-libxcb-transport)
+uses a strict wire peer. General X.Org behavior and mixed shell descriptors
+remain open. No R1 input or quota changes.
+
+2026-12-18 [#415](https://github.com/gonz0w/Aether/issues/415) adds bounded
+writev, advisory zero-timeout poll and a private listener. Existing native
+channels authenticate two selected process generations. The owner receives
+an explicit server/client grant outside the wire, reserves one private name
+and one pending connection, and retains one authoritative Pair. A global
+namespace is unnecessary for this experiment. This introduces no kernel
+operation or shell descriptor integration. The listener owner exceeded ABI9's
+8 KiB code bound, so the lead selected existing AENMX002/ABI17 and its
+unchanged 16 KiB code cap. Check root/grant absence, wrong roles and names,
+backlog, readiness, vectors, stop/reuse, full bundle and client ELF fit.
+The native fixture exchanges bytes between independent server/client
+processes. Nonzero poll timeouts remain explicitly unsupported without an
+admitted clock. Runtime evidence and separate review belong to the lead.
+
+2026-12-18 [#415](https://github.com/gonz0w/Aether/issues/415) adds the opt-in
+serialized native socket dispatcher and client. The existing connection
+supervisor derives caller identity from its launched child and private
+channels. Validate complete 32-byte frames before mutation, retain replies
+through partial delivery, poison ambiguous client completion and release all
+references after confirmed termination. The direct callback alone cannot
+qualify a separate userland owner, so reuse the existing channel transport
+and remove the host-only resource owner from the fixture. Check malformed
+requests/replies, stale identities, cleanup, target linkage, real ELF and
+full envelope admission. New C uses pinned clang-format 21.1.8 and the
+private reviewed configuration read-only. No kernel interface or resource
+limit changes. Independent pre-run review covered the diskless candidate.
+The native supervisor checked six normal client lifetimes and teardown of
+deliberately retained pairs. Shared shell FD integration and readiness
+remain open.
+
+2026-12-18 [#415](https://github.com/gonz0w/Aether/issues/415) adds the isolated
+[connected-pair libc experiment](../../experiments/socket-libc/README.md).
+Userland owns descriptor translation and the existing Rust Pair owns resource
+state. Use an external authenticated callback with no caller field, explicit
+FD reservations, bounded I/O and definite outcomes. Preserve owner reference
+checks below the mutable C table. Reject blocking operations until waiting is
+implemented. The simpler direct Rust-core test cannot exercise libc error and
+alias behavior, so this increment adds a C/Rust host fixture and one target
+object check. Unsafe fixture code copies only bounded raw C bytes through
+initialized staging. Require const/uninitialized-buffer, denial, exhaustion,
+closure and reuse controls. No new native operation, startup wire, launch
+profile or kernel capacity is selected. Native dispatch, combined shell FD
+admission, lifecycle cleanup and guest qualification remain open. Compact
+results and separate review belong to the issue and integrating lead.
+
 2026-12-18 [#25](https://github.com/gonz0w/Aether/issues/25) covers the
 compiler image's Zsh runner and package commands and the host quality
 manual. Keep each command's mdoc authoritative for lookup. Distinguish a

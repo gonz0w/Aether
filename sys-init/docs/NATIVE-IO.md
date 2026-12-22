@@ -87,3 +87,20 @@ inputs, options, output lifetime, receipts and build-only limitations. See
 The canonical [native-runner manual](man/sys-init-test-native-io-stop.1) covers
 current inputs, profile selection, workspace and error behavior. Target
 acceptance still requires the matching retained producer/consumer evidence.
+
+## Freestanding Go development witness
+
+The [Go supervisor](../prototypes/native-supervisor/go_io.rs) uses ABI 2
+unchanged. The regular libc fixture expects a readiness notification and
+an input exchange. The Go worker uses a strict private request/response exchange. This opt-in
+witness denies a launch with an invalid factory, then admits the same
+worker twice in slot zero. Each query must report exit 0, kind 1 and no
+readiness. It checks each read-only admission/query frame, supplies correlated replies,
+then checks every byte of `Go on Aether\n`, stdout and stderr EOF,
+closed input, successful reclaim and stale-handle refusal even after slot
+reuse. Only then does it submit result 100. Codes 4140–4154 identify
+failed assertions. The worker checks collection, cooperative scheduling
+and sleep before writing. The [development clock](../../docs/NATIVE-CLOCKS.md)
+belongs to that worker lifetime. Supervisor launch authority is unchanged.
+See the [build and run procedure](../../userland/experiments/go-runtime/README.md#diskless-development-boot)
+and [#414](https://github.com/gonz0w/Aether/issues/414) for scoped evidence.

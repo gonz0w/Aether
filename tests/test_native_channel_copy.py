@@ -13,8 +13,6 @@ from test_native_cleanup import block, af09_prelude, af09_command
 SCAFFOLD = r'''
 const std = @import("std");
 const C = @import("channel");
-const firewall = false;
-const Firewall = @compileError("unexpected firewall");
 const Page = struct { address: usize = 0, flags: u64 = 0 };
 const Frame = struct {rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
 const Context=struct {frame:Frame=.{}};
@@ -65,6 +63,91 @@ fn put(address:usize,value:u8) void {
  states[0].backing[index][address%4096]=value;
 }
 fn get(address:usize) u8 {const index:usize=if(address<0x2000) 2 else 0;return states[0].backing[index][address%4096];}
+'''
+# The duplex composition uses the same extracted copy body as the existing cases.
+# It exercises held channels without claiming socket, FD, deadline or guest support.
+DUPLEX_CASES = r'''
+fn duplexSetup() void {
+ reset();
+ for(&states,0..) |*s,i| {s.backing=&backing[i];s.pages=states[0].pages;}
+ channels=@splat(.{});
+ for(&channels,0..) |*c,i| {
+  c.identity=i;check(c.create(1)>=0,"DUPLEX_CREATE");
+  const client:usize=if(i<2) 0 else 2;
+  check(c.transfer(1,c.cap(if(i%2==0) 1 else 0),client),"DUPLEX_TRANSFER");
+ }
+}
+fn duplexCall(caller:usize,cap:u64,op:u64,length:usize) void {
+ active=caller;committed=false;
+ const f=Frame{.rax=op,.rdi=cap,.rsi=if(op==0x24003) 0 else 0x1000,.rdx=length};
+ _=transfer(&f);
+}
+fn duplexExchange(index:usize,writer:usize,reader:usize,seed:u8) void {
+ const wc=channels[index].cap(1);const rc=channels[index].cap(0);
+ var written:usize=0;var received:usize=0;var pressured=false;var short=false;
+ while(received<79) {
+  while(written<79) {
+   const n=@min(16,79-written);
+   for(0..n) |i| backing[writer][2][i]=seed+@as(u8,@intCast(written+i));
+   duplexCall(writer,wc,0x24002,n);
+   if(response == -11) {pressured=true;break;}
+   check(response>0 and response<=n,"DUPLEX_WRITE_PROGRESS");
+   written+=@intCast(response);
+  }
+  duplexCall(reader,rc,0x24001,7);
+  check(response>0 and response<=7,"DUPLEX_READ_PROGRESS");
+  short=short or response<7;
+  const n:usize=@intCast(response);
+  for(0..n) |i| check(backing[reader][2][i]==seed+@as(u8,@intCast(received+i)),"DUPLEX_BYTES");
+  received+=n;
+ }
+ check(written==79 and pressured and short and channels[index].stream.count==0,"DUPLEX_COMPLETE");
+}
+test "duplex channel copies preserve framing pressure and session isolation" {
+ duplexSetup();
+ const before=channels;
+ for([_]usize{0,2}) |caller| {
+  const foreign:usize=if(caller==0) 2 else 0;
+  for(foreign..foreign+2) |index| {
+   for(0..2) |end| {
+    duplexCall(caller,channels[index].cap(end),if(end==0) 0x24001 else 0x24002,16);
+    check(response == -13 and std.meta.eql(before,channels),"DUPLEX_FOREIGN_DENIED");
+   }
+  }
+ }
+ duplexExchange(0,0,1,0);
+ duplexExchange(1,1,0,100);
+ // The second independently held pair remains usable after both denials.
+ duplexExchange(2,2,1,10);
+ duplexExchange(3,1,2,110);
+}
+test "duplex waits close drain and replacement retain endpoint lifetimes" {
+ duplexSetup();
+ const reader=channels[0].cap(0);const writer=channels[0].cap(1);
+ var wait:C.Wait=.{};
+ check(wait.begin(&channels[0],1,reader,false)==null,"DUPLEX_WAIT_REGISTER");
+ duplexCall(0,writer,0x24002,7);check(response==7,"DUPLEX_WAIT_WRITE");
+ check(wait.poll(&channels[0],1,false)==0,"DUPLEX_WAIT_AFTER_WRITE");
+ check(wait.poll(&channels[0],1,false)==null,"DUPLEX_WAIT_ONCE");
+ check(wait.begin(&channels[0],1,reader,false)==0 and wait.endpoint==0,"DUPLEX_WAIT_READY_FIRST");
+ duplexCall(0,writer,0x24003,0);check(response==0,"DUPLEX_WRITER_CLOSE");
+ duplexCall(1,reader,0x24001,16);check(response==7,"DUPLEX_SEALED_DRAIN");
+ duplexCall(1,reader,0x24001,16);check(response==0,"DUPLEX_EOF");
+ duplexCall(0,channels[1].cap(0),0x24003,0);check(response==0,"DUPLEX_READER_CLOSE");
+ duplexCall(1,channels[1].cap(1),0x24002,16);check(response == -32,"DUPLEX_BROKEN_PIPE");
+ for(&channels) |*c| {
+  for(0..3) |owner| c.closeOwner(owner);
+  check(c.owners[0]==null and c.owners[1]==null,"DUPLEX_NO_HOLDERS");
+  check(std.meta.eql(c.stream,(C.Channel{}).stream),"DUPLEX_ZEROED");
+ }
+ check(channels[0].create(1)>=0,"DUPLEX_RECREATE");
+ check(channels[0].transfer(1,channels[0].cap(1),0),"DUPLEX_RETRANSFER");
+ duplexCall(1,reader,0x24001,16);check(response == -13,"DUPLEX_STALE_READER");
+ duplexCall(0,writer,0x24002,16);check(response == -13,"DUPLEX_STALE_WRITER");
+ duplexExchange(0,0,1,20);
+ channels[0].closeOwner(0);channels[0].closeOwner(1);
+ check(std.meta.eql(channels[0].stream,(C.Channel{}).stream),"DUPLEX_SECOND_CLEANUP");
+}
 '''
 CASES = r'''
 test "all chunk/page boundaries and noncontiguous backing use one lookup per page" {
@@ -262,6 +345,10 @@ class ChannelCopy(unittest.TestCase):
         handoff = block(source, 'fn channelHandoff(').replace('@import("../../native_channel.zig")', 'C')
         commit = block(source, 'fn result(').replace('fn result(', 'fn commitResult(', 1)
         function = commit + '\n' + handoff + '\nfn transfer(f:*const Frame) *const Frame {const s=&states[active];\n' + tail
+        # Closing a channel also references the disabled network profile.
+        # Retain its production selector and reject any actual device access.
+        close_prelude = next(line for line in source.splitlines() if line.startswith('const firewall = '))
+        close_prelude += '\nconst Firewall = @compileError("OFFLINE_FIREWALL_ACCESS");\n'
         variants = [
             ('actual', helper, function, hint, None),
             ('no-handoff', helper, function.replace('    channelHandoff(selected, reading, amount);', ''), hint, 'CHANNEL_HANDOFF_BOUNDARY'),
@@ -283,7 +370,13 @@ class ChannelCopy(unittest.TestCase):
             options.write_text('pub const native_service_channel_wait=false;')
             for name, view, transfer, hinted, oracle in variants:
                 path = out / (name + '.zig')
-                path.write_text(SCAFFOLD + af09_prelude(source) + lookup + '\n' + hinted + '\n' + view + '\n' + owned + '\n' + transfer + CASES)
+                scaffold = SCAFFOLD
+                cases = CASES
+                if name == 'actual':
+                    scaffold = scaffold.replace('states:[2]', 'states:[3]').replace('backing:[2]', 'backing:[3]')
+                    scaffold = scaffold.replace('channels:[1]', 'channels:[4]')
+                    cases += DUPLEX_CASES
+                path.write_text(scaffold + af09_prelude(source) + close_prelude + lookup + '\n' + hinted + '\n' + view + '\n' + owned + '\n' + transfer + cases)
                 command = ['zig', 'test', '--cache-dir', str(ROOT / '.zig-cache'), '--global-cache-dir', str(ROOT / '.zig-cache/global'),
                            '--dep', 'channel', '--dep', 'build_options', '-Mroot=' + str(path),
                            '-Mchannel=' + str(ROOT / 'kernel/native_channel.zig'), '-Mbuild_options=' + str(options)]
