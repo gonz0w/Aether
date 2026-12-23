@@ -10,7 +10,30 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def build(deps, source, extra_objects, output, run_build, env):
+# Applied after the AF07 failure catalogue has assigned site 29. Only the
+# installed package probe writer selects this change to its generated libzpool.
+DRAW_FAILURE = (
+    """        if (aether_random_call(0x2b000, ptr, count) != (long)count)
+            (aether_pool_failure_site(29), _Exit(125));""",
+    """        long result = aether_random_call(0x2b000, ptr, count);
+        if (result != (long)count) {
+            /* Only known native errors cross the diagnostic boundary. */
+            unsigned cause;
+            switch (result) {
+            case -9: case -13: case -14: case -22: case -28:
+                cause = (unsigned)-result;
+                break;
+            default:
+                cause = result < 0 ? 255 : result == 0 ? 0 : result < (long)count ? 1 : 2;
+            }
+            aether_pool_failure_site(29);
+            aether_pool_failure_site(cause);
+            aether_pool_failure_site((unsigned)(count - 1));
+            _Exit(125);
+        }""")
+
+
+def build(deps, source, extra_objects, output, run_build, env, *, package_seed=False):
     """Link an isolated desktop engine. The supplied provider owns aether_seed_desktop.
 
     All generated source and intermediates stay under the new output directory.
@@ -22,6 +45,8 @@ def build(deps, source, extra_objects, output, run_build, env):
     env = dict(env)
     env['AETHER_HOST_DEPENDENCY_ROOT'] = str(
         (deps / 'native-current/sdk').resolve().parents[2])
+    if package_seed and not objects:
+        raise ValueError('entropy diagnostic requires the package writer')
     if output.name != 'filesystem.elf' or output.exists():
         raise ValueError('new filesystem.elf output required')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -60,6 +85,7 @@ def build(deps, source, extra_objects, output, run_build, env):
         shutil.copyfile(ROOT / 'scripts/openzfs_elapsed.py',
                         view / 'scripts/openzfs_elapsed.py')
         options = dict(source=str(source), objects=list(map(str, objects)),
+                       draw_failure=DRAW_FAILURE if package_seed else None,
                        historical_sources=pins, route_sha256=hashlib.sha256(
                            (ROOT / 'scripts/openzfs_elapsed.py').read_bytes()).hexdigest(),
                        output=str(output.resolve()))
@@ -101,6 +127,15 @@ def command(argv,log,rejection=None):
   if options['objects']:
    lifetime.write_text(text.replace('expected > 4096','expected > 524288'))
   patched=True
+ if options['draw_failure'] and args[-1:]==[str(root/'base/port/kernel.c-selected.o')]:
+  kernel=root/'base/port/kernel.c'
+  old,new=options['draw_failure']
+  text=kernel.read_text()
+  if args[-4:-1]!=['-c',str(kernel),'-o'] or text.count(old)!=1:
+   raise ValueError('package entropy draw site changed')
+  kernel.write_text(text.replace(old,new))
+  selected[str(kernel)]=sha(kernel)
+  record['package_draw_site']=29
  if args[-1:]==[str(work/'metadata-provider.o')]:
   original=str(launch.metadata.VOLUME/'zpl-metadata.c')
   if args.count(original)!=1:raise ValueError('seed provider recipe changed')
@@ -136,6 +171,8 @@ def command(argv,log,rejection=None):
 try:
  preparation=launch.metadata.prepare_engine(root/'base',command,tools)
  launch.compose(root/'base',preparation,owner,work,destination,command,record)
+ if options['draw_failure'] and record.get('package_draw_site')!=29:
+  raise ValueError('package entropy diagnostic absent')
  if not patched:raise ValueError('seed retirement specialization absent')
  if any(sha(p)!=digest for p,digest in selected.items()):raise ValueError('seed inputs changed during link')
  elf=destination/'filesystem.elf'

@@ -616,6 +616,37 @@ without the writer chunks, check all four file lookups and report 219 and
 and report the block pass marker. Any attempted boot consumes the pair.
 Neither guest starts a desktop process. Live service evidence remains separate.
 
+### Package seed entropy failures
+
+The package writer uses the [existing entropy grant](NATIVE-ENTROPY.md).
+Only this writer adds two observations to failure site 29. A failed draw
+still terminates the filesystem process with exit 125. No retry or substitute
+data is allowed. The lifetime allowance remains 4,096 bytes, including the
+eight-byte initialization draw. Each draw requests 1 to 256 bytes.
+
+For a failure during creation, read the slot 0, generation 1 observations
+in order. After any progress markers, three consecutive eight-byte records
+carry site 29, the cause, and the requested chunk length minus one. Thus
+`29 28 255` identifies an exhausted grant on a 256-byte request. The count
+is the size of the failed draw, not the total file size or remaining quota.
+The host reports a specific cause only with an intact sequence and the
+matching terminal exit. A lone 29 cannot establish exhaustion.
+
+| Cause | Meaning |
+| --- | --- |
+| 9, 13 | Closed grant, access denied |
+| 14, 22 | Invalid destination, invalid request |
+| 28 | Lifetime quota exhausted |
+| 0, 1, 2 | Zero, short or oversized completion |
+| 255 | Other negative result |
+
+The diagnostic carries no entropy bytes, pointers or selectors. Successful
+draws add no observations. Keep the cold reader and ordinary AF07 builds
+on their original failure path. For focused host checks run the package
+tree test above and `python3 -B -m unittest discover -s tests -p test_desktop_pool.py`.
+The host fixture supplies controlled trap results. Only a fresh reviewed
+guest can identify the actual rejection.
+
 Diskless programs under aether-development
 have a different startup and transport contract. The existing two-process
 guest oracle cannot evaluate this selection and refuses it before boot.

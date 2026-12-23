@@ -244,3 +244,23 @@ class Persistent(TestCase):
             (work / installed.PATHS['module']).write_bytes(files['manager'])
             with self.assertRaises(ValueError):
                 installed.programs(work)
+
+    def test_only_complete_seed_failure_reports_draw_cause(self):
+        def failure(values):
+            rows = [f'NATIVE observation slot=0 generation=1 offset={8*i} byte={value}\n'
+                    for i, value in enumerate(values)]
+            return (''.join(rows) + 'NATIVE terminal slot=0 generation=1 kind=1 detail=125\n').encode()
+
+        full = failure([1, 2, 29, 28, 255])
+        with self.assertRaisesRegex(RuntimeError, 'site 29, quota exhausted, requested 256 bytes'):
+            pool.observe('package-seed', full)
+        with self.assertRaisesRegex(RuntimeError, 'invalid destination, requested 8 bytes'):
+            pool.observe('package-seed', failure([29, 14, 7]))
+        for data in (failure([1, 2, 29]), failure([29, 28]), failure([29, 27, 1]),
+                     failure([29, 28, 256]), failure([2, 29, 28, 1]), failure([29, 28, 1, 1]),
+                     full.replace(b'offset=16', b'offset=8'), full.replace(b'detail=125', b'detail=5')):
+            with self.assertRaisesRegex(RuntimeError, 'unclean'):
+                pool.observe('package-seed', data)
+        for role in ('seed', 'package-cold'):
+            with self.assertRaisesRegex(RuntimeError, 'unclean'):
+                pool.observe(role, full)

@@ -153,11 +153,30 @@ def joint_traces():
                    ('exit', 1), ('exit', 0), ('halt', 3), 'pass']
 
 
+DRAW_CAUSES = {0: 'zero completion', 1: 'short completion', 2: 'oversized completion',
+               9: 'closed grant', 13: 'access denied', 14: 'invalid destination',
+               22: 'invalid request', 28: 'quota exhausted', 255: 'other negative result'}
+
+
+def draw_failure(rows):
+    # Only attribute a complete site-29 record after contiguous writer progress.
+    if not 3 <= len(rows) <= 19 or any(offset != 8*i for i, (offset, _) in enumerate(rows)):
+        return None
+    *progress, site, cause, encoded = [value for _, value in rows]
+    if progress and progress[-1] == 255:
+        progress.pop()
+    if (len(progress) > 15 or progress != list(range(1, len(progress) + 1))
+            or site != 29 or cause not in DRAW_CAUSES or not 0 <= encoded <= 255):
+        return None
+    return f'package seed entropy draw failed (site 29, {DRAW_CAUSES[cause]}, requested {encoded + 1} bytes)'
+
+
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
     if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
+    writer = []
     for line in data[:data.rfind(b'\n') + 1].splitlines():
         if line.startswith(b'NATIVE observation '):
             match = re.fullmatch(rb'NATIVE observation slot=(\d+) generation=(\d+) offset=(\d+) byte=(\d+)', line)
@@ -166,7 +185,13 @@ def observe(role, data, complete=False):
             slot, generation, offset, value = map(int, match.groups())
             if (slot, generation) != (0, 1):
                 events.append((slot, generation, offset, value))
+            elif role == 'package-seed' and len(writer) < 20:
+                writer.append((offset, value))
         elif line.startswith(b'NATIVE terminal '):
+            if not events and line == b'NATIVE terminal slot=0 generation=1 kind=1 detail=125':
+                reason = draw_failure(writer)
+                if reason:
+                    raise RuntimeError(reason)
             match = re.fullmatch(rb'NATIVE terminal slot=([012]) generation=1 kind=1 detail=([01])', line)
             if not match or int(match[2]) != int(role == 'module' and match[1] == b'1'):
                 raise RuntimeError('unclean application or filesystem exit')

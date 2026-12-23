@@ -72,3 +72,62 @@ class PackageTree(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'matched seed'):
             installed.build(self.work, None, None, Path('unchecked'), 'a' * 64,
                             None, None, joint=True, package_pins=['b' * 64, 'c' * 64])
+
+    def test_cold_refuses_writer_diagnostic(self):
+        with self.assertRaisesRegex(ValueError, 'cold reader'):
+            package_tree.link(self.work, None, None, None, None, cold=True, package_seed=True)
+
+    def test_writer_entropy_draw(self):
+        import subprocess
+        from test_openzfs_entropy import OWNED, PREFIX, PROVIDER
+        from openzfs_failure import instrument
+        from desktop_vm.seed_engine import DRAW_FAILURE
+
+        # Use the selected native guard sequence and real fill loop. Replace
+        # only the host trap, auxv and observation sink.
+        kernel = (OWNED / 'kernel-functions.c').read_text()
+        entropy = (OWNED / 'entropy-functions.c').read_text()
+        source, _ = instrument(kernel + entropy, 'kernel')
+        original, replacement = DRAW_FAILURE
+        self.assertEqual(source.count(original), 1)
+        source = source.replace(original, replacement)
+        grant = source.index('static uintptr_t aether_random_grant;')
+        call = source.index('static long aether_random_call(', grant)
+        init = source.index('void random_init(', call)
+        sink = r'''
+#include <unistd.h>
+static void aether_pool_failure_site(unsigned site) {
+    unsigned char byte = site;
+    if (write(1, &byte, 1) != 1) _Exit(126);
+}
+'''
+        main = r'''
+int main(int argc, char **argv) {
+    uint8_t data[4096];
+    random_init();
+    if (argc == 1) {
+        random_get_bytes(data, 4088);
+        if (remaining || calls != 17) return 90;
+        random_get_pseudo_bytes(data, 1);
+        return 91;
+    }
+    fault_at = 3;
+    fault = strtol(argv[1], NULL, 10);
+    random_get_bytes(data, 512);
+    return calls == 3 && counts[2] == 256 ? 0 : 92;
+}
+'''
+        path = self.work / 'draw.c'
+        path.write_text(PREFIX + sink + source[grant:call] + PROVIDER + source[init:] + main)
+        binary = self.work / 'draw'
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(path), '-o', str(binary)], check=True, timeout=30)
+        for result, cause in [(256, None), (None, 28), (-9, 9), (-13, 13), (-14, 14),
+                              (-22, 22), (-28, 28), (-12345, 255), (0, 0), (255, 1), (257, 2)]:
+            with self.subTest(result=result):
+                args = [] if result is None else [str(result)]
+                run = subprocess.run([binary, *args], capture_output=True, timeout=5)
+                self.assertEqual(run.stderr, b'')
+                self.assertEqual(run.returncode, 0 if cause is None else 125)
+                expected = b'' if cause is None else bytes([29, cause, 0 if result is None else 255])
+                self.assertEqual(run.stdout, expected)

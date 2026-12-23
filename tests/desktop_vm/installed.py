@@ -132,7 +132,8 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         work = Path(temp)
         if package_pins:
-            writer = package_tree.link(work / 'writer', tree, deps, run_build, env, cold=False)
+            writer = package_tree.link(work / 'writer', tree, deps, run_build, env,
+                                       cold=False, package_seed=package_check)
             writer_digest = hashlib.sha256(writer).hexdigest()
             shutil.copyfile(work / 'writer/filesystem.json', seed / 'engine.json')
             engine = package_tree.link(work / 'reader', tree, deps, run_build, env, cold=True)

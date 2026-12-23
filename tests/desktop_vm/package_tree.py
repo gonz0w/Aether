@@ -112,7 +112,9 @@ def provider(work, cold):
     return source
 
 
-def link(work, files, deps, run_build, env, *, cold):
+def link(work, files, deps, run_build, env, *, cold, package_seed=False):
+    if cold and package_seed:
+        raise ValueError('cold reader cannot select package seed diagnostics')
     work.mkdir()
     encode(work, files, cold)
     objects = []
@@ -121,7 +123,7 @@ def link(work, files, deps, run_build, env, *, cold):
         run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-c',
                    str(work / 'images.s'), '-o', str(objects[0])], work, 'pack', env)
     output = work / 'filesystem.elf'
-    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env)
+    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env, package_seed=package_seed)
     engine = output.read_bytes()
     if not cold:
         for part in work.glob('desktop_*_[0-9]*'):
