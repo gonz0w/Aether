@@ -34,6 +34,10 @@ class Seed(unittest.TestCase):
     def test_installed_supervisor_checks_all_four_lookups(self):
         self.check_installed(['-DXSERVER_BYTES=1324936', '-DGOCLIENT_BYTES=18806'])
 
+    def test_package_cold_checks_all_four_lookups(self):
+        self.check_installed(['-DDESKTOP_PACKAGE_COLD', '-DXSERVER_BYTES=1358576',
+                              '-DGOCLIENT_BYTES=28410'])
+
     def check_installed(self, services):
         with tempfile.TemporaryDirectory() as name:
             work = Path(name)

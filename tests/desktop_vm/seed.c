@@ -1,10 +1,19 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
-/* Seed a small ELF or check both files provisioned by the desktop writer.
+/* Seed a small ELF or check the files provisioned by the desktop writer.
  * Every mutation is issued once. Any uncertain completion terminates this
  * supervisor, preserving the disposable pool for diagnosis. */
 #include "program.h"
 #ifndef SEED_HOST_TEST
 #include "vm_abi.h"
+#endif
+
+#ifdef DESKTOP_PACKAGE_COLD
+#if !defined(DESKTOP_INSTALLED) || !defined(XSERVER_BYTES) || !defined(GOCLIENT_BYTES)
+#error "cold package verification requires the installed four-program selection"
+#endif
+#define FIRST_MARKER 219
+#else
+#define FIRST_MARKER 216
 #endif
 
 #define MAGIC 0x3730435052534641UL
@@ -120,10 +129,10 @@ void run(u64 *entry)
     check(frame[0] == MAGIC && !frame[1] && epoch == request && frame[3] == 1 &&
               frame[4] == 1 && !frame[6] && !frame[7],
           244);
-    emit(216);
+    emit(FIRST_MARKER);
 #ifdef DESKTOP_INSTALLED
     check_installed(request + 1, reply, epoch);
-    emit(217);
+    emit(FIRST_MARKER + 1);
 #else
     u64 last_txg = 0;
     send_name(request + 1, epoch, 7, 0); /* exclusive CREATE */
@@ -171,7 +180,7 @@ void run(u64 *entry)
                       248);
         }
     }
-    emit(217);
+    emit(FIRST_MARKER + 1);
     u64 close[8] = {MAGIC, 3, epoch, 2};
     transfer(request + 1, close, sizeof(close), 1);
     response(reply, epoch, frame);
@@ -196,7 +205,7 @@ void run(u64 *entry)
     close_endpoint(reply);
     close_endpoint(request + 1);
     check(!call(0x20002, engine, 0, 0, 0, 0, 0).value, 254);
-    emit(218);
+    emit(FIRST_MARKER + 2);
     check(!call(0x26002, 0xf001, 0, 0, 0, 0, 0).value, 255);
     call(0x2a002, 0xf002, 0, 0, 0, 0, 0);
     fail(255);

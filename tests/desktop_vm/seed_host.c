@@ -20,7 +20,14 @@ static u64 command[8];
 static u64 written, body_offset, length;
 #endif
 static unsigned body;
-static void emit(u8 stage) { assert(stage == 216 + markers++); }
+static void emit(u8 stage)
+{
+#ifdef DESKTOP_PACKAGE_COLD
+    assert(stage == 219 + markers++);
+#else
+    assert(stage == 216 + markers++);
+#endif
+}
 static void fail(u8 stage)
 {
     outcome = stage;

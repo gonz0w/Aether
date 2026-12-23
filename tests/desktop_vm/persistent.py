@@ -14,6 +14,7 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
 JOINT = ('seed', 'joint')
+PACKAGE_CHECK = ('seed', 'package-cold')
 INSTALLED = ('seed', 'manager', 'module')
 
 
@@ -24,6 +25,45 @@ def payload(engine, supervisor):
     inner = struct.pack('<8sIIII88x', b'AENMX013', len(trap), len(trap),
                         len(trap), len(supervisor)) + trap * 3 + supervisor
     return struct.pack('<8sII32x', b'AENFS020', len(engine), len(inner)) + engine + inner
+
+
+def validate_package_pair(directory, pair):
+    expected = {'engine', 'writer', 'installed', 'package_state', 'supervisors',
+                'pristine', *PACKAGE_CHECK}
+    if set(pair) != expected:
+        raise ValueError('mixed package verification roles')
+    state, images, owners = pair['package_state'], pair['installed'], pair['supervisors']
+    if (not isinstance(state, dict) or set(state) != {'sha256', 'files', 'origins', 'receipt'}
+            or type(state['files']) is not int or not 0 < state['files'] <= 256
+            or not isinstance(images, dict) or set(images) != {'manager', 'module', 'xserver', 'goclient'}
+            or not isinstance(owners, dict) or set(owners) != set(PACKAGE_CHECK)):
+        raise ValueError('incomplete installed selection')
+    pins = [pair[k] for k in ('engine', 'writer', 'pristine', *PACKAGE_CHECK)]
+    pins.extend(state[k] for k in ('sha256', 'origins', 'receipt'))
+    pins.extend(owners.values())
+    for image in images.values():
+        if (not isinstance(image, dict) or set(image) != {'bytes', 'sha256'}
+                or type(image['bytes']) is not int or not 0 < image['bytes'] <= 5 * 1024**2):
+            raise ValueError('invalid installed program')
+        pins.append(image['sha256'])
+    if (any(not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin) for pin in pins)
+            or len(set(pins)) != len(pins) or ENGINE in pins):
+        raise ValueError('invalid or reused package identity')
+    for role, key in zip(PACKAGE_CHECK, ('writer', 'engine')):
+        path = directory / role / 'native-c.bin'
+        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+                or not 48 <= path.stat().st_size <= 9 * 1024**2):
+            raise ValueError('invalid package payload')
+        raw = path.read_bytes()
+        size = struct.unpack_from('<I', raw, 8)[0]
+        if not 0 < size <= 8 * 1024**2 or len(raw) < 48 + size + 112:
+            raise ValueError('invalid engine size')
+        engine = raw[48:48 + size]
+        length = struct.unpack_from('<I', raw, 48 + size + 20)[0]
+        owner = raw[-length:]
+        if (not 0 < length <= 49152 or hashlib.sha256(engine).hexdigest() != pair[key]
+                or hashlib.sha256(owner).hexdigest() != owners[role] or payload(engine, owner) != raw):
+            raise ValueError('package engine or supervisor mismatch')
 
 
 def supervisor(work, seed, run_build, env):
@@ -115,7 +155,7 @@ def joint_traces():
 
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES + INSTALLED + JOINT or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
     for line in data[:data.rfind(b'\n') + 1].splitlines():
@@ -141,6 +181,9 @@ def observe(role, data, complete=False):
     required = ([(6, 0, 0, 216), (6, 0, 8, 217), ('exit', 0), (6, 0, 16, 218),
                  ('halt', 1), 'pass'] if role == 'seed' else
                 [(1, 1, 0, 151), ('exit', 1), ('exit', 0), ('halt', 2), 'pass'])
+    if role == 'package-cold':
+        required = [(6, 0, 0, 219), (6, 0, 8, 220), ('exit', 0), (6, 0, 16, 221),
+                    ('halt', 1), 'pass']
     if role in ('manager', 'module'):
         # The sys-init ready gate must pass before the Owner can cleanly halt.
         required = [('exit', 1), ('exit', 0), ('halt', 2), 'pass']

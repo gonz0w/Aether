@@ -589,6 +589,27 @@ python3 -B pkg-mgr/tools/desktop-snapshot.py --installed "$EXTRACTED_ROOT" \
 python3 -B -m unittest discover -s tests -p test_desktop_package_tree.py
 ```
 
+For a package-only candidate, use the same staged pkg-mgr root and pins
+as the installed selection. Preparation builds both engines from one capture.
+It excludes a prebuilt writer and cannot be combined with `--joint`.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --package-check --desktop-prefix "$STAGED_PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Review both candidate manifests, the writer and reader hashes, supervisor
+hashes, package identities and pristine media before separately authorizing
+`python3 -B tests/check_desktop_vm.py --boot-pool "$NEW_DIR" --sha256 "$PAIR_SHA"`.
+The existing installed limit is 180 seconds per guest. The seed must report
+216 and 217, a clean filesystem exit, then 218 and one reclaim. The stopped
+disk hash must still match at handoff. The cold reader must verify the tree
+without the writer chunks, check all four file lookups and report 219 and
+220, a clean filesystem exit, then 221 and one reclaim. Each guest must halt
+and report the block pass marker. Any attempted boot consumes the pair.
+Neither guest starts a desktop process. Live service evidence remains separate.
+
 Diskless programs under aether-development
 have a different startup and transport contract. The existing two-process
 guest oracle cannot evaluate this selection and refuses it before boot.

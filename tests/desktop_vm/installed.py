@@ -104,8 +104,11 @@ def validate_writer(engine, digest, files):
                 raise ValueError('writer lacks a selected executable chunk')
 
 
-def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False, package_pins=None):
-    if package_pins and not joint:
+def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *,
+          joint=False, package_pins=None, package_check=False):
+    if package_check and (joint or not package_pins):
+        raise ValueError('package check requires pins and excludes joint launch')
+    if package_pins and not (joint or package_check):
         raise ValueError('packaged services require joint dispatch')
     state = {}
     if package_pins:
@@ -154,25 +157,38 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
         if not 0 < len(boot) <= 49152:
             raise ValueError('writer supervisor exceeds budget')
         (seed / 'native-c.bin').write_bytes(pool.payload(writer, boot))
-        flags = []
-        for role, data in files.items():
-            # Measure cold Owners against these same captured inputs.
-            image = work / (role + '.elf')
-            image.write_bytes(data)
-            flags += ['--desktop-' + role, str(image)]
-        for role in ('joint',) if joint else files:
-            cold = directory / role
+        if package_check:
+            cold = directory / 'package-cold'
             cold.mkdir()
-            owner = work / (role + '.bin')
-            run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
-                       *flags, '--desktop-entry', role, '--output', str(owner)], cold, 'owner', env)
-            raw = owner.read_bytes()
-            payload = pool.payload(engine, raw)
-            if not 0 < len(raw) <= 65536 or any(
-                    hashlib.sha256(data).digest() not in raw or data in payload
-                    for data in files.values()):
-                raise ValueError('invalid cold image custody')
-            (cold / 'native-c.bin').write_bytes(payload)
+            with (work / 'program.h').open('a') as header:
+                header.write('#define DESKTOP_PACKAGE_COLD 1\n')
+            pool.supervisor(work, cold, run_build, env)
+            check = (work / 'seed.bin').read_bytes()
+            if not 0 < len(check) <= 49152 or check == boot:
+                raise ValueError('invalid cold package supervisor')
+            state['supervisors'] = {role: hashlib.sha256(raw).hexdigest()
+                                    for role, raw in zip(pool.PACKAGE_CHECK, (boot, check))}
+            (cold / 'native-c.bin').write_bytes(pool.payload(engine, check))
+        else:
+            flags = []
+            for role, data in files.items():
+                # Measure cold Owners against these same captured inputs.
+                image = work / (role + '.elf')
+                image.write_bytes(data)
+                flags += ['--desktop-' + role, str(image)]
+            for role in ('joint',) if joint else files:
+                cold = directory / role
+                cold.mkdir()
+                owner = work / (role + '.bin')
+                run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
+                           *flags, '--desktop-entry', role, '--output', str(owner)], cold, 'owner', env)
+                raw = owner.read_bytes()
+                payload = pool.payload(engine, raw)
+                if not 0 < len(raw) <= 65536 or any(
+                        hashlib.sha256(data).digest() not in raw or data in payload
+                        for data in files.values()):
+                    raise ValueError('invalid cold image custody')
+                (cold / 'native-c.bin').write_bytes(payload)
     fixture = deps / 'native-current' / pool.FIXTURE.relative_to(pool.CURRENT)
     initial = pool.prepare_native_fixture(directory, archive=fixture)
     return dict(engine=hashlib.sha256(engine).hexdigest(), installed=identities, writer=writer_digest, **state,

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Persistent desktop admission and lifecycle controls. No guest runs."""
+import hashlib
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -16,14 +17,16 @@ def trace(role):
     engine = 'NATIVE terminal slot=0 generation=1 kind=1 detail=0'
     lines = ([row(6, 0, 216), row(6, 8, 217), engine, row(6, 16, 218)]
              if role == 'seed' else [row(1, 0, 151), engine.replace('slot=0', 'slot=1'), engine])
-    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role == 'seed' else '2'),
+    if role == 'package-cold':
+        lines = [row(6, 0, 219), row(6, 8, 220), engine, row(6, 16, 221)]
+    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role in pool.PACKAGE_CHECK else '2'),
               'AETHER NATIVE BLOCK PASS']
     return [line.encode() + b'\n' for line in lines]
 
 
 class Persistent(TestCase):
     def test_order_and_completion(self):
-        for role in pool.ROLES:
+        for role in (*pool.ROLES, 'package-cold'):
             lines = trace(role)
             good = b''.join(lines)
             self.assertTrue(pool.observe(role, good, complete=True))
@@ -114,10 +117,65 @@ class Persistent(TestCase):
                     self.assertEqual(boot.call_count, 1)
                     self.assertEqual(boot.call_args.kwargs['role'], 'seed')
 
+    def test_package_only_handoff(self):
+        def pin(value):
+            return hashlib.sha256(value).hexdigest()
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            manifest = root / 'pair.json'
+            pair = dict(engine=pin(b'reader'), writer=pin(b'writer'), pristine=pin(b'blank'),
+                        package_state=dict(files=145, sha256=pin(b'tree'), origins=pin(b'origins'),
+                                           receipt=pin(b'receipt')), supervisors={},
+                        installed={k: dict(bytes=100, sha256=pin(k.encode()))
+                                   for k in ('manager', 'module', 'xserver', 'goclient')})
+            for role, engine in zip(pool.PACKAGE_CHECK, (b'writer', b'reader')):
+                (root / role).mkdir()
+                owner = role.encode()
+                pair['supervisors'][role] = pin(owner)
+                pair[role] = pin(owner + b'candidate')
+                (root / role / 'native-c.bin').write_bytes(pool.payload(engine, owner))
+                (root / role / 'result.json').write_bytes(b'{}')
+                with self.assertRaises(RuntimeError):
+                    pool.observe(role, b''.join(trace('package-cold' if role == 'seed' else 'seed')), True)
+
+            def attempt(selection):
+                manifest.write_bytes(vm.packed(selection))
+                vm.boot_pool(root, vm.digest(manifest))
+
+            with patch.object(vm, 'validate'), patch.object(vm, 'boot') as boot, \
+                    patch.object(pool, 'media', side_effect=['blank', 'stopped', 'stopped', 'final']) as media:
+                for change in (dict(joint=pin(b'joint')), dict(engine=pair['writer']),
+                               dict(engine=pair['writer'], writer=pair['engine']),
+                               dict(installed={}), dict(supervisors={}), dict(package_state={})):
+                    with self.assertRaises(ValueError):
+                        attempt(pair | change)
+                cold = root / 'package-cold/native-c.bin'
+                original = cold.read_bytes()
+                for raw in (original[:-1], pool.payload(b'reader', b'seed'),
+                            original[:16] + b'!' + original[17:]):
+                    cold.write_bytes(raw)
+                    with self.assertRaises(ValueError):
+                        attempt(pair)
+                cold.write_bytes(original)
+                boot.assert_not_called()
+                attempt(pair)
+                self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(pool.PACKAGE_CHECK))
+                self.assertEqual(media.call_args_list[2].args, (root, 'stopped'))
+                with self.assertRaises(FileExistsError):
+                    attempt(pair)
+
+    def test_package_check_requires_a_fresh_pinned_pair(self):
+        for options in (dict(joint=True), dict(package_pins=None), dict(writer=Path('writer')),
+                        dict(prefix=None)):
+            with self.assertRaises(ValueError):
+                vm.prepare_pool(None, None, **(dict(prefix=Path('pkg'), package_check=True,
+                                                     package_pins=['a'*64, 'b'*64]) | options))
+
     def test_installed_budget_is_profile_bound(self):
         for role in (None, *pool.ROLES):
             self.assertEqual(vm.guest_seconds(role, False), 60)
-        for role in pool.INSTALLED + pool.JOINT:
+        for role in pool.INSTALLED + pool.JOINT + pool.PACKAGE_CHECK:
             self.assertEqual(vm.guest_seconds(role, True), 180)
         for role in (None, 'cold', 'other'):
             with self.assertRaises(ValueError):
