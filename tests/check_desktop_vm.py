@@ -140,6 +140,10 @@ def prepare(directory, ram_mib, runtime_sdk=None):
 
 
 def guest_seconds(role, installed):
+    if role == 'package-seed':
+        if not installed:
+            raise ValueError('package seed requires the installed profile')
+        return 1500
     if installed:
         from desktop_vm import persistent
         if role not in persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK:
@@ -155,6 +159,10 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
                 if not role or flag != 'desktop-vm-probe']
     if installed:
         command.append('-Dnative-desktop-installed-probe=true')
+    if role == 'package-seed':
+        if not installed or runtime:
+            raise ValueError('invalid package seed profile')
+        command.append('-Dnative-desktop-package-seed=true')
     if runtime:
         command.append('-Dnative-desktop-runtime-probe=true')
     run_build(command, directory, 'kernel-build', env)
@@ -211,7 +219,7 @@ def boot_pool(directory, expected):
     if manifest.stat().st_size > 4096 or digest(manifest) != expected:
         raise ValueError('OpenZFS pair digest changed')
     pair = json.loads(manifest.read_bytes())
-    if 'package-cold' in pair:
+    if any(role in pair for role in persistent.PACKAGE_CHECK):
         persistent.validate_package_pair(directory, pair)
         roles = persistent.PACKAGE_CHECK
     else:
@@ -234,7 +242,7 @@ def boot_pool(directory, expected):
     previous = pair['pristine']
     for role in roles:
         stage = directory / role
-        persistent.media(directory, previous, pristine=role == 'seed')
+        persistent.media(directory, previous, pristine=role == roles[0])
         boot(stage, pair[role], role=role, installed='installed' in pair)
         stopped = persistent.media(directory, None, pristine=False)
         with (stage / 'export.json').open('xb') as stream:

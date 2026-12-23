@@ -82,6 +82,7 @@ int aether_zpl_lookup(aether_zpl_view *view, uint64_t directory, uint64_t genera
 
 #ifndef DESKTOP_COLD
 #include "pool-bulk-lifetime.h"
+#include <unistd.h>
 /* Pinned OpenZFS zstd symbols. Its default malloc is disabled. */
 extern void *zfs_ZSTD_initStaticDCtx(void *, size_t);
 extern size_t zfs_ZSTD_decompressDCtx(void *, void *, size_t, const void *, size_t);
@@ -160,8 +161,15 @@ int aether_seed_desktop(spa_t *spa)
     unsigned char *buffer = kmem_alloc(DESKTOP_BUFFER, KM_SLEEP);
     if (!buffer)
         return ENOMEM;
-    for (size_t i = 1; !error && i <= DESKTOP_COUNT; ++i)
+    for (size_t i = 1; !error && i <= DESKTOP_COUNT; ++i) {
         error = desktop_create(spa, i, buffer, &now);
+        /* At most 16 numeric observations for the bounded 512-entry tree.
+         * Progress is advisory. Only the verified AF07 handoff admits a seed. */
+        if (!error && (i % 32 == 0 || i == DESKTOP_COUNT)) {
+            uint64_t progress = i == DESKTOP_COUNT ? 255 : i / 32;
+            (void)write(1, &progress, sizeof(progress));
+        }
+    }
     kmem_free(buffer, DESKTOP_BUFFER);
     if (!error)
         error = aether_zpl_open_write(spa, desktop_dataset, &view);

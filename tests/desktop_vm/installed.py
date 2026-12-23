@@ -127,7 +127,7 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
     if hashlib.sha256(engine).hexdigest() != pool.ENGINE:
         raise ValueError('cold AF07 engine changed')
-    seed = directory / 'seed'
+    seed = directory / ('package-seed' if package_check else 'seed')
     seed.mkdir()
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         work = Path(temp)

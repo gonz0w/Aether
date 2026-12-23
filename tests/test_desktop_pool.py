@@ -16,17 +16,17 @@ def trace(role):
 
     engine = 'NATIVE terminal slot=0 generation=1 kind=1 detail=0'
     lines = ([row(6, 0, 216), row(6, 8, 217), engine, row(6, 16, 218)]
-             if role == 'seed' else [row(1, 0, 151), engine.replace('slot=0', 'slot=1'), engine])
+             if role in ('seed', 'package-seed') else [row(1, 0, 151), engine.replace('slot=0', 'slot=1'), engine])
     if role == 'package-cold':
         lines = [row(6, 0, 219), row(6, 8, 220), engine, row(6, 16, 221)]
-    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role in pool.PACKAGE_CHECK else '2'),
+    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role in ('seed', *pool.PACKAGE_CHECK) else '2'),
               'AETHER NATIVE BLOCK PASS']
     return [line.encode() + b'\n' for line in lines]
 
 
 class Persistent(TestCase):
     def test_order_and_completion(self):
-        for role in (*pool.ROLES, 'package-cold'):
+        for role in (*pool.ROLES, *pool.PACKAGE_CHECK):
             lines = trace(role)
             good = b''.join(lines)
             self.assertTrue(pool.observe(role, good, complete=True))
@@ -40,7 +40,7 @@ class Persistent(TestCase):
                 with self.assertRaises(RuntimeError):
                     pool.observe(role, changed, complete=True)
             with self.assertRaises(RuntimeError):
-                pool.observe('cold' if role == 'seed' else 'seed', good)
+                pool.observe('cold' if role in ('seed', 'package-seed') else 'seed', good)
 
     def test_joint_order_and_completion(self):
         def mark(slot, offset, value):
@@ -137,7 +137,7 @@ class Persistent(TestCase):
                 (root / role / 'native-c.bin').write_bytes(pool.payload(engine, owner))
                 (root / role / 'result.json').write_bytes(b'{}')
                 with self.assertRaises(RuntimeError):
-                    pool.observe(role, b''.join(trace('package-cold' if role == 'seed' else 'seed')), True)
+                    pool.observe(role, b''.join(trace('package-cold' if role == 'package-seed' else 'seed')), True)
 
             def attempt(selection):
                 manifest.write_bytes(vm.packed(selection))
@@ -161,6 +161,8 @@ class Persistent(TestCase):
                 boot.assert_not_called()
                 attempt(pair)
                 self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(pool.PACKAGE_CHECK))
+                self.assertEqual([c.kwargs['pristine'] for c in media.call_args_list],
+                                 [True, False, False, False])
                 self.assertEqual(media.call_args_list[2].args, (root, 'stopped'))
                 with self.assertRaises(FileExistsError):
                     attempt(pair)
@@ -172,10 +174,29 @@ class Persistent(TestCase):
                 vm.prepare_pool(None, None, **(dict(prefix=Path('pkg'), package_check=True,
                                                      package_pins=['a'*64, 'b'*64]) | options))
 
+    def test_package_progress_cannot_complete_the_seed(self):
+        progress = b''.join(f'NATIVE observation slot=0 generation=1 offset={8*i} byte={value}\n'.encode()
+                            for i, value in enumerate([1, 2, 3, 4, 5, 6, 255]))
+        self.assertFalse(pool.observe('package-seed', progress))
+        with self.assertRaises(RuntimeError):
+            pool.observe('package-seed', progress, True)
+        self.assertTrue(pool.observe('package-seed', progress + b''.join(trace('package-seed')), True))
+
+    def test_extended_kernel_is_package_seed_only(self):
+        for role in ('seed', 'package-seed', 'package-cold', 'joint', 'manager', 'module'):
+            with patch.object(vm, 'run_build', side_effect=InterruptedError) as build:
+                with self.assertRaises(InterruptedError):
+                    vm.compile_guest(Path('unused'), 512, {}, {}, {}, False, role, installed=True)
+                self.assertEqual('-Dnative-desktop-package-seed=true' in build.call_args.args[0],
+                                 role == 'package-seed')
+
     def test_installed_budget_is_profile_bound(self):
         for role in (None, *pool.ROLES):
             self.assertEqual(vm.guest_seconds(role, False), 60)
-        for role in pool.INSTALLED + pool.JOINT + pool.PACKAGE_CHECK:
+        self.assertEqual(vm.guest_seconds('package-seed', True), 1500)
+        with self.assertRaises(ValueError):
+            vm.guest_seconds('package-seed', False)
+        for role in (*pool.INSTALLED, *pool.JOINT, 'package-cold'):
             self.assertEqual(vm.guest_seconds(role, True), 180)
         for role in (None, 'cold', 'other'):
             with self.assertRaises(ValueError):

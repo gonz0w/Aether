@@ -300,6 +300,10 @@ pub fn build(b: *std.Build) void {
     if (desktop_installed_probe and (!native_desktop or vm_probe or !service_zpl_budget or !native_session_lifecycle))
         @panic("installed desktop probe requires the private desktop ZPL session");
     options.addOption(bool, "native_desktop_installed_probe", desktop_installed_probe);
+    const desktop_package_seed = b.option(bool, "native-desktop-package-seed", "Private installed package writer only") orelse false;
+    if (desktop_package_seed and !desktop_installed_probe)
+        @panic("package seed requires the private installed desktop probe");
+    options.addOption(bool, "native_desktop_package_seed", desktop_package_seed);
     const service_lifetime = b.option(bool, "native-service-lifetime", "Separate private storage idle lifetime; AENBD005 owner ABI27") orelse false;
     if (service_lifetime and (!native_service_activation or !service_zpl_budget or release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or native_session_lifecycle)) @panic("storage lifetime requires the separate private activation writer closure");
     options.addOption(bool, "native_service_lifetime", service_lifetime);

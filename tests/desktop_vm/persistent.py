@@ -14,7 +14,7 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
 JOINT = ('seed', 'joint')
-PACKAGE_CHECK = ('seed', 'package-cold')
+PACKAGE_CHECK = ('package-seed', 'package-cold')
 INSTALLED = ('seed', 'manager', 'module')
 
 
@@ -179,7 +179,7 @@ def observe(role, data, complete=False):
         elif line == b'AETHER NATIVE BLOCK PASS':
             events.append('pass')
     required = ([(6, 0, 0, 216), (6, 0, 8, 217), ('exit', 0), (6, 0, 16, 218),
-                 ('halt', 1), 'pass'] if role == 'seed' else
+                 ('halt', 1), 'pass'] if role in ('seed', 'package-seed') else
                 [(1, 1, 0, 151), ('exit', 1), ('exit', 0), ('halt', 2), 'pass'])
     if role == 'package-cold':
         required = [(6, 0, 0, 219), (6, 0, 8, 220), ('exit', 0), (6, 0, 16, 221),

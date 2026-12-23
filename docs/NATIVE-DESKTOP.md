@@ -602,7 +602,13 @@ python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
 Review both candidate manifests, the writer and reader hashes, supervisor
 hashes, package identities and pristine media before separately authorizing
 `python3 -B tests/check_desktop_vm.py --boot-pool "$NEW_DIR" --sha256 "$PAIR_SHA"`.
-The existing installed limit is 180 seconds per guest. The seed must report
+Only the `package-seed` guest uses `-Dnative-desktop-package-seed=true`
+with the installed probe. Its ceiling is 1,500 seconds and 150,000 ticks.
+The cold reader and other installed roles retain 180 seconds and 18,000 ticks.
+The writer retires each create and chunk write separately. Slot zero reports
+one advisory observation per 32 completed entries (byte 1 through 15)
+and byte 255 for the final entry, at most 16 observations. These cannot
+satisfy the supervisor checks. The seed supervisor must report
 216 and 217, a clean filesystem exit, then 218 and one reclaim. The stopped
 disk hash must still match at handoff. The cold reader must verify the tree
 without the writer chunks, check all four file lookups and report 219 and

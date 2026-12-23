@@ -1108,7 +1108,8 @@ const installing_base = @hasDecl(@import("build_options"), "native_storage_insta
 // 100 Hz. Cover the compiler launcher's 900-second manual session and
 // cleanup. Automated boots still have their independent 330/360 s guard.
 const installed_probe = @hasDecl(@import("build_options"), "native_desktop_installed_probe") and @import("build_options").native_desktop_installed_probe;
-const native_tick_limit: usize = if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+const package_seed = @hasDecl(@import("build_options"), "native_desktop_package_seed") and @import("build_options").native_desktop_package_seed;
+const native_tick_limit: usize = if (installed_probe and package_seed) 150000 else if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
