@@ -618,11 +618,14 @@ Neither guest starts a desktop process. Live service evidence remains separate.
 
 ### Package seed entropy failures
 
-The package writer uses the [existing entropy grant](NATIVE-ENTROPY.md).
+The installed desktop filesystem engine uses the
+[renewable service grant](NATIVE-ENTROPY.md#installed-desktop-filesystem-service).
 Only this writer adds two observations to failure site 29. A failed draw
 still terminates the filesystem process with exit 125. No retry or substitute
-data is allowed. The lifetime allowance remains 4,096 bytes, including the
-eight-byte initialization draw. Each draw requests 1 to 256 bytes.
+data is allowed. The writer and cold reader each start with 4,096 bytes,
+including the eight-byte initialization draw. Each delivered kernel tick
+restores up to 256 bytes within that burst limit. Each draw requests 1 to
+256 bytes.
 
 For a failure during creation, read the slot 0, generation 1 observations
 in order. After any progress markers, three consecutive eight-byte records
@@ -636,7 +639,7 @@ matching terminal exit. A lone 29 cannot establish exhaustion.
 | --- | --- |
 | 9, 13 | Closed grant, access denied |
 | 14, 22 | Invalid destination, invalid request |
-| 28 | Lifetime quota exhausted |
+| 28 | Insufficient credit for this draw |
 | 0, 1, 2 | Zero, short or oversized completion |
 | 255 | Other negative result |
 
@@ -644,8 +647,9 @@ The diagnostic carries no entropy bytes, pointers or selectors. Successful
 draws add no observations. Keep the cold reader and ordinary AF07 builds
 on their original failure path. For focused host checks run the package
 tree test above and `python3 -B -m unittest discover -s tests -p test_desktop_pool.py`.
-The host fixture supplies controlled trap results. Only a fresh reviewed
-guest can identify the actual rejection.
+The [original 4 KiB lifetime trial](https://github.com/gonz0w/Aether/issues/451#issuecomment-8005149950)
+reported `29 28 3` on a four-byte draw. The host fixture supplies controlled
+trap results. A fresh reviewed pair must verify the new policy in the guest.
 
 Diskless programs under aether-development
 have a different startup and transport contract. The existing two-process

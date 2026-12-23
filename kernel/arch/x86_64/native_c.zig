@@ -432,6 +432,7 @@ var import_installed_length: usize = 0;
 var development_wc_length: usize = 0;
 var development_pair_length: usize = 0;
 var import_channel_phase: u32 = 0;
+const Entropy = @import("../../native_entropy.zig");
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
 const FsRoles = if (importEnabled()) @import("native_import_roles.zig") else @import("native_fs_roles.zig");
@@ -517,7 +518,7 @@ const State = struct {
     count: usize = 0,
     memory_cap: u64 = 0,
     development_clock_cap: if (development_clock) u64 else void = if (development_clock) 0 else {},
-    entropy_grant: @import("../../native_entropy.zig").Grant = .{},
+    entropy_grant: Entropy.Grant = .{},
     channel_cap: u64 = 0,
     channel_reply_cap: u64 = 0,
     channel_wait: @import("../../native_channel.zig").Wait = .{},
@@ -2809,7 +2810,10 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
         word(s, rsp + (words.len + 3) * 8, 0);
     }
     if (@import("build_options").native_entropy and (!combined_profile or instance == FsRoles.engine_slot)) {
-        s.entropy_grant = .{ .selector = 0x60000000 | (s.generation << 8) | (instance + 1) };
+        s.entropy_grant = .{
+            .selector = 0x60000000 | (s.generation << 8) | (instance + 1),
+            .refill_tick = if (installed_probe and combined_profile and instance == FsRoles.engine_slot) total_ticks else null,
+        };
         word(s, rsp + (words.len + 2) * 8, 0xa002);
         word(s, rsp + (words.len + 3) * 8, s.entropy_grant.selector);
         word(s, rsp + (words.len + 4) * 8, 0);
@@ -3549,7 +3553,7 @@ fn networkOperation(f: *const Frame) i64 {
     return received;
 }
 
-fn entropyError(s: *State, err: @import("../../native_entropy.zig").Failure) void {
+fn entropyError(s: *State, err: Entropy.Failure) void {
     result(s, switch (err) {
         error.Denied => -13,
         error.Closed => -9,
@@ -3574,7 +3578,7 @@ fn entropyOperation(f: *const Frame) *const Frame {
     } else if (closing) {
         s.entropy_grant.close(f.rdi) catch unreachable;
         result(s, 0);
-    } else if (f.rdx == 0 or f.rdx > 256) {
+    } else if (f.rdx == 0 or f.rdx > Entropy.max_draw) {
         result(s, -22);
     } else if (f.rsi > std.math.maxInt(u64) - f.rdx) {
         result(s, -14);
@@ -3584,15 +3588,15 @@ fn entropyOperation(f: *const Frame) *const Frame {
             result(s, -14);
             return select();
         };
-        s.entropy_grant.prepare(f.rdi, count) catch |err| {
+        const next = s.entropy_grant.afterDraw(f.rdi, count, total_ticks) catch |err| {
             entropyError(s, err);
             return select();
         };
-        var buffer: [256]u8 = undefined;
+        var buffer: [Entropy.max_draw]u8 = undefined;
         @import("entropy.zig").draw(buffer[0..count]);
         for (buffer[0..count], 0..) |value, i| byte(s, @intCast(f.rsi + i), true).?.* = value;
         @import("entropy.zig").clear(buffer[0..count]);
-        if (!@import("build_options").native_entropy_skip_quota) s.entropy_grant.complete(count);
+        if (!@import("build_options").native_entropy_skip_quota) s.entropy_grant = next;
         result(s, @intCast(count));
     }
     return select();
