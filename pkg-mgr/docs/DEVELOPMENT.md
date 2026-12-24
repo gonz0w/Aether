@@ -307,6 +307,10 @@ explicit mapping/profile/budget controls. [Contract](ORIGINS-CLOSURE.md). No pac
 execution or real SDK completeness is claimed; runtime/shared adoption stays pending.
 
 
+The normal gate includes the [offline recovery model](ORIGINS-CONSUMER.md#oc-h4-offline-recovery-model).
+Run `python3 -B tests/origins_recovery_test.py -v` for the focused resource,
+restart and rollback examples. No network or native storage is needed.
+
 ## Standards follow-up — 2026-09-07 UTC
 
 [The local test plan](TEST-PLAN.md) now defines critical-case mappings, planned
