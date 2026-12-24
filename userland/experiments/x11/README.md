@@ -625,6 +625,26 @@ threaded wait refusal. Expect socket creation, ENOENT on the initial unlink,
 then successful bind and listen. Withhold the first reply to check that
 one request exhausts the budget without a second socket creation.
 
+For #415 the installed server emits bounded numeric observations on slot 3
+through the existing eight-byte observation path. The only permitted peer
+is the manager. No request bodies, paths or identifiers are reported.
+
+| Value | Server observation |
+| --- | --- |
+| 221 | Xtrans accepted the connection |
+| 222 | Authorization succeeded and setup output is about to start |
+| 223–225 | Confirmed writes cover the eight-byte prefix, half the body and the entire setup respectively |
+| 226 | First positive request read after setup |
+| 227 | First dispatch has opcode 98 and five words, consistent with Xlib probing BIG-REQUESTS |
+| 228–229 | Confirmed writes cover 16 then 32 bytes of the first reply |
+| 230–239 | Dispatch counts 2, 4, 8 and successive powers of two through 1024 |
+| 250 | Unexpected first request shape, stop |
+
+These marks measure server progress. They cannot establish client receipt
+alone. The services observer requires 221 through 229 in order before
+Go exit zero and the normal exit tick. Exercise the observer from the
+root with `python3 -B -m unittest discover -s tests -p test_desktop_pool.py -k services_require`.
+
 Only the installed Xvfb build classifies selected FatalError formats at
 AbortServer exit, after upstream cleanup. Codes 151 and 152 mean partial
 and missing listeners, 153 screen creation, 154 poll initialization,

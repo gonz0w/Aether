@@ -179,13 +179,19 @@ def observe(role, data, complete=False):
         raise RuntimeError('invalid role or native failure')
     events = []
     writer = []
+    xmarks = 0
     for line in data[:data.rfind(b'\n') + 1].splitlines():
         if line.startswith(b'NATIVE observation '):
             match = re.fullmatch(rb'NATIVE observation slot=(\d+) generation=(\d+) offset=(\d+) byte=(\d+)', line)
             if not match:
                 raise RuntimeError('invalid observation')
             slot, generation, offset, value = map(int, match.groups())
-            if (slot, generation) != (0, 1):
+            if role == 'services' and slot == 3:
+                # Fixed setup sequence, then requests 2, 4, ... 1024.
+                if xmarks >= 19 or (generation, offset, value) != (1, 8 * xmarks, 221 + xmarks):
+                    raise RuntimeError('invalid X11 startup observation')
+                xmarks += 1
+            elif (slot, generation) != (0, 1):
                 events.append((slot, generation, offset, value))
             elif role == 'package-seed' and len(writer) < 20:
                 writer.append((offset, value))
@@ -196,6 +202,8 @@ def observe(role, data, complete=False):
         elif role == 'services' and line.startswith(b'NATIVE terminal '):
             if line != b'NATIVE terminal slot=4 generation=1 kind=1 detail=0':
                 raise RuntimeError('failed Go exchange or early desktop exit')
+            if xmarks < 9:
+                raise RuntimeError('missing X11 setup or first reply')
             events.append('exchange')
         elif line.startswith(b'NATIVE terminal '):
             if not events and line == b'NATIVE terminal slot=0 generation=1 kind=1 detail=125':

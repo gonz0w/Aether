@@ -160,6 +160,26 @@ def installed_inputs(path, pin):
     return root, manifest
 
 
+def installed_trace(server):
+    for unit, anchor, call in (
+        ('os/connection.c', 'newconn = _XSERVTransGetConnectionNumber(new_trans_conn);',
+         'extern void aether_accept(void); aether_accept();'),
+        ('dix/dispatch.c', 'lconnSetupPrefix = &connSetupPrefix;',
+         'extern void aether_setup(unsigned); aether_setup(8 + 4 * lconnSetupPrefix->length);'),
+        ('os/io.c', 'written += len;',
+         'extern void aether_written(unsigned); aether_written(len);'),
+        ('os/io.c', 'oci->bufcnt += result;',
+         'extern void aether_input(void); aether_input();'),
+        ('dix/dispatch.c', 'currentClient = client;',
+         'extern void aether_request(unsigned, unsigned); aether_request(client->majorOp, client->req_len);'),
+    ):
+        path = server / unit
+        text = path.read_text()
+        recipe.check(text.count(anchor) == 1, 'unexpected X.Org trace site ' + anchor)
+        text = text.replace(anchor, anchor + ' ' + call)
+        path.write_text(text)
+
+
 def installed_log(text):
     # Preserve AbortServer cleanup. Only classify known fatal format strings,
     # never rendered arguments, pointers or the diskless diagnostic hash.
@@ -330,6 +350,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                     text=text[:brace+1]+'\n    unsigned hash=0; for(unsigned i=0;i<64 && f[i];++i) hash=hash*33+(unsigned char)f[i]; aether_stage(32768+(hash&32767));'+text[brace+1:]
                 path.write_text(text)
         if installed_manifest:
+            installed_trace(server)
             # The authenticated Owner owns the display namespace. Xtrans must
             # not try to create or inspect a host-like temporary directory.
             transport = generated / 'X11/Xtrans/Xtranssock.c'
@@ -440,7 +461,8 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             if installed_manifest:
                 installed_inputs(installed_manifest, installed_sha)
                 recipe.check('__wrap_main' in linked_map and 'aefd_startup_native' in linked_map, 'missing installed startup')
-                for symbol in ('__wrap_sysconf', 'aether_fatal_status'):
+                for symbol in ('__wrap_sysconf', 'aether_fatal_status', 'aether_accept', 'aether_setup',
+                               'aether_input', 'aether_request', 'aether_written', 'aether_ipc_mark'):
                     recipe.check(re.search(r'\b' + symbol + r'$', linked_map, re.M),
                                  'missing installed Xvfb hook ' + symbol)
                 RECEIPT['launch_abi'] = 'aether-installed-af-unix-v1'

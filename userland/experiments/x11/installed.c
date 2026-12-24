@@ -20,6 +20,60 @@ void aether_stage(unsigned stage)
     (void)stage;
     if (installed_tls != 17) __builtin_trap();
 }
+/* Only the manager can connect. Observe the first connection on the
+ * dispatch thread. Count confirmed Xtrans writes, never buffered intent.
+ * No message contents, handles or timestamps cross the existing mark ABI. */
+void aether_ipc_mark(unsigned char);
+static unsigned phase, total, written, requests;
+static void advance(void)
+{
+    aether_ipc_mark(221 + phase++);
+}
+void aether_accept(void)
+{
+    if (!phase) advance();
+}
+void aether_setup(unsigned bytes)
+{
+    if (phase != 1) return;
+    total = bytes;
+    advance();
+}
+void aether_written(unsigned bytes)
+{
+    if (phase >= 2 && phase <= 4) {
+        written += bytes;
+        if (phase == 2 && written >= 8) advance();
+        if (phase == 3 && written >= 8 + (total - 8) / 2) advance();
+        if (phase == 4 && written == total) advance();
+    } else if (phase == 7 || phase == 8) {
+        written += bytes;
+        if (phase == 7 && written >= 16) advance();
+        if (phase == 8 && written == 32) advance();
+    }
+}
+void aether_input(void)
+{
+    if (phase == 5) advance();
+}
+void aether_request(unsigned opcode, unsigned words)
+{
+    if (phase == 6) {
+        /* Xlib probes BIG-REQUESTS with a 20-byte QueryExtension. */
+        if (opcode != 98 || words != 5) {
+            aether_ipc_mark(250);
+            phase = 20;
+            requests = 1024;
+            return;
+        }
+        written = 0;
+        requests = 1;
+        advance();
+    } else if (phase >= 9 && requests < 1024) {
+        ++requests;
+        if (!(requests & (requests - 1))) advance();
+    }
+}
 /* Only the installed server uses these nonzero AbortServer statuses. */
 int aether_fatal_status(const char *format)
 {

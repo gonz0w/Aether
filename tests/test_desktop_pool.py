@@ -121,6 +121,16 @@ class Persistent(TestCase):
     def test_services_require_successful_live_exchange(self):
         done = b'NATIVE terminal slot=4 generation=1 kind=1 detail=0\n'
         ticks = b'NATIVE desktop exit slot=4 ticks=123\n'
+        setup = b''.join(f'NATIVE observation slot=3 generation=1 offset={8*i} byte={221+i}\n'.encode()
+                         for i in range(9))
+        more = b'NATIVE observation slot=3 generation=1 offset=72 byte=230\n'
+        self.assertFalse(pool.observe('services', setup))
+        for bad in (b'', setup.rsplit(b'NATIVE', 1)[0], setup.replace(b'byte=227', b'byte=250'),
+                    setup.replace(b'slot=3', b'slot=1'), setup + setup, setup + more + more):
+            with self.assertRaises(RuntimeError):
+                pool.observe('services', bad + done + ticks, True)
+        self.assertTrue(pool.observe('services', setup + more + done + ticks, True))
+        done = setup + done
         self.assertFalse(pool.observe('services', done))
         self.assertTrue(pool.observe('services', done + ticks, True))
         for data in (ticks, done, done + done + ticks, done.replace(b'detail=0', b'detail=74'),

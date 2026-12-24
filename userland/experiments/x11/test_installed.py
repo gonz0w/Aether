@@ -106,8 +106,29 @@ FatalError(const char *f, ...)
                             server.installed_log(source) + """
 long __real_sysconf(int name) { assert(name == _SC_PAGESIZE); return 4096; }
 int aether_runtime_init(void) { return 0; }
+static unsigned marks;
+void aether_ipc_mark(unsigned char m) { assert(m == 221 + marks++); }
 int dix_main(int argc, char **argv, char **env) { return 0; }
 int main(void) {
+    aether_accept();
+    aether_accept();
+    aether_setup(72);
+    aether_written(8);
+    aether_written(16);
+    assert(marks == 3);
+    aether_written(16);
+    aether_written(16);
+    assert(marks == 4);
+    aether_written(16);
+    aether_input();
+    aether_input();
+    aether_request(98, 5);
+    aether_written(16);
+    assert(marks == 8);
+    aether_written(16);
+    assert(marks == 9);
+    for (unsigned i = 0; i < 2048; ++i) aether_request(55, 4);
+    assert(marks == 19);
     assert(__wrap_sysconf(_SC_OPEN_MAX) == 32);
     assert(__wrap_sysconf(_SC_PAGESIZE) == 4096);
     AbortServer();

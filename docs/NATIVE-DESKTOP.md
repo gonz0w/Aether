@@ -538,7 +538,7 @@ without unpacking the source trees.
 ```sh
 ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
 RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
-RECEIPT_SHA=02118506405c584e5ca6c9ce4f599ba344ead19609ea75184376ba638bd778a9
+RECEIPT_SHA=c6615386bfe71864e5b93dff67ddaf0bfddfc9921c01da437637c30b30fc06d3
 python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
   --xserver userland/build/xvfb-installed/Xvfb.elf \
