@@ -639,6 +639,10 @@ hashes, package identities and pristine media before separately authorizing
 Only the `package-seed` guest uses `-Dnative-desktop-package-seed=true`
 with the installed probe. Its ceiling is 1,500 seconds and 150,000 ticks.
 The cold reader and other installed roles retain 180 seconds and 18,000 ticks.
+For package-seed, package-cold and services, both wall and monotonic time
+must stay below the role limit from attempt creation through QEMU stop
+and final serial validation. The result records both elapsed times in
+nanoseconds. A late marker cannot authorize a cold boot.
 The writer retires each create and chunk write separately. Slot zero reports
 one advisory observation per 32 completed entries (byte 1 through 15)
 and byte 255 for the final entry, at most 16 observations. These cannot

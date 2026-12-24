@@ -765,7 +765,18 @@ def boot(directory, expected, *, role=None, installed=False):
             raise ValueError('boot output already exists: ' + str(path))
     # Consume even failed launches. A later reviewed candidate needs fresh output.
     with (directory / 'attempt.json').open('x') as stream:
-        json.dump({'sha256': expected, 'started_unix_ns': time.time_ns()}, stream)
+        started = time.time_ns()
+        steady = time.monotonic_ns()
+        json.dump({'sha256': expected, 'started_unix_ns': started}, stream)
+
+    # Wall time includes host sleep. Never let a clock gap admit a late
+    # package export or advance from a timed-out seed to the cold reader.
+    packaged = role in ('package-seed', 'package-cold', 'services')
+    limit = seconds * 10**9
+
+    def expired(wall_ns, monotonic_ns):
+        return not (0 <= wall_ns - started < limit and 0 <= monotonic_ns - steady < limit)
+
     shutil.copyfile(directory / 'vars-seed.fd', variables)
     command = ['qemu-system-x86_64', '-machine', 'pc-q35-11.1', '-accel', 'tcg',
                '-cpu', 'qemu64', '-smp', '1', '-m', str(record['ram_mib']) + 'M',
@@ -794,13 +805,15 @@ def boot(directory, expected, *, role=None, installed=False):
                     if serial.exists() and serial.stat().st_size > LIMIT:
                         raise RuntimeError('guest serial exceeded output bound')
                     data = serial.read_bytes() if serial.exists() else b''
+                    if packaged and expired(time.time_ns(), time.monotonic_ns()):
+                        raise TimeoutError(f'guest exceeded {seconds} seconds')
                     if observer(data):
                         break
                     if log.stat().st_size > LIMIT:
                         raise RuntimeError('QEMU diagnostics exceeded output bound')
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited before completion')
-                    if time.monotonic() >= deadline:
+                    if not packaged and time.monotonic() >= deadline:
                         raise TimeoutError(f'guest exceeded {seconds} seconds')
                     time.sleep(0.1)
             finally:
@@ -812,10 +825,18 @@ def boot(directory, expected, *, role=None, installed=False):
         observer(serial.read_bytes(), complete=True)
         outcome = 'pass'
     finally:
-        (directory / 'result.json').write_bytes(packed({'outcome': outcome,
-            'sha256': expected, 'ram_mib': record['ram_mib'],
-            'serial_sha256': digest(serial) if serial.is_file() else None,
-            'finished_unix_ns': time.time_ns()}))
+        finished = time.time_ns()
+        result = {'outcome': outcome, 'sha256': expected, 'ram_mib': record['ram_mib'],
+                  'serial_sha256': digest(serial) if serial.is_file() else None,
+                  'finished_unix_ns': finished}
+        if packaged:
+            end = time.monotonic_ns()
+            result.update(elapsed_wall_ns=finished - started, elapsed_monotonic_ns=end - steady)
+            if expired(finished, end):
+                result['outcome'] = 'failed'
+        (directory / 'result.json').write_bytes(packed(result))
+    if result['outcome'] != 'pass':
+        raise TimeoutError(f'guest exceeded {seconds} seconds')
     print('PASS desktop VM observations, QEMU stopped and reaped')
 
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Persistent desktop admission and lifecycle controls. No guest runs."""
 import hashlib
+import json
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -206,6 +207,33 @@ class Persistent(TestCase):
                     vm.compile_guest(Path('unused'), 512, {}, {}, {}, False, role, installed=True)
                 self.assertEqual('-Dnative-desktop-package-seed=true' in build.call_args.args[0],
                                  role == 'package-seed')
+
+    def test_package_success_cannot_outrun_deadline(self):
+        second = 10**9
+        for wall, steady, final in [(1500, 1, 1500), (1, 1500, 1), (1499, 1, 1500), (1499, 1499, 1499)]:
+            with self.subTest(wall=wall, steady=steady, final=final), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'vars-seed.fd').write_bytes(b'fixture')
+                (root / 'serial.log.fixture').write_bytes(b''.join(trace('package-seed')))
+
+                def launch(*args, **kwargs):
+                    (root / 'serial.log.fixture').rename(root / 'serial.log')
+
+                with patch.object(vm, 'validate', return_value={'ram_mib': 512}), \
+                     patch.object(vm.subprocess, 'Popen', side_effect=launch), \
+                     patch.object(vm, 'stop') as stop, \
+                     patch.object(vm.time, 'time_ns', side_effect=[0, wall * second, final * second]), \
+                     patch.object(vm.time, 'monotonic_ns', side_effect=[0, steady * second, steady * second]):
+                    if max(final, steady) >= 1500:
+                        with self.assertRaises(TimeoutError):
+                            vm.boot(root, 'fixture', role='package-seed', installed=True)
+                    else:
+                        vm.boot(root, 'fixture', role='package-seed', installed=True)
+                    stop.assert_called_once()
+                result = json.loads((root / 'result.json').read_bytes())
+                self.assertEqual(result['outcome'], 'pass' if max(final, steady) < 1500 else 'failed')
+                self.assertEqual(result['elapsed_monotonic_ns'], steady * second)
+                self.assertEqual(result['elapsed_wall_ns'], final * second)
 
     def test_installed_budget_is_profile_bound(self):
         for role in (None, *pool.ROLES):
