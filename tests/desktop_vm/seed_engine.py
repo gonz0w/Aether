@@ -33,7 +33,32 @@ DRAW_FAILURE = (
         }""")
 
 
-def build(deps, source, extra_objects, output, run_build, env, *, package_seed=False):
+# Pinned v3 backend after the AF07 diagnostic instrumentation. Apply only
+# to the private generated copy shared by the installed package pair.
+ENGINE_ADMISSION = (
+    'db7279e5db84b1c917bc3a65c3c722c304f140c63c4b871d749e786526377aa5',
+    """    if ((long)op < 0 || (r8 != 8192 && r8 != 128))
+        return ENOTSUP;
+    capacity = r8 == 8192 ? 82 : 2;""",
+    """    if ((long)op < 0)
+        return ENOTSUP;
+    switch (r8) {
+    case 128:
+        capacity = 2;
+        break;
+    case 8192:
+    case 16384:
+    case 32768:
+    case 65536:
+    case 131072:
+        capacity = 82;
+        break;
+    default:
+        return ENOTSUP;
+    }""")
+
+
+def build(deps, source, extra_objects, output, run_build, env, *, package_seed=False, package_tree=False):
     """Link an isolated desktop engine. The supplied provider owns aether_seed_desktop.
 
     All generated source and intermediates stay under the new output directory.
@@ -85,6 +110,7 @@ def build(deps, source, extra_objects, output, run_build, env, *, package_seed=F
         shutil.copyfile(ROOT / 'scripts/openzfs_elapsed.py',
                         view / 'scripts/openzfs_elapsed.py')
         options = dict(source=str(source), objects=list(map(str, objects)),
+                       admission=ENGINE_ADMISSION if package_tree else None,
                        draw_failure=DRAW_FAILURE if package_seed else None,
                        historical_sources=pins, route_sha256=hashlib.sha256(
                            (ROOT / 'scripts/openzfs_elapsed.py').read_bytes()).hexdigest(),
@@ -127,6 +153,14 @@ def command(argv,log,rejection=None):
   if options['objects']:
    lifetime.write_text(text.replace('expected > 4096','expected > 524288'))
   patched=True
+ backend=root/'base/diagnostic/failure-runtime-checkout/build/runtime/backend.c'
+ if options['admission'] and args[-4:]==['-c',str(backend),'-o',str(backend.with_suffix('.o'))]:
+  pin,old,new=options['admission']
+  if sha(backend)!=pin or backend.read_text().count(old)!=1:
+   raise ValueError('installed filesystem runtime input changed')
+  backend.write_text(backend.read_text().replace(old,new))
+  selected[str(backend)]=sha(backend)
+  record['runtime_admission']={'original':pin,'selected':sha(backend)}
  if options['draw_failure'] and args[-1:]==[str(root/'base/port/kernel.c-selected.o')]:
   kernel=root/'base/port/kernel.c'
   old,new=options['draw_failure']
@@ -171,6 +205,8 @@ def command(argv,log,rejection=None):
 try:
  preparation=launch.metadata.prepare_engine(root/'base',command,tools)
  launch.compose(root/'base',preparation,owner,work,destination,command,record)
+ if options['admission'] and 'runtime_admission' not in record:
+  raise ValueError('installed filesystem runtime admission absent')
  if options['draw_failure'] and record.get('package_draw_site')!=29:
   raise ValueError('package entropy diagnostic absent')
  if not patched:raise ValueError('seed retirement specialization absent')

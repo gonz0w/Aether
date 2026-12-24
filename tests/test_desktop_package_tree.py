@@ -77,6 +77,37 @@ class PackageTree(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cold reader'):
             package_tree.link(self.work, None, None, None, None, cold=True, package_seed=True)
 
+    def test_installed_runtime_admission(self):
+        import subprocess
+        from desktop_vm.seed_engine import ENGINE_ADMISSION
+
+        # Exercise the exact generated decision with synthetic query results.
+        _, _, decision = ENGINE_ADMISSION
+        source = self.work / 'admission.c'
+        program = self.work / 'admission'
+        source.write_text("""
+#include <errno.h>
+static unsigned capacity;
+static int admit(unsigned long op, unsigned long r8) {
+""" + decision + """
+    return 0;
+}
+int main(void) {
+    const unsigned long sizes[] = {128, 8192, 16384, 32768, 65536, 131072};
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned long n = sizes[i];
+        if (admit(0, n) || capacity != (i ? 82u : 2u)) return 1;
+        capacity = 0;
+        if (admit(-1UL, n) != ENOTSUP || admit(1, n-1) != ENOTSUP ||
+            admit(1, n+1) != ENOTSUP || capacity) return 2;
+    }
+    return admit(1, 0) != ENOTSUP || admit(1, 8192UL + (1UL << 32)) != ENOTSUP;
+}
+""")
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', str(source), '-o', str(program)],
+                       check=True, timeout=30)
+        subprocess.run([str(program)], check=True, timeout=5)
+
     def test_writer_entropy_draw(self):
         import subprocess
         from test_openzfs_entropy import OWNED, PREFIX, PROVIDER

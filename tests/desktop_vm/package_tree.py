@@ -123,7 +123,8 @@ def link(work, files, deps, run_build, env, *, cold, package_seed=False):
         run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-c',
                    str(work / 'images.s'), '-o', str(objects[0])], work, 'pack', env)
     output = work / 'filesystem.elf'
-    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env, package_seed=package_seed)
+    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env,
+                      package_seed=package_seed, package_tree=True)
     engine = output.read_bytes()
     if not cold:
         for part in work.glob('desktop_*_[0-9]*'):

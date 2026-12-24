@@ -626,6 +626,13 @@ python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
   --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
 ```
 
+Both package engines specialize the generated AF07 runtime after verifying
+the instrumented v3 backend hash. The engine accepts 8,192, 16,384, 32,768,
+65,536 or 131,072 pages with the same 82 thread slots. The 128-page role
+retains two slots. Other counts and failed queries are rejected. Compare
+the original and selected `runtime_admission` hashes in both build receipts.
+The archived runtime and desktop application thread path stay unchanged.
+
 Review both candidate manifests, the writer and reader hashes, supervisor
 hashes, package identities and pristine media before separately authorizing
 `python3 -B tests/check_desktop_vm.py --boot-pool "$NEW_DIR" --sha256 "$PAIR_SHA"`.
