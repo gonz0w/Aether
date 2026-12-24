@@ -3,7 +3,7 @@
   "manifest_sha256": "626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd",
   "files": {
     "installed/FvwmMFL": "252f50c938c02f3074e5ab84eaf012f800767a53d49967722ae097c4f1686e0c",
-    "installed/Xvfb": "c10b48ffd6130c7822caae13abbbf9661519e48985a0682b7a05802b5961fb9f",
+    "installed/Xvfb": "d3ed7009adce16ac6b0279e59ba2479deccb8d61263f44817bec8724778c1f83",
     "installed/fvwm3": "3dbe46d50ef9d6706dfdf1351447d4abd98883b45e8b32138377ea8e341f33e2",
     "installed/go-command-client": "f72984031adc095ff8573adc46a17bfe535641bc7cd2f8023635e88b37eb5058",
     "notices/aether/COPYRIGHT.musl": "b870108ec5e7790e9f9919064f1b9421d62d5f9b0e6c230c6adf7ea2da62e97b",

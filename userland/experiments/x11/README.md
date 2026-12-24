@@ -595,6 +595,19 @@ and source notices. No fixed-address diskless allocator, private clock token
 or diskless stream transport is linked. Keep the notices alongside the Origins
 package payload. The installed build and diskless flags cannot be combined.
 
+The installed Xtrans listener checks its new descriptor against
+`sysconf(_SC_OPEN_MAX)` before bind. Xvfb supplies 32 for this query to
+cover the existing socket range 16 through 31. Other queries go to libc.
+The target does not implement the rlimit calls used by musl for this query.
+
+Only the installed Xvfb build classifies selected FatalError formats at
+AbortServer exit, after upstream cleanup. Codes 151 and 152 mean partial
+and missing listeners, 153 screen creation, 154 poll initialization,
+155 and 156 default text and cursor fonts, 157 and 158 event queue and
+store, 159 screen bookkeeping, 160 allocation, 161 core devices,
+162 XTest and 163 server client creation. Other aborts retain status 1.
+No formatted messages or arguments cross the service boundary.
+
 For the application admission check, copy the resulting ELF to
 zig-out/installed/Xvfb and run the following focused controls.
 

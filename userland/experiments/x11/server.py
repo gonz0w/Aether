@@ -139,7 +139,7 @@ def adapter_inputs(path, pin):
     return root, manifest
 
 
-INSTALLED_WRAPS = ('main','_exit','__aether_io','read','write','close','readv','writev',
+INSTALLED_WRAPS = ('sysconf','main','_exit','__aether_io','read','write','close','readv','writev',
     'socket','socketpair','bind','listen','connect','accept','accept4','send','recv',
     'sendto','recvfrom','poll','ppoll','getsockopt','setsockopt','ioctl','stat','lstat',
     'chmod','unlink')
@@ -158,6 +158,20 @@ def installed_inputs(path, pin):
         recipe.check(not Path(name).is_absolute() and '..' not in Path(name).parts, 'unsafe installed path')
         recipe.verify(root / name, digest)
     return root, manifest
+
+
+def installed_log(text):
+    # Preserve AbortServer cleanup. Only classify known fatal format strings,
+    # never rendered arguments, pointers or the diskless diagnostic hash.
+    abort = 'void\nAbortServer(void)\n{'
+    fatal = 'FatalError(const char *f, ...)\n{'
+    recipe.check(text.count(abort) == text.count(fatal) == text.count('exit(1);') == 1
+                 and text.index(abort) < text.index('exit(1);') < text.index(fatal),
+                 'unexpected X.Org abort path')
+    return (text.replace(abort, 'static int aether_status = 1;\n' + abort)
+            .replace('exit(1);', 'exit(aether_status);')
+            .replace(fatal, fatal + '\n    extern int aether_fatal_status(const char *);'
+                     '\n    aether_status = aether_fatal_status(f);'))
 
 
 def inspect_runtime_tls(image):
@@ -309,7 +323,9 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 at=text.index('\n'+start)
                 brace=text.index('{',at)
                 text=text[:brace+1]+'\n    extern void aether_stage(unsigned); aether_stage('+str(stage_id)+');'+text[brace+1:]
-                if stage_id == 120:
+                if stage_id == 120 and installed_manifest:
+                    text = installed_log(text)
+                elif stage_id == 120:
                     brace=text.index(';',text.index('aether_stage(120)'))
                     text=text[:brace+1]+'\n    unsigned hash=0; for(unsigned i=0;i<64 && f[i];++i) hash=hash*33+(unsigned char)f[i]; aether_stage(32768+(hash&32767));'+text[brace+1:]
                 path.write_text(text)
@@ -424,6 +440,9 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             if installed_manifest:
                 installed_inputs(installed_manifest, installed_sha)
                 recipe.check('__wrap_main' in linked_map and 'aefd_startup_native' in linked_map, 'missing installed startup')
+                for symbol in ('__wrap_sysconf', 'aether_fatal_status'):
+                    recipe.check(re.search(r'\b' + symbol + r'$', linked_map, re.M),
+                                 'missing installed Xvfb hook ' + symbol)
                 RECEIPT['launch_abi'] = 'aether-installed-af-unix-v1'
                 RECEIPT['runtime'] = json.loads((runtime / 'build.json').read_text())
             inspect_transport(image, tools['objdump'], run)

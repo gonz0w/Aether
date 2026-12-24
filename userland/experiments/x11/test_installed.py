@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -14,6 +15,57 @@ spec.loader.exec_module(server)
 
 
 class Installed(unittest.TestCase):
+    def test_abort_preserves_cleanup_and_distinguishes_failures(self):
+        # Exercise the actual installed entry hooks against a minimal log.c.
+        source = """
+#include <assert.h>
+#include <stdlib.h>
+static int cleaned, result;
+static void finish(int status) { assert(cleaned); result = status; }
+#define exit finish
+void
+AbortServer(void)
+{
+    cleaned = 1;
+    exit(1);
+}
+void
+FatalError(const char *f, ...)
+{
+    AbortServer();
+}
+"""
+        with self.assertRaises(ValueError):
+            server.installed_log(source.replace('exit(1)', 'exit(2)'))
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            (work / 'embedded-keymap.h').write_text('static unsigned char aether_keymap[1];')
+            code = work / 'check.c'
+            code.write_text('#define main server_entry\n#include "installed.c"\n#undef main\n' +
+                            server.installed_log(source) + """
+long __real_sysconf(int name) { assert(name == _SC_PAGESIZE); return 4096; }
+int aether_runtime_init(void) { return 0; }
+int dix_main(int argc, char **argv, char **env) { return 0; }
+int main(void) {
+    assert(__wrap_sysconf(_SC_OPEN_MAX) == 32);
+    assert(__wrap_sysconf(_SC_PAGESIZE) == 4096);
+    AbortServer();
+    assert(result == 1);
+    cleaned = 0;
+    FatalError("Failed to establish all listening sockets");
+    assert(result == 151);
+    FatalError("Cannot establish any listening sockets - Make sure an X server isn't already running");
+    assert(result == 152);
+    FatalError("Couldn't add screen %d", 0);
+    assert(result == 153);
+    FatalError("unknown %s", "private");
+    assert(result == 1);
+}
+""")
+            subprocess.run(['cc', '-std=c11', '-I', HERE, '-I', work, code, '-o', work / 'test'],
+                           check=True, timeout=30)
+            subprocess.run([work / 'test'], check=True, timeout=10)
+
     def test_installed_archive_and_abi_are_mandatory(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
