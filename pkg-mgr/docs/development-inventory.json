@@ -279,7 +279,7 @@
         "tests/origins-closure-cases.py"
       ],
       "oracle": "Malformed metadata rejects before extraction; exact digests and advisory records; 71 deterministic source-key/order/value mutations with exact diagnostics and unchanged target bytes; eight hash-tool failures preserve input bytes, clean temporary files and stop before signer invocation; OC-H1 exact pinned exporter bytes and semantic corruption/size failures, failed-export consumer gate and unchanged private state; OC-H2 bounded canonical inert JSON inspection, exact negative diagnostics and no admission/state effects; OC-H3 pinned local selection/release/source/SDK/evidence declared-closure graph and object validation",
-      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
+      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; resource accounting and recovery criteria proposed only, source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
     },
     {
       "id": "native",

@@ -1,6 +1,7 @@
 # Aether-origins consumer boundary
 
-Status: pkg-mgr engineering review and proposed experiment, 2026-09-06.
+Original review dated 2026-09-06. See the
+[resource and recovery proposal](#resource-and-recovery-contract-for-a-future-consumer) for the current contract review.
 The OC-H1 host byte fixture below is implemented; no runtime source adapter, fresh
 eligibility, base admission or shared-profile acceptance is established. Original work: SPDX-License-Identifier: BSD-2-Clause.
 Exact reviewed inputs and validation are retained in
@@ -18,7 +19,8 @@ in Aether-standards. Published Foundations/Distribution bytes are unchanged.
 The OR-02 proposal is directionally compatible with the shell/make baseline, but
 requires changes/clarification before a source package can be admitted. This is an
 agent-authored consumer review, not independent reviewer sign-off, origins agreement
-or maintainer release approval. No message or change was sent to a sibling project.
+or maintainer release approval. The 2026-09-06 review did not send a
+message or change to a sibling project.
 
 ## Findings requiring disposition
 
@@ -26,7 +28,7 @@ or maintainer release approval. No message or change was sent to a sibling proje
 | --- | --- | --- |
 | OC-01 | origins-source-v1 uses namespace/name; mk/check-root.sh rejects slash in PKGNAME | Keep repository identity and package ID intact. Define an explicit collision-checked mapping to local package names and bind it to local selection policy. Never silently strip namespaces. Initially test one explicitly mapped package; competing mappings reject. |
 | OC-02 | Logical paths use lowercase tokens only; Makefile, LICENSE and uppercase upstream paths cannot be represented directly | Define whether paths are virtual input labels or preserved materialization paths. If labels, provide explicit reviewed mapping; if paths, revise the grammar and collision rules. Do not lowercase signed paths. Test case-distinct names on the selected filesystem; reject unsupported materialization. |
-| OC-03 | Record object references permit 1 GiB, but OR-03 and the restricted TUF probe permit 16 MiB | First byte-handoff profile is capped at 16,777,216 bytes per object. Check signed size before transfer. Larger inputs are unsupported, not chunked/truncated or silently fetched elsewhere. Measure actual SDK/source closure before raising limits. |
+| OC-03 | Source descriptions can exceed the consumer transfer limit | First byte-handoff profile is capped at 16,777,216 bytes per object. Check signed size before transfer. Larger inputs are unsupported, not chunked/truncated or silently fetched elsewhere. Measure actual SDK/source closure before raising limits. |
 | OC-04 | Dependencies are unique by package and have one build/target role | Clarify same package needed in both roles, host tools versus code-generation target, and cross-toolchain identity. First fixture has no dependencies; it cannot qualify the general graph. Reject conflicting role/identity descriptions rather than dropping one. |
 | OC-05 | Release-map, SDK, target-profile and review/evidence schemas remain opaque | Agree exact versioned inert formats, traversal/bounds, signed target bindings and userland selection evidence. Matching opaque hashes alone cannot establish complete closure or target support. |
 | OC-06 | Input records have no materialization-mode or entry-point invocation policy; pkg-mgr recipes/helpers can run arbitrary code | Specify private tree layout, modes and explicit helper invocation before executing recipes. Do not transfer store mode 0400 into installed-file metadata or add executable permissions implicitly. Require pinned shared helpers and separately authorized execution. |
@@ -102,6 +104,116 @@ not publish eligibility, execute recipes, change installed records/world, delete
 payload or activate services. Unknown delivery requires reinspection, not assumed
 success. Existing pending replacement guards remain unchanged.
 
+## Resource and recovery contract for a future consumer
+
+[Review scope for #458](https://github.com/gonz0w/Aether/issues/458).
+These are proposed acceptance conditions for OC-03, OC-07 and OC-08.
+The host fixtures grant no fresh eligibility. Keep their limits unchanged.
+[Source inspection](ORIGINS-SOURCE-INSPECTION.md) can describe an object
+that the [closure fixture](ORIGINS-CLOSURE.md) refuses to transfer. OC-H3
+allows at most 16,777,216 bytes per object and 1,048,576 per metadata
+record. Its 256 distinct objects share a 32 MiB total. A separate
+64 MiB read budget charges the declared size plus one for each object
+read, even on repeat. These local inspection limits do not define network
+allowances. A larger producer limit cannot raise them. Refuse an
+unsupported selection before payload transfer. Never split it to make it fit.
+
+### Account before requesting bytes
+
+Use one writer for the trust store. Bind each attempt to its repository,
+enrollment, policy generation and selection. Reject a second writer or
+changed generation. Require explicit finite limits from the local owner
+before the first request. Missing limits or an unavailable verifier block
+fresh use. A mirror cannot supply larger allowances.
+
+1. Bound each metadata role, total metadata bytes, payload bytes, all
+   response bodies combined, request count and retries. Include probes,
+   rotations, redirects if allowed, and failed transfers. Bound time and
+   decoded size separately. Reject unsupported delegation before lookup.
+   Count root advances from the enrolled baseline across restarts.
+   Refuse fresh use at exhaustion. Increasing the budget or replacing
+   the baseline requires explicit owner review with history preserved.
+2. Check each signed length against its object limit and every applicable
+   remaining allowance **before** the request. For unknown metadata lengths
+   use the smallest remaining applicable bound as the stream ceiling.
+   Enforce limits while reading, before caching or expanding bytes.
+   An oversize response fails even if its prefix is valid. When an
+   exact fit requires an extra read to establish end of input, budget
+   that probe too or reject if completion cannot be established.
+3. Validate the complete selected graph before payload requests. Sum
+   missing objects once by digest after checking all referenced lengths
+   agree. Keep every consumer and role binding. Omit a cached object from
+   the transfer estimate only after rechecking its length and digest.
+   Reject arithmetic overflow and any cost greater than the remaining
+   budget before subtracting it.
+4. Reserve the maximum permitted charge before each request. Count actual
+   bytes even on failure. Release unused credit only after accounting is
+   certain. A retry must still fit the entire remaining plan. After a crash
+   charge outstanding reservations in full or stop if accounting is unknown.
+   Restart cannot open a fresh allowance for the same operation.
+
+Reserve disk space separately on each affected filesystem. Include the
+peak overlap of temporary downloads, verified copies, store writes, pending
+trust records, history and diagnostics. Deduct outstanding reservations and
+the owner's free-space reserve from available capacity. Do not subtract
+existing files twice. Retained failures occupy space until authorized
+cleanup. Stop before the next write on insufficient space, failed allocation
+or unknown capacity. Never reclaim trust history to finish a download.
+Extraction, building and installation require their own budgets and grants.
+
+### Commit and resume
+
+1. Before effects, reconcile any pending attempt against the last durable
+   generation and independent recovery authority. Record and flush intent,
+   including the prior generation and outstanding reservations. If writer
+   exclusion, durable ordering or the recovery check is unavailable, stop.
+2. As authenticated metadata advances, persist each required floor before
+   depending on it. Bind root history, role versions and identities,
+   repository, policy generation and trusted time to the new generation.
+   Reject a different identity at an already accepted role version. Preserve
+   advances even if a later role, object or final time check fails.
+   A role floor records a minimum acceptable version. It does not
+   authorize combining metadata from different snapshots.
+3. Flush referenced data before publishing the generation that names it.
+   Require atomic publication and durable confirmation of the new reference
+   and its containing storage. Reconcile with independent rollback protection
+   before clearing intent. A rename alone cannot establish durability.
+4. Before returning eligibility, recheck the committed generation, selected
+   snapshot, closure, withdrawal status and time evidence. Reject a lower
+   bound below the retained time floor or an upper bound at or beyond any
+   required expiry. Bind the time floor to the greatest authenticated
+   lower bound accepted so far. Preserve advances on refusal. Recheck
+   at use and reject stale evidence under the owner's age policy.
+   No success marker in the cache can substitute for these checks.
+
+After interruption, resume only from a confirmed generation with intact
+references and no missing advances. If publication is uncertain, preserve
+both candidates and intent, block fresh use and obtain independent recovery
+evidence. Do the same for missing, corrupt or restored history. A backup of
+the same disk cannot prove that it is current. Never reset enrollment,
+silently select the older generation or infer success from cached bytes.
+
+### Acceptance examples
+
+These small numbers illustrate boundaries only. They set no runtime limits.
+Every refusal withholds fresh eligibility and leaves installed state,
+execution and activation untouched. Retain any newer authenticated floors.
+
+| Given | Required result |
+| --- | --- |
+| Two references to the same verified identity need one missing 8-byte object and 8 payload bytes remain | One exactly framed transfer fits. Conflicting lengths reject before transfer. |
+| A 12-byte allowance covers 4 metadata bytes and 8 payload bytes | Exact fit with known framing. A further metadata byte leaves only 7 for the payload. Refuse the 8-byte request. |
+| A failed attempt consumes 3 of 10 payload bytes | Only 7 remain. Refuse an 8-byte retry, including after restart. |
+| Two simultaneous 8-byte copies and a 2-byte reserve share a volume with no other costs | 18 free bytes fit. 17 fail. Spare bytes on another volume cannot cover the deficit. |
+| Another writer starts, a flush fails or the process stops on either side of publication | Exclude the competing writer. Reopen and reconcile the durable state before new work. Unknown commit blocks fresh use. |
+| A restored backup has role version 6 and the independent checkpoint records 7 | Reject 6, even with a valid signature. Missing independent evidence also blocks recovery. |
+| Time regresses or the uncertainty interval reaches expiry during transfer | Refuse use of the downloaded object. Retain the newer authenticated history. |
+
+Before implementation, owners must agree the numeric budgets, trusted clock
+and uncertainty policy, verifier and role policy, storage guarantees and
+independent checkpoint authority. Require fault and restart evidence on the
+chosen storage before claiming native recovery. Host examples do not supply it.
+
 ## First bounded experiment: OC-H1
 
 Implemented host fixture: offline byte handoff only, with explicit host fixture
@@ -146,12 +258,10 @@ binary transport or recovery contracts. Source distribution is the current origi
 scope; existing binary evidence stays intact. No solver, daemon, deletion, native
 installation or broad overlay support is opened by this review.
 
-OC-H1 now passes 13 host cases. Next pkg-mgr work is the bounded inert source-record
-inspection contract/parser, after OC-01–06 format disposition; strict eligibility
-separately needs OC-07–08 trust/recovery agreement. Origins and standards owners can use the findings above
-for OR-02/04 revision; userland supplies actual admission/closure evidence. Those are
-pending handoffs, not instructions already delivered or accepted. Native shell,
-filesystem and target admission remain separate release blockers.
+OC-H1 covers byte handoff. OC-H2 and OC-H3 separately cover inert
+inspection and synthetic closure review. Strict eligibility still needs
+owner agreement and implementation evidence for the contract above.
+Native shell, filesystem and target admission remain separate release blockers.
 
 ## OC-H1 execution checkpoint
 
