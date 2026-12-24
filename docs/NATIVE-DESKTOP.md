@@ -33,14 +33,41 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
 
 The kernel validates the complete boot memory map and collects page-aligned
 usable ranges above 1 MiB, including fragmented memory above 4 GiB. The
-supervisor reserves 128 contiguous pages, and the engine reserves 8,192 pages
-across the usable ranges. Half the remaining pages are retained as system
+supervisor reserves 128 contiguous pages. The ordinary desktop probe
+reserves 8,192 engine pages across the usable ranges. The installed desktop
+sizes the filesystem service from the remaining usable pages as shown below. Half the remaining pages are retained as system
 headroom. Application frames, ledgers and page tables share the other half.
 The former fixed 40,960-frame application ceiling no longer applies. The
 supervisor mappings and metadata share an architectural 512 GiB virtual window.
 Application capacity is derived from usable RAM and ranges from 7 to 126
 processes. Slots 0 and 6 remain reserved for the engine and supervisor.
 Applications share the pool, with no guaranteed per-slot share. The host loader fixture uses 45,500 frames.
+
+The installed profile uses these thresholds after the supervisor reservation.
+They allow for boot files, firmware and reserved regions below nominal RAM.
+The package writer and cold reader use the same rule.
+
+| Usable memory | Engine budget, including its image |
+| --- | --- |
+| Below 384 MiB | 32 MiB |
+| 384 MiB to below 3 GiB | 64 MiB |
+| 3 GiB to below 6 GiB | 128 MiB |
+| 6 GiB to below 12 GiB | 256 MiB |
+| 12 GiB and above | 512 MiB |
+
+Above 32 MiB the engine uses a separate supervisor-only alias starting
+64 MiB into the backing window. Its ledger, alias leaves and user tables
+follow the application leaves in the charged metadata region. The engine
+retains exclusive scatter frames. A mapping scan uses a 1 KiB bitmap per
+window and carries free runs across windows.
+
+The sizing target is 16 GiB, eight virtual CPUs, 2560 × 1440, sixteen
+terminals, an editor and concurrent builds. With 15.5 GiB of usable memory
+the host planner assigns 512 MiB to the engine, 126 process slots, about
+3.35 GiB to shared application frames and 4.15 GiB to mapping structures
+and metadata. It leaves 7.5 GiB outside those pools. These figures describe
+reservation arithmetic. Workload throughput, CPU scaling and interactive
+capacity still need guest measurements.
 
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
@@ -617,6 +644,21 @@ and report the block pass marker. Any attempted boot consumes the pair.
 Neither guest starts a desktop process. Live service evidence remains separate.
 
 ### Package seed entropy failures
+
+For the installed package writer only, the first slot 0 mapping refusal
+due to exhaustion prints one bounded serial row before returning ENOMEM.
+
+```text
+NATIVE SEED MMAP v=1 slot=0 bytes=N backing_free=B records_free=R cause=C
+```
+
+N is the requested byte count. B and R count uncommitted 4 KiB backing
+pages and ledger slots at refusal. C is `quota` for insufficient records,
+`arena` for no contiguous virtual run despite sufficient records, or
+`tables` for a failed leaf table reservation. This describes the first
+refusal only. Correlate it with later allocation errors and the export
+result. The row conveys no addresses and cannot authorize reuse of media.
+Run `python3 -B tests/test_native_mmap_diagnostic.py` from the system root.
 
 The installed desktop filesystem engine uses the
 [renewable service grant](NATIVE-ENTROPY.md#installed-desktop-filesystem-service).

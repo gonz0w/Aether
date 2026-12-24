@@ -28,6 +28,8 @@ pub const Page = struct {
 pub const Error = error{ Invalid, Denied, Exhausted };
 pub const leaf_span = 512 * page_size;
 pub const table_capacity = 32;
+pub const desktop_engine_pages = 512 * 1024 * 1024 / page_size;
+pub const desktop_tables = table_capacity + desktop_engine_pages / 512;
 pub const vacant_table = std.math.maxInt(usize);
 pub const DemandPage = struct { address: usize, slot: usize };
 
@@ -48,23 +50,29 @@ pub fn demandZero(pages: []const Page, low: usize, high: usize, fault: usize) Er
 }
 
 pub const TableReservation = struct { directory: u16, slot: u16, fresh: bool };
-pub const TablePlan = struct {
-    count: usize = 0,
-    entries: [table_capacity]TableReservation = undefined,
+pub const TablePlan = PlanFor(table_capacity);
+fn PlanFor(comptime capacity_limit: usize) type {
+    return struct {
+        count: usize = 0,
+        entries: [capacity_limit]TableReservation = undefined,
 
-    pub fn slot(self: *const TablePlan, address: usize) usize {
-        const directory = address / leaf_span;
-        for (self.entries[0..self.count]) |entry| {
-            if (entry.directory == directory) return entry.slot;
+        pub fn slot(self: *const @This(), address: usize) usize {
+            const directory = address / leaf_span;
+            for (self.entries[0..self.count]) |entry| {
+                if (entry.directory == directory) return entry.slot;
+            }
+            unreachable; // Only addresses in the successfully reserved range are used.
         }
-        unreachable; // Only addresses in the successfully reserved range are used.
-    }
-};
+    };
+}
 
 // Borrowed owner-local metadata only. The caller commits the returned plan while
 // mutation/dispatch remains excluded; no table or backing bytes change here.
 pub fn tables(indices: []const usize, total: usize, address: usize, count: usize, create: bool) Error!TablePlan {
-    if (total > table_capacity or indices.len > total or count == 0 or
+    return planTablesFor(table_capacity, indices, total, address, count, create);
+}
+fn planTablesFor(comptime maximum: usize, indices: []const usize, total: usize, address: usize, count: usize, create: bool) Error!PlanFor(maximum) {
+    if (total > maximum or indices.len > total or count == 0 or
         address % page_size != 0 or address >= 512 * leaf_span or
         count > (512 * leaf_span - address) / page_size) return error.Invalid;
     for (indices, 0..) |directory, i| {
@@ -75,8 +83,8 @@ pub fn tables(indices: []const usize, total: usize, address: usize, count: usize
     const first = address / leaf_span;
     const last = (address + count * page_size - 1) / leaf_span;
     if (last - first + 1 > total) return error.Exhausted;
-    var plan = TablePlan{};
-    var reserved = [_]bool{false} ** table_capacity;
+    var plan = PlanFor(maximum){};
+    var reserved = [_]bool{false} ** maximum;
     for (first..last + 1) |directory| {
         var selected: ?usize = null;
         for (indices, 0..) |existing, i| {
@@ -114,10 +122,14 @@ pub fn length(bytes: u64) Error!usize {
     return (@as(usize, @intCast(bytes)) + (page_size - 1)) / page_size;
 }
 pub fn Arena(comptime quota: usize) type {
-    if (quota == 0 or quota > 8192) @compileError("unsupported native memory quota");
+    if (quota == 0 or (quota > 8192 and quota != desktop_engine_pages)) @compileError("unsupported native memory quota");
     return struct {
         const Records = if (quota >= 8192) []const Page else *const [quota]Page;
         pub const page_count = quota;
+        pub const max_tables = if (quota == desktop_engine_pages) desktop_tables else table_capacity;
+        pub fn planTables(indices: []const usize, total: usize, address: usize, count: usize, create: bool) Error!PlanFor(max_tables) {
+            return planTablesFor(max_tables, indices, total, address, count, create);
+        }
         pub const arena_end = base + quota * page_size;
         // Only successful constructors issue plans. The authoritative owner keeps
         // metadata stable through preflight/commit; visited records may change.
@@ -214,18 +226,24 @@ pub fn Arena(comptime quota: usize) type {
             var start: usize = 0;
             var run: usize = 0;
             if (quota >= 8192) {
-                var occupied = std.StaticBitSet(quota).initEmpty();
-                for (pages) |p| {
-                    if (p.address >= base and p.address < base + pages.len * page_size and p.address % page_size == 0)
-                        occupied.set((p.address - base) / page_size);
-                }
-                for (0..@min(limits.arena, pages.len)) |a| {
-                    if (occupied.isSet(a)) {
-                        run = 0;
-                    } else {
-                        if (run == 0) start = a;
-                        run += 1;
-                        if (run == n) break;
+                const window_end = @min(limits.arena, pages.len);
+                var window: usize = 0;
+                while (window < window_end and run < n) : (window += 8192) {
+                    const low = base + window * page_size;
+                    const size = @min(8192, window_end - window);
+                    var occupied = std.StaticBitSet(8192).initEmpty();
+                    for (pages) |p| {
+                        if (p.address >= low and p.address < low + size * page_size and p.address % page_size == 0)
+                            occupied.set((p.address - low) / page_size);
+                    }
+                    for (0..size) |a| {
+                        if (occupied.isSet(a)) {
+                            run = 0;
+                        } else {
+                            if (run == 0) start = window + a;
+                            run += 1;
+                            if (run == n) break;
+                        }
                     }
                 }
             } else {
@@ -264,12 +282,17 @@ pub fn Arena(comptime quota: usize) type {
             const plan = Plan{ .address = @intCast(address), .count = n };
             try plan.checkPins(fs, clear_tid);
             if (quota >= 8192) {
-                var covered = std.StaticBitSet(quota).initEmpty();
-                for (pages) |p| {
-                    if (p.anonymous and p.address >= address and p.address < stop and p.address % page_size == 0)
-                        covered.set((p.address - @as(usize, @intCast(address))) / page_size);
+                var window: usize = 0;
+                while (window < n) : (window += 8192) {
+                    const low = @as(usize, @intCast(address)) + window * page_size;
+                    const size = @min(8192, n - window);
+                    var covered = std.StaticBitSet(8192).initEmpty();
+                    for (pages) |p| {
+                        if (p.anonymous and p.address >= low and p.address < low + size * page_size and p.address % page_size == 0)
+                            covered.set((p.address - low) / page_size);
+                    }
+                    if (covered.count() != size) return error.Exhausted;
                 }
-                for (0..n) |i| if (!covered.isSet(i)) return error.Exhausted;
             } else {
                 for (0..n) |i| {
                     var found = false;
@@ -645,4 +668,26 @@ test "desktop sparse reservations preserve requested access without exposing abs
     record.protect(try flags(1));
     try std.testing.expect(record.faultFlags(4) == null);
     try std.testing.expectEqual(try flags(1), record.flags);
+}
+
+test "installed 512 MiB engine maps across windows and uses the last record" {
+    const Engine = Arena(desktop_engine_pages);
+    const records = try std.testing.allocator.alloc(Page, desktop_engine_pages);
+    defer std.testing.allocator.free(records);
+    @memset(records, .{});
+    const bytes = desktop_engine_pages * page_size;
+    const full = try Engine.map(records, bytes, 3, .{});
+    try std.testing.expectEqual(base, full.address);
+    const leaves = try Engine.planTables(&.{ 1, 2, 3, 4 }, Engine.max_tables, base, full.count, true);
+    try std.testing.expectEqual(256, leaves.count);
+    try std.testing.expectEqual(259, leaves.slot(base + bytes - 1));
+    try std.testing.expectError(error.Exhausted, Engine.planTables(&.{}, 255, base, full.count, true));
+    for (records, 0..) |*rec, i| rec.* = .{ .address = base + i * page_size, .anonymous = true };
+    _ = try Engine.range(records, base, bytes, 0, 0);
+    try std.testing.expectError(error.Exhausted, Engine.map(records, 1, 3, .{}));
+    records[records.len - 1] = .{};
+    try std.testing.expectError(error.Exhausted, Engine.range(records, base, bytes, 0, 0));
+    const last = try Engine.map(records, page_size, 3, .{});
+    try std.testing.expectEqual(base + bytes - page_size, last.address);
+    try std.testing.expectError(error.Exhausted, Engine.map(records[0..16384], bytes, 3, .{}));
 }
