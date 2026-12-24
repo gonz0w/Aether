@@ -146,6 +146,18 @@ fn selected_entry_matches_kernel_query_argument_layout() {
         if cfg!(native_desktop_manager_probe) {
             assert_eq!(record[0], 2);
             assert_eq!(&record[149..152], b"-V\0");
+        } else if cfg!(native_desktop_services) {
+            // The packaged FVWM defaults already launch FvwmMFL. Keep a
+            // command to suppress startup-file search, without a second launch.
+            assert_eq!(&record[..4], &[5, 0, 3, 0]);
+            let expected =
+                b"/usr/local/bin/fvwm3\0-d\0:0\0-c\0ModulePath /usr/local/libexec/fvwm3/1.1.6\0";
+            assert_eq!(&record[128..128 + expected.len()], expected);
+            let env = b"DISPLAY=:0\0FVWM_USERDIR=/tmp/f\0FVWMMFL_SOCKET_PATH=/tmp/f\0";
+            assert_eq!(
+                &record[128 + expected.len()..128 + expected.len() + env.len()],
+                env
+            );
         } else {
             assert_eq!(record[0], 7);
             assert_eq!(&record[149..152], b"-d\0");

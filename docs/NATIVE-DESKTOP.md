@@ -165,8 +165,8 @@ supervisor copy request with destination zero selects a free application slot.
 The source must be frozen with its current token, and
 each child needs a fresh channel pair. Reclaimed slots can be reused with a new
 generation. Exhausted generations are refused. The existing module image `0xc002` remains available.
-The manager starts on display `:0` with a module path and a StartFunction
-for FvwmMFL. The module receives its path, write FD, read FD, `none`,
+The loader fixture starts the manager on display `:0` with a module path
+and a StartFunction for FvwmMFL. The module receives its path, write FD, read FD, `none`,
 window and context in lowercase hexadecimal. The integrated test uses
 `6 3 none 0 8` after the path. Only those two pipe ends may survive exec in the pipe table. A console
 would require a separate inheritance decision.
@@ -538,7 +538,7 @@ without unpacking the source trees.
 ```sh
 ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
 RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
-RECEIPT_SHA=c6615386bfe71864e5b93dff67ddaf0bfddfc9921c01da437637c30b30fc06d3
+RECEIPT_SHA=b632962ee5fadda8a0ed811641e98185a0837c99f53fbf1aba569487cf36cda7
 python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
   --xserver userland/build/xvfb-installed/Xvfb.elf \
@@ -725,7 +725,14 @@ the fork factory, access FILE operations or inherit manager pipes.
 
 The manager waits for its startup record while Xvfb starts with display :0.
 Sys-init releases the manager when the authenticated server listens on
-/tmp/X0. FVWM forks the module into slot 2. Once FvwmMFL commits and listens
+/tmp/X0. The installed manager's SetRCDefaults starts FvwmMFL once
+using its compiled module directory. Sys-init keeps the ModulePath command
+to avoid a startup-file search and omits the redundant StartFunction.
+Desktop #52 resolves only the packaged module without access(X_OK).
+FVWM passes two pipe ends to its copied child in slot 2. The Owner
+verifies the installed module image before replacement. FvwmMFL uses
+the exact session endpoint and poll without the headless probe's signal
+pair, keeping both services within six endpoints. Once it commits and listens
 on /tmp/f, sys-init starts the Go command client. A socket path never grants
 membership. Failure during startup retires admission and retains outstanding
 native cleanup obligations. The limits remain 65,536 code bytes, 4,096

@@ -74,7 +74,11 @@ pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
             b":0",
             b"-c",
             b"ModulePath /usr/local/libexec/fvwm3/1.1.6",
+            // The packaged services manager starts FvwmMFL in SetRCDefaults.
+            // Only the older launch fixture needs a StartFunction command.
+            #[cfg(not(native_desktop_services))]
             b"-c",
+            #[cfg(not(native_desktop_services))]
             b"AddToFunc StartFunction I Module FvwmMFL",
         ],
         raw,
