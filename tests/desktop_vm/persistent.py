@@ -196,15 +196,27 @@ def observe(role, data, complete=False):
             elif role == 'package-seed' and len(writer) < 20:
                 writer.append((offset, value))
         elif role == 'services' and line.startswith(b'NATIVE desktop exit '):
-            if not re.fullmatch(rb'NATIVE desktop exit slot=4 ticks=[0-9]+', line):
+            match = re.fullmatch(rb'NATIVE desktop exit slot=([04]) ticks=\d+', line)
+            if not match:
                 raise RuntimeError('unexpected service exit')
-            events.append('go-exit')
+            events.append(('ticks', int(match[1])))
         elif role == 'services' and line.startswith(b'NATIVE terminal '):
-            if line != b'NATIVE terminal slot=4 generation=1 kind=1 detail=0':
-                raise RuntimeError('failed Go exchange or early desktop exit')
             if xmarks < 9:
                 raise RuntimeError('missing X11 setup or first reply')
-            events.append('exchange')
+            match = re.fullmatch(rb'NATIVE terminal slot=([04]) generation=1 kind=1 detail=0', line)
+            if match:
+                events.append(('exit', int(match[1])))
+            else:
+                match = re.fullmatch(rb'NATIVE terminal slot=([123]) generation=1 kind=3 detail=143', line)
+                if not match:
+                    raise RuntimeError('unexpected desktop terminal')
+                events.append(('stop', int(match[1])))
+        elif role == 'services' and line.startswith(b'NATIVE CLEANUP ') and b' phase=7 ' in line:
+            match = re.fullmatch(rb'NATIVE CLEANUP v=1 slot=([0-4]) generation=1 phase=7 '
+                                 rb'selected=6 pages=\d+ reclaimed=([1-5])', line)
+            if not match:
+                raise RuntimeError('invalid desktop reclaim')
+            events.append(('reclaim', int(match[1]), int(match[2])))
         elif line.startswith(b'NATIVE terminal '):
             if not events and line == b'NATIVE terminal slot=0 generation=1 kind=1 detail=125':
                 reason = draw_failure(writer)
@@ -227,7 +239,9 @@ def observe(role, data, complete=False):
     if role == 'services':
         # Only the pinned Go client can occupy slot four. Its successful
         # exit requires all four replies from the manager-launched module.
-        required = ['exchange', 'go-exit']
+        required = [('exit', 4), ('ticks', 4), ('stop', 1), ('stop', 2), ('reclaim', 2, 1),
+                    ('stop', 3), ('reclaim', 3, 2), ('reclaim', 4, 3), ('reclaim', 1, 4),
+                    ('exit', 0), ('ticks', 0), ('reclaim', 0, 5), ('halt', 5), 'pass']
     if role == 'package-cold':
         required = [(6, 0, 0, 219), (6, 0, 8, 220), ('exit', 0), (6, 0, 16, 221),
                     ('halt', 1), 'pass']

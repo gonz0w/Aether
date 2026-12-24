@@ -707,11 +707,16 @@ trap results. A fresh reviewed pair must verify the new policy in the guest.
 
 Diskless programs under aether-development
 have a different startup and transport contract. With both pins, `--joint` selects
-a package seed and a headless services boot. Only the seed must export.
-The cold observer requires the generation-one slot 4 Go client to exit
-successfully after its four replies, with the manager, module, server and
-filesystem still running. QEMU is stopped by the host and the disposable
-cold disk gets no export receipt. This does not exercise the visible seat.
+a package seed and a headless services boot. Both must export.
+After setup and the first X11 reply, the generation-one slot 4 Go client
+must exit zero after its four replies. Sys-init then enters one 15-second
+drain within the 180-second cold limit. It stops FVWM first, then FvwmMFL
+and Xvfb (kind 3, detail 143). These are controlled stops, distinct from
+application Quit or EOF. It reclaims the module, server, client and manager
+in that order. AF07 must export and exit zero before the fifth reclaim,
+init halt and block pass. Only after QEMU is reaped and the stopped media
+is checked does the harness write the cold export receipt.
+This does not exercise the visible seat.
 
 Sys-init validates file size and SHA-256 while streaming each program from
 the held filesystem connection. Only a verified image may seal. The Owner

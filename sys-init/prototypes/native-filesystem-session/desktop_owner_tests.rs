@@ -18,6 +18,12 @@ struct Seen {
     fail_exec: bool,
     fail_publish: bool,
     bad_receipt: bool,
+    #[cfg(native_desktop_services)]
+    go_status: Option<u8>,
+    #[cfg(native_desktop_services)]
+    stops: Vec<u64>,
+    #[cfg(native_desktop_services)]
+    reclaims: Vec<u64>,
 }
 #[derive(Clone)]
 struct Mock(Rc<RefCell<Seen>>);
@@ -75,6 +81,24 @@ impl Control for Mock {
                 s.pairs += 1;
                 let v = 200 + (s.pairs - 1) * 2;
                 (v as i64, v + 1, 0)
+            }
+            #[cfg(native_desktop_services)]
+            0x20001 if s.reclaims.contains(&handle) => (-9, 0, 0),
+            #[cfg(native_desktop_services)]
+            0x20001 if s.stops.contains(&handle) => (144, 1, 3),
+            #[cfg(native_desktop_services)]
+            0x20001 if handle == 0xb0000105 && s.go_status.is_some() => {
+                (1 + i64::from(s.go_status.unwrap()), 1, 1)
+            }
+            #[cfg(native_desktop_services)]
+            0x20007 => {
+                s.stops.push(handle);
+                (0, 0, 0)
+            }
+            #[cfg(native_desktop_services)]
+            0x20002 => {
+                s.reclaims.push(handle);
+                (0, 0, 0)
             }
             0x20001 => (0, 1, 0),
             0x2a000 => (0, 1, 0),
@@ -732,6 +756,12 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
 #[cfg(native_desktop_services)]
 #[test]
 fn installed_services_wait_for_x_and_bind_fresh_channels() {
+    installed_session(0);
+    installed_session(74);
+}
+
+#[cfg(native_desktop_services)]
+fn installed_session(status: u8) {
     let (kernel, mut slot) = setup();
     {
         let mut s = kernel.0.borrow_mut();
@@ -797,5 +827,18 @@ fn installed_services_wait_for_x_and_bind_fresh_channels() {
         );
         assert_eq!(u32::from_le_bytes(raw[40..44].try_into().unwrap()), 9);
         assert!(raw[112..288].iter().all(|b| *b == 0));
+    }
+    drop(s);
+    // This fixture has no fork child. The installed VM checks module settlement.
+    kernel.0.borrow_mut().go_status = Some(status);
+    let result = runtime.run_session(&mut scratch);
+    let s = kernel.0.borrow();
+    if status == 0 {
+        result.unwrap();
+        assert_eq!(s.stops, [0xb0000102, 0xb0000104]);
+        assert_eq!(s.reclaims, [0xb0000104, 0xb0000105, 0xb0000102]);
+    } else {
+        assert!(result.is_err());
+        assert!(s.stops.is_empty() && s.reclaims.is_empty());
     }
 }

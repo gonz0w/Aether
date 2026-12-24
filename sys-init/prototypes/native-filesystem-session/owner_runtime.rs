@@ -942,6 +942,12 @@ impl<K: Control> Runtime<K> {
         }
         let was_terminal = self.records[index].terminal.is_some();
         if self.terminal(index)? {
+            // Keep the authenticated Go status until run_session decides
+            // whether to drain. Settlement will reclaim this direct launch.
+            #[cfg(native_desktop_services)]
+            if index == desktop_socket::GO_CLIENT {
+                return Ok(!was_terminal);
+            }
             if index != 0 && self.records[index].collected {
                 self.reclaim(index)?;
                 return Ok(true);
@@ -1125,13 +1131,19 @@ impl<K: Control> Runtime<K> {
             // First authenticated parent terminal closes ordinary admission in
             // this cycle. Pending frames have no effects; only confirmed child
             // terminal may clear their slots and stream holders below.
+            #[cfg(not(native_desktop_services))]
             if self.records[0].terminal.is_some() {
-                let deadline = self.begin_drain()?;
-                self.settle_after_parent_terminal(deadline)?;
-                return Ok(deadline);
+                break;
             }
+            #[cfg(native_desktop_services)]
+            require(self.records[0].terminal.is_none())?;
             for index in 1..4 {
                 progress |= self.poll(index, workspace)?;
+            }
+            #[cfg(native_desktop_services)]
+            if let Some(status) = self.records[desktop_socket::GO_CLIENT].terminal {
+                require(status == 0)?;
+                break;
             }
             #[cfg(native_desktop_services)]
             if self.records[desktop_socket::GO_CLIENT].epoch == 0
@@ -1149,6 +1161,11 @@ impl<K: Control> Runtime<K> {
                 self.park(observed)?;
             }
         }
+        let deadline = self.begin_drain()?;
+        #[cfg(native_desktop_services)]
+        self.stopped(0, deadline)?;
+        self.settle_after_parent_terminal(deadline)?;
+        Ok(deadline)
     }
     // Keep terminal-only settlement scratch off the active dispatch call chain.
     #[inline(never)]

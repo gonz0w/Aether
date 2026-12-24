@@ -129,12 +129,30 @@ class Persistent(TestCase):
                     setup.replace(b'slot=3', b'slot=1'), setup + setup, setup + more + more):
             with self.assertRaises(RuntimeError):
                 pool.observe('services', bad + done + ticks, True)
-        self.assertTrue(pool.observe('services', setup + more + done + ticks, True))
-        done = setup + done
-        self.assertFalse(pool.observe('services', done))
-        self.assertTrue(pool.observe('services', done + ticks, True))
-        for data in (ticks, done, done + done + ticks, done.replace(b'detail=0', b'detail=74'),
-                     done + ticks + done.replace(b'slot=4', b'slot=3'), done + ticks + b'PANIC'):
+        def stop(slot):
+            return f'NATIVE terminal slot={slot} generation=1 kind=3 detail=143\n'.encode()
+
+        def reclaim(slot, count):
+            return (f'NATIVE CLEANUP v=1 slot={slot} generation=1 phase=7 selected=6 '
+                    f'pages=40448 reclaimed={count}\n').encode()
+
+        lines = [done, ticks, stop(1), stop(2), reclaim(2, 1), stop(3), reclaim(3, 2),
+                 reclaim(4, 3), reclaim(1, 4), done.replace(b'slot=4', b'slot=0'),
+                 ticks.replace(b'slot=4', b'slot=0'), reclaim(0, 5),
+                 b'NATIVE init halted ticks=150 idle=1 reclaimed=5\n', b'AETHER NATIVE BLOCK PASS\n']
+        complete = setup + b''.join(lines)
+        self.assertTrue(pool.observe('services', complete, True))
+        self.assertTrue(pool.observe('services', setup + more + b''.join(lines), True))
+        for i, line in enumerate(lines):
+            prefix = setup + b''.join(lines[:i])
+            self.assertFalse(pool.observe('services', prefix))
+            for suffix in (b'', b''.join(lines[i+1:]), line + b''.join(lines[i:])):
+                with self.assertRaises(RuntimeError):
+                    pool.observe('services', prefix + suffix, True)
+        for data in (complete.replace(b'detail=0', b'detail=74', 1),
+                     complete.replace(lines[9], lines[9].replace(b'detail=0', b'detail=1')),
+                     complete.replace(stop(1), stop(2)), complete.replace(b'detail=143', b'detail=0'),
+                     complete.replace(reclaim(3, 2), reclaim(2, 2)), complete + b'PANIC'):
             with self.assertRaises(RuntimeError):
                 pool.observe('services', data, True)
 
@@ -189,8 +207,10 @@ class Persistent(TestCase):
                 attempt(pair)
                 self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(roles))
                 self.assertEqual([c.kwargs['pristine'] for c in media.call_args_list],
-                                 [True, False, False] + ([False] if roles == pool.PACKAGE_CHECK else []))
-                self.assertEqual((cold.parent / 'export.json').exists(), roles == pool.PACKAGE_CHECK)
+                                 [True, False, False, False])
+                receipt = json.loads((cold.parent / 'export.json').read_bytes())
+                self.assertEqual(receipt, dict(before='stopped', stopped='final', pair=vm.digest(manifest),
+                                               result=pin(b'{}')))
                 self.assertEqual(media.call_args_list[2].args, (root, 'stopped'))
                 with self.assertRaises(FileExistsError):
                     attempt(pair)

@@ -246,17 +246,14 @@ def boot_pool(directory, expected):
         stage = directory / role
         persistent.media(directory, previous, pristine=role == roles[0])
         boot(stage, pair[role], role=role, installed='installed' in pair)
-        if role == 'services':
-            # The server and manager are long-lived. The host reaped this
-            # disposable guest after the exchange. Never certify an export.
-            print('PASS cold installed desktop command exchange, host stopped guest')
-            return
         stopped = persistent.media(directory, None, pristine=False)
         with (stage / 'export.json').open('xb') as stream:
             stream.write(packed({'before': previous, 'stopped': stopped,
                                  'pair': expected, 'result': digest(stage / 'result.json')}))
         previous = stopped
-    if roles == persistent.PACKAGE_CHECK:
+    if roles == persistent.SERVICES:
+        print('PASS cold installed desktop exchange, controlled stops and pool export')
+    elif roles == persistent.PACKAGE_CHECK:
         print('PASS OpenZFS seed, stopped pool and cold package verification')
     else:
         print('PASS OpenZFS seed, stopped pool and cold sys-init launch')
