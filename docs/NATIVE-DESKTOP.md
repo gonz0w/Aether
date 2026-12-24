@@ -530,7 +530,7 @@ Supply absolute physical paths. PAIR is Desktop #52's installed client candidate
 directory containing stage, cJSON-LICENSE.txt and compiler-rt-LICENSE.TXT. LICENSES is the
 matching client overlay's sysroot/usr/share/licenses directory. The overlay
 tree digest in that build receipt is
-`5b1a0bd79f441e949bc758a5885cf83261b6751f025dc85d5d6f5cecff6588e7`.
+`491ce492e97ca3e2b697bb151958190eb090827517660350a8505e09a6378411`.
 BUNDLE must be absent. The collector checks each input against the reviewed
 receipt before writing any payload. It reads named regular notice members
 without unpacking the source trees.
@@ -538,7 +538,7 @@ without unpacking the source trees.
 ```sh
 ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
 RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
-RECEIPT_SHA=78debf5492603c55640828d221bce875f9c50541476818517d37747d3d9cfd9e
+RECEIPT_SHA=02118506405c584e5ca6c9ce4f599ba344ead19609ea75184376ba638bd778a9
 python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
   --xserver userland/build/xvfb-installed/Xvfb.elf \
@@ -546,11 +546,12 @@ python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --sdk "$SDK" --x11 "$X11_ARCHIVES" --compiler "$GO_ARCHIVE" --bundle "$BUNDLE"
 ```
 
-This receipt exercises build and package admission. The available manager
-pair predates the installed X11 alias and ioctl changes. Track its rebuild
-in [Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52#issuecomment-7960911772).
-Review replacement hashes before changing the receipt. Live X11, command
-exchange and shutdown still need guest evidence.
+The [Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52)
+pair uses the installed X11 alias and FIONREAD adapter. Build the client
+overlay with this tree's XCB recipe. FVWM opens display :0 through Xlib
+and libxcb. The Unix opener initializes the entire address before connect
+so the adapter can retain strict padding checks. Package admission alone
+does not verify the live X11 exchange or shutdown.
 
 ### Stage and prepare
 

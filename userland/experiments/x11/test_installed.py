@@ -16,6 +16,31 @@ spec.loader.exec_module(server)
 
 
 class Installed(unittest.TestCase):
+    def test_xcb_display_connect(self):
+        recipe = server.recipe
+        source = HERE.parents[2] / '.deps/x11' / (recipe.XCB + '.tar.xz')
+        if not source.exists():
+            self.skipTest('requires pinned libxcb')
+        recipe.verify(source, recipe.PINS[recipe.XCB])
+        with tarfile.open(source, 'r:xz') as archive:
+            text = archive.extractfile(recipe.XCB + '/src/xcb_util.c').read().decode()
+        text = recipe.unix_client(text)
+        with self.assertRaises(ValueError):
+            recipe.unix_client(text)
+        # Compile the actual pathname opener with nonzero automatic storage.
+        start = text.index('static int _xcb_open_unix(char *protocol, const char *file)\n{')
+        opener = text[start:text.index('\n}', start) + 2]
+        fd = HERE.parent / 'filesystem-service'
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            (work / 'xcb-open.h').write_text(opener)
+            subprocess.run(['cc', '-std=gnu11', '-ftrivial-auto-var-init=pattern',
+                            '-DAEFD_DESKTOP', '-DAEFD_EXEC_BINDINGS', '-DAEFD_FORK_BINDINGS',
+                            '-DXCB_CONNECT_TEST', '-I', work, fd / 'fd-desktop-socket-tests.c',
+                            fd / 'fd-desktop-socket.c', '-o', work / 'test'],
+                           check=True, timeout=30)
+            subprocess.run([work / 'test'], check=True, timeout=10)
+
     def test_threaded_listener(self):
         inputs = HERE.parents[2] / '.deps/x11'
         fd = HERE.parent / 'filesystem-service'

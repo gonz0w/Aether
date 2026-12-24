@@ -90,6 +90,17 @@ needed upstream files, removes those files on completion or failure and refuses
 an occupied output directory. Allow at most 256 MiB for this owned build and
 its generated stage, with a 180-second command deadline.
 
+The recipe initializes the pathname socket address in the extracted
+libxcb 1.17.0 xcb_util.c. Its Unix opener passes the full structure to
+connect. Uninitialized bytes after the NUL fail the installed adapter's
+padding check before the Owner sees a request. The pinned source archive
+stays unchanged. Exercise the opener with nonzero stack fill and the
+real adapter using the following command from the system root.
+
+```sh
+python3 -B userland/experiments/x11/test_installed.py Installed.test_xcb_display_connect
+```
+
 The XCB configuration retains the upstream 16,384-byte output queue, uses poll
 and libc pthread synchronization, and disables XDMCP and abstract sockets.
 HAVE_SENDMSG is explicitly zero independently of DRI3. Inspect xcb-undefined.txt
