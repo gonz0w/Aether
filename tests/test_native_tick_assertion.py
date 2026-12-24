@@ -21,14 +21,20 @@ class NativeTickAssertion(unittest.TestCase):
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         tick = block(native, 'fn nativeTick(')
         cls.prefix = tick[:tick.index('    refreshSustained();')] + '}\n'
-        cls.limit_declaration = next(line for line in native.splitlines() if line.startswith('const native_tick_limit:'))
+        selectors = ('installed_probe', 'package_seed', 'cc_development', 'installing_base')
+        cls.limit_declaration = '\n'.join(
+            next(line for line in native.splitlines() if line.startswith('const ' + name + ' ='))
+            for name in selectors)
+        cls.limit_declaration += '\n' + next(
+            line for line in native.splitlines() if line.startswith('const native_tick_limit:'))
         cls.af09 = af09_prelude(native)
         cls.require = block(native, 'fn require(')
         cls.lifecycle = block(native, 'fn lifecycleEnabled(') + '\n' + block(native, 'fn storageLifetime(')
         cls.panic = block((ROOT / 'kernel/main.zig').read_text(), 'fn panicImpl(')
 
     def run_case(self, name, start=2999, sustained=False, session=False,
-                 prefix=None, iterations=1, extended=False, storage=False, combined=False, operator=False):
+                 prefix=None, iterations=1, extended=False, storage=False, combined=False, operator=False,
+                 installed=False, seed=False):
         source = '''const std = @import("std");
 const serial = struct {
     fn write(text: []const u8) void { std.debug.print("{s}", .{text}); }
@@ -51,7 +57,9 @@ pub const panic = std.debug.FullPanic(panicImpl);
         path.write_text(source)
         binary = self.output / name
         options = self.output / (name + '-options.zig')
-        options.write_text('pub const native_zsh_operator = ' + str(operator).lower() + ';\n' + 'pub const native_fs_owner_stack = false;\n' + 'pub const native_service_zpl_budget = ' + str(extended).lower() + ';\npub const native_service_lifetime = ' + str(storage).lower() + ';\n')
+        options.write_text(f'pub const native_desktop_installed_probe = {str(installed).lower()};\n'
+                           f'pub const native_desktop_package_seed = {str(seed).lower()};\n'
+                           'pub const native_zsh_operator = ' + str(operator).lower() + ';\n' + 'pub const native_fs_owner_stack = false;\n' + 'pub const native_service_zpl_budget = ' + str(extended).lower() + ';\npub const native_service_lifetime = ' + str(storage).lower() + ';\n')
         command = ['zig', 'build-exe', '-OReleaseSafe', '--dep', 'build_options',
                    '-Mroot=' + str(path), '-Mbuild_options=' + str(options),
                    '-femit-bin=' + str(binary), '--cache-dir', str(self.output / 'cache'),
@@ -67,6 +75,16 @@ pub const panic = std.debug.FullPanic(panicImpl);
         marker = f'NATIVE assertion id=tick-budget ticks={limit} limit={limit}\n'
         if result.returncode != 93 or result.stdout != marker + PANIC:
             raise AssertionError('exact tick assertion marker before unchanged panic')
+
+    def test_installed_package_tick_limits(self):
+        for role, seed, limit in [('package-seed', True, 150000), ('package-cold', False, 18000)]:
+            with self.subTest(role=role):
+                flags = dict(installed=True, seed=seed, combined=True, extended=True, session=True)
+                before = self.run_case(role + '-before', start=limit - 2, **flags)
+                self.assertEqual((before.returncode, before.stdout),
+                                 (0, f'HOST TICK CONTINUE ticks={limit - 1}\n'))
+                self.assert_budget_rejection(self.run_case(role + '-at', start=limit - 1, **flags),
+                                             limit)
 
     def test_actual_guard_permits2999_and_rejects3000(self):
         ordinary = self.run_case('ordinary', start=2998)

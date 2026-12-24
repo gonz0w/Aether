@@ -114,3 +114,30 @@ Registration does not chmod payload. Permissions are local registration observat
 V1 records remain valid for inspection and graph queries. Verification reports `mode-untracked` and exits nonzero for their files. No migration infers expected permissions from potentially changed payload or rewrites old records. Rebuild/register into a fresh private root for v2 transport. Existing records, dependency fingerprints and saved historical evidence remain untouched. Mixed-version inspection is supported; transport requires the root to pass full verification.
 
 A re-registration with changed permissions is different evidence and is refused. `check-register` performs the same validation without publishing. Verification never chmods or repairs files. Readability is still required for content verification, so a recorded mode does not promise that every possible permission setting can be transported by an unprivileged caller.
+
+## Installed desktop verification
+
+For Aether #246 the desktop seed uses a fresh, isolated OpenZFS tree. From
+the pkg-mgr directory verify an extracted copy using independently reviewed
+SHA-256 pins from the [system build](../../docs/NATIVE-DESKTOP.md#rebuild-the-installed-package-inputs).
+
+```sh
+python3 -B tools/desktop-snapshot.py --installed "$EXTRACTED_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+python3 -B -m unittest discover -s tests -p desktop_development_test.py
+```
+
+The tool reads the evidence under `var/db/pkg-mgr/desktop-evidence` and
+the actual files under `usr`. It registers these bytes with pkg-mgr in a
+temporary private root, runs the normal verification and compares the
+result to the installed records, evidence, paths and modes. It prints
+the SHA-256 of the sorted file inventory on success. The seed and cold
+service also check original OpenZFS metadata and ACLs. The command expects
+the complete isolated tree, including the initial empty world file. Other
+packages in those directories or later edits to world require a different
+selection. The current recipe is part of the build record.
+
+Keep the fixture-only `mk/state.sh` commands on their original private
+roots. No host marker or per-package staging copies are installed. Reading
+these records with a native package command after reboot, changing them,
+and qualifying persistence in a guest remain open.

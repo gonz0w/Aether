@@ -336,111 +336,217 @@ impl<K: Control> Runtime<K> {
     }
     #[inline(never)]
     fn launch_parent(&mut self, workspace: &mut [u8; 4096]) -> Result<()> {
-        let pair = self.allocate_pair()?;
-        let mut args = [0; 272];
-        args[0] = 1;
-        args[16..18].copy_from_slice(b"sh");
-        #[cfg(not(native_desktop))]
-        let raw = self.kernel.launch(&args, pair[0], pair[3]);
-        #[cfg(all(native_desktop, not(native_desktop_file)))]
-        let raw = desktop_exec::launch_manager_owned(
-            &mut [0; 512],
-            pair[0],
-            pair[3],
-            |args, reader, writer| self.kernel.launch_desktop(args, reader, writer),
-        )
-        .map_err(|_| Error::Protocol)? as i64;
-        #[cfg(native_desktop_file)]
-        let raw = {
-            let kernel = &mut self.kernel;
-            let grant = self
+        #[cfg(not(native_desktop_services))]
+        let (id, pair) = {
+            let pair = self.allocate_pair()?;
+            let mut args = [0; 272];
+            args[0] = 1;
+            args[16..18].copy_from_slice(b"sh");
+            #[cfg(not(native_desktop))]
+            let raw = self.kernel.launch(&args, pair[0], pair[3]);
+            #[cfg(all(native_desktop, not(native_desktop_file)))]
+            let raw = desktop_exec::launch_manager_owned(
+                &mut [0; 512],
+                pair[0],
+                pair[3],
+                |args, reader, writer| self.kernel.launch_desktop(args, reader, writer),
+            )
+            .map_err(|_| Error::Protocol)? as i64;
+            #[cfg(native_desktop_file)]
+            let raw = {
+                let kernel = &mut self.kernel;
+                let grant = self
+                    .gate
+                    .admit(|files, _| {
+                        files.bootstrap_client(|client| {
+                            #[cfg(native_desktop_installed)]
+                            {
+                                desktop_program::stage_role(
+                                    client,
+                                    kernel,
+                                    desktop_program::initial(),
+                                )
+                            }
+                            #[cfg(not(native_desktop_installed))]
+                            {
+                                desktop_program::stage(client, kernel)
+                            }
+                        })
+                    })
+                    .map_err(|_| Error::Gate)?
+                    .map_err(|_| Error::Source)?
+                    .map_err(Error::Native)?;
+                let mut arguments = [0; 512];
+                // One explicit startup name, no environment and no lookup authority
+                // delegated to the new program.
+                #[cfg(native_desktop_installed)]
+                desktop_program::arguments(&mut arguments);
+                #[cfg(not(native_desktop_installed))]
+                {
+                    arguments[0] = 1;
+                    arguments[4] = 7;
+                    arguments[6] = 1;
+                    arguments[128..134].copy_from_slice(b"thread");
+                }
+                let result = self
+                    .kernel
+                    .launch_desktop_image(0, grant, &arguments, pair[0], pair[3]);
+                if self.kernel.desktop_image(0x2300f, grant, &[], 0) != 0 {
+                    return Err(Error::Protocol);
+                }
+                if result.0 < 0 {
+                    return Err(Error::Native(result.0));
+                }
+                if result.0 != 0xb0000102 {
+                    return Err(Error::Protocol);
+                }
+                result.0
+            };
+            let id = Identity::admitted(1, 1, raw as u64).map_err(|_| Error::Native(raw))?;
+            let process = self
                 .gate
                 .admit(|files, _| {
-                    files.bootstrap_client(|client| {
-                        #[cfg(native_desktop_installed)]
-                        {
-                            desktop_program::stage_role(client, kernel, desktop_program::initial())
-                        }
-                        #[cfg(not(native_desktop_installed))]
-                        {
-                            desktop_program::stage(client, kernel)
-                        }
-                    })
+                    files
+                        .admitted_shell(native(id)?, 7)
+                        .map_err(|_| Error::Source)
                 })
-                .map_err(|_| Error::Gate)?
-                .map_err(|_| Error::Source)?
-                .map_err(Error::Native)?;
-            let mut arguments = [0; 512];
-            // One explicit startup name, no environment and no lookup authority
-            // delegated to the new program.
-            #[cfg(native_desktop_installed)]
-            desktop_program::arguments(&mut arguments);
-            #[cfg(not(native_desktop_installed))]
-            {
-                arguments[0] = 1;
-                arguments[4] = 7;
-                arguments[6] = 1;
-                arguments[128..134].copy_from_slice(b"thread");
-            }
-            let result = self
-                .kernel
-                .launch_desktop_image(grant, &arguments, pair[0], pair[3]);
-            if self.kernel.desktop_image(0x2300f, grant, &[], 0) != 0 {
-                return Err(Error::Protocol);
-            }
-            if result.0 < 0 {
-                return Err(Error::Native(result.0));
-            }
-            if result.0 != 0xb0000102 {
-                return Err(Error::Protocol);
-            }
-            result.0
+                .map_err(|_| Error::Gate)??;
+            self.install(0, id, process, pair)?;
+            (id, pair)
         };
-        let id = Identity::admitted(1, 1, raw as u64).map_err(|_| Error::Native(raw))?;
-        let process = self
-            .gate
-            .admit(|files, _| {
-                files
-                    .admitted_shell(native(id)?, 7)
-                    .map_err(|_| Error::Source)
-            })
-            .map_err(|_| Error::Gate)??;
-        self.install(0, id, process, pair)?;
+        #[cfg(native_desktop_services)]
+        let (id, pair) = self.launch_installed(None)?;
+        // FVWM cannot open the display until it receives its startup frame.
+        #[cfg(native_desktop_services)]
+        {
+            self.launch_service(DesktopService::XServer, workspace)?;
+            while !self.socket.listening(desktop_socket::X_SERVER) {
+                let sequence = self.observe()?;
+                let progress = self.poll(desktop_socket::X_SERVER, workspace)?;
+                require(self.records[desktop_socket::X_SERVER].terminal.is_none())?;
+                if !progress {
+                    self.park(sequence)?;
+                }
+            }
+        }
+        self.start_worker(id, pair, workspace)
+    }
+    #[inline(never)]
+    fn start_worker(
+        &mut self,
+        id: Identity,
+        pair: [u64; 4],
+        workspace: &mut [u8; 4096],
+    ) -> Result<()> {
         let mut plan = Plan {
             identity: id,
             shell: 1,
-            parent: 7,
+            parent: if id.slot == 1 {
+                7
+            } else {
+                self.records[0].id()?.pid
+            },
             generation: pair[0],
             bindings: [Binding::default(); 16],
             sources: [Source::default(); 7],
             history: [0; 2],
         };
-        for i in 0..3 {
-            plan.bindings[i] = Binding {
-                kind: 1,
-                selector: i as u8,
-                cloexec: u8::from(cfg!(native_desktop)),
-            };
-            plan.sources[i] = Source {
-                reference: 0x7a000001 | (i as u32) << 16,
-                selector: i as u32,
-                rights: if i == 0 { 1 } else { 2 },
-                bound: 16,
-            };
+        if id.slot == 1 {
+            for i in 0..3 {
+                plan.bindings[i] = Binding {
+                    kind: 1,
+                    selector: i as u8,
+                    cloexec: u8::from(cfg!(native_desktop)),
+                };
+                plan.sources[i] = Source {
+                    reference: 0x7a000001 | (i as u32) << 16,
+                    selector: i as u32,
+                    rights: if i == 0 { 1 } else { 2 },
+                    bound: 16,
+                };
+            }
         }
+        let writer = pair[1];
         let scratch: &mut [u8; 304] = (&mut workspace[..304]).try_into().unwrap();
         fd_startup::encode(&plan, scratch).map_err(|_| Error::Protocol)?;
-        fork_transport::transfer(
-            &mut self.kernel,
-            self.records[0].writer,
-            scratch,
-            &mut self.remaining,
-            true,
-        )
-        .map_err(Error::Native)?;
+        fork_transport::transfer(&mut self.kernel, writer, scratch, &mut self.remaining, true)
+            .map_err(Error::Native)?;
         workspace.fill(0);
-        ready(&mut self.kernel, id.handle, &mut self.remaining).map_err(Error::Native)?;
+        ready(&mut self.kernel, plan.identity.handle, &mut self.remaining)
+            .map_err(Error::Native)?;
         Ok(())
+    }
+    #[cfg(native_desktop_services)]
+    #[inline(never)]
+    fn launch_installed(
+        &mut self,
+        service: Option<DesktopService>,
+    ) -> Result<(Identity, [u64; 4])> {
+        use desktop_program::Role;
+        let mut args = [0; 512];
+        let (index, role) = match service {
+            None => {
+                desktop_exec::manager_arguments(&mut args);
+                (0, Role::Manager)
+            }
+            Some(DesktopService::XServer) => {
+                desktop_exec::pack(&[b"/usr/libexec/aether/Xvfb", b":0"], &mut args);
+                (desktop_socket::X_SERVER, Role::XServer)
+            }
+            Some(DesktopService::GoClient) => {
+                desktop_exec::pack(&[b"/usr/libexec/aether/go-command-client"], &mut args);
+                (desktop_socket::GO_CLIENT, Role::GoClient)
+            }
+        };
+        require(self.records[index].identity.is_none() && self.records[index].epoch == 0)?;
+        let pair = self.allocate_pair()?;
+        let kernel = &mut self.kernel;
+        let grant = self
+            .gate
+            .admit(|files, _| {
+                let stage = |client: &mut _| desktop_program::stage_role(client, kernel, role);
+                if index == 0 {
+                    files.bootstrap_client(stage)
+                } else {
+                    files.desktop_client(stage)
+                }
+            })
+            .map_err(|_| Error::Gate)?
+            .map_err(|_| Error::Source)?
+            .map_err(Error::Native)?;
+        let slot = index as u32 + 1;
+        let destination = if index == 0 { 0 } else { slot as u64 };
+        let result = kernel.launch_desktop_image(destination, grant, &args, pair[0], pair[3]);
+        zero(kernel.desktop_image(0x2300f, grant, &[], 0))?;
+        if result.0 < 0 {
+            return Err(Error::Native(result.0));
+        }
+        let id = Identity::admitted(slot, 1, result.0 as u64).map_err(|_| Error::Protocol)?;
+        let process = self
+            .gate
+            .admit(|files, _| {
+                let identity = native(id)?;
+                if index == 0 {
+                    files.admitted_shell(identity, 7)
+                } else {
+                    files.admitted_service(identity)
+                }
+                .map_err(|_| Error::Source)
+            })
+            .map_err(|_| Error::Gate)??;
+        self.install(index, id, process, pair)?;
+        Ok((id, pair))
+    }
+    #[cfg(native_desktop_services)]
+    fn launch_service(
+        &mut self,
+        service: DesktopService,
+        workspace: &mut [u8; 4096],
+    ) -> Result<()> {
+        let (id, pair) = self.launch_installed(Some(service))?;
+        self.start_worker(id, pair, workspace)?;
+        self.admit_desktop_service(service, id, pair[0])
+            .map_err(|_| Error::Protocol)
     }
     fn install(
         &mut self,
@@ -486,6 +592,15 @@ impl<K: Control> Runtime<K> {
         } else {
             return Err(Error::Protocol);
         };
+        #[cfg(native_desktop_services)]
+        if index >= desktop_socket::X_SERVER {
+            // Service processes are direct launches, never waitable fork children.
+            self.socket.retire(index);
+            self.records[index].terminal = Some(value);
+            self.records[index].pending = None;
+            self.records[index].collected = true;
+            return Ok(true);
+        }
         self.gate
             .admit(|_, streams| streams.confirmed_terminal(caller(id)))
             .map_err(|_| Error::Gate)?
@@ -516,7 +631,7 @@ impl<K: Control> Runtime<K> {
                 files.settled(process).map_err(|_| Error::Source)
             })
             .map_err(|_| Error::Gate)??;
-        if index != 0 {
+        if index != 0 && !(cfg!(native_desktop_services) && index >= 2) {
             self.children
                 .reclaimed(child(id)?)
                 .map_err(|_| Error::Protocol)?;
@@ -601,7 +716,7 @@ impl<K: Control> Runtime<K> {
             }
             self.park(observed)?;
         };
-        let index = (1..4)
+        let index = (1..if cfg!(native_desktop_services) { 2 } else { 4 })
             .find(|&i| self.records[i].identity.is_none() && self.records[i].epoch < 15)
             .ok_or(Error::Native(-28))?;
         let epoch = self.records[index].epoch + 1;
@@ -1017,6 +1132,14 @@ impl<K: Control> Runtime<K> {
             }
             for index in 1..4 {
                 progress |= self.poll(index, workspace)?;
+            }
+            #[cfg(native_desktop_services)]
+            if self.records[desktop_socket::GO_CLIENT].epoch == 0
+                && self.socket.committed
+                && self.socket.listening(1)
+            {
+                self.launch_service(DesktopService::GoClient, workspace)?;
+                progress = true;
             }
             let pending = core::array::from_fn(|i| self.records[i].pending.is_some());
             self.gate

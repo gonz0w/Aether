@@ -15,31 +15,67 @@ unsafe extern "C" {
 #[cfg(not(native_desktop_installed))]
 const PIN: &[u8; 40] = include_bytes!(env!("AETHER_DESKTOP_PROGRAM_PIN"));
 #[cfg(native_desktop_installed)]
-const MANIFEST: &[u8; 128] = include_bytes!(env!("AETHER_DESKTOP_MANIFEST"));
+const MANIFEST: &[u8] = include_bytes!(env!("AETHER_DESKTOP_MANIFEST"));
 /// Roles select fixed installed names. The manifest cannot grant path lookup.
 #[derive(Clone, Copy)]
 pub enum Role {
     Manager,
     Module,
+    #[cfg(native_desktop_services)]
+    XServer,
+    #[cfg(native_desktop_services)]
+    GoClient,
 }
 #[cfg(native_desktop_installed)]
 fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
-    if &MANIFEST[..8] != b"AEDSK001" || MANIFEST[8..16] != [0; 8] {
-        return Err(-8);
-    }
-    let (index, name, tag): (usize, &[u8], &[u8]) = match role {
-        Role::Manager => (16, b"fvwm3", b"manager\0"),
-        Role::Module => (72, b"FvwmMFL", b"module\0\0"),
+    // The manifest is compiled into this Owner. Validate every entry at
+    // build time and retain only the immutable size/hash pairs at runtime.
+    const TAGS: &[[u8; 8]] = &[
+        *b"manager\0",
+        *b"module\0\0",
+        #[cfg(native_desktop_services)]
+        *b"xserver\0",
+        #[cfg(native_desktop_services)]
+        *b"goclient",
+    ];
+    const PINS: [[u8; 40]; TAGS.len()] = {
+        let mut pins = [[0; 40]; TAGS.len()];
+        let magic = if cfg!(native_desktop_services) {
+            b"AEDSK002"
+        } else {
+            b"AEDSK001"
+        };
+        assert!(MANIFEST.len() == 16 + 56 * TAGS.len());
+        let mut i = 0;
+        while i < TAGS.len() {
+            let at = 16 + i * 56;
+            let mut j = 0;
+            while j < 8 {
+                assert!(MANIFEST[j] == magic[j] && MANIFEST[8 + j] == 0);
+                assert!(MANIFEST[at + j] == TAGS[i][j] && MANIFEST[at + 48 + j] == 0);
+                j += 1;
+            }
+            j = 0;
+            while j < 40 {
+                pins[i][j] = MANIFEST[at + 8 + j];
+                j += 1;
+            }
+            let (length, _) = pins[i].split_first_chunk::<8>().unwrap();
+            let size = u64::from_le_bytes(*length);
+            assert!(size != 0 && size <= desktop_file::IMAGE_LIMIT);
+            i += 1;
+        }
+        pins
     };
-    if &MANIFEST[index..index + 8] != tag || MANIFEST[index + 48..index + 56] != [0; 8] {
-        return Err(-8);
-    }
-    let pin = &MANIFEST[index + 8..index + 48];
-    let size = u64::from_le_bytes(pin[..8].try_into().unwrap());
-    if size == 0 || size > desktop_file::IMAGE_LIMIT {
-        return Err(-8);
-    }
-    Ok((name, pin))
+    let name: &[u8] = match role {
+        Role::Manager => b"fvwm3",
+        Role::Module => b"FvwmMFL",
+        #[cfg(native_desktop_services)]
+        Role::XServer => b"Xvfb",
+        #[cfg(native_desktop_services)]
+        Role::GoClient => b"go-command-client",
+    };
+    Ok((name, &PINS[role as usize]))
 }
 struct Native<'a, K>(&'a mut K);
 impl<K: Control> Staging for Native<'_, K> {
@@ -138,9 +174,10 @@ pub fn initial() -> Role {
 }
 #[cfg(native_desktop_installed)]
 pub fn arguments(raw: &mut [u8; 512]) {
-    if !cfg!(native_desktop_manager_probe)
-        && !cfg!(native_desktop_module_probe)
-        && !cfg!(native_desktop_joint_probe)
+    if cfg!(native_desktop_services)
+        || !cfg!(native_desktop_manager_probe)
+            && !cfg!(native_desktop_module_probe)
+            && !cfg!(native_desktop_joint_probe)
     {
         desktop_exec::manager_arguments(raw);
         return;

@@ -52,7 +52,7 @@ def packed(value):
 def source_hashes():
     names = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others',
                                      '--exclude-standard'], cwd=ROOT).decode().split('\0')
-    names += ['tests/check_desktop_vm.py']
+    names += ['tests/check_desktop_vm.py', 'pkg-mgr/tools/desktop-development.py']
     names += [str(p.relative_to(ROOT)) for p in (ROOT / 'tests/desktop_vm').rglob('*')
               if p.is_file() and p.suffix in ('.c', '.h', '.S', '.ld', '.py')]
     return {name: digest(ROOT / name) for name in sorted(set(names)) if name}
@@ -140,9 +140,13 @@ def prepare(directory, ram_mib, runtime_sdk=None):
 
 
 def guest_seconds(role, installed):
+    if role == 'package-seed':
+        if not installed:
+            raise ValueError('package seed requires the installed profile')
+        return 1500
     if installed:
         from desktop_vm import persistent
-        if role not in persistent.INSTALLED + persistent.JOINT:
+        if role not in persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK + persistent.SERVICES:
             raise ValueError('installed deadline requires a desktop pool role')
         return 180
     return 60
@@ -155,6 +159,10 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
                 if not role or flag != 'desktop-vm-probe']
     if installed:
         command.append('-Dnative-desktop-installed-probe=true')
+    if role == 'package-seed':
+        if not installed or runtime:
+            raise ValueError('invalid package seed profile')
+        command.append('-Dnative-desktop-package-seed=true')
     if runtime:
         command.append('-Dnative-desktop-runtime-probe=true')
     run_build(command, directory, 'kernel-build', env)
@@ -175,7 +183,10 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
     return hashlib.sha256(raw).hexdigest()
 
 
-def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *, joint=False):
+def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *,
+                 joint=False, package_pins=None, package_check=False):
+    if package_check and (joint or not package_pins or not prefix or writer or writer_digest):
+        raise ValueError('package check requires a staged root, pins and fresh engines')
     from desktop_vm import persistent
     verify()
     directory = folder(directory)
@@ -188,9 +199,14 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, 
     else:
         from desktop_vm import installed
         pair = installed.build(directory, deps.resolve(), prefix.resolve(), writer,
-                               writer_digest, run_build, env, joint=joint)
+                               writer_digest, run_build, env, joint=joint,
+                               package_pins=package_pins, package_check=package_check)
     roles = persistent.INSTALLED if prefix else persistent.ROLES
-    for role in persistent.JOINT if joint else roles:
+    if package_check:
+        roles = persistent.PACKAGE_CHECK
+    elif joint:
+        roles = persistent.SERVICES if package_pins else persistent.JOINT
+    for role in roles:
         pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
                                    installed=prefix is not None)
     raw = packed(pair)
@@ -205,9 +221,15 @@ def boot_pool(directory, expected):
     if manifest.stat().st_size > 4096 or digest(manifest) != expected:
         raise ValueError('OpenZFS pair digest changed')
     pair = json.loads(manifest.read_bytes())
-    if pair['engine'] != persistent.ENGINE:
-        raise ValueError('unexpected OpenZFS engine')
-    roles = persistent.INSTALLED if 'installed' in pair else persistent.ROLES
+    if 'services' in pair or any(role in pair for role in persistent.PACKAGE_CHECK):
+        persistent.validate_package_pair(directory, pair)
+        roles = persistent.SERVICES if 'services' in pair else persistent.PACKAGE_CHECK
+    else:
+        if 'package_state' in pair or {'xserver', 'goclient'} & pair.get('installed', {}).keys():
+            raise ValueError('four-program session needs its own guest oracle before boot')
+        if pair['engine'] != persistent.ENGINE:
+            raise ValueError('unexpected OpenZFS engine')
+        roles = persistent.INSTALLED if 'installed' in pair else persistent.ROLES
     if 'joint' in pair:
         if 'installed' not in pair or any(k in pair for k in ('cold', 'manager', 'module')):
             raise ValueError('mixed joint desktop roles')
@@ -222,14 +244,22 @@ def boot_pool(directory, expected):
     previous = pair['pristine']
     for role in roles:
         stage = directory / role
-        persistent.media(directory, previous, pristine=role == 'seed')
+        persistent.media(directory, previous, pristine=role == roles[0])
         boot(stage, pair[role], role=role, installed='installed' in pair)
+        if role == 'services':
+            # The server and manager are long-lived. The host reaped this
+            # disposable guest after the exchange. Never certify an export.
+            print('PASS cold installed desktop command exchange, host stopped guest')
+            return
         stopped = persistent.media(directory, None, pristine=False)
         with (stage / 'export.json').open('xb') as stream:
             stream.write(packed({'before': previous, 'stopped': stopped,
                                  'pair': expected, 'result': digest(stage / 'result.json')}))
         previous = stopped
-    print('PASS OpenZFS seed, stopped pool and cold sys-init launch')
+    if roles == persistent.PACKAGE_CHECK:
+        print('PASS OpenZFS seed, stopped pool and cold package verification')
+    else:
+        print('PASS OpenZFS seed, stopped pool and cold sys-init launch')
 
 
 def _observe_memory(data, complete=False):
@@ -852,7 +882,10 @@ def main():
     mode.add_argument('--prepare-pool', type=Path, metavar='NEW_DIR')
     mode.add_argument('--boot-pool', type=Path, metavar='DIR')
     parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
-    parser.add_argument('--joint', action='store_true', help='cold manager forks the installed module')
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument('--package-check', action='store_true', help='cold package verification only')
+    selection.add_argument('--joint', action='store_true', help='cold manager forks the installed module')
+    parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS_SHA256', 'RECEIPT_SHA256'))
     parser.add_argument('--desktop-prefix', type=Path, help='staged /usr/local for installed pool guests')
     parser.add_argument('--writer', type=Path, help='reuse a separately linked desktop writer ELF')
     parser.add_argument('--writer-sha256', help='expected SHA-256 of that writer ELF')
@@ -872,6 +905,11 @@ def main():
         parser.error('--runtime-sdk is permitted only with --prepare')
     if bool(args.prepare_pool) != bool(args.deps):
         parser.error('--deps is required only with --prepare-pool')
+    if args.package_check and (not args.package_pins or args.writer):
+        parser.error('--package-check requires --package-pins and fresh engines')
+    if args.package_pins and not (args.prepare_pool and (args.joint or args.package_check)
+                                  and args.desktop_prefix):
+        parser.error('--package-pins requires --joint or --package-check and staged pkg-mgr root')
     if args.joint and not args.desktop_prefix:
         parser.error('--joint requires --desktop-prefix')
     if args.desktop_prefix and not args.prepare_pool:
@@ -880,7 +918,8 @@ def main():
         parser.error('supply --writer and --writer-sha256 together with --desktop-prefix')
     if args.prepare_pool:
         prepare_pool(args.prepare_pool, args.deps, args.desktop_prefix, args.writer,
-                     args.writer_sha256, joint=args.joint)
+                     args.writer_sha256, joint=args.joint, package_pins=args.package_pins,
+                     package_check=args.package_check)
     elif args.boot_pool:
         boot_pool(args.boot_pool, args.sha256)
     elif args.prepare:

@@ -65,6 +65,19 @@ impl Socket {
             && generation != 0
             && self.services[role - X_SERVER] == generation
     }
+    #[cfg(native_desktop_services)]
+    pub fn listening(&self, owner: usize) -> bool {
+        // Only the X server and committed module may bind restricted
+        // paths. Each owns exactly one such name. Unlink clears the node.
+        self.nodes.iter().any(|node| {
+            node.inode != 0
+                && node.owner as usize == owner
+                && self
+                    .ends
+                    .iter()
+                    .any(|e| e.restricted && e.state == LISTENING && e.handle == node.endpoint)
+        })
+    }
     fn allocate(&mut self) -> Result<usize, i32> {
         let at = self.ends.iter().position(|e| e.state == FREE).ok_or(-24)?;
         let next = self

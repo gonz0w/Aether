@@ -33,14 +33,41 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
 
 The kernel validates the complete boot memory map and collects page-aligned
 usable ranges above 1 MiB, including fragmented memory above 4 GiB. The
-supervisor reserves 128 contiguous pages, and the engine reserves 8,192 pages
-across the usable ranges. Half the remaining pages are retained as system
+supervisor reserves 128 contiguous pages. The ordinary desktop probe
+reserves 8,192 engine pages across the usable ranges. The installed desktop
+sizes the filesystem service from the remaining usable pages as shown below. Half the remaining pages are retained as system
 headroom. Application frames, ledgers and page tables share the other half.
 The former fixed 40,960-frame application ceiling no longer applies. The
 supervisor mappings and metadata share an architectural 512 GiB virtual window.
 Application capacity is derived from usable RAM and ranges from 7 to 126
 processes. Slots 0 and 6 remain reserved for the engine and supervisor.
 Applications share the pool, with no guaranteed per-slot share. The host loader fixture uses 45,500 frames.
+
+The installed profile uses these thresholds after the supervisor reservation.
+They allow for boot files, firmware and reserved regions below nominal RAM.
+The package writer and cold reader use the same rule.
+
+| Usable memory | Engine budget, including its image |
+| --- | --- |
+| Below 384 MiB | 32 MiB |
+| 384 MiB to below 3 GiB | 64 MiB |
+| 3 GiB to below 6 GiB | 128 MiB |
+| 6 GiB to below 12 GiB | 256 MiB |
+| 12 GiB and above | 512 MiB |
+
+Above 32 MiB the engine uses a separate supervisor-only alias starting
+64 MiB into the backing window. Its ledger, alias leaves and user tables
+follow the application leaves in the charged metadata region. The engine
+retains exclusive scatter frames. A mapping scan uses a 1 KiB bitmap per
+window and carries free runs across windows.
+
+The sizing target is 16 GiB, eight virtual CPUs, 2560 × 1440, sixteen
+terminals, an editor and concurrent builds. With 15.5 GiB of usable memory
+the host planner assigns 512 MiB to the engine, 126 process slots, about
+3.35 GiB to shared application frames and 4.15 GiB to mapping structures
+and metadata. It leaves 7.5 GiB outside those pools. These figures describe
+reservation arithmetic. Workload throughput, CPU scaling and interactive
+capacity still need guest measurements.
 
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
@@ -457,3 +484,257 @@ describes descriptor admission, socket limits and the closed exec request.
 The joint check uses real module frames with a headless manager peer.
 Display-dependent commands, wider client access, persistent socket nodes
 and installed graphical qualification with Go and X.Org remain open.
+
+## Four installed programs for #246
+
+This build-only path selects an installed descriptor ABI separately from the
+two-image IPC check. The trusted build inputs are an Origins manifest and
+a payload receipt with independently reviewed SHA-256 digests. The manifest
+uses the desktop development schema with launch_abi set to
+`aether-installed-af-unix-v1`. The receipt binds every payload to that
+manifest. Keep the source notices and dependency records in the staged root.
+The staging tool invokes pkg-mgr registration and verification without
+activating anything.
+
+| Program | Package path | File in the private test pool | Slot |
+| --- | --- | --- | --- |
+| FVWM | usr/local/bin/fvwm3 | fvwm3 | 1 |
+| FvwmMFL | usr/local/libexec/fvwm3/1.1.6/FvwmMFL | FvwmMFL | 2 |
+| X.Org | usr/libexec/aether/Xvfb | Xvfb | 3 |
+| Go command client | usr/libexec/aether/go-command-client | go-command-client | 4 |
+
+### Rebuild the installed package inputs
+
+Use the local [Origins #26](https://github.com/gonz0w/Aether-origins/issues/26)
+selection `packages/inputs/aether-desktop-installed.json`, the guarded SDK,
+the source archives reviewed there and a fresh output directory. No build
+uses a sibling checkout implicitly. Build the libraries, rendering dependencies
+and keymap as described in the [X.Org recipe](../userland/experiments/x11/README.md).
+From the system root build the installed descriptor archive.
+
+```sh
+mkdir -p zig-out/installed
+python3 -B userland/experiments/filesystem-service/desktop-service.py \
+  --sdk "$SDK" --output zig-out/installed/descriptor.a
+```
+
+Check the archive against
+`055f9677370feae6a4639847ca85ad994e00891162451b52ce27f62f169a8c40`.
+Follow the installed X.Org recipe to seal the local inputs and link Xvfb.
+Build the [Go helper](../userland/experiments/go-runtime/installed/README.md)
+with the same selected compiler archive used for its license. The helper
+performs a finite read-only exchange and exits. The server has an embedded
+keymap and listens only on the session's X11 endpoint.
+
+Supply absolute physical paths. PAIR is Desktop #52's installed client candidate
+directory containing stage, cJSON-LICENSE.txt and compiler-rt-LICENSE.TXT. LICENSES is the
+matching client overlay's sysroot/usr/share/licenses directory. The overlay
+tree digest in that build receipt is
+`5b1a0bd79f441e949bc758a5885cf83261b6751f025dc85d5d6f5cecff6588e7`.
+BUNDLE must be absent. The collector checks each input against the reviewed
+receipt before writing any payload. It reads named regular notice members
+without unpacking the source trees.
+
+```sh
+ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
+RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
+RECEIPT_SHA=daaf3617a49e0c9904db4ba84ce26e2d720a896ebaa72cb689f75bed5719610a
+python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
+  --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
+  --xserver userland/build/xvfb-installed/Xvfb.elf \
+  --go zig-out/installed/go-command-client --pair "$PAIR" --licenses "$LICENSES" \
+  --sdk "$SDK" --x11 "$X11_ARCHIVES" --compiler "$GO_ARCHIVE" --bundle "$BUNDLE"
+```
+
+This receipt exercises build and package admission. The available manager
+pair predates the installed X11 alias and ioctl changes. Track its rebuild
+in [Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52#issuecomment-7960911772).
+Review replacement hashes before changing the receipt. Live X11, command
+exchange and shutdown still need guest evidence.
+
+### Stage and prepare
+
+Run from the system root. Supply a new private pkg-mgr root, a fresh
+preparation directory and the existing pinned OpenZFS build dependencies.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-development.py \
+  --manifest "$ORIGINS_MANIFEST" --manifest-sha256 "$ORIGINS_SHA" \
+  --payload-receipt "$RECEIPT" --payload-sha256 "$RECEIPT_SHA" \
+  --bundle "$BUNDLE" --root "$PKG_ROOT"
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --joint --desktop-prefix "$PKG_ROOT" --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Preparation reconstructs the package records using the current pkg-mgr
+recipe and the two reviewed pins. It compares the original staging tree
+against that reconstruction before capturing the four AEDSK002 images.
+A pending replacement, changed recipe, changed dependency, extra record or
+unlisted payload stops the build. The package profile requires a fresh
+writer and cold verifier. Supplying an external writer is refused.
+
+### Installed OpenZFS layout
+
+The isolated desktop pool stores the four executables at the package paths
+above and the notices under `/usr/share/licenses`. The dataset also carries
+`/var/db/pkg-mgr/state/world`, the four v2 records in
+`/var/db/pkg-mgr/state/packages` and the manifests, dependencies, build
+records, origins, receipt and result in `/var/db/pkg-mgr/desktop-evidence`.
+There is one file per installed path. The staged directory structure and
+fixture marker stay on the host. The current selection has 146 files and
+66 directories. Directory creation keeps the existing single-user owner
+1000 and mode 0700. Program modes are 0755, notices 0644 and records 0600.
+
+Only the seed engine contains compressed payloads. Use Python 3.14 with
+zstd 1.5.7 for this build. A 320 KiB output region and 192 KiB static
+OpenZFS decoder workspace share the original 512 KiB seed buffer. Identical
+chunks share compressed storage. Each namespace and write operation retires
+before buffer reuse. The writer creates the result record last. Neither
+that record alone nor a partial tree admits a session. A failed seed needs
+a fresh private fixture. In-place repair and upgrade are outside this profile.
+
+The filesystem service checks the tree before its AF07 handoff on both
+seed and cold import. The cold table has only component names, parent
+indices, metadata, file sizes and digests. Checks cover parent and link
+counts, directory membership, UID/GID, ACLs, modes and SHA-256, including
+zero-length files. The four existing single-component launcher queries
+resolve through the verified parents. A competing flat file fails import.
+Sys-init still streams and checks the selected executable hashes separately.
+
+To verify a private extracted desktop tree on the host, use the following
+command with the reviewed pins. It requires no staging directory, never
+mounts a disk and does not modify the tree. See [pkg-mgr package
+state](../pkg-mgr/docs/PACKAGE-STATE.md#installed-desktop-verification).
+The original AF07 pair and the installed four-program selection have
+different engine identities. The latter still needs guest boot, export,
+reimport and live service evidence. Native package queries and changes to
+the installed state remain separate work.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-snapshot.py --installed "$EXTRACTED_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+python3 -B -m unittest discover -s tests -p test_desktop_package_tree.py
+```
+
+For a package-only candidate, use the same staged pkg-mgr root and pins
+as the installed selection. Preparation builds both engines from one capture.
+It excludes a prebuilt writer and cannot be combined with `--joint`.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --package-check --desktop-prefix "$STAGED_PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Both package engines specialize the generated AF07 runtime after verifying
+the instrumented v3 backend hash. The engine accepts 8,192, 16,384, 32,768,
+65,536 or 131,072 pages with the same 82 thread slots. The 128-page role
+retains two slots. Other counts and failed queries are rejected. Compare
+the original and selected `runtime_admission` hashes in both build receipts.
+The archived runtime and desktop application thread path stay unchanged.
+
+Review both candidate manifests, the writer and reader hashes, supervisor
+hashes, package identities and pristine media before separately authorizing
+`python3 -B tests/check_desktop_vm.py --boot-pool "$NEW_DIR" --sha256 "$PAIR_SHA"`.
+Only the `package-seed` guest uses `-Dnative-desktop-package-seed=true`
+with the installed probe. Its ceiling is 1,500 seconds and 150,000 ticks.
+The cold reader and other installed roles retain 180 seconds and 18,000 ticks.
+The writer retires each create and chunk write separately. Slot zero reports
+one advisory observation per 32 completed entries (byte 1 through 15)
+and byte 255 for the final entry, at most 16 observations. These cannot
+satisfy the supervisor checks. The seed supervisor must report
+216 and 217, a clean filesystem exit, then 218 and one reclaim. The stopped
+disk hash must still match at handoff. The cold reader must verify the tree
+without the writer chunks, check all four file lookups and report 219 and
+220, a clean filesystem exit, then 221 and one reclaim. Each guest must halt
+and report the block pass marker. Any attempted boot consumes the pair.
+Neither guest starts a desktop process. Live service evidence remains separate.
+
+### Package seed entropy failures
+
+For the installed package writer only, the first slot 0 mapping refusal
+due to exhaustion prints one bounded serial row before returning ENOMEM.
+
+```text
+NATIVE SEED MMAP v=1 slot=0 bytes=N backing_free=B records_free=R cause=C
+```
+
+N is the requested byte count. B and R count uncommitted 4 KiB backing
+pages and ledger slots at refusal. C is `quota` for insufficient records,
+`arena` for no contiguous virtual run despite sufficient records, or
+`tables` for a failed leaf table reservation. This describes the first
+refusal only. Correlate it with later allocation errors and the export
+result. The row conveys no addresses and cannot authorize reuse of media.
+Run `python3 -B tests/test_native_mmap_diagnostic.py` from the system root.
+
+The installed desktop filesystem engine uses the
+[renewable service grant](NATIVE-ENTROPY.md#installed-desktop-filesystem-service).
+Only this writer adds two observations to failure site 29. A failed draw
+still terminates the filesystem process with exit 125. No retry or substitute
+data is allowed. The writer and cold reader each start with 4,096 bytes,
+including the eight-byte initialization draw. Each delivered kernel tick
+restores up to 256 bytes within that burst limit. Each draw requests 1 to
+256 bytes.
+
+For a failure during creation, read the slot 0, generation 1 observations
+in order. After any progress markers, three consecutive eight-byte records
+carry site 29, the cause, and the requested chunk length minus one. Thus
+`29 28 255` identifies an exhausted grant on a 256-byte request. The count
+is the size of the failed draw, not the total file size or remaining quota.
+The host reports a specific cause only with an intact sequence and the
+matching terminal exit. A lone 29 cannot establish exhaustion.
+
+| Cause | Meaning |
+| --- | --- |
+| 9, 13 | Closed grant, access denied |
+| 14, 22 | Invalid destination, invalid request |
+| 28 | Insufficient credit for this draw |
+| 0, 1, 2 | Zero, short or oversized completion |
+| 255 | Other negative result |
+
+The diagnostic carries no entropy bytes, pointers or selectors. Successful
+draws add no observations. Keep the cold reader and ordinary AF07 builds
+on their original failure path. For focused host checks run the package
+tree test above and `python3 -B -m unittest discover -s tests -p test_desktop_pool.py`.
+The [original 4 KiB lifetime trial](https://github.com/gonz0w/Aether/issues/451#issuecomment-8005149950)
+reported `29 28 3` on a four-byte draw. The host fixture supplies controlled
+trap results. A fresh reviewed pair must verify the new policy in the guest.
+
+Diskless programs under aether-development
+have a different startup and transport contract. With both pins, `--joint` selects
+a package seed and a headless services boot. Only the seed must export.
+The cold observer requires the generation-one slot 4 Go client to exit
+successfully after its four replies, with the manager, module, server and
+filesystem still running. QEMU is stopped by the host and the disposable
+cold disk gets no export receipt. This does not exercise the visible seat.
+
+Sys-init validates file size and SHA-256 while streaming each program from
+the held filesystem connection. Only a verified image may seal. The Owner
+revokes each staging grant after its launch attempt. The supervisor uses
+paired launch 0x23002 with RDX zero for ordinary placement. On the installed
+profile only, 3 or 4 selects an unused first-generation service slot while
+the first manager is live. The manager PID is the session parent reported
+by getppid. Sys-init retains termination and cleanup responsibility. These
+services get fresh channels and empty descriptor maps. They cannot acquire
+the fork factory, access FILE operations or inherit manager pipes.
+
+The manager waits for its startup record while Xvfb starts with display :0.
+Sys-init releases the manager when the authenticated server listens on
+/tmp/X0. FVWM forks the module into slot 2. Once FvwmMFL commits and listens
+on /tmp/f, sys-init starts the Go command client. A socket path never grants
+membership. Failure during startup retires admission and retains outstanding
+native cleanup obligations. The limits remain 65,536 code bytes, 4,096
+runtime bytes and 65,528 usable stack bytes. Check every final link.
+
+For focused checks, pass the same four image paths to both tools. Use
+`--desktop-manager`, `--desktop-module`, `--desktop-xserver` and
+`--desktop-goclient` with `sys-init/scripts/check-desktop-program.py` and
+`sys-init/scripts/measure-desktop-owner.py`. Add `--desktop-entry joint` to
+the measurement only. These direct paths are test inputs. Only the package
+command above selects the installed build. Run the following host controls.
+
+```sh
+python3 -B -m unittest discover -s pkg-mgr/tests -p desktop_development_test.py
+python3 -B -m unittest discover -s tests -p test_desktop_seed.py
+python3 -B -m unittest discover -s tests -p test_desktop_pool.py
+```

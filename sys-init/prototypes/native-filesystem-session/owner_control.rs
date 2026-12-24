@@ -90,6 +90,7 @@ pub trait Control: Kernel + Clone {
     #[cfg(native_desktop_file)]
     fn launch_desktop_image(
         &mut self,
+        _destination: u64,
         _image: u64,
         _arguments: &[u8; 512],
         _reader: u64,
@@ -232,7 +233,7 @@ mod host_trap {
         let arguments = [0; 512];
         let grant = 0xc1000001;
         assert_eq!(
-            native.launch_desktop_image(grant, &arguments, 200, 203),
+            native.launch_desktop_image(0, grant, &arguments, 200, 203),
             (0, 19, 20)
         );
         LAST.with(|last| {

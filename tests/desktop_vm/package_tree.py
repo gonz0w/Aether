@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Generate matched OpenZFS seed and cold tables from a sealed pkg-mgr capture."""
+import hashlib
+from pathlib import Path
+import re
+import runpy
+
+
+from .build import ROOT, LLVM
+from . import installed, seed_engine
+
+# Keep output and the decoder workspace within the existing 512 KiB buffer.
+CHUNK = 320 * 1024
+SNAPSHOT = ROOT / 'pkg-mgr/tools/desktop-snapshot.py'
+PROGRAMS = runpy.run_path(str(SNAPSHOT))['pkg']['PROGRAMS']
+
+
+def encode(work, files, cold):
+    dirs = {str(p) for name in files for p in Path(name).parents if p != Path('.')}
+    receipt = 'var/db/pkg-mgr/desktop-evidence/result.json'
+    paths = sorted(dirs) + sorted(files.keys() - {receipt}) + [receipt]
+    if len(paths) > 512 or len(paths) != len(set(paths)) or receipt not in files:
+        raise ValueError('invalid installed package tree')
+    indices = {path: i for i, path in enumerate(paths, 1)}
+    indices['.'] = 0
+    header = [f'#define DESKTOP_CHUNK {CHUNK}', f'#define DESKTOP_BUFFER {installed.CHUNK}', f'#define DESKTOP_COUNT {len(paths)}',
+              'struct desktop_chunk { const unsigned char *bytes; size_t size; };']
+    if cold:
+        header.append('#define DESKTOP_COLD 1')
+    assembly = ['.section .rodata.desktop,"a",@progbits']
+    rows = []
+    symbols = {}
+    if not cold:
+        from compression import zstd
+        if zstd.zstd_version != '1.5.7':
+            raise ValueError('desktop writer requires the reviewed zstd 1.5.7')
+    for i, name in enumerate(paths, 1):
+        path = Path(name)
+        if not re.fullmatch('[A-Za-z0-9._+-]{1,255}', path.name) or path.name in ('.', '..'):
+            raise ValueError('unsafe package component')
+        parent = indices[str(path.parent)]
+        if parent >= i or (parent == 0 and name not in ('usr', 'var')):
+            raise ValueError('invalid package parent')
+        chunks = []
+        pointer = 'NULL'
+        if name in dirs:
+            mode = 0o40700
+            children = [p for p in paths if Path(p).parent == path]
+            size = 2 + len(children)
+            links = 2 + sum(p in dirs for p in children)
+            digest = '0'
+        else:
+            mode, data = files[name]
+            if mode not in (0o600, 0o644, 0o755):
+                raise ValueError('invalid package mode')
+            mode |= 0o100000
+            size, links = len(data), 1
+            digest = ','.join(map(str, hashlib.sha256(data).digest()))
+            if not cold and size:
+                for pos in range(0, size, CHUNK):
+                    body = data[pos:pos + CHUNK]
+                    if body not in symbols:
+                        symbol = f'desktop_{i}_{pos}'
+                        packed = zstd.compress(body, level=19)
+                        part = work / symbol
+                        part.write_bytes(packed)
+                        escaped = str(part.resolve()).replace('\\', '\\\\').replace('"', '\\"')
+                        assembly += ['.global ' + symbol, symbol + ':', f'.incbin "{escaped}"']
+                        header.append(f'extern const unsigned char {symbol}[];')
+                        symbols[body] = (symbol, len(packed))
+                    symbol, length = symbols[body]
+                    chunks.append(f'{{{symbol},{length}}}')
+                pointer = f'chunks_{i}'
+                header.append('static const struct desktop_chunk ' + pointer + '[] = {' +
+                              ','.join(chunks) + '};')
+        rows.append(f'{{"{path.name}",{parent},{mode},{size},{links},{{{digest}}},{pointer},{len(chunks)}}}')
+    header += ['static const struct package_node desktop_tree[] = {', ',\n'.join(rows), '};',
+               'static const unsigned launch_indices[] = {' +
+               ','.join(str(indices[n]) for n in PROGRAMS.values()) + '};']
+    (work / 'desktop_tree.h').write_text('\n'.join(header) + '\n')
+    if not cold:
+        (work / 'images.s').write_text('\n'.join(assembly) + '\n')
+
+
+def provider(work, cold):
+    volume = installed.VOLUME
+    source = installed.provider(work)
+    if cold:
+        # Cold import uses ordinary bounds and has no seed payload or writes.
+        for name in ('zpl-write.c', 'zpl-mutate.c'):
+            (work / name).write_bytes((volume / name).read_bytes())
+    else:
+        # Match the existing package import ACL when creating public files.
+        mutation = work / 'zpl-mutate.c'
+        text = mutation.read_text()
+        start = text.index('        uint32_t common =', text.index('static int hash_create_mode('))
+        end = text.index('        sa_bulk_attr_t attrs[16];', start)
+        mutation.write_text(text[:start] + '        zfs_ace_hdr_t acl[3];\n'
+                            '        VERIFY0(import_acl_prepare(mode, acl));\n' + text[end:])
+    raw = (volume / 'zpl-read.c').read_text()
+    if raw.count('int aether_zpl_lookup(') != 1:
+        raise ValueError('OpenZFS lookup contract changed')
+    (work / 'zpl-read.c').write_text(raw.replace('int aether_zpl_lookup(', 'static int desktop_lookup('))
+    (work / 'zpl-import-acl.inc').write_bytes((volume / 'zpl-import-acl.inc').read_bytes())
+    text = (volume / source.name).read_text()
+    mutation = work / 'zpl-mutate.c'
+    mutation.write_text(mutation.read_text().replace('#ifdef AETHER_FS_PACKAGE_IMPORT\n#include "zpl-import-acl.inc"\n#endif',
+                                                     '#include "zpl-import-acl.inc"'))
+    checks = (volume / 'zpl-import.inc').read_text().split('int aether_zpl_import_mode(')[0]
+    source.write_text(text + '\n' + checks + '\n' +
+                      Path(__file__).with_name('package_tree.c').read_text())
+    return source
+
+
+def link(work, files, deps, run_build, env, *, cold, package_seed=False):
+    if cold and package_seed:
+        raise ValueError('cold reader cannot select package seed diagnostics')
+    work.mkdir()
+    encode(work, files, cold)
+    objects = []
+    if not cold:
+        objects.append(work / 'images.o')
+        run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-c',
+                   str(work / 'images.s'), '-o', str(objects[0])], work, 'pack', env)
+    output = work / 'filesystem.elf'
+    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env,
+                      package_seed=package_seed, package_tree=True)
+    engine = output.read_bytes()
+    if not cold:
+        for part in work.glob('desktop_*_[0-9]*'):
+            if part.read_bytes() not in engine:
+                raise ValueError('missing installed chunk ' + part.name)
+    return engine

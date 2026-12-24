@@ -139,6 +139,41 @@ def adapter_inputs(path, pin):
     return root, manifest
 
 
+INSTALLED_WRAPS = ('sysconf','main','_exit','__aether_io','read','write','close','readv','writev',
+    'socket','socketpair','bind','listen','connect','accept','accept4','send','recv',
+    'sendto','recvfrom','poll','ppoll','getsockopt','setsockopt','ioctl','stat','lstat',
+    'chmod','unlink')
+
+
+def installed_inputs(path, pin):
+    recipe.verify(path, pin)
+    manifest = json.loads(path.read_text())
+    recipe.check(manifest.get('launch_abi') == 'aether-installed-af-unix-v1', 'installed descriptor ABI required')
+    root = Path(manifest['root'])
+    recipe.check(root.is_absolute(), 'installed input root must be absolute')
+    files = manifest['files']
+    descriptor = manifest['descriptor']
+    recipe.check(descriptor in files, 'descriptor archive pin missing')
+    for name, digest in files.items():
+        recipe.check(not Path(name).is_absolute() and '..' not in Path(name).parts, 'unsafe installed path')
+        recipe.verify(root / name, digest)
+    return root, manifest
+
+
+def installed_log(text):
+    # Preserve AbortServer cleanup. Only classify known fatal format strings,
+    # never rendered arguments, pointers or the diskless diagnostic hash.
+    abort = 'void\nAbortServer(void)\n{'
+    fatal = 'FatalError(const char *f, ...)\n{'
+    recipe.check(text.count(abort) == text.count(fatal) == text.count('exit(1);') == 1
+                 and text.index(abort) < text.index('exit(1);') < text.index(fatal),
+                 'unexpected X.Org abort path')
+    return (text.replace(abort, 'static int aether_status = 1;\n' + abort)
+            .replace('exit(1);', 'exit(aether_status);')
+            .replace(fatal, fatal + '\n    extern int aether_fatal_status(const char *);'
+                     '\n    aether_status = aether_fatal_status(f);'))
+
+
 def inspect_runtime_tls(image):
     data = image.read_bytes()
     offset = struct.unpack_from('<Q', data, 32)[0]
@@ -163,7 +198,8 @@ def isolate_core_keys(text):
     }''')
 
 
-def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, modules=False, display_service=False):
+def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, modules=False, display_service=False, installed_manifest=None, installed_sha=None):
+    recipe.check(not installed_manifest or not (runtime_manifest or devices or modules or display_service), 'installed service requires separate runtime selection')
     recipe.check(not modules or (devices and runtime_manifest), 'modules require device runtime')
     recipe.check(not display_service or (devices and modules), 'display service requires devices and modules')
     RECEIPT['five_worker_server'] = modules
@@ -171,18 +207,24 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
     tools = recipe.sdk_tools(sdk)
     recipe.check(not recipe.BUILD.is_symlink(), 'refuse symlinked build directory')
     recipe.BUILD.mkdir(exist_ok=True)
-    output = recipe.BUILD / ('xvfb-display' if display_service else 'xvfb-modules' if modules else 'xvfb-devices' if devices else 'xvfb-runtime' if runtime_manifest else 'xvfb-server')
+    output = recipe.BUILD / ('xvfb-installed' if installed_manifest else 'xvfb-display' if display_service else 'xvfb-modules' if modules else 'xvfb-devices' if devices else 'xvfb-runtime' if runtime_manifest else 'xvfb-server')
     recipe.check(not output.exists() and not output.is_symlink(), 'refuse existing Xvfb output')
     with tempfile.TemporaryDirectory(dir=recipe.BUILD, prefix='server-') as directory:
         work = Path(directory)
         sources(inputs, work)
         adapter = None
+        if installed_manifest:
+            adapter, manifest = installed_inputs(installed_manifest, installed_sha)
         if runtime_manifest:
             adapter, manifest = adapter_inputs(runtime_manifest, manifest_sha)
             keymap = recipe.BUILD / 'keymap/aether-us.xkm'
             recipe.verify(keymap, '65353dcf03f394ad501c45dfada4ecd4d8c343816a6039a283c5fabf20ecc768')
             (work / 'embedded-keymap.h').write_text('static const unsigned char aether_keymap[]={' + ','.join(map(str,keymap.read_bytes())) + '};\n')
 
+        if installed_manifest:
+            keymap = recipe.BUILD / 'keymap/aether-us.xkm'
+            recipe.verify(keymap, '65353dcf03f394ad501c45dfada4ecd4d8c343816a6039a283c5fabf20ecc768')
+            (work / 'embedded-keymap.h').write_text('static const unsigned char aether_keymap[]={' + ','.join(map(str,keymap.read_bytes())) + '};\n')
         server = work / 'xorg-server-21.1.26'
         proto = work / recipe.PROTO / 'include'
         fonts = work / 'libXfont2-2.0.10/include'
@@ -273,7 +315,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             barriers.write_text(text.replace(limit, 'const int MAX_BARRIER_EVENTS = 4;'))
             units.remove('dix/stubmain.c')
             units.remove('@io')
-            units += ['@runtime', '@storage']
+            units += ['@installed'] if installed_manifest else ['@runtime', '@storage']
             cc += ['-DAETHER_DESKTOP_RUNTIME', '-DAESP_XTRANS_RUNTIME', '-I', str(work)]
             for unit, start, stage_id in [('os/log.c','FatalError(',120), ('hw/vfb/InitOutput.c','vfbScreenInit(',112), ('hw/vfb/InitOutput.c','InitOutput(',111), ('dix/dispatch.c','Dispatch(void)',113)]:
                 path=server / unit
@@ -281,10 +323,19 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 at=text.index('\n'+start)
                 brace=text.index('{',at)
                 text=text[:brace+1]+'\n    extern void aether_stage(unsigned); aether_stage('+str(stage_id)+');'+text[brace+1:]
-                if stage_id == 120:
+                if stage_id == 120 and installed_manifest:
+                    text = installed_log(text)
+                elif stage_id == 120:
                     brace=text.index(';',text.index('aether_stage(120)'))
                     text=text[:brace+1]+'\n    unsigned hash=0; for(unsigned i=0;i<64 && f[i];++i) hash=hash*33+(unsigned char)f[i]; aether_stage(32768+(hash&32767));'+text[brace+1:]
                 path.write_text(text)
+        if installed_manifest:
+            # The authenticated Owner owns the display namespace. Xtrans must
+            # not try to create or inspect a host-like temporary directory.
+            transport = generated / 'X11/Xtrans/Xtranssock.c'
+            text = transport.read_text()
+            recipe.check(text.count('trans_mkdir(UNIX_DIR, mode)') == 2, 'unexpected Xtrans directory calls')
+            transport.write_text(text.replace('trans_mkdir(UNIX_DIR, mode)', '0'))
         if devices:
             # Skip the disconnect scratch buffer only when the corresponding
             # upstream loop cannot reach a single matching device.
@@ -315,7 +366,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             events.write_text(isolate_core_keys(events.read_text()))
             cc += ['-DAETHER_FIVE_WORKER_SERVER']
         objects = []
-        replacements = {'@devices': HERE / 'devices.c', '@devicesstart': HERE / 'runtime-start.S', '@runtime': HERE / 'runtime.c', '@storage': HERE / 'runtime-storage.c', '@io': HERE / 'server-io.c', '@keymap': HERE / 'precompiled-keymap.c',
+        replacements = {'@installed': HERE / 'installed.c', '@devices': HERE / 'devices.c', '@devicesstart': HERE / 'runtime-start.S', '@runtime': HERE / 'runtime.c', '@storage': HERE / 'runtime-storage.c', '@io': HERE / 'server-io.c', '@keymap': HERE / 'precompiled-keymap.c',
                         '@sha1': work / 'libmd-1.1.0/src/sha1.c'}
         for unit in units:
             target = stage / (unit.replace('/', '-') + '.o')
@@ -327,7 +378,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 continue
             recipe.check('Advanced Micro Devices X86-64' in run([tools['readelf'], '-h', str(target)]), 'wrong target')
             objects.append(target)
-        if adapter:
+        if adapter and not installed_manifest:
             for name in ('socket-libc.c', 'wire.c', 'native.c', 'native-start.S', 'xtrans-io.c'):
                 relative='userland/experiments/socket-libc/'+name
                 recipe.check(relative in manifest['files'], 'missing adapter pin')
@@ -335,7 +386,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 run(cc + ['-c', str(adapter / relative), '-o', obj])
                 objects.append(obj)
         RECEIPT['compile_failures'] = failures
-        print('compiled', len(objects), 'of', len(units) + (5 if adapter else 0), 'units')
+        print('compiled', len(objects), 'of', len(units) + (5 if adapter and not installed_manifest else 0), 'units')
         for failure in failures: print(failure['unit'], failure['error'][:300])
         archive = stage / 'libxvfb-server.a'
         run([tools['ar'], 'rcsD', str(archive), *map(str, objects)])
@@ -360,7 +411,15 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                     '-Map=' + str(stage / 'Xvfb.map'), '-z', 'noexecstack', '--no-undefined',
                     lib / 'crt1.o', lib / 'crti.o', '--start-group', archive, *archives,
                     lib / 'libc.a', '--end-group', lib / 'crtn.o', '-o', image]
-            if adapter:
+            if installed_manifest:
+                runtime_recipe = importlib.util.spec_from_file_location('installed_runtime', HERE.parent / 'native-service-runtime/build.py')
+                runtime_module = importlib.util.module_from_spec(runtime_recipe)
+                runtime_recipe.loader.exec_module(runtime_module)
+                runtime = runtime_module.build(sdk, work / 'native-runtime', desktop=True)
+                descriptor = adapter / manifest['descriptor']
+                link[link.index(lib / 'libc.a'):link.index(lib / 'libc.a')] = [descriptor, '--whole-archive', runtime / 'libaether_runtime.a', '--no-whole-archive']
+                link += ['--wrap=' + name for name in INSTALLED_WRAPS]
+            if adapter and not installed_manifest:
                 link += ['-e', '_aether_devices_start' if devices else '_aesp_start']
                 names=('socket','bind','listen','accept','close','poll','ioctl','shutdown','getsockname','getpeername','setsockopt','stat','lstat','mkdir','unlink','access','__libc_malloc','__libc_malloc_impl','__libc_calloc','__libc_realloc','__libc_free','malloc','calloc','realloc','free','reallocarray','posix_memalign','aligned_alloc','write','writev','clock_gettime','gettimeofday','getrlimit','setrlimit','sysconf')
                 link += ['--wrap='+name for name in names]
@@ -371,13 +430,21 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             for name in ('dix_main', 'InitInput', 'InitOutput', 'vfbScreenInit',
                          'XkbExtensionInit', 'XkbCompileKeymap', 'XkmReadFile',
                          'RRExtensionInit', 'RenderExtensionInit', 'XFixesExtensionInit',
-                         '_XSERVTransMakeAllCOTSServerListeners', '__aether_io',
+                         '_XSERVTransMakeAllCOTSServerListeners', '__wrap___aether_io' if installed_manifest else '__aether_io',
                          'pixman_image_create_bits', 'xfont2_init'):
                 recipe.check(re.search(r'\b' + name + r'$', linked_map, re.M), 'missing linked server symbol ' + name)
-            if adapter:
+            if adapter and not installed_manifest:
                 adapter_inputs(runtime_manifest, manifest_sha)
                 inspect_runtime_tls(image)
                 recipe.check(not re.search(r'\s__libc_malloc_impl$',linked_map,re.M), 'unbounded libc allocator retained')
+            if installed_manifest:
+                installed_inputs(installed_manifest, installed_sha)
+                recipe.check('__wrap_main' in linked_map and 'aefd_startup_native' in linked_map, 'missing installed startup')
+                for symbol in ('__wrap_sysconf', 'aether_fatal_status'):
+                    recipe.check(re.search(r'\b' + symbol + r'$', linked_map, re.M),
+                                 'missing installed Xvfb hook ' + symbol)
+                RECEIPT['launch_abi'] = 'aether-installed-af-unix-v1'
+                RECEIPT['runtime'] = json.loads((runtime / 'build.json').read_text())
             inspect_transport(image, tools['objdump'], run)
             print('linked server', image.stat().st_size, recipe.digest(image))
 
@@ -396,6 +463,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--inputs', required=True, type=Path)
     parser.add_argument('--sdk', required=True, type=Path)
+    parser.add_argument('--installed-manifest', type=Path)
+    parser.add_argument('--installed-sha256')
     parser.add_argument('--runtime-manifest', type=Path)
     parser.add_argument('--manifest-sha256')
     parser.add_argument('--devices', action='store_true')
@@ -404,6 +473,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.display_service and not (args.devices and args.modules): parser.error('display service requires --devices --modules')
     if args.modules and not args.devices: parser.error('modules require --devices')
+    if bool(args.installed_manifest) != bool(args.installed_sha256): parser.error('installed manifest and digest required together')
     if args.devices and not args.runtime_manifest: parser.error('devices require runtime adapter manifest')
     if bool(args.runtime_manifest) != bool(args.manifest_sha256): parser.error('runtime manifest and digest required together')
     recipe.check(not recipe.BUILD.is_symlink(), 'refuse symlinked build directory')
@@ -411,7 +481,7 @@ if __name__ == '__main__':
     with tempfile.NamedTemporaryFile(mode='w', prefix='server-', suffix='.json', dir=recipe.BUILD, delete=False) as receipt:
         print('receipt', receipt.name, flush=True)
         try:
-            build(args.inputs.resolve(), args.sdk.resolve(), args.runtime_manifest, args.manifest_sha256, args.devices, args.modules, args.display_service)
+            build(args.inputs.resolve(), args.sdk.resolve(), args.runtime_manifest, args.manifest_sha256, args.devices, args.modules, args.display_service, args.installed_manifest, args.installed_sha256)
         except Exception as error:
             RECEIPT['failure'] = str(error)
             raise

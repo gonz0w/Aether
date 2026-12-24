@@ -1,5 +1,42 @@
 # Private native entropy grant
 
+## Installed desktop filesystem service
+
+The [#451 package seed](https://github.com/gonz0w/Aether/issues/451#issuecomment-8005149950)
+failed when a four-byte OpenZFS draw exceeded the original 4,096-byte
+lifetime allowance. A longer session or a larger package set can consume
+any fixed lifetime allocation.
+
+For the private installed desktop probe, the kernel loader selects a
+renewable grant only for the filesystem engine in the combined session.
+This includes the package writer, cold reader and installed desktop service.
+All of its threads share one generation-bound balance. Ordinary grants
+retain the fixed lifetime allowance. There is no caller-controlled refill.
+
+- Each generation starts with 4,096 bytes. Each successful draw consumes
+  its exact size, including the initial eight bytes. Draws remain 1–256 bytes.
+- Each delivered kernel tick restores up to one maximum draw (256 bytes).
+  At the nominal 100 Hz this is 25 KiB/s. The balance saturates after at
+  most 16 ticks. Idle time cannot accumulate a larger burst.
+- The kernel computes credit on demand after checking the selector, request
+  and entire writable span. It commits the updated tick and balance only
+  after the copy succeeds. Tick regression fails with -22. Insufficient
+  credit returns -28. Neither failure changes the balance or destination.
+  Closure remains permanent and a revoked selector cannot draw again.
+- The service still terminates on a short or failed draw. There is no
+  fallback or automatic retry. Existing device and DMA limits still apply.
+
+This initial rate uses the existing request quantum and BSP timer. It bounds
+bytes per delivered tick, not the number of device operations or elapsed
+wall time. Measure sustained demand, peak draw sizes and device latency
+before qualifying a workstation rate. The single-core critical section
+does not establish synchronization across cores.
+
+Run `zig test kernel/native_entropy.zig` for the grant controls. Use the
+[installed desktop checks](NATIVE-DESKTOP.md#package-seed-entropy-failures)
+for failure attribution. Kernel compilation and host controls alone cannot
+establish successful installation or cold import.
+
 ## Selected OpenZFS binding scope — 2026-10-05
 
 Requirement before code: remove selected libzpool's ambient random-device opens

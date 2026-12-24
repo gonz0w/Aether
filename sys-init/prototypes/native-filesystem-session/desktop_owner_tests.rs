@@ -86,6 +86,40 @@ impl Control for Mock {
             _ => panic!("ctl {op:x}"),
         }
     }
+    #[cfg(native_desktop_services)]
+    fn desktop_image(&mut self, op: u64, grant: u64, _: &[u8], _: u64) -> i64 {
+        let mut s = self.0.borrow_mut();
+        s.calls.push(op);
+        if op == 0x2300c {
+            return 0x100000001;
+        }
+        assert_eq!(grant, 0x100000001);
+        0
+    }
+    #[cfg(native_desktop_services)]
+    fn launch_desktop_image(
+        &mut self,
+        slot: u64,
+        grant: u64,
+        args: &[u8; 512],
+        reader: u64,
+        writer: u64,
+    ) -> owner_control::Status {
+        let mut s = self.0.borrow_mut();
+        assert_eq!(grant, 0x100000001);
+        assert_eq!(s.calls.last(), Some(&0x2300e));
+        let (name, base, target) = match slot {
+            0 => ("/usr/local/bin/fvwm3", 200, 1),
+            3 => ("/usr/libexec/aether/Xvfb", 400, 3),
+            4 => ("/usr/libexec/aether/go-command-client", 500, 4),
+            _ => panic!("wrong destination"),
+        };
+        assert_eq!(&args[128..128 + name.len()], name.as_bytes());
+        assert_eq!((reader, writer), (base, base + 3));
+        s.pairs = if slot == 0 { 100 } else { 150 };
+        s.calls.push(0x23002);
+        (0xb0000101 + target, 0, 0)
+    }
     fn launch_desktop(
         &mut self,
         arguments: &[u8; 512],
@@ -693,4 +727,75 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
         );
     }
     std::println!("PASS live service enrollment, role refusal and generation revocation");
+}
+
+#[cfg(native_desktop_services)]
+#[test]
+fn installed_services_wait_for_x_and_bind_fresh_channels() {
+    let (kernel, mut slot) = setup();
+    {
+        let mut s = kernel.0.borrow_mut();
+        for (i, bytes) in [
+            &include_bytes!(env!("AETHER_TEST_MANAGER"))[..],
+            &include_bytes!(env!("AETHER_TEST_XSERVER"))[..],
+            &include_bytes!(env!("AETHER_TEST_GOCLIENT"))[..],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut entry = message(77, 0);
+            fs_put(&mut entry, 3, 2 + i as u64);
+            fs_put(&mut entry, 4, 2);
+            fs_put(&mut entry, 5, bytes.len() as u64);
+            s.fs.extend(entry);
+            s.fs.extend(entry);
+            for chunk in bytes.chunks(4096) {
+                let mut header = message(77, 0);
+                fs_put(&mut header, 5, chunk.len() as u64);
+                s.fs.extend(header);
+                for body in chunk.chunks(64) {
+                    let mut frame = [0; 64];
+                    frame[..body.len()].copy_from_slice(body);
+                    s.fs.extend(frame);
+                }
+            }
+            s.fs.extend(message(77, 0));
+            s.fs.extend(entry);
+            s.fs.extend(message(77, 0));
+        }
+        for (op, fd, n) in [(1, 16, 0), (2, 1, 7), (3, 1, 1)] {
+            let mut raw = [0; 32];
+            for (i, v) in [0x534bu32, op, fd, n].into_iter().enumerate() {
+                raw[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            if op == 2 {
+                raw[16..23].copy_from_slice(b"/tmp/X0");
+            }
+            s.services[0].extend(raw);
+        }
+    }
+    let channel = Framed(Endpoints::new(kernel.clone(), 100, 101).ok().unwrap());
+    let runtime =
+        Runtime::connect_in_place(&mut slot, kernel.clone(), 99, channel, 77, 100000).unwrap();
+    let mut scratch = [0; 4096];
+    runtime.launch_parent(&mut scratch).unwrap();
+    assert!(runtime.socket.listening(2));
+    assert!(runtime.records[1].identity.is_none());
+    assert!(runtime.records[3].identity.is_none());
+    runtime
+        .launch_service(DesktopService::GoClient, &mut scratch)
+        .unwrap();
+    let s = kernel.0.borrow();
+    assert_eq!(s.calls.iter().filter(|&&c| c == 0x2300f).count(), 3);
+    assert_eq!(s.outputs[0].len(), 304);
+    for (index, generation) in [(2, 400), (3, 500)] {
+        assert!(runtime.socket.current(index, generation));
+        let raw = &s.outputs[index][..304];
+        assert_eq!(
+            u32::from_le_bytes(raw[32..36].try_into().unwrap()),
+            index as u32 + 1
+        );
+        assert_eq!(u32::from_le_bytes(raw[40..44].try_into().unwrap()), 9);
+        assert!(raw[112..288].iter().all(|b| *b == 0));
+    }
 }

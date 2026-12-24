@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Exercise the real manifest/state tools with compact synthetic payloads."""
+import importlib.util
+import json
+import runpy
+from pathlib import Path
+import tempfile
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[1] / 'tools/desktop-development.py'
+spec = importlib.util.spec_from_file_location('desktop_development', SOURCE)
+consumer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(consumer)
+
+
+class Development(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.directory = Path(self.temp.name).resolve()
+        self.bundle = self.directory / 'bundle'
+        self.bundle.mkdir()
+        (self.bundle / 'base').write_bytes(b'base bytes')
+        (self.bundle / 'client').write_bytes(b'client bytes')
+        self.manifest = self.directory / 'origins.json'
+        self.receipt = self.directory / 'receipt.json'
+        self.root = self.directory / 'root'
+        self.data = dict(schema='aether-desktop-development-v1', inputs=[], remaining=['native install'], packages=[
+            dict(name='client', version='1.0', depends=['base'], files=[dict(input='client', path='usr/bin/client', mode='0755')]),
+            dict(name='base', version='1.0', depends=[], files=[dict(input='base', path='usr/lib/base.a', mode='0644')])])
+        self.pin()
+
+    def pin(self):
+        self.manifest.write_text(json.dumps(self.data))
+        self.manifest_sha = consumer.digest(self.manifest.read_bytes())
+        self.payload = dict(schema='aether-desktop-payloads-v1', manifest_sha256=self.manifest_sha,
+                            files={name: consumer.digest((self.bundle / name).read_bytes()) for name in ('base', 'client')})
+        self.pin_receipt()
+
+    def pin_receipt(self):
+        self.receipt.write_text(json.dumps(self.payload))
+        self.receipt_sha = consumer.digest(self.receipt.read_bytes())
+
+    def stage(self):
+        return consumer.stage(self.manifest, self.manifest_sha, self.receipt, self.receipt_sha, self.bundle, self.root)
+
+    def test_four_programs_are_bound_to_package_state_and_pins(self):
+        self.data['launch_abi'] = 'aether-installed-af-unix-v1'
+        items = self.data['packages'][0]['files']
+        for role, path in consumer.PROGRAMS.items():
+            items.append(dict(input=role, path=path, mode='0755'))
+            (self.bundle / role).write_bytes(b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode())
+        self.pin()
+        self.payload['files'].update({r: consumer.digest((self.bundle / r).read_bytes())
+                                      for r in consumer.PROGRAMS})
+        self.pin_receipt()
+        self.stage()
+        pins = (self.manifest_sha, self.receipt_sha)
+        files = consumer.installed_programs(self.root, *pins)
+        self.assertEqual(list(files), list(consumer.PROGRAMS))
+        with self.assertRaises(ValueError):
+            consumer.installed_programs(self.root, self.manifest_sha, '0' * 64)
+        (self.root / 'stage/client' / consumer.PROGRAMS['xserver']).write_bytes(files['goclient'])
+        with self.assertRaises(ValueError):
+            consumer.installed_programs(self.root, *pins)
+
+    def test_installed_snapshot_requires_canonical_records(self):
+        capture = runpy.run_path(str(SOURCE.with_name('desktop-snapshot.py')))['capture']
+        self.data['launch_abi'] = 'aether-installed-af-unix-v1'
+        for role, path in consumer.PROGRAMS.items():
+            self.data['packages'][0]['files'].append(dict(input=role, path=path, mode='0755'))
+            (self.bundle / role).write_bytes(b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode())
+        self.pin()
+        self.payload['files'].update({r: consumer.digest((self.bundle / r).read_bytes())
+                                      for r in consumer.PROGRAMS})
+        self.pin_receipt()
+        self.stage()
+        pins = (self.manifest_sha, self.receipt_sha)
+        files, programs = capture(self.root, *pins)
+        self.assertEqual(files['var/db/pkg-mgr/state/world'], (0o600, b''))
+        self.assertEqual(files['usr/lib/base.a'], (0o644, b'base bytes'))
+        for role, name in consumer.PROGRAMS.items():
+            self.assertEqual(files[name], (0o755, programs[role]))
+        for relative in ('state/world', 'state/packages/client.tsv',
+                         'desktop-evidence/client/dependencies'):
+            path = self.root / relative
+            saved = path.read_bytes()
+            path.write_bytes(saved + b'base\n')
+            with self.assertRaisesRegex(ValueError, 'changed package file'):
+                capture(self.root, *pins)
+            path.write_bytes(saved)
+
+    def test_real_registration_owners_dependencies_and_tampering(self):
+        result = self.stage()
+        self.assertEqual(result['packages'], ['base', 'client'])
+        self.assertEqual(result['files'], 2)
+        self.assertEqual((self.root / 'stage/client/usr/bin/client').stat().st_mode & 0o777, 0o755)
+        self.assertEqual(consumer.run('sh', consumer.PKG / 'mk/state.sh', 'owners', self.root).splitlines(),
+                         ['usr/bin/client\tclient', 'usr/lib/base.a\tbase'])
+        (self.root / 'stage/base/usr/lib/base.a').write_bytes(b'altered')
+        with self.assertRaises(ValueError):
+            consumer.run('sh', consumer.PKG / 'mk/state.sh', 'verify', self.root)
+
+    def test_wrong_trusted_pins_and_mutated_payload(self):
+        original = self.manifest_sha
+        self.manifest_sha = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.stage()
+        self.manifest_sha = original
+        original = self.receipt_sha
+        self.receipt_sha = '0' * 64
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            self.stage()
+        self.receipt_sha = original
+        (self.bundle / 'base').write_bytes(b'changed bytes')
+        with self.assertRaisesRegex(ValueError, 'payload mismatch'):
+            self.stage()
+        self.assertFalse(self.root.exists())
+
+    def test_omission_and_ownership_conflicts(self):
+        del self.payload['files']['base']
+        self.pin_receipt()
+        with self.assertRaisesRegex(ValueError, 'omissions'):
+            self.stage()
+        self.data['packages'][0]['files'][0]['path'] = 'usr/lib/base.a'
+        self.pin()
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            self.stage()
+        self.assertFalse(self.root.exists())
+
+    def test_missing_dependency_and_directory_conflict(self):
+        self.data['packages'][0]['depends'] = ['missing']
+        self.pin()
+        with self.assertRaisesRegex(ValueError, 'missing dependency'):
+            self.stage()
+        self.data['packages'][0]['depends'] = ['base']
+        self.data['packages'][0]['files'][0]['path'] = 'usr/lib/base.a/child'
+        self.pin()
+        with self.assertRaisesRegex(ValueError, 'file-directory'):
+            self.stage()
+
+    def test_existing_root_and_symlink_payload_refused(self):
+        self.root.mkdir()
+        (self.root / 'keep').write_bytes(b'keep')
+        with self.assertRaisesRegex(ValueError, 'fresh'):
+            self.stage()
+        self.assertEqual((self.root / 'keep').read_bytes(), b'keep')
+        (self.bundle / 'base').unlink()
+        (self.bundle / 'base').symlink_to(self.bundle / 'client')
+        with self.assertRaisesRegex(ValueError, 'symlink'):
+            self.stage()
+
+    def test_receipt_binding_modes_and_parent_paths(self):
+        self.payload['manifest_sha256'] = '0' * 64
+        self.pin_receipt()
+        with self.assertRaisesRegex(ValueError, 'different manifest'):
+            self.stage()
+        self.data['packages'][0]['files'][0]['mode'] = '04755'
+        self.pin()
+        with self.assertRaisesRegex(ValueError, 'unsupported mode'):
+            self.stage()
+        self.data['packages'][0]['files'][0]['mode'] = '0755'
+        self.data['packages'][0]['files'][0]['path'] = '../escape'
+        self.pin()
+        with self.assertRaisesRegex(ValueError, 'relative path'):
+            self.stage()
+
+    def test_real_state_refuses_second_owner(self):
+        self.stage()
+        target = self.root / 'stage/intruder/usr/lib/base.a'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'base bytes')
+        evidence = self.root / 'desktop-evidence/intruder'
+        evidence.mkdir()
+        manifest = evidence / 'manifest.tsv'
+        consumer.run('sh', consumer.PKG / 'mk/verify-metadata.sh', 'manifest', self.root / 'stage/intruder', manifest)
+        build = evidence / 'build.kv'
+        prior = (self.root / 'desktop-evidence/base/build.kv').read_text()
+        build.write_text(prior.replace('package_name=base', 'package_name=intruder'))
+        dependencies = evidence / 'dependencies'
+        dependencies.write_text('')
+        with self.assertRaisesRegex(ValueError, 'multiple owners'):
+            consumer.run('sh', consumer.PKG / 'mk/state.sh', 'register', self.root, manifest, build, dependencies)
+        self.assertFalse((self.root / 'state/packages/intruder.tsv').exists())

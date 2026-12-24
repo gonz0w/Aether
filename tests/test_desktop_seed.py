@@ -29,6 +29,16 @@ class Seed(unittest.TestCase):
                                    timeout=5)
 
     def test_installed_supervisor_checks_both_lookups(self):
+        self.check_installed([])
+
+    def test_installed_supervisor_checks_all_four_lookups(self):
+        self.check_installed(['-DXSERVER_BYTES=1324936', '-DGOCLIENT_BYTES=18806'])
+
+    def test_package_cold_checks_all_four_lookups(self):
+        self.check_installed(['-DDESKTOP_PACKAGE_COLD', '-DXSERVER_BYTES=1358576',
+                              '-DGOCLIENT_BYTES=28410'])
+
+    def check_installed(self, services):
         with tempfile.TemporaryDirectory() as name:
             work = Path(name)
             (work / 'program.h').write_text('')
@@ -36,7 +46,7 @@ class Seed(unittest.TestCase):
             executable = work / 'seed'
             subprocess.run([os.environ.get('CC', 'clang'), '-std=c11', '-Wall',
                             '-Wextra', '-Werror', '-DDESKTOP_INSTALLED',
-                            '-DMANAGER_BYTES=3742048', '-DMODULE_BYTES=324728',
+                            *services, '-DMANAGER_BYTES=3742048', '-DMODULE_BYTES=324728',
                             '-I', str(work), str(ROOT / 'tests/desktop_vm/seed_host.c'),
                             '-o', str(executable)], check=True, timeout=60)
             for mode in range(6):

@@ -6,14 +6,29 @@ const boot = @import("../../boot_backing.zig");
 const roles = @import("desktop_roles.zig");
 const geometry = @import("backing_geometry.zig");
 const Table = [512]u64;
+const vm = @import("../../native_memory.zig");
 const page = 4096;
 const gib = 1024 * 1024 * 1024;
 const nx = @as(u64, 1) << 63;
 pub const engine_pages = 8192;
+// Size from verified usable pages, excluding the supervisor. Allow for
+// firmware and boot images below nominal RAM. Tiny fixtures keep 32 MiB.
+pub fn installedPages(usable: usize) usize {
+    const mib = 1024 * 1024 / page;
+    if (usable < 384 * mib) return engine_pages;
+    if (usable < 3072 * mib) return 64 * mib;
+    if (usable < 6144 * mib) return 128 * mib;
+    if (usable < 12288 * mib) return 256 * mib;
+    return vm.desktop_engine_pages;
+}
+
 pub const metadata_base: usize = geometry.base + gib;
 
 pub const Layout = struct {
     scatter: boot.Scatter,
+    engine_count: usize,
+    engine_meta: usize,
+
     total: usize,
     processes: usize,
     payload_pages: usize,
@@ -25,23 +40,47 @@ pub const Layout = struct {
     storage_pages: usize,
     alias_start: usize,
 
+    // The installed engine's supervisor-only alias follows the original
+    // 64 MiB window, before the application metadata at +1 GiB. Its leaf
+    // tables, ledger and user tables are charged as bootstrap metadata.
+    pub fn engineAliasBase(self: *const Layout) usize {
+        return if (self.engine_count == engine_pages) geometry.base else geometry.base + geometry.bytes;
+    }
+    fn engineLeaves(self: *const Layout) usize {
+        return self.engine_count / 512;
+    }
+    pub fn engineLeaf(self: *const Layout, i: usize) *u64 {
+        std.debug.assert(self.engine_count > engine_pages and i < self.engine_count);
+        return @ptrFromInt(self.engine_meta + i * @sizeOf(u64));
+    }
+    pub fn engineTables(self: *const Layout) []align(page) Table {
+        std.debug.assert(self.engine_count > engine_pages);
+        const ptr: [*]align(page) Table = @ptrFromInt(self.engine_meta + self.engineLeaves() * page);
+        return ptr[0 .. self.engineLeaves() + vm.table_capacity];
+    }
+    pub fn engineLedger(self: *const Layout) []vm.Page {
+        const end = self.engine_meta + (2 * self.engineLeaves() + vm.table_capacity) * page;
+        const ptr: [*]vm.Page = @ptrFromInt(end);
+        return ptr[0..self.engine_count];
+    }
+
     pub fn engineFrame(self: *const Layout, ordinal: usize) u64 {
-        std.debug.assert(ordinal < engine_pages);
+        std.debug.assert(ordinal < self.engine_count);
         return self.scatter.frame(ordinal) catch unreachable;
     }
     pub fn frame(self: *const Layout, ordinal: usize) u64 {
         std.debug.assert(ordinal < self.total);
-        return self.scatter.frame(engine_pages + self.storage_pages + ordinal) catch unreachable;
+        return self.scatter.frame(self.engine_count + self.storage_pages + ordinal) catch unreachable;
     }
     pub fn index(self: *const Layout, physical: u64) boot.Error!usize {
         const ordinal = try self.scatter.index(physical);
-        const first = engine_pages + self.storage_pages;
+        const first = self.engine_count + self.storage_pages;
         if (ordinal < first or ordinal - first >= self.total) return error.Exhausted;
         return ordinal - first;
     }
     pub fn metadataFrame(self: *const Layout, address: usize) u64 {
         std.debug.assert(address >= metadata_base and address - metadata_base < self.metadata_pages * page);
-        return (self.scatter.frame(engine_pages + (address - metadata_base) / page) catch unreachable) + (address - metadata_base) % page;
+        return (self.scatter.frame(self.engine_count + (address - metadata_base) / page) catch unreachable) + (address - metadata_base) % page;
     }
     pub fn alias(self: *const Layout, owner: usize) usize {
         std.debug.assert(roles.process(owner) and roles.ordinal(owner) <= self.processes);
@@ -59,12 +98,14 @@ pub const Layout = struct {
 fn ceil(value: usize, unit: usize) usize {
     return value / unit + @intFromBool(value % unit != 0);
 }
-fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, payload_bytes: usize) boot.Error!Layout {
+fn layoutFor(scatter: boot.Scatter, engine: usize, processes: usize, total: usize, payload_bytes: usize) boot.Error!Layout {
     if (processes == 0 or total == 0) return error.Exhausted;
     const payload = ceil(payload_bytes, page);
     const leaves = ceil(total, 512);
     const all_leaves = std.math.mul(usize, processes, leaves) catch return error.Exhausted;
-    const mapped = std.math.add(usize, payload, all_leaves) catch return error.Exhausted;
+    const offset = std.math.add(usize, payload, all_leaves) catch return error.Exhausted;
+    const extra = if (engine == engine_pages) 0 else 2 * (engine / 512) + vm.table_capacity + ceil(engine * @sizeOf(vm.Page), page);
+    const mapped = std.math.add(usize, offset, extra) catch return error.Exhausted;
     const tables = ceil(mapped, 512);
     const dirs = ceil(tables, 512);
     const alias_dirs = ceil(all_leaves, 512);
@@ -72,6 +113,8 @@ fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, payload_byte
     const storage = std.math.add(usize, mapped, tables + dirs + alias_dirs) catch return error.Exhausted;
     return .{
         .scatter = scatter,
+        .engine_count = engine,
+        .engine_meta = metadata_base + offset * page,
         .total = total,
         .processes = processes,
         .payload_pages = payload,
@@ -89,16 +132,18 @@ fn layoutFor(scatter: boot.Scatter, processes: usize, total: usize, payload_byte
 // outside this pool. Metadata and paging structures are charged to its half.
 // bytesFor is an internal monotonic, overflow-checked layout calculation.
 pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: anytype) boot.Error!Layout {
-    const ranges = try boot.scatter(entries);
-    if (ranges.total <= engine_pages) return error.Exhausted;
-    const budget = (ranges.total - engine_pages) / 2;
+    return planRanges(try boot.scatter(entries), engine_pages, processes, bytesFor);
+}
+fn planRanges(ranges: boot.Scatter, engine: usize, processes: usize, comptime bytesFor: anytype) boot.Error!Layout {
+    if (ranges.total <= engine) return error.Exhausted;
+    const budget = (ranges.total - engine) / 2;
     var low: usize = 1;
     var high = budget;
     var best: ?Layout = null;
     while (low <= high) {
         const mid = low + (high - low) / 2;
         const bytes = if (@typeInfo(@TypeOf(bytesFor)).@"fn".params.len == 1) bytesFor(mid) else bytesFor(mid, processes);
-        const candidate = layoutFor(ranges, processes, mid, bytes) catch {
+        const candidate = layoutFor(ranges, engine, processes, mid, bytes) catch {
             high = mid - 1;
             continue;
         };
@@ -108,6 +153,11 @@ pub fn plan(entries: []const boot.Entry, processes: usize, comptime bytesFor: an
         } else high = mid - 1;
     }
     return best orelse error.Exhausted;
+}
+
+pub fn planInstalled(entries: []const boot.Entry) boot.Error!Layout {
+    const ranges = try boot.scatter(entries);
+    return planRanges(ranges, installedPages(ranges.total), try roles.capacity(entries), @import("desktop_metadata.zig").bytesFor);
 }
 
 pub fn planDesktop(entries: []const boot.Entry) boot.Error!Layout {
@@ -146,7 +196,7 @@ const Hhdm = struct {
 // Every table frame is already counted by plan. No native virtual pointer is
 // dereferenced during bootstrap, including the leaf tables mapped as metadata.
 fn construct(layout: *const Layout, pdpt: *Table, memory: anytype) void {
-    const first = engine_pages;
+    const first = layout.engine_count;
     for (0..layout.storage_pages) |i| {
         @memset(memory.table(layout.scatter.frame(first + i) catch unreachable), 0);
     }
@@ -170,6 +220,23 @@ fn construct(layout: *const Layout, pdpt: *Table, memory: anytype) void {
     for (0..layout.processes * layout.leaf_tables) |i| {
         const directory = memory.table(layout.scatter.frame(alias_first + i / 512) catch unreachable);
         directory[i % 512] = (layout.scatter.frame(first + layout.payload_pages + i) catch unreachable) | 3;
+    }
+}
+
+// Called once with the boot mapping, before any native root is active.
+pub fn mapEngine(layout: *const Layout, hhdm: usize, pd: *Table) void {
+    std.debug.assert(layout.engine_count > engine_pages);
+    const boot_map = Hhdm{ .offset = hhdm };
+    for (0..layout.engineLeaves()) |i| {
+        const physical = layout.metadataFrame(layout.engine_meta + i * page);
+        const pt = boot_map.table(physical);
+        for (pt, 0..) |*pte, j| {
+            const frame = layout.engineFrame(i * 512 + j);
+            @memset(boot_map.table(frame), 0);
+            pte.* = frame | 3 | nx;
+        }
+        std.debug.assert(pd[geometry.leaves + i] == 0);
+        pd[geometry.leaves + i] = physical | 3;
     }
 }
 
@@ -268,4 +335,56 @@ test "desktop planning scales application capacity and retains the large mapping
     try std.testing.expectEqual(b.alias(7) + b.leaf_tables * 512 * page, b.alias(8));
     const max = try plan(&large, roles.max_processes, @import("desktop_metadata.zig").bytesFor);
     try std.testing.expect(max.alias(127) + max.total * page <= geometry.base + 512 * gib);
+}
+
+test "installed filesystem reservation scales without overlapping app metadata or supervisor" {
+    const mib = 1 << 20;
+    for ([_]usize{ 200, 420, 1800, 3800, 7800, 15872, 32000 }, [_]usize{ 32, 64, 64, 128, 256, 512, 512 }) |usable, expected| {
+        const entries = [_]boot.Entry{.{ .base = mib, .length = usable * mib, .kind = 0 }};
+        const layout = try planInstalled(&entries);
+        try std.testing.expectEqual(expected * mib / page, layout.engine_count);
+        try std.testing.expectEqual(engine_pages, (try planDesktop(&entries)).engine_count);
+        try std.testing.expect(layout.storage_pages + layout.total <= (layout.scatter.total - layout.engine_count) / 2);
+        try std.testing.expectError(error.Exhausted, layout.index(layout.engineFrame(layout.engine_count - 1)));
+        try std.testing.expectError(error.Exhausted, layout.index(layout.supervisorFrame(127)));
+        try std.testing.expectEqual(layout.total - 1, try layout.index(layout.frame(layout.total - 1)));
+        if (expected == 32) continue;
+        try std.testing.expect(layout.engineAliasBase() >= geometry.base + geometry.bytes);
+        try std.testing.expect(layout.engineAliasBase() + layout.engine_count * page <= metadata_base);
+        try std.testing.expectEqual(layout.leavesBase() + layout.leaf_tables * layout.processes * page, layout.engine_meta);
+        const ledger = layout.engineLedger();
+        try std.testing.expectEqual(layout.engine_count, ledger.len);
+        try std.testing.expectEqual(@intFromPtr(layout.engineTables().ptr) + layout.engineTables().len * page, @intFromPtr(ledger.ptr));
+        try std.testing.expect(@intFromPtr(ledger.ptr) + ledger.len * @sizeOf(vm.Page) <= metadata_base + layout.metadata_pages * page);
+        try std.testing.expect(layout.engineTables().len <= vm.desktop_tables);
+        if (usable == 15872) {
+            try std.testing.expectEqual(126, layout.processes);
+            try std.testing.expect(layout.total >= 3 * gib / page);
+        }
+    }
+}
+
+test "installed engine boot mapping fills only the reserved supervisor leaves" {
+    const entries = [_]boot.Entry{.{ .base = 1 << 20, .length = 420 << 20, .kind = 0 }};
+    const layout = try planInstalled(&entries);
+    const first = layout.engineFrame(0);
+    const end = layout.metadataFrame(layout.engine_meta) + layout.engineLeaves() * page;
+    const bytes = try std.testing.allocator.alignedAlloc(u8, .fromByteUnits(page), end - first);
+    defer std.testing.allocator.free(bytes);
+    const offset = @intFromPtr(bytes.ptr) - first;
+    var pd: Table = @splat(0);
+    pd[geometry.leaves - 1] = 123;
+    mapEngine(&layout, offset, &pd);
+    try std.testing.expectEqual(123, pd[geometry.leaves - 1]);
+    try std.testing.expectEqual(0, pd[geometry.leaves + layout.engineLeaves()]);
+    for (0..layout.engineLeaves()) |i| {
+        const physical = layout.metadataFrame(layout.engine_meta + i * page);
+        try std.testing.expectEqual(physical | 3, pd[geometry.leaves + i]);
+        const leaf: *Table = @ptrFromInt(offset + physical);
+        for (leaf, 0..) |entry, j| {
+            const frame = layout.engineFrame(i * 512 + j);
+            try std.testing.expectEqual(frame | 3 | nx, entry);
+            try std.testing.expectEqual(0, bytes[frame - first]);
+        }
+    }
 }

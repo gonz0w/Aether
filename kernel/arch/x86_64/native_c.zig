@@ -432,6 +432,7 @@ var import_installed_length: usize = 0;
 var development_wc_length: usize = 0;
 var development_pair_length: usize = 0;
 var import_channel_phase: u32 = 0;
+const Entropy = @import("../../native_entropy.zig");
 const FsSession = @import("../../native_fs_session.zig");
 const TtyMode = @import("../../native_tty_mode.zig");
 const FsRoles = if (importEnabled()) @import("native_import_roles.zig") else @import("native_fs_roles.zig");
@@ -485,7 +486,7 @@ fn processSlot(slot: usize) bool {
 const X11Probe = @import("../../native_desktop.zig");
 const x11_probe = @hasDecl(@import("build_options"), "native_x11_probe") and @import("build_options").native_x11_probe;
 var x11_stages: if (x11_probe) usize else void = if (x11_probe) 0 else {};
-const arena = memory.Arena(if (x11_probe) X11Probe.total_pages else if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
+const arena = memory.Arena(if (x11_probe) X11Probe.total_pages else if (installed_probe) memory.desktop_engine_pages else if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
 const launch = @import("../../native_launch.zig");
 const App = @import("../../native_app.zig");
 const Execution = @import("native_execution.zig").Execution;
@@ -507,7 +508,7 @@ const State = struct {
     pdpt: Table align(4096) = @splat(0),
     pd: Table align(4096) = @splat(0),
     pts: if (desktop_profile) []align(4096) Table else [user_tables]Table align(4096) = if (desktop_profile) undefined else @splat(@splat(0)),
-    pt_index: [user_tables]usize = @splat(0),
+    pt_index: [arena.max_tables]usize = @splat(0),
     pt_count: usize = 0,
     kpdp: Table align(4096) = @splat(0),
     kpd: Table align(4096) = @splat(0),
@@ -517,7 +518,7 @@ const State = struct {
     count: usize = 0,
     memory_cap: u64 = 0,
     development_clock_cap: if (development_clock) u64 else void = if (development_clock) 0 else {},
-    entropy_grant: @import("../../native_entropy.zig").Grant = .{},
+    entropy_grant: Entropy.Grant = .{},
     channel_cap: u64 = 0,
     channel_reply_cap: u64 = 0,
     channel_wait: @import("../../native_channel.zig").Wait = .{},
@@ -590,11 +591,12 @@ const State = struct {
     }
     fn threadPinned(s: *const State, plan: arena.Plan) bool {
         if (!desktop_profile) unreachable;
-        return @import("desktop_threads.zig").pinned(s.children, plan);
+        return @import("desktop_threads.zig").pinned(s.children, .{ .address = plan.address, .count = plan.count });
     }
     fn threadRange(s: *State, base: usize, length: usize, stack: bool) memory.Error!arena.Plan {
         if (!desktop_profile) unreachable;
-        return @import("desktop_threads.zig").range(s.pages[0..s.count], base, length, stack);
+        const plan = try @import("desktop_threads.zig").range(s.pages[0..s.count], base, length, stack);
+        return .{ .address = plan.address, .count = plan.count };
     }
     fn desktopThread(s: *State) bool {
         return s.shared();
@@ -633,6 +635,16 @@ const State = struct {
         if (!desktop_profile) return s.generation * states.len + slot + 1;
         if (slot < 7) return s.generation * 7 + slot + 1;
         return 0x100000 + s.generation * 128 + slot;
+    }
+    fn largeEngine(owner: usize) bool {
+        return installed_probe and owner == 0 and storage.layout.engine_count > Storage.engine_pages;
+    }
+    fn bindEngine(s: *State, owner: usize) bool {
+        if (!installed_probe or !largeEngine(owner)) return false;
+        s.pts = storage.layout.engineTables();
+        s.pages = storage.layout.engineLedger();
+        require(s.pages.len == backing_partitions[owner].count and s.pts.len <= s.pt_index.len);
+        return true;
     }
     fn bindTables(s: *State, owner: usize) void {
         if (!desktop_profile) unreachable;
@@ -743,6 +755,17 @@ const State = struct {
             require(std.mem.allEqual(u64, std.mem.bytesAsSlice(u64, &s.backing[slot]), 0));
         }
         s.release(slot);
+    }
+    fn launchDestination(f: *const Frame) ?usize {
+        if (f.rdx == 0) return desktopDestination();
+        // Only the installed Owner may reserve the two service identities.
+        // Keep slot 2 free for the manager's first copy and exec.
+        if (!installed_probe or active != supervisorSlot() or f.rax != 0x23002 or
+            (f.rdx != 3 and f.rdx != 4) or !states[1].admitted or
+            states[1].terminal or states[1].generation != 1) return null;
+        const slot: usize = @intCast(f.rdx);
+        if (slot >= workerCount() or !processSlot(slot) or states[slot].generation != 0) return null;
+        return slot;
     }
     fn desktopDestination() ?usize {
         // The first file-backed session needs the same manager identity as
@@ -925,6 +948,7 @@ fn arenaEnd(s: *const State) usize {
 fn bindRecords(state: *State) void {
     if (!service_memory) return;
     const owner = backingOwner(state);
+    if (@hasDecl(State, "bindEngine") and state.bindEngine(owner)) return;
     if (@hasDecl(State, "bindTables") and @import("build_options").native_desktop) state.bindTables(owner);
     if (@hasDecl(State, "bindCapacity") and state.shared()) return state.bindCapacity();
     state.pages = if (owner == 0) &service_records else if (combined_application_profile and FsRoles.process(owner)) &application_records[owner - 1] else &small_records[if (combined_application_profile) 0 else owner - 1];
@@ -945,7 +969,7 @@ var backing_boot_alias: usize = 0;
 var backing_boot_views = false;
 
 fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig").Entry) void {
-    const layout = Storage.planDesktop(ranges) catch @panic("desktop memory reservation rejected");
+    const layout = (if (installed_probe) Storage.planInstalled(ranges) else Storage.planDesktop(ranges)) catch @panic("desktop memory reservation rejected");
     const bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
     require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and physical < 1 << 32 and bytes <= (1 << 32) - physical);
     for (ranges) |range| if (range.kind == 0) {
@@ -956,9 +980,14 @@ fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig")
     DesktopMetadata.bind(&frames, &storage);
     for (states[0..workerCount()], 0..) |*state, owner| {
         const ServicePart = @import("backing_pool.zig").Partition;
-        const part = if (DesktopRoles.process(owner)) ServicePart{ .first = 0, .count = 0 } else ServicePart.filesystemDesktop(owner, FsRoles.domain_count) catch unreachable;
+        const part = if (State.largeEngine(owner)) ServicePart{
+            .first = (layout.engineAliasBase() - @import("backing_geometry.zig").base) / 4096,
+            .count = layout.engine_count,
+        } else if (DesktopRoles.process(owner)) ServicePart{ .first = 0, .count = 0 } else ServicePart.filesystemDesktop(owner, FsRoles.domain_count) catch unreachable;
         backing_partitions[owner] = part;
-        for (0..part.count) |i| {
+        if (State.largeEngine(owner)) {
+            Storage.mapEngine(&layout, hhdm, &backing_pool.pd);
+        } else for (0..part.count) |i| {
             const frame = if (owner == 0) layout.engineFrame(i) else layout.supervisorFrame(i);
             const boot: *[4096]u8 = @ptrFromInt(hhdm + frame);
             @memset(boot, 0);
@@ -1042,6 +1071,7 @@ fn backingFrame(state: *const State, index: usize) u64 {
     if (desktop_profile) {
         const part = backing_partitions[backingOwner(state)];
         require(index < part.count);
+        if (State.largeEngine(backingOwner(state))) return storage.layout.engineFrame(index);
         return backing_pool.entry(part.first + index) & 0x000f_ffff_ffff_f000;
     }
     if (!external_backing) return phys(&state.backing[index]);
@@ -1058,6 +1088,11 @@ fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool)
         }
         const partition = backing_partitions[backingOwner(owner)];
         require(index < partition.count);
+        if (@hasDecl(State, "largeEngine") and installed_probe and State.largeEngine(backingOwner(owner))) {
+            const pte = storage.layout.engineLeaf(index);
+            pte.* = (pte.* & 0x000f_ffff_ffff_f000) | (if (writable) @as(u64, 3) else 1) | nx;
+            return;
+        }
         backing_pool.writable(partition.first + index, writable);
     } else {
         const n = (@intFromPtr(&owner.backing[index]) - @intFromPtr(&kernel_start)) / 4096;
@@ -1069,6 +1104,8 @@ fn backingAliasEntry(mapping: *const State, owner: *const State, index: usize) u
     if (external_backing) {
         const partition = backing_partitions[backingOwner(owner)];
         require(index < partition.count);
+        if (@hasDecl(State, "largeEngine") and installed_probe and State.largeEngine(backingOwner(owner)))
+            return storage.layout.engineLeaf(index).*;
         return backing_pool.entry(partition.first + index);
     }
     const n = (@intFromPtr(&owner.backing[index]) - @intFromPtr(&kernel_start)) / 4096;
@@ -1097,7 +1134,8 @@ const installing_base = @hasDecl(@import("build_options"), "native_storage_insta
 // 100 Hz. Cover the compiler launcher's 900-second manual session and
 // cleanup. Automated boots still have their independent 330/360 s guard.
 const installed_probe = @hasDecl(@import("build_options"), "native_desktop_installed_probe") and @import("build_options").native_desktop_installed_probe;
-const native_tick_limit: usize = if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+const package_seed = @hasDecl(@import("build_options"), "native_desktop_package_seed") and @import("build_options").native_desktop_package_seed;
+const native_tick_limit: usize = if (installed_probe and package_seed) 150000 else if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
@@ -2797,7 +2835,10 @@ fn load(s: *State, bytes: []const u8, image: *const elf.Image, entropy: []const 
         word(s, rsp + (words.len + 3) * 8, 0);
     }
     if (@import("build_options").native_entropy and (!combined_profile or instance == FsRoles.engine_slot)) {
-        s.entropy_grant = .{ .selector = 0x60000000 | (s.generation << 8) | (instance + 1) };
+        s.entropy_grant = .{
+            .selector = 0x60000000 | (s.generation << 8) | (instance + 1),
+            .refill_tick = if (installed_probe and combined_profile and instance == FsRoles.engine_slot) total_ticks else null,
+        };
         word(s, rsp + (words.len + 2) * 8, 0xa002);
         word(s, rsp + (words.len + 3) * 8, s.entropy_grant.selector);
         word(s, rsp + (words.len + 4) * 8, 0);
@@ -3537,7 +3578,7 @@ fn networkOperation(f: *const Frame) i64 {
     return received;
 }
 
-fn entropyError(s: *State, err: @import("../../native_entropy.zig").Failure) void {
+fn entropyError(s: *State, err: Entropy.Failure) void {
     result(s, switch (err) {
         error.Denied => -13,
         error.Closed => -9,
@@ -3562,7 +3603,7 @@ fn entropyOperation(f: *const Frame) *const Frame {
     } else if (closing) {
         s.entropy_grant.close(f.rdi) catch unreachable;
         result(s, 0);
-    } else if (f.rdx == 0 or f.rdx > 256) {
+    } else if (f.rdx == 0 or f.rdx > Entropy.max_draw) {
         result(s, -22);
     } else if (f.rsi > std.math.maxInt(u64) - f.rdx) {
         result(s, -14);
@@ -3572,15 +3613,15 @@ fn entropyOperation(f: *const Frame) *const Frame {
             result(s, -14);
             return select();
         };
-        s.entropy_grant.prepare(f.rdi, count) catch |err| {
+        const next = s.entropy_grant.afterDraw(f.rdi, count, total_ticks) catch |err| {
             entropyError(s, err);
             return select();
         };
-        var buffer: [256]u8 = undefined;
+        var buffer: [Entropy.max_draw]u8 = undefined;
         @import("entropy.zig").draw(buffer[0..count]);
         for (buffer[0..count], 0..) |value, i| byte(s, @intCast(f.rsi + i), true).?.* = value;
         @import("entropy.zig").clear(buffer[0..count]);
-        if (!@import("build_options").native_entropy_skip_quota) s.entropy_grant.complete(count);
+        if (!@import("build_options").native_entropy_skip_quota) s.entropy_grant = next;
         result(s, @intCast(count));
     }
     return select();
@@ -3991,7 +4032,8 @@ fn streamControl(f: *const Frame) *const Frame {
 // until the full plan is validated. No fallible operation follows PTE commit.
 var import_mmap_reported = false;
 fn importMmapFailure(s: *State, bytes: u64, err: memory.Error, table_failure: bool) void {
-    if (!importEnabled() or active != 0 or err != error.Exhausted or import_mmap_reported) return;
+    const writer = installed_probe and package_seed;
+    if ((!importEnabled() and !writer) or active != 0 or err != error.Exhausted or import_mmap_reported) return;
     const requested = memory.length(bytes) catch return;
     // Called only after a default-limit planner refused, before any commit.
     // Every nonempty record owns its corresponding backing slot.
@@ -4001,7 +4043,8 @@ fn importMmapFailure(s: *State, bytes: u64, err: memory.Error, table_failure: bo
     const cause = if (table_failure) "tables" else if (requested > free_records) "quota" else "arena";
     import_mmap_reported = true;
     var note: [160]u8 = undefined;
-    serial.write(std.fmt.bufPrint(&note, "NATIVE IMPORT MMAP v=1 slot=0 bytes={d} backing_free={d} records_free={d} cause={s}\n", .{ bytes, free_backing, free_records, cause }) catch unreachable);
+    const prefix = if (writer) "NATIVE SEED" else "NATIVE IMPORT";
+    serial.write(std.fmt.bufPrint(&note, prefix ++ " MMAP v=1 slot=0 bytes={d} backing_free={d} records_free={d} cause={s}\n", .{ bytes, free_backing, free_records, cause }) catch unreachable);
 }
 fn memoryError(s: *State, err: memory.Error) *const Frame {
     result(s, switch (err) {
@@ -4105,7 +4148,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
             importMmapFailure(s, f.rsi, err, false);
             return memoryError(s, err);
         };
-        const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| {
+        const tables = arena.planTables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, true) catch |err| {
             importMmapFailure(s, f.rsi, err, true);
             return memoryError(s, err);
         };
@@ -4147,7 +4190,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
                 return memoryError(s, error.Denied);
         }
     }
-    const tables = memory.tables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, false) catch |err| return memoryError(s, err);
+    const tables = arena.planTables(s.pt_index[0..s.pt_count], s.pts.len, plan.address, plan.count, false) catch |err| return memoryError(s, err);
     if (f.rax == 0x22002) {
         const flags = memory.flags(f.r10) catch |err| return memoryError(s, err);
         if (@import("build_options").native_memory_deny_protect_once and !s.memory_protect_denied) {
@@ -5178,7 +5221,7 @@ fn desktopOperationAllowed(f: *const Frame) bool {
         0x23002, 0x23006 => {
             if (f.rax == 0x23002) {
                 if (State.runtimeImage(f.rsi)) {
-                    if (f.rdx != 0) return false;
+                    if (f.rdx != 0 and State.launchDestination(f) == null) return false;
                 } else if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
             } else {
                 const from = lookup(f.rsi) orelse return false;
@@ -5215,7 +5258,7 @@ fn launchOperation(f: *const Frame) *const Frame {
         return select();
     }
     const runtime = @hasDecl(State, "runtimeImage") and State.runtimeImage(f.rsi);
-    const destination = if (runtime) State.desktopDestination() orelse {
+    const destination = if (runtime) State.launchDestination(f) orelse {
         result(caller, -28);
         return select();
     } else f.rdx;
@@ -5275,6 +5318,9 @@ fn launchOperation(f: *const Frame) *const Frame {
     s.generation = generation;
     const entropy: []const u8 = if (firewall_restart) bootstrap[(generation - 1) * 80 ..][0..80] else &bootstrap;
     load(s, if (third) third_bytes[0..third_len] else if (second) second_bytes[0..second_len] else service_bytes[0..service_len], image, entropy, slot);
+    // Explicit service launches join the live manager's session. getppid
+    // must agree with the descriptor greeting. This label grants no rights.
+    if (installed_probe and runtime and f.rdx != 0) s.parent_pid = states[1].pid(1);
     if (transferring) {
         require(ownedChannel(active, f.r8).?.transfer(active, f.r8, slot));
         s.channel_cap = f.r8;

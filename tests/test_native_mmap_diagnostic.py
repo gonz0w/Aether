@@ -14,7 +14,8 @@ from bounded_capture import run_capture
 
 SCAFFOLD = r'''
 const std=@import("std");const memory=@import("memory");
-const arena=memory.Arena(8192);const service_memory=true;const supervised=true;
+const arena=memory.Arena(if(installed_probe) memory.desktop_engine_pages else 8192);
+const service_memory=true;const supervised=true;
 const Frame=struct{rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,rcx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
 const Execution=struct{frame:Frame=.{},fs:u64=0,clear_tid:usize=0,wait:struct{address:usize=0}=.{}};
 const Child=struct{running:bool=false,execution:Execution=.{},stack:usize=0,stack_bytes:usize=0};
@@ -55,9 +56,9 @@ fn same(before:[2]State)void{
 fn exhausted(bytes:u64,cause:[]const u8,free:usize)void{
  const before=states;const f=frame(bytes);_=memoryOperation(&f);
  check(response==-12,"UNCHANGED_ENOMEM");same(before);
- if(importEnabled() and active==0){
+ if((importEnabled() or expect_seed) and active==0){
   var expected:[160]u8=undefined;
-  const row=std.fmt.bufPrint(&expected,"NATIVE IMPORT MMAP v=1 slot=0 bytes={d} backing_free={d} records_free={d} cause={s}\n",.{bytes,free,free,cause}) catch unreachable;
+  const row=std.fmt.bufPrint(&expected,(if(expect_seed) "NATIVE SEED" else "NATIVE IMPORT") ++ " MMAP v=1 slot=0 bytes={d} backing_free={d} records_free={d} cause={s}\n",.{bytes,free,free,cause}) catch unreachable;
   check(std.mem.eql(u8,output[0..output_bytes],row),"EXACT_FAILURE_CAUSE");
   check(output_calls==1 and import_mmap_reported,"FIRST_FAILURE_LATCH");
  }else check(output_bytes==0 and !import_mmap_reported,"PROFILE_SLOT_GATE");
@@ -110,7 +111,7 @@ class ImportMmapDiagnostic(unittest.TestCase):
         compiler_file_limit(cls)
         cls.deadline = time.monotonic() + 300
 
-    def run_case(self, imported, omission=None):
+    def run_case(self, imported, omission=None, *, installed=False, seed=False):
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         latch = 'var import_mmap_reported = false;'
         self.assertEqual(native.count(latch), 1)
@@ -128,7 +129,10 @@ class ImportMmapDiagnostic(unittest.TestCase):
                           ('native_threads_skip_pin', 'native_wait_skip_pin', 'native_memory_deny_protect_once',
                            'native_memory_skip_protect', 'native_memory_skip_zero')))
             source = work / 'actual.zig'
-            source.write_text(SCAFFOLD + latch + actual + CASES)
+            profiles = (f'const installed_probe={str(installed).lower()};'
+                        f'const package_seed={str(seed).lower()};'
+                        f'const expect_seed={str(installed and seed).lower()};')
+            source.write_text(SCAFFOLD + profiles + latch + actual + CASES)
             command = ['zig', 'test', '--cache-dir', str(ROOT / '.zig-cache'),
                        '--global-cache-dir', str(ROOT / '.zig-cache/global'),
                        '--dep', 'memory', '--dep', 'build_options', '-Mroot=' + str(source),
@@ -142,6 +146,12 @@ class ImportMmapDiagnostic(unittest.TestCase):
         for imported in (True, False):
             with self.subTest(imported=imported):
                 result = self.run_case(imported)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_installed_writer_only(self):
+        for installed, seed in ((True, True), (True, False), (False, True)):
+            with self.subTest(installed=installed, seed=seed):
+                result = self.run_case(False, installed=installed, seed=seed)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_semantic_omissions_compile_and_fail_the_oracle(self):

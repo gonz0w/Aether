@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Installed OpenZFS desktop tree and cold evidence, without running a guest."""
+import hashlib
+from pathlib import Path
+import runpy
+import tempfile
+import unittest
+from compression import zstd
+
+from desktop_vm import installed, package_tree
+
+
+class PackageTree(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.work = Path(scratch.name).resolve()
+        self.files = {path: (0o755, role.encode() * 30)
+                      for role, path in package_tree.PROGRAMS.items()}
+        self.files.update({'var/db/pkg-mgr/state/world': (0o600, b''),
+                           'var/db/pkg-mgr/state/packages/go.tsv': (0o600, b'package\tgo\t1\n'),
+                           'var/db/pkg-mgr/desktop-evidence/result.json': (0o600, b'{}'),
+                           'usr/share/licenses/go/LICENSE': (0o644, b'notice')})
+        self.snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+
+    def test_installed_paths_state_and_modes(self):
+        for name, (mode, data) in self.files.items():
+            path = self.work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            for parent in Path(name).parents:
+                (self.work / parent).chmod(0o700)
+            path.write_bytes(data)
+            path.chmod(mode)
+        verify = self.snapshot['verify_installed']
+        self.assertEqual(verify(self.work, self.files), self.snapshot['identity'](self.files))
+        for name, (mode, data) in self.files.items():
+            path = self.work / name
+            path.write_bytes(data + b'!')
+            with self.assertRaisesRegex(ValueError, 'content'):
+                verify(self.work, self.files)
+            path.write_bytes(data)
+            path.chmod(0o777)
+            with self.assertRaisesRegex(ValueError, 'mode'):
+                verify(self.work, self.files)
+            path.chmod(mode)
+        shadow = self.work / 'fvwm3'
+        shadow.touch()
+        with self.assertRaisesRegex(ValueError, 'shadow'):
+            verify(self.work, self.files)
+        shadow.unlink()
+        (self.work / 'var/db/pkg-mgr/state/packages/stale.tsv').touch()
+        with self.assertRaisesRegex(ValueError, 'membership'):
+            verify(self.work, self.files)
+
+    def test_cold_selection_has_only_hashes(self):
+        self.files['usr/share/licenses/go/LICENSE'] = (0o644, b'z' * (package_tree.CHUNK + 1))
+        package_tree.encode(self.work, self.files, True)
+        cold = (self.work / 'desktop_tree.h').read_text()
+        self.assertNotIn('.incbin', cold)
+        self.assertNotIn('chunks_', cold)
+        self.assertFalse((self.work / 'images.s').exists())
+        for _, data in self.files.values():
+            self.assertIn(','.join(map(str, hashlib.sha256(data).digest())), cold)
+        package_tree.encode(self.work, self.files, False)
+        chunks = [zstd.decompress(p.read_bytes()) for p in self.work.glob('desktop_*_[0-9]*')]
+        self.assertCountEqual(chunks, [data[i:i + package_tree.CHUNK]
+                              for _, data in self.files.values()
+                              for i in range(0, len(data), package_tree.CHUNK)])
+        self.assertNotIn('DESKTOP_COLD', (self.work / 'desktop_tree.h').read_text())
+
+    def test_no_prebuilt_writer_for_package_tree(self):
+        with self.assertRaisesRegex(ValueError, 'matched seed'):
+            installed.build(self.work, None, None, Path('unchecked'), 'a' * 64,
+                            None, None, joint=True, package_pins=['b' * 64, 'c' * 64])
+
+    def test_cold_refuses_writer_diagnostic(self):
+        with self.assertRaisesRegex(ValueError, 'cold reader'):
+            package_tree.link(self.work, None, None, None, None, cold=True, package_seed=True)
+
+    def test_installed_runtime_admission(self):
+        import subprocess
+        from desktop_vm.seed_engine import ENGINE_ADMISSION
+
+        # Exercise the exact generated decision with synthetic query results.
+        _, _, decision = ENGINE_ADMISSION
+        source = self.work / 'admission.c'
+        program = self.work / 'admission'
+        source.write_text("""
+#include <errno.h>
+static unsigned capacity;
+static int admit(unsigned long op, unsigned long r8) {
+""" + decision + """
+    return 0;
+}
+int main(void) {
+    const unsigned long sizes[] = {128, 8192, 16384, 32768, 65536, 131072};
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned long n = sizes[i];
+        if (admit(0, n) || capacity != (i ? 82u : 2u)) return 1;
+        capacity = 0;
+        if (admit(-1UL, n) != ENOTSUP || admit(1, n-1) != ENOTSUP ||
+            admit(1, n+1) != ENOTSUP || capacity) return 2;
+    }
+    return admit(1, 0) != ENOTSUP || admit(1, 8192UL + (1UL << 32)) != ENOTSUP;
+}
+""")
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', str(source), '-o', str(program)],
+                       check=True, timeout=30)
+        subprocess.run([str(program)], check=True, timeout=5)
+
+    def test_writer_entropy_draw(self):
+        import subprocess
+        from test_openzfs_entropy import OWNED, PREFIX, PROVIDER
+        from openzfs_failure import instrument
+        from desktop_vm.seed_engine import DRAW_FAILURE
+
+        # Use the selected native guard sequence and real fill loop. Replace
+        # only the host trap, auxv and observation sink.
+        kernel = (OWNED / 'kernel-functions.c').read_text()
+        entropy = (OWNED / 'entropy-functions.c').read_text()
+        source, _ = instrument(kernel + entropy, 'kernel')
+        original, replacement = DRAW_FAILURE
+        self.assertEqual(source.count(original), 1)
+        source = source.replace(original, replacement)
+        grant = source.index('static uintptr_t aether_random_grant;')
+        call = source.index('static long aether_random_call(', grant)
+        init = source.index('void random_init(', call)
+        sink = r'''
+#include <unistd.h>
+static void aether_pool_failure_site(unsigned site) {
+    unsigned char byte = site;
+    if (write(1, &byte, 1) != 1) _Exit(126);
+}
+'''
+        main = r'''
+int main(int argc, char **argv) {
+    uint8_t data[4096];
+    random_init();
+    if (argc == 1) {
+        random_get_bytes(data, 4088);
+        if (remaining || calls != 17) return 90;
+        random_get_pseudo_bytes(data, 1);
+        return 91;
+    }
+    fault_at = 3;
+    fault = strtol(argv[1], NULL, 10);
+    random_get_bytes(data, 512);
+    return calls == 3 && counts[2] == 256 ? 0 : 92;
+}
+'''
+        path = self.work / 'draw.c'
+        path.write_text(PREFIX + sink + source[grant:call] + PROVIDER + source[init:] + main)
+        binary = self.work / 'draw'
+        subprocess.run(['clang', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                        str(path), '-o', str(binary)], check=True, timeout=30)
+        for result, cause in [(256, None), (None, 28), (-9, 9), (-13, 13), (-14, 14),
+                              (-22, 22), (-28, 28), (-12345, 255), (0, 0), (255, 1), (257, 2)]:
+            with self.subTest(result=result):
+                args = [] if result is None else [str(result)]
+                run = subprocess.run([binary, *args], capture_output=True, timeout=5)
+                self.assertEqual(run.stderr, b'')
+                self.assertEqual(run.returncode, 0 if cause is None else 125)
+                expected = b'' if cause is None else bytes([29, cause, 0 if result is None else 255])
+                self.assertEqual(run.stdout, expected)

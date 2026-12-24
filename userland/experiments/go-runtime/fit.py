@@ -112,9 +112,12 @@ def build(stage, receipt, command_profile=False, ordinary=False):
     if ordinary:
         for name in ("entry.s", "sys.s"):
             shutil.copyfile(HERE / "ordinary" / name, stage / name)
-    if command_profile:
+    if command_profile and command_profile != "installed":
         for origin, target in (("client.go", "main.go"), ("entry.s", "entry.s"), ("sys.s", "sys.s"), ("stream.go", "stream.go")):
             shutil.copyfile(HERE / "mfl" / (("standalone" if command_profile in ("terminal", "dual-terminal") else command_profile) + "/client.go" if command_profile in ("live", "standalone", "terminal", "dual-terminal") and origin == "client.go" else origin), stage / target)
+    if command_profile == "installed":
+        for origin, target in (("client.go", "main.go"), ("entry.s", "entry.s"), ("sys.s", "sys.s"), ("stream.go", "stream.go")):
+            shutil.copyfile(HERE / "installed" / origin, stage / target)
     if command_profile == "terminal":
         (stage / "main.go").write_text(terminal_source((stage / "main.go").read_text()))
     if command_profile == "dual-terminal":
@@ -144,6 +147,9 @@ def build(stage, receipt, command_profile=False, ordinary=False):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         inspector = (lambda symbols, code: module.code(symbols, code, ("main.windowEvent", "main.windowPair", "main.receiveBanner"))) if command_profile in ("standalone", "terminal", "dual-terminal") else (lambda symbols, code: module.code(symbols, code, ("main.windowEvent",))) if command_profile == "live" else module.code
+    if command_profile == "installed":
+        from installed.build import inspect_code as installed_inspect
+        inspector = installed_inspect
     symbols = run(go, "tool", "nm", "-size", "raw")
     tls, entry = inspector(symbols, run(go, "tool", "objdump", "raw"))
     image = bind_tls((stage / "raw").read_bytes(), tls, entry)
