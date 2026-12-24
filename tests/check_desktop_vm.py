@@ -146,7 +146,7 @@ def guest_seconds(role, installed):
         return 1500
     if installed:
         from desktop_vm import persistent
-        if role not in persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK:
+        if role not in persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK + persistent.SERVICES:
             raise ValueError('installed deadline requires a desktop pool role')
         return 180
     return 60
@@ -204,7 +204,9 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, 
     roles = persistent.INSTALLED if prefix else persistent.ROLES
     if package_check:
         roles = persistent.PACKAGE_CHECK
-    for role in persistent.JOINT if joint else roles:
+    elif joint:
+        roles = persistent.SERVICES if package_pins else persistent.JOINT
+    for role in roles:
         pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
                                    installed=prefix is not None)
     raw = packed(pair)
@@ -219,9 +221,9 @@ def boot_pool(directory, expected):
     if manifest.stat().st_size > 4096 or digest(manifest) != expected:
         raise ValueError('OpenZFS pair digest changed')
     pair = json.loads(manifest.read_bytes())
-    if any(role in pair for role in persistent.PACKAGE_CHECK):
+    if 'services' in pair or any(role in pair for role in persistent.PACKAGE_CHECK):
         persistent.validate_package_pair(directory, pair)
-        roles = persistent.PACKAGE_CHECK
+        roles = persistent.SERVICES if 'services' in pair else persistent.PACKAGE_CHECK
     else:
         if 'package_state' in pair or {'xserver', 'goclient'} & pair.get('installed', {}).keys():
             raise ValueError('four-program session needs its own guest oracle before boot')
@@ -244,6 +246,11 @@ def boot_pool(directory, expected):
         stage = directory / role
         persistent.media(directory, previous, pristine=role == roles[0])
         boot(stage, pair[role], role=role, installed='installed' in pair)
+        if role == 'services':
+            # The server and manager are long-lived. The host reaped this
+            # disposable guest after the exchange. Never certify an export.
+            print('PASS cold installed desktop command exchange, host stopped guest')
+            return
         stopped = persistent.media(directory, None, pristine=False)
         with (stage / 'export.json').open('xb') as stream:
             stream.write(packed({'before': previous, 'stopped': stopped,

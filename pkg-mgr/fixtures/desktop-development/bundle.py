@@ -33,6 +33,7 @@ def collect(args):
         'installed/go-command-client': args.go,
         'installed/fvwm3': args.pair / 'stage' / pkg['PROGRAMS']['manager'],
         'installed/FvwmMFL': args.pair / 'stage' / pkg['PROGRAMS']['module'],
+        'notices/aether/cJSON-LICENSE.txt': args.pair / 'cJSON-LICENSE.txt',
         'notices/aether/compiler-rt-LICENSE.TXT': args.pair / 'compiler-rt-LICENSE.TXT',
         'notices/aether/COPYRIGHT.musl': args.sdk / 'COPYRIGHT.musl',
         'notices/aether/LICENSE': HERE.parents[2] / 'LICENSE',

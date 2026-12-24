@@ -164,6 +164,7 @@ const State = struct {
 var states: [7]State = undefined;
 var channels: [FsRoles.channel_count]Channel = @splat(.{});
 var active: usize = 6;
+const total_ticks: u64 = 0;
 var response: i64 = 0;
 var service_image: elf.Image = undefined;
 var second_image: elf.Image = undefined;

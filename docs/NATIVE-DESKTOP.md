@@ -526,8 +526,8 @@ with the same selected compiler archive used for its license. The helper
 performs a finite read-only exchange and exits. The server has an embedded
 keymap and listens only on the session's X11 endpoint.
 
-Supply absolute physical paths. PAIR is Desktop #52's dispatch-444 candidate B
-directory containing stage and compiler-rt-LICENSE.TXT. LICENSES is the
+Supply absolute physical paths. PAIR is Desktop #52's installed client candidate
+directory containing stage, cJSON-LICENSE.txt and compiler-rt-LICENSE.TXT. LICENSES is the
 matching client overlay's sysroot/usr/share/licenses directory. The overlay
 tree digest in that build receipt is
 `5b1a0bd79f441e949bc758a5885cf83261b6751f025dc85d5d6f5cecff6588e7`.
@@ -536,9 +536,9 @@ receipt before writing any payload. It reads named regular notice members
 without unpacking the source trees.
 
 ```sh
-ORIGINS_SHA=57561d005e1444a1396e835f02bcb7e46760b7deaae1c3612d406bf9b297f729
+ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
 RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
-RECEIPT_SHA=af2d0633bad770fa21b066ee7d9a4d545657f1048b6aee46f6c36a8d16f160f8
+RECEIPT_SHA=9241b8c841cce565b3ce481382868571f6818ffc33374e3995b1381d273e91da
 python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
   --xserver userland/build/xvfb-installed/Xvfb.elf \
@@ -581,7 +581,7 @@ above and the notices under `/usr/share/licenses`. The dataset also carries
 `/var/db/pkg-mgr/state/packages` and the manifests, dependencies, build
 records, origins, receipt and result in `/var/db/pkg-mgr/desktop-evidence`.
 There is one file per installed path. The staged directory structure and
-fixture marker stay on the host. The current selection has 145 files and
+fixture marker stay on the host. The current selection has 146 files and
 66 directories. Directory creation keeps the existing single-user owner
 1000 and mode 0700. Program modes are 0755, notices 0644 and records 0600.
 
@@ -701,8 +701,12 @@ reported `29 28 3` on a four-byte draw. The host fixture supplies controlled
 trap results. A fresh reviewed pair must verify the new policy in the guest.
 
 Diskless programs under aether-development
-have a different startup and transport contract. The existing two-process
-guest oracle cannot evaluate this selection and refuses it before boot.
+have a different startup and transport contract. With both pins, `--joint` selects
+a package seed and a headless services boot. Only the seed must export.
+The cold observer requires the generation-one slot 4 Go client to exit
+successfully after its four replies, with the manager, module, server and
+filesystem still running. QEMU is stopped by the host and the disposable
+cold disk gets no export receipt. This does not exercise the visible seat.
 
 Sys-init validates file size and SHA-256 while streaming each program from
 the held filesystem connection. Only a verified image may seal. The Owner

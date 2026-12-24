@@ -117,7 +117,23 @@ class Persistent(TestCase):
                     self.assertEqual(boot.call_count, 1)
                     self.assertEqual(boot.call_args.kwargs['role'], 'seed')
 
+    def test_services_require_successful_live_exchange(self):
+        done = b'NATIVE terminal slot=4 generation=1 kind=1 detail=0\n'
+        ticks = b'NATIVE desktop exit slot=4 ticks=123\n'
+        self.assertFalse(pool.observe('services', done))
+        self.assertTrue(pool.observe('services', done + ticks, True))
+        for data in (ticks, done, done + done + ticks, done.replace(b'detail=0', b'detail=74'),
+                     done + ticks + done.replace(b'slot=4', b'slot=3'), done + ticks + b'PANIC'):
+            with self.assertRaises(RuntimeError):
+                pool.observe('services', data, True)
+
     def test_package_only_handoff(self):
+        self.check_handoff(pool.PACKAGE_CHECK)
+
+    def test_service_handoff(self):
+        self.check_handoff(pool.SERVICES)
+
+    def check_handoff(self, roles):
         def pin(value):
             return hashlib.sha256(value).hexdigest()
 
@@ -129,7 +145,7 @@ class Persistent(TestCase):
                                            receipt=pin(b'receipt')), supervisors={},
                         installed={k: dict(bytes=100, sha256=pin(k.encode()))
                                    for k in ('manager', 'module', 'xserver', 'goclient')})
-            for role, engine in zip(pool.PACKAGE_CHECK, (b'writer', b'reader')):
+            for role, engine in zip(roles, (b'writer', b'reader')):
                 (root / role).mkdir()
                 owner = role.encode()
                 pair['supervisors'][role] = pin(owner)
@@ -150,7 +166,7 @@ class Persistent(TestCase):
                                dict(installed={}), dict(supervisors={}), dict(package_state={})):
                     with self.assertRaises(ValueError):
                         attempt(pair | change)
-                cold = root / 'package-cold/native-c.bin'
+                cold = root / roles[1] / 'native-c.bin'
                 original = cold.read_bytes()
                 for raw in (original[:-1], pool.payload(b'reader', b'seed'),
                             original[:16] + b'!' + original[17:]):
@@ -160,9 +176,10 @@ class Persistent(TestCase):
                 cold.write_bytes(original)
                 boot.assert_not_called()
                 attempt(pair)
-                self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(pool.PACKAGE_CHECK))
+                self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(roles))
                 self.assertEqual([c.kwargs['pristine'] for c in media.call_args_list],
-                                 [True, False, False, False])
+                                 [True, False, False] + ([False] if roles == pool.PACKAGE_CHECK else []))
+                self.assertEqual((cold.parent / 'export.json').exists(), roles == pool.PACKAGE_CHECK)
                 self.assertEqual(media.call_args_list[2].args, (root, 'stopped'))
                 with self.assertRaises(FileExistsError):
                     attempt(pair)

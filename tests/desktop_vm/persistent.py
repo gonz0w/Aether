@@ -13,6 +13,7 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
+SERVICES = ('package-seed', 'services')
 JOINT = ('seed', 'joint')
 PACKAGE_CHECK = ('package-seed', 'package-cold')
 INSTALLED = ('seed', 'manager', 'module')
@@ -28,17 +29,18 @@ def payload(engine, supervisor):
 
 
 def validate_package_pair(directory, pair):
+    roles = SERVICES if 'services' in pair else PACKAGE_CHECK
     expected = {'engine', 'writer', 'installed', 'package_state', 'supervisors',
-                'pristine', *PACKAGE_CHECK}
+                'pristine', *roles}
     if set(pair) != expected:
         raise ValueError('mixed package verification roles')
     state, images, owners = pair['package_state'], pair['installed'], pair['supervisors']
     if (not isinstance(state, dict) or set(state) != {'sha256', 'files', 'origins', 'receipt'}
             or type(state['files']) is not int or not 0 < state['files'] <= 256
             or not isinstance(images, dict) or set(images) != {'manager', 'module', 'xserver', 'goclient'}
-            or not isinstance(owners, dict) or set(owners) != set(PACKAGE_CHECK)):
+            or not isinstance(owners, dict) or set(owners) != set(roles)):
         raise ValueError('incomplete installed selection')
-    pins = [pair[k] for k in ('engine', 'writer', 'pristine', *PACKAGE_CHECK)]
+    pins = [pair[k] for k in ('engine', 'writer', 'pristine', *roles)]
     pins.extend(state[k] for k in ('sha256', 'origins', 'receipt'))
     pins.extend(owners.values())
     for image in images.values():
@@ -49,7 +51,7 @@ def validate_package_pair(directory, pair):
     if (any(not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin) for pin in pins)
             or len(set(pins)) != len(pins) or ENGINE in pins):
         raise ValueError('invalid or reused package identity')
-    for role, key in zip(PACKAGE_CHECK, ('writer', 'engine')):
+    for role, key in zip(roles, ('writer', 'engine')):
         path = directory / role / 'native-c.bin'
         if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
                 or not 48 <= path.stat().st_size <= 9 * 1024**2):
@@ -61,7 +63,7 @@ def validate_package_pair(directory, pair):
         engine = raw[48:48 + size]
         length = struct.unpack_from('<I', raw, 48 + size + 20)[0]
         owner = raw[-length:]
-        if (not 0 < length <= 49152 or hashlib.sha256(engine).hexdigest() != pair[key]
+        if (not 0 < length <= (65536 if role == 'services' else 49152) or hashlib.sha256(engine).hexdigest() != pair[key]
                 or hashlib.sha256(owner).hexdigest() != owners[role] or payload(engine, owner) != raw):
             raise ValueError('package engine or supervisor mismatch')
 
@@ -173,7 +175,7 @@ def draw_failure(rows):
 
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK + SERVICES or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
     writer = []
@@ -187,6 +189,14 @@ def observe(role, data, complete=False):
                 events.append((slot, generation, offset, value))
             elif role == 'package-seed' and len(writer) < 20:
                 writer.append((offset, value))
+        elif role == 'services' and line.startswith(b'NATIVE desktop exit '):
+            if not re.fullmatch(rb'NATIVE desktop exit slot=4 ticks=[0-9]+', line):
+                raise RuntimeError('unexpected service exit')
+            events.append('go-exit')
+        elif role == 'services' and line.startswith(b'NATIVE terminal '):
+            if line != b'NATIVE terminal slot=4 generation=1 kind=1 detail=0':
+                raise RuntimeError('failed Go exchange or early desktop exit')
+            events.append('exchange')
         elif line.startswith(b'NATIVE terminal '):
             if not events and line == b'NATIVE terminal slot=0 generation=1 kind=1 detail=125':
                 reason = draw_failure(writer)
@@ -206,6 +216,10 @@ def observe(role, data, complete=False):
     required = ([(6, 0, 0, 216), (6, 0, 8, 217), ('exit', 0), (6, 0, 16, 218),
                  ('halt', 1), 'pass'] if role in ('seed', 'package-seed') else
                 [(1, 1, 0, 151), ('exit', 1), ('exit', 0), ('halt', 2), 'pass'])
+    if role == 'services':
+        # Only the pinned Go client can occupy slot four. Its successful
+        # exit requires all four replies from the manager-launched module.
+        required = ['exchange', 'go-exit']
     if role == 'package-cold':
         required = [(6, 0, 0, 219), (6, 0, 8, 220), ('exit', 0), (6, 0, 16, 221),
                     ('halt', 1), 'pass']

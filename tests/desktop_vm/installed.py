@@ -127,13 +127,13 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
     if hashlib.sha256(engine).hexdigest() != pool.ENGINE:
         raise ValueError('cold AF07 engine changed')
-    seed = directory / ('package-seed' if package_check else 'seed')
+    seed = directory / ('package-seed' if package_pins else 'seed')
     seed.mkdir()
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         work = Path(temp)
         if package_pins:
             writer = package_tree.link(work / 'writer', tree, deps, run_build, env,
-                                       cold=False, package_seed=package_check)
+                                       cold=False, package_seed=True)
             writer_digest = hashlib.sha256(writer).hexdigest()
             shutil.copyfile(work / 'writer/filesystem.json', seed / 'engine.json')
             engine = package_tree.link(work / 'reader', tree, deps, run_build, env, cold=True)
@@ -178,7 +178,7 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
                 image.write_bytes(data)
                 flags += ['--desktop-' + role, str(image)]
             for role in ('joint',) if joint else files:
-                cold = directory / role
+                cold = directory / ('services' if package_pins else role)
                 cold.mkdir()
                 owner = work / (role + '.bin')
                 run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
@@ -189,6 +189,9 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
                         hashlib.sha256(data).digest() not in raw or data in payload
                         for data in files.values()):
                     raise ValueError('invalid cold image custody')
+                if package_pins:
+                    state['supervisors'] = {'package-seed': hashlib.sha256(boot).hexdigest(),
+                                            'services': hashlib.sha256(raw).hexdigest()}
                 (cold / 'native-c.bin').write_bytes(payload)
     fixture = deps / 'native-current' / pool.FIXTURE.relative_to(pool.CURRENT)
     initial = pool.prepare_native_fixture(directory, archive=fixture)
