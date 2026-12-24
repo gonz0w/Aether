@@ -519,7 +519,7 @@ python3 -B userland/experiments/filesystem-service/desktop-service.py \
 ```
 
 Check the archive against
-`055f9677370feae6a4639847ca85ad994e00891162451b52ce27f62f169a8c40`.
+`b3045914e07fe8a014cee7c0c9cfdbe4d6450a423c89f26f0cadaa1206a2e0a8`.
 Follow the installed X.Org recipe to seal the local inputs and link Xvfb.
 Build the [Go helper](../userland/experiments/go-runtime/installed/README.md)
 with the same selected compiler archive used for its license. The helper
@@ -538,7 +538,7 @@ without unpacking the source trees.
 ```sh
 ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
 RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
-RECEIPT_SHA=daaf3617a49e0c9904db4ba84ce26e2d720a896ebaa72cb689f75bed5719610a
+RECEIPT_SHA=78debf5492603c55640828d221bce875f9c50541476818517d37747d3d9cfd9e
 python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
   --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
   --xserver userland/build/xvfb-installed/Xvfb.elf \

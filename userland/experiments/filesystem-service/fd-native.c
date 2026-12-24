@@ -192,9 +192,19 @@ static int move(struct aefd_native *n, unsigned char bytes[32], int writing)
             offset += (size_t)result;
             if (offset == 32)
                 return 1;
-        } else if (result != -11 || wait_endpoint(n, writing)) {
-            return 0;
+            continue;
         }
+        if (result != -11)
+            return 0;
+#ifdef AEFD_XVFB
+        /* Xvfb's reaper prevents whole-domain channel waits. Yield and
+         * resume this fragment within the original transfer budget. */
+        if (n->call(n->context, 0x1fffe, 0, 0, 0, 0))
+            return 0;
+#else
+        if (wait_endpoint(n, writing))
+            return 0;
+#endif
     }
     return 0;
 }

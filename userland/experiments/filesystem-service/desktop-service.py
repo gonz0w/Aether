@@ -25,7 +25,7 @@ def build(sdk, output):
           '-std=c17', '-Oz', '-ffreestanding', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
           '-ffunction-sections', '-fdata-sections', '-fstack-protector-strong',
           '-nostdinc', '-isystem', sdk / 'stage/usr/include', '-DAEFD_FORK_BINDINGS',
-          '-DAEFD_EXEC_BINDINGS', '-DAEFD_DESKTOP']
+          '-DAEFD_EXEC_BINDINGS', '-DAEFD_DESKTOP', '-DAEFD_XVFB']
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         objects = []
         for unit in UNITS:

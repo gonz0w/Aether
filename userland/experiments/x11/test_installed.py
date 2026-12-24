@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
@@ -15,6 +16,41 @@ spec.loader.exec_module(server)
 
 
 class Installed(unittest.TestCase):
+    def test_threaded_listener(self):
+        inputs = HERE.parents[2] / '.deps/x11'
+        fd = HERE.parent / 'filesystem-service'
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            for package in ('xtrans-1.6.0', server.recipe.PROTO):
+                path = inputs / (package + '.tar.xz')
+                if not path.exists():
+                    self.skipTest('requires pinned Xtrans and xorgproto')
+                server.recipe.verify(path, server.PINS[package])
+                with tarfile.open(path, 'r:xz') as archive:
+                    archive.extractall(work, filter='data')
+            trans = work / 'xtrans-1.6.0'
+            (trans / 'os.h').write_text('#define ErrorF(...) ((void)0)\n'
+                                        '#define VErrorF(...) ((void)0)\n')
+            source = trans / 'Xtranssock.c'
+            # Match the installed recipe. Never create a host socket directory.
+            text = source.read_text()
+            self.assertEqual(text.count('trans_mkdir(UNIX_DIR, mode)'), 2)
+            source.write_text(text.replace('trans_mkdir(UNIX_DIR, mode)', '0'))
+            objects = []
+            for unit in (HERE / 'listener-test.c', fd / 'fd-native.c',
+                         fd / 'fd-desktop-socket.c', fd / 'fd-client.c'):
+                obj = work / (unit.name + '.o')
+                subprocess.run(['cc', '-std=gnu11', '-DAEFD_DESKTOP', '-DAEFD_EXEC_BINDINGS',
+                                '-DAEFD_FORK_BINDINGS', '-DAEFD_XVFB', '-I', fd, '-I', trans,
+                                '-I', work / server.recipe.PROTO / 'include', '-c', unit, '-o', obj],
+                               check=True, timeout=30)
+                objects.append('-Clink-arg=' + str(obj))
+            subprocess.run(['rustc', '--edition=2021', '--cfg', 'native_desktop_services',
+                            HERE / 'listener-test.rs', *objects, '-o', work / 'test'],
+                           check=True, timeout=30)
+            for args in ([], ['stall']):
+                subprocess.run([work / 'test', *args], check=True, timeout=10)
+
     def test_abort_preserves_cleanup_and_distinguishes_failures(self):
         # Exercise the actual installed entry hooks against a minimal log.c.
         source = """

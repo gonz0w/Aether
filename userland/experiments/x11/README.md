@@ -600,6 +600,20 @@ The installed Xtrans listener checks its new descriptor against
 cover the existing socket range 16 through 31. Other queries go to libc.
 The target does not implement the rlimit calls used by musl for this query.
 
+The installed Xvfb runtime starts a reaper thread before opening the display.
+The kernel refuses a whole-process channel wait while that thread exists.
+For this server only, the descriptor client yields on EAGAIN during a
+32-byte control exchange and resumes at the current byte offset. Each
+direction keeps its 16,384-attempt limit. A failed yield, other transfer
+error or exhausted budget retires the channel without replaying the request.
+
+With the pinned Xtrans and xorgproto archives in .deps/x11, the installed
+host test below traces the Xtrans listener through the C adapter and Rust
+socket owner. It delays replies behind a yield and models the kernel's
+threaded wait refusal. Expect socket creation, ENOENT on the initial unlink,
+then successful bind and listen. Withhold the first reply to check that
+one request exhausts the budget without a second socket creation.
+
 Only the installed Xvfb build classifies selected FatalError formats at
 AbortServer exit, after upstream cleanup. Codes 151 and 152 mean partial
 and missing listeners, 153 screen creation, 154 poll initialization,
