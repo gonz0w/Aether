@@ -259,6 +259,8 @@
         "tests/origins_source_record.py",
         "tests/origins-source-records.py",
         "tests/origins_closure.py",
+        "tests/origins_recovery.py",
+        "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
       "references": [
@@ -276,10 +278,11 @@
         "tests/trust-metadata-corpus.py",
         "tests/origins-source-handoff.py",
         "tests/origins-source-records.py",
+        "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
-      "oracle": "Malformed metadata rejects before extraction; exact digests and advisory records; 71 deterministic source-key/order/value mutations with exact diagnostics and unchanged target bytes; eight hash-tool failures preserve input bytes, clean temporary files and stop before signer invocation; OC-H1 exact pinned exporter bytes and semantic corruption/size failures, failed-export consumer gate and unchanged private state; OC-H2 bounded canonical inert JSON inspection, exact negative diagnostics and no admission/state effects; OC-H3 pinned local selection/release/source/SDK/evidence declared-closure graph and object validation",
-      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; resource accounting and recovery criteria proposed only, source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
+      "oracle": "Malformed metadata rejects before extraction; exact digests and advisory records; 71 deterministic source-key/order/value mutations with exact diagnostics and unchanged target bytes; eight hash-tool failures preserve input bytes, clean temporary files and stop before signer invocation; OC-H1 exact pinned exporter bytes and semantic corruption/size failures, failed-export consumer gate and unchanged private state; OC-H2 bounded canonical inert JSON inspection, exact negative diagnostics and no admission/state effects; OC-H4 offline budget and recovery model, OC-H3 pinned local selection/release/source/SDK/evidence declared-closure graph and object validation",
+      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; OC-H4 uses synthetic checkpoints and clocks only, source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
     },
     {
       "id": "native",
@@ -365,6 +368,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-RECOVERY",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "source recovery",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_uncertain_publication(",
+      "clauses": ["#460 offline recovery"],
+      "oracle": "Reconcile both sides of publication only with a matching independent checkpoint.",
+      "forbidden": "Resume from missing or stale evidence, reset spent credit or grant installation.",
+      "limits": "Synthetic state transitions only. No actual durable storage or trusted time."
+    },
     {
       "id": "ORIGINS-MAKE-INSTALL",
       "surface": "origins-make-install",

@@ -214,6 +214,45 @@ and uncertainty policy, verifier and role policy, storage guarantees and
 independent checkpoint authority. Require fault and restart evidence on the
 chosen storage before claiming native recovery. Host examples do not supply it.
 
+## OC-H4 offline recovery model
+
+[Issue #460](https://github.com/gonz0w/Aether/issues/460) exercises a
+subset of the proposed contract with [synthetic host tests](../tests/origins_recovery_test.py).
+Run `python3 -B tests/origins_recovery_test.py -v` from pkg-mgr.
+The only successful result is `inspection-only`. The model has no network,
+package paths, executable inputs, production trust decisions or install API.
+
+The test supplies a single selection in place of authenticated metadata.
+One role starts at version 6 with a different identity and time floor 10.
+A newer version and a valid interval advance history before payload work.
+The clock uses integer test ticks. The final check requires a lower bound
+at least as recent as the retained floor and an upper bound below expiry.
+
+| Fixture input | Allowance |
+| --- | --- |
+| Exactly framed metadata | One request, 1 through 6 bytes |
+| Payload | Up to four references, 1 through 8 bytes each, 10 bytes total |
+| All frames | 12 bytes and four requests including metadata, at most one payload retry |
+| One payload volume | Retained failures and verified bytes plus twice the next size and a two-byte reserve |
+
+OC-H4 uses tiny independent examples. It never changes OC-H3. Every request
+has a known frame size. Excess input refuses the frame and keeps the full
+charge. Known short reads charge the bytes received. A failed metadata
+request ends that operation. The payload estimate counts matching references
+once and rejects conflicting lengths. A retry must fit the remaining plan.
+The test capacity is the total space available to this operation before
+its own retained files. Metadata and history storage are outside this volume.
+
+A restart drops the writer and volatile request handle, copies the simulated
+disk and keeps a separate checkpoint. The checkpoint witnesses each new
+generation, including counters, before local publication. A stop immediately
+before or after publication leaves intent. Resume only when the independent
+checkpoint confirms the exact pending generation. Older or missing evidence
+blocks progress. The test assumes this witness can remember the full state.
+It does not implement authentication, a physical disk, durable flushes,
+concurrent processes, transport framing, role rotation or a real clock.
+Those decisions and native fault tests remain open.
+
 ## First bounded experiment: OC-H1
 
 Implemented host fixture: offline byte handoff only, with explicit host fixture

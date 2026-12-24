@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""OC-H4. One synthetic selection, one volume, no external input or authority."""
+from dataclasses import dataclass, replace
+from hashlib import sha256
+import re
+
+
+class Refused(ValueError):
+    """The fixture cannot continue this operation."""
+
+
+def require(condition, reason):
+    if not condition:
+        raise Refused(reason)
+
+
+@dataclass(frozen=True)
+class Selection:
+    # Supplied together by the test in place of authenticated metadata.
+    version: int
+    metadata: bytes
+    refs: tuple[tuple[str, int], ...]
+    expiry: int
+
+
+@dataclass(frozen=True)
+class State:
+    generation: int = 0
+    version: int = 6
+    time: int = 10
+    selection: Selection | None = None
+    metadata_bytes: int = 0
+    requests: int = 0
+    retries: int = 0
+    payload: int = 0
+    retained: int = 0
+    verified: tuple[bytes, ...] = ()
+
+
+@dataclass
+class Disk:
+    current: State = State()
+    pending: tuple[State, State] | None = None
+
+
+@dataclass
+class Checkpoint:
+    # Independent test oracle, deliberately outside the restorable disk.
+    state: State = State()
+    writer: object | None = None
+
+
+class Operation:
+    def __init__(self, disk, checkpoint, selection):
+        require(isinstance(selection, Selection)
+                and type(selection.version) is int and type(selection.expiry) is int
+                and type(selection.metadata) is bytes and type(selection.refs) is tuple
+                and 1 <= len(selection.refs) <= 4, 'selection')
+        for ref in selection.refs:
+            require(type(ref) is tuple and len(ref) == 2 and type(ref[0]) is str
+                    and re.fullmatch('[0-9a-f]{64}', ref[0])
+                    and type(ref[1]) is int and 0 < ref[1] <= 8, 'object reference')
+        require(isinstance(checkpoint, Checkpoint), 'missing checkpoint')
+        require(checkpoint.writer is None, 'writer busy')
+        if disk.pending is not None:
+            prior, candidate = disk.pending
+            require(candidate == checkpoint.state
+                    and candidate.generation == prior.generation + 1
+                    and disk.current in (prior, candidate), 'uncertain commit')
+            require(candidate.selection in (None, selection), 'selection changed')
+            disk.current = candidate
+            disk.pending = None
+        require(disk.current == checkpoint.state, 'stale state')
+        require(disk.current.selection in (None, selection), 'selection changed')
+        self.disk = disk
+        self.proof = checkpoint
+        self.selection = selection
+        self.inflight = None
+        checkpoint.writer = self
+
+    def stop(self):
+        if self.proof.writer is self:
+            self.proof.writer = None
+
+    def state(self):
+        require(self.proof.writer is self, 'inactive writer')
+        require(self.disk.current == self.proof.state, 'generation changed')
+        return self.disk.current
+
+    def _commit(self, next_state, interrupt=None):
+        # The oracle has witnessed intent. A restart can only roll forward
+        # to that exact generation on either side of local publication.
+        candidate = replace(next_state, generation=self.state().generation + 1)
+        self.disk.pending = self.disk.current, candidate
+        self.proof.state = candidate
+        if interrupt != 'before':
+            self.disk.current = candidate
+        if interrupt:
+            self.stop()
+            raise InterruptedError(interrupt)
+        self.disk.pending = None
+
+    def time(self, window):
+        require(isinstance(window, tuple) and len(window) == 2
+                and all(type(n) is int for n in window), 'unknown time')
+        lower, upper = window
+        require(self.state().time <= lower <= upper < self.selection.expiry,
+                'time regression or expiry')
+        return lower
+
+    def metadata(self, body, window, interrupt=None):
+        state = self.state()
+        require(state.requests == 0, 'metadata already requested')
+        size = len(self.selection.metadata)
+        require(0 < size <= 6, 'role limit')
+        # Only one metadata request is permitted. Record the charge even
+        # if inspection fails, without advancing version or time.
+        require(type(body) is bytes, 'response type')
+        self._commit(replace(state, requests=1, metadata_bytes=min(len(body), size)))
+        state = self.state()
+        require(body == self.selection.metadata, 'metadata mismatch')
+        # The enrolled version 6 has a different, fixed identity.
+        require(self.selection.version > state.version, 'role rollback or conflict')
+        floor = self.time(window)
+        self._commit(replace(state, selection=self.selection, time=floor,
+                            version=self.selection.version), interrupt)
+
+    def begin(self, capacity):
+        state = self.state()
+        require(state.selection is not None and self.inflight is None, 'phase')
+        refs = self.selection.refs
+        plan = {}
+        for digest, size in refs:
+            require(plan.setdefault(digest, size) == size, 'conflicting lengths')
+        remaining = list(plan.items())[len(state.verified):]
+        require(remaining, 'already complete')
+        digest, size = remaining[0]
+        # One metadata request, one request per success, all others failed.
+        retry = state.requests > 1 + len(state.verified) + state.retries
+        retries = state.retries + int(retry)
+        require(retries <= 1, 'retry limit')
+        require(state.requests + len(remaining) <= 4, 'request limit')
+        cost = sum(n for _, n in remaining)
+        require(state.payload + cost <= 10, 'payload limit')
+        require(state.metadata_bytes + state.payload + cost <= 12,
+                'aggregate limit')
+        used = state.retained + sum(map(len, state.verified))
+        require(type(capacity) is int and used + 2 * size + 2 <= capacity, 'disk')
+        # Reserve in full before a response. Loss of the volatile handle
+        # leaves both the byte charge and the scratch reservation intact.
+        self._commit(replace(state, requests=state.requests + 1, retries=retries,
+                            payload=state.payload + size, retained=state.retained + size))
+        self.inflight = digest, size
+
+    def receive(self, body):
+        state = self.state()
+        require(self.inflight is not None, 'no request')
+        digest, size = self.inflight
+        self.inflight = None
+        require(type(body) is bytes and len(body) <= size, 'response exceeds frame')
+        charged = replace(state, payload=state.payload - size + len(body),
+                          retained=state.retained - size)
+        if len(body) != size or sha256(body).hexdigest() != digest:
+            self._commit(replace(charged, retained=charged.retained + len(body)))
+            raise Refused('short response' if len(body) < size else 'identity mismatch')
+        self._commit(replace(charged, verified=state.verified + (body,)))
+
+    def finish(self, window):
+        state = self.state()
+        require(state.selection is not None and self.inflight is None, 'phase')
+        require(len(state.verified) == len(dict(self.selection.refs)), 'incomplete')
+        self._commit(replace(state, time=self.time(window)))
+        self.stop()
+        return 'inspection-only'
