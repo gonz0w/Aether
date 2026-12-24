@@ -196,8 +196,8 @@ static int move(struct aefd_native *n, unsigned char bytes[32], int writing)
         }
         if (result != -11)
             return 0;
-#ifdef AEFD_XVFB
-        /* Xvfb's reaper prevents whole-domain channel waits. Yield and
+#if defined(AEFD_XVFB) || defined(AEFD_XCB_TERMINAL)
+        /* The runtime reaper prevents whole-domain channel waits. Yield and
          * resume this fragment within the original transfer budget. */
         if (n->call(n->context, 0x1fffe, 0, 0, 0, 0))
             return 0;

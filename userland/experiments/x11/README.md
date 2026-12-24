@@ -669,3 +669,40 @@ wrapper, Aether interrupt transport and no Linux syscall instruction, external
 imports or runtime relocations. These checks establish target artifact fit
 and build identity. Guest listener admission, real X11 exchange and session
 cleanup need the separately reviewed installed session experiment.
+
+### Installed display and terminal host checks (#249, #246)
+
+For the separate display producer, append `--display-service` to the installed
+server command above. Use the ordinary installed descriptor for Xvfb. This
+writes `userland/build/xvfb-installed-display/Xvfb.elf`. Leave out the
+development `--devices` and `--modules` switches. The producer exchanges
+frames and input with the Rust seat and has no direct device access.
+
+From the system root, use a fresh output directory D and the same SDK and
+X11 libraries as the server. The terminal requires its own descriptor archive.
+
+```sh
+X=userland/experiments/x11
+python3 -B userland/experiments/filesystem-service/desktop-service.py \
+  --sdk "$SDK" --terminal --output "$D/terminal.a"
+python3 -B "$X/terminal.py" --sdk "$SDK" --descriptor "$D/terminal.a" \
+  --output "$D/aether-terminal"
+rustc +1.98.0 --target=x86_64-unknown-none --edition=2024 -C opt-level=z \
+  -C panic=abort -C relocation-model=static -C lto=fat -C codegen-units=1 \
+  -C link-arg=-Tuser/native-init/sustained-worker.ld -C strip=symbols \
+  user/display/desktop.rs -o "$D/display.elf"
+clang -std=c11 -Wall -Wextra -Werror -c "$X/seat-test.c" -o "$D/seat.o"
+rustc +1.98.0 --edition=2024 --test --cfg x11_peer -C link-arg="$D/seat.o" \
+  user/display/desktop.rs -o "$D/seat-test"
+"$D/seat-test"
+zig test kernel/native_desktop_display.zig
+zig test kernel/native_desktop_console.zig
+```
+
+The host tests cover the C producer and Rust peer, generation checks,
+opposite mapping permissions, stale peer rejection and independent PTY
+input credit. The terminal uses the installed /tmp/X0 transport and accepts
+only its assigned first-generation startup identity and matching argv[0]
+(`aether-terminal` or `aether-terminal-2`). Neither terminal inherits
+descriptors. At 320 by 240 the windows overlap. Verify focus and raise on
+each, then close one and verify the survivor before checking serial recovery.

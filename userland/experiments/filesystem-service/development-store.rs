@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! One serialized shell. Only live open descriptions pin name slots.
 use super::*;
+#[cfg(all(fs_development_desktop, any(fs_development_make, fs_development_cc)))]
+compile_error!("desktop file selection requires the base development profile");
 #[path = "../../../pkg-mgr/development.rs"]
 mod package;
 pub use package::{Caches, Package, Payload};
@@ -57,7 +59,9 @@ const PUFF: u8 = 30;
 const ZLIB: u8 = PUFF + 3;
 const PROJECT: u8 = if cfg!(fs_development_cc) { 46 } else { 28 };
 const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
-const BASE: u8 = if cfg!(fs_development_cc) {
+const BASE: u8 = if cfg!(fs_development_desktop) {
+    24
+} else if cfg!(fs_development_cc) {
     PROJECT + PROJECTS as u8
 } else if cfg!(fs_development_make) {
     24
@@ -347,8 +351,18 @@ fn directory_entries(snapshot: &[u8], offset: u64, out: &mut [u8], _home: bool) 
 fn contents(node: u8) -> &'static [u8] {
     match node {
         TERM => include_bytes!(env!("AETHER_ZSH_TERMINFO")),
-        #[cfg(not(fs_development_make))]
+        #[cfg(all(not(fs_development_make), not(fs_development_desktop)))]
         RC => include_bytes!("development.zshrc"),
+        #[cfg(fs_development_desktop)]
+        RC => concat!(include_str!("development.zshrc"), include_str!("development-desktop.zshrc")).as_bytes(),
+        #[cfg(fs_development_desktop)]
+        20 => b"0\n",
+        #[cfg(fs_development_desktop)]
+        21 => b"130\n",
+        #[cfg(fs_development_desktop)]
+        22 => b"1\n",
+        #[cfg(fs_development_desktop)]
+        23 => b"2\n",
         #[cfg(all(fs_development_make, not(fs_development_cc)))]
         RC => include_bytes!("development-make.zshrc"),
         #[cfg(fs_development_cc)]
@@ -589,6 +603,14 @@ impl<T: Channel> Source<T> {
             b"/home/.terminfo" => Ok(TERM_DIR),
             b"/home/.terminfo/v/vt100" | b"/home/.terminfo/76/vt100" => Ok(TERM),
             b"/dev/.zshrc" => Ok(RC),
+            #[cfg(fs_development_desktop)]
+            b"/dev/desktop-result/0" => Ok(20),
+            #[cfg(fs_development_desktop)]
+            b"/dev/desktop-result/130" => Ok(21),
+            #[cfg(fs_development_desktop)]
+            b"/dev/desktop-result/1" => Ok(22),
+            #[cfg(fs_development_desktop)]
+            b"/dev/desktop-result/2" => Ok(23),
             #[cfg(fs_development_cc)]
             _ if path.strip_prefix(b"/dev/pkg/install/").is_some_and(local_name) => Ok(LOCAL_INSTALL),
             #[cfg(fs_development_cc)]
@@ -2668,5 +2690,19 @@ mod development_metadata_tests {
             assert_eq!(source.raw_metadata(node, None), Ok(source.metadata(node)));
         }
         assert!(disk.borrow().operations.is_empty());
+    }
+}
+
+#[cfg(all(test, fs_development_desktop))]
+mod desktop_controls {
+    use super::*;
+    #[test]
+    fn result_files_have_only_status_bytes_and_do_not_overlap_home_nodes() {
+        assert_eq!(BASE, 24);
+        assert_eq!(contents(20), b"0\n");
+        assert_eq!(contents(21), b"130\n");
+        assert_eq!(contents(22), b"1\n");
+        assert_eq!(contents(23), b"2\n");
+        assert!(contents(RC).windows(b"desktop()".len()).any(|p| p == b"desktop()"));
     }
 }

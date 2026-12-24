@@ -33,7 +33,7 @@ mod development_terminal;
     native_development_terminal,
     any(
         all(not(native_base_development), not(fs_development_cc)),
-        native_installed,
+        all(native_installed, not(native_development_desktop)),
         native_engine_loss,
         native_engine_restart,
         native_serial_boot
@@ -51,6 +51,8 @@ compile_error!("serial boot requires the base development profile");
 mod first_boot;
 #[cfg(all(native_installed, not(native_development)))]
 compile_error!("Installed startup requires the dedicated interactive service");
+#[cfg(all(native_development_desktop, any(not(native_base_development), not(native_development_terminal), fs_development_make, fs_development_cc, native_engine_restart)))]
+compile_error!("desktop console requires its separate base development terminal profile");
 const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
 #[cfg(native_package_import)]
 type TraceCount = u16;
@@ -913,6 +915,8 @@ pub struct Runtime<K: AppControl> {
     recent: [u8; 6],
     #[cfg(native_development_terminal)]
     console: development_terminal::Console,
+    #[cfg(native_development_desktop)]
+    dual: development_terminal::Dual,
     mutations: usize,
     trace: [u8; TRACE_EVENTS * TRACE_EVENT_BYTES],
     trace_events: TraceCount,
@@ -1037,6 +1041,8 @@ impl<K: AppControl> Runtime<K> {
             put!(recent, [0; 6]);
             #[cfg(native_development_terminal)]
             put!(console, development_terminal::Console::NEW);
+            #[cfg(native_development_desktop)]
+            put!(dual, development_terminal::Dual::NEW);
             put!(mutations, 0);
             put!(trace, [0; TRACE_EVENTS * TRACE_EVENT_BYTES]);
             put!(trace_events, 0);
@@ -1638,6 +1644,12 @@ impl<K: AppControl> Runtime<K> {
     #[cfg_attr(native_package_import, inline(never))]
     fn fork(&mut self, i: usize, work: &mut [u8; 4096]) -> Result<(), i64> {
         let expected = self.expected(i)?;
+        #[cfg(native_development_desktop)]
+        if self.graphical_shell(i) {
+            // Authenticate MODE on the fresh shell's own channel, then strip
+            // that grant from the fork snapshot before staging any child.
+            hash_frames::graphical_fork(&mut work[32..hash_frames::FORK])?;
+        }
         let (plan, sequence) = hash_frames::request(
             &work[..hash_frames::FORK],
             hash_frames::FORK_MAGIC,
@@ -1835,6 +1847,7 @@ impl<K: AppControl> Runtime<K> {
     }
 
     #[cfg(native_package_query)]
+    #[cfg_attr(native_development_desktop, inline(never))]
     fn exec(&mut self, i: usize, work: &mut [u8; 4096], _: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
         self.saved.copy_from_slice(&work[..hash_frames::EXEC]);
         self.arguments
@@ -1893,7 +1906,7 @@ impl<K: AppControl> Runtime<K> {
         {
             let allowed = if foreground {
                 self.console.can_join(member)
-                    && e.parent == self.id(0)?.pid
+                    && self.foreground_parent(i, e.parent)?
                     && matches!(exec, filesystem_readonly::Exec::Tool { .. })
                     && (!cfg!(fs_development_cc)
                         || (1..PEER_COUNT).all(|index| {
@@ -2624,6 +2637,123 @@ impl<K: AppControl> Runtime<K> {
             Ok(false)
         }
     }
+    #[cfg(native_development_desktop)]
+    #[inline(never)]
+    fn start_graphical_shells(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
+        if self.dual.started || !self.dual.active || self.budget.left < 80 { return Err(-28); }
+        self.tree.graphical = true;
+        for i in 1..=2 {
+            let generation = self.allocate_map()?;
+            self.budget.spend(6)?;
+            self.peers[i] = Peer::EMPTY;
+            self.peers[i].credits = 6;
+            let caps = match self.pair(0xd001, Some(i)) {
+                Ok(caps) => caps,
+                Err(code) => { self.close_peer(i)?; return Err(code); }
+            };
+            let record: &mut [u8; 1200] = (&mut work[..1200]).try_into().unwrap();
+            record.fill(0);
+            record[..8].copy_from_slice(b"AENAP004");
+            record[8..16].copy_from_slice(&1200u64.to_le_bytes());
+            const END: usize = 16 + owner_control::FILE_ARGUMENT_BYTES;
+            development::shell_arguments((&mut record[16..END]).try_into().unwrap(), b"TERM=dumb")?;
+            for (at, cap) in [(END, self.engine), (END+8, self.engine_ends[2].cap), (END+16, self.engine_ends[1].cap)] {
+                record[at..at+8].copy_from_slice(&cap.to_le_bytes());
+            }
+            self.budget.before(&mut self.kernel)?;
+            let got = self.kernel.launch_graphical((i+1) as u64, record, caps[2], caps[1]);
+            if got < 0 { self.close_peer(i)?; return Err(got); }
+            self.peers[i].ends[2].owned = false;
+            self.peers[i].ends[1].owned = false;
+            let id = self.tree.graphical_root(i, generation)?;
+            if got != id.handle as i64 { return Err(-5); }
+            self.files(|f| f.admit_graphical_shell(binding(id, generation)))?;
+            self.streams.graphical(id.pid).map_err(i64::from)?;
+            self.open_graphical_tty(i-1, id)?;
+            let mut plan = Plan {
+                identity: id, shell: 1, parent: fd_startup::ROOT_PID, generation,
+                bindings: [Binding::default(); 16], sources: [Source::default(); SOURCE_COUNT],
+                history: [0; PIPE_COUNT],
+            };
+            for n in 0..3 {
+                plan.bindings[n] = Binding { kind: 4, selector: n as u8, cloexec: 0 };
+                plan.sources[n] = source(n as u32);
+            }
+            let raw: &mut [u8; hash_frames::STARTUP] = (&mut work[..hash_frames::STARTUP]).try_into().unwrap();
+            hash_frames::encode(&plan, Role::Shell, raw)?;
+            hash_frames::graphical_mode(raw, true);
+            self.io(i, raw, true)?;
+            work.fill(0);
+        }
+        self.dual.started = true;
+        Ok(())
+    }
+    #[cfg(native_development_desktop)]
+    fn graphical_shell(&self, i: usize) -> bool {
+        self.dual.active && (1..=2).contains(&i)
+    }
+    #[cfg(native_development_desktop)]
+    fn graphical_index(&self, i: usize) -> Option<usize> {
+        let peer = self.tree.at(i)?;
+        if self.graphical_shell(i) { return Some(i-1); }
+        (1..=2).find(|&slot| self.tree.at(slot).and_then(|p| p.identity).is_some_and(|id| id.pid == peer.parent)).map(|slot| slot-1)
+    }
+    #[cfg(native_development_terminal)]
+    fn foreground_parent(&self, _i: usize, parent: u32) -> Result<bool, i64> {
+        #[cfg(native_development_desktop)]
+        if self.dual.active {
+            return Ok(_i >= 3 && self.graphical_index(_i).is_some());
+        }
+        Ok(parent == self.id(0)?.pid)
+    }
+    #[cfg(native_development_desktop)]
+    #[inline(never)]
+    fn stop_graphical_shell(&mut self, index: usize) -> Result<(), i64> {
+        if index >= 2 || !self.dual.active || self.dual.swapped { return Err(-13); }
+        if self.dual.exited & (1 << index) != 0 { return Ok(()); }
+        self.swap_graphical(index);
+        let stopped = (|| {
+            self.console.closed = true;
+            for i in (1..5).rev() {
+                if self.graphical_index(i) != Some(index) { continue; }
+                let id = self.id(i)?;
+                if self.tree.peer(id)?.phase != Phase::Settled {
+                    if self.ctl(0x20001, id.handle, 0)?.0 == 0 {
+                        zero(self.ctl(0x20007, id.handle, 0)?.0)?;
+                    }
+                    if !self.terminal(i)? { return Err(-5); }
+                }
+                let parent = if i < 3 { self.id(0)? } else { self.id(index+1)? };
+                self.tree.reaped(parent, id)?;
+                self.peers[i] = Peer::EMPTY;
+            }
+            self.dual.exited |= 1 << index;
+            Ok(())
+        })();
+        self.swap_graphical(index);
+        stopped
+    }
+    fn scan(&mut self, i: usize, io: Option<(&mut [u8; 4096], &mut [u8; SNAPSHOT])>) -> Result<bool, i64> {
+        #[cfg(native_development_desktop)]
+        let index = if self.dual.active {
+            if !self.dual.started || i == 0 || self.tree.at(i).is_none() { return Ok(false); }
+            let index = self.graphical_index(i).ok_or(-13)?;
+            self.swap_graphical(index);
+            Some(index)
+        } else { None };
+        let progress = match io {
+            Some((work, image)) => self.poll(i, work, image),
+            None => self.terminal(i),
+        };
+        #[cfg(native_development_desktop)]
+        if let Some(index) = index {
+            self.swap_graphical(index);
+            if self.graphical_shell(i) && self.tree.at(i).is_some_and(|p| p.phase == Phase::Settled) {
+                self.stop_graphical_shell(index)?;
+            }
+        }
+        progress
+    }
     fn dispatch(&mut self, work: &mut [u8; 4096], image: &mut [u8; SNAPSHOT]) -> Result<(), i64> {
         #[cfg(native_development)]
         self.budget.observe(&mut self.kernel)?;
@@ -2631,18 +2761,54 @@ impl<K: AppControl> Runtime<K> {
         loop {
             self.budget.observe_as(&mut self.kernel, CreditKind::ControlScan)?;
             let sequence = self.budget.sequence;
-            #[cfg(native_development_terminal)]
+            #[cfg(native_development_desktop)]
+            let mut progress = if self.dual.active {
+                let changed = if self.dual.started {
+                    self.poll_dual()?
+                } else {
+                    match self.start_graphical_shells(work) {
+                        Ok(()) => self.poll_dual()?,
+                        Err(code) => {
+                            // Retire both masters and wait for seat reclamation
+                            // before settling a partially launched pair.
+                            let result = self.ctl(0x2801b, 0xa001, u64::MAX)?;
+                            if !matches!(result.0, 0 | 1 | 130 | -32) { return Err(-5); }
+                            if !matches!(code, -11 | -12 | -28) { return Err(code); }
+                            self.finish_dual((if result.0 == -32 { -32 } else { 1 }, 0, 0))?
+                        }
+                    }
+                };
+                if !self.dual.active { self.tree.graphical = false; }
+                changed
+            } else { self.poll_console()? };
+            #[cfg(all(native_development_terminal, not(native_development_desktop)))]
             let mut progress = self.poll_console()?;
             #[cfg(not(native_development_terminal))]
             let mut progress = false;
             for i in (0..PEER_COUNT).rev() {
-                progress |= self.terminal(i)?;
+                progress |= self.scan(i, None)?;
             }
             if self.root_status.is_some() {
+                #[cfg(native_development_desktop)]
+                if self.console.pty.attached {
+                    // At most 128 queued bytes plus the TTY's three-byte output
+                    // expansion remain after the shell stops. Drain before close.
+                    for _ in 0..20 {
+                        if !self.console.pty.attached || self.console.pty.len == 0 && !self.tty.as_ref().ok_or(-9)?.0.output_pending() { break; }
+                        self.poll_pty()?;
+                    }
+                    if self.console.pty.attached && (self.console.pty.len != 0 || self.tty.as_ref().ok_or(-9)?.0.output_pending()) { return Err(-5); }
+                }
+                #[cfg(native_development_desktop)]
+                if self.console.pty.attached {
+                    let result = self.ctl(0x2801b, 0xa001, u64::MAX)?;
+                    if result.1 != 0 || result.2 != 0 || !matches!(result.0, 0 | 1 | 130 | -32) { return Err(-5); }
+                    self.console.pty.attached = false;
+                }
                 break;
             }
             for i in 0..PEER_COUNT {
-                progress |= self.poll(i, work, image)?;
+                progress |= self.scan(i, Some((work, image)))?;
             }
             #[cfg(native_package_query)]
             self.retire_query_pipes();
@@ -2653,12 +2819,14 @@ impl<K: AppControl> Runtime<K> {
                 // terminal and every cached frame before registering the park;
                 // a later observation must never absorb an intervening event.
                 for i in (0..PEER_COUNT).rev() {
-                    progress |= self.terminal(i)?;
+                    progress |= self.scan(i, None)?;
                 }
                 for i in 0..PEER_COUNT {
-                    progress |= self.poll(i, work, image)?;
+                    progress |= self.scan(i, Some((work, image)))?;
                 }
                 if !progress && self.root_status.is_none() {
+                    #[cfg(native_development_desktop)]
+                    if self.console.pty.attached || self.dual.active { continue; }
                     self.budget.park_as(&mut self.kernel, sequence, CreditKind::ControlScan)?;
                 }
             }

@@ -26,6 +26,8 @@ def prepare(descriptor, expected, output):
     names += [ROOT / 'userland/experiments/native-service-runtime/build.py',
               Path(__file__), Path(__file__).with_name('server.py'),
               Path(__file__).with_name('installed.c')]
+    names += [Path(__file__).with_name(name)
+              for name in ('devices.c', 'devices-input.h', 'display-producer.h')]
     files = {}
     for path in names:
         if path.is_symlink() or not path.is_file():

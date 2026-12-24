@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "fd-desktop.h"
+#ifdef AEFD_XCB_TERMINAL
+#include "fd-startup.h"
+#endif
 #include "fd-libc.h"
 #include "fd-exec.h"
 #include <assert.h>
@@ -67,6 +70,45 @@ static void run(int argc, char **argv)
 }
 int main(void)
 {
+#ifdef AEFD_XCB_TERMINAL
+    char *names[] = {"aether-terminal", "aether-terminal-2"};
+    for (int i = 0; i < 2; ++i) {
+        role = i ? 7 : 5;
+        unsigned char raw[AEFD_STARTUP_BYTES] = {0};
+        memcpy(raw + 16, "AEFSH001", 8);
+        raw[24] = 29;
+        raw[28] = 7;
+        raw[32] = role;
+        raw[36] = raw[44] = 1;
+        raw[40] = 9;
+        memcpy(raw + 48, AEFD_MAP_MAGIC, 8);
+        raw[56] = 1;
+        raw[64] = 16;
+        struct aether_fs_session_identity id;
+        long pid = i ? 0x100087 : 13;
+        uint64_t memory = 0x40000100 | (role + 1);
+        assert(aefd_terminal_identity(raw, memory, pid, 9, &id));
+        assert(id.slot == role);
+        assert(!aefd_terminal_identity(raw, memory, pid, 10, &id));
+        assert(!aefd_terminal_identity(raw, memory, pid + 1, 9, &id));
+        assert(!aefd_terminal_identity(raw, memory + 1, pid, 9, &id));
+        for (unsigned at = 16; at < sizeof raw; ++at) {
+            if (at >= 48 && at < 112) continue; /* validated by the map decoder */
+            raw[at] ^= 1;
+            assert(!aefd_terminal_identity(raw, memory, pid, 9, &id));
+            raw[at] ^= 1;
+        }
+        char *args[] = {names[i], NULL};
+        run(1, args);
+        assert(main_calls == 1 && ready_calls == 1 && !restore_calls && exit_status == 42);
+        args[0] = names[1 - i];
+        run(1, args);
+        assert(!main_calls && !ready_calls && exit_status == 143);
+    }
+    role = 6;
+    run(1, names);
+    assert(!main_calls && !ready_calls && exit_status == 143);
+#else
     char *manager[] = {"fvwm3", "-f", "/etc/fvwm3/config", NULL};
     char *module[] = {AEFD_DESKTOP_MODULE, "4", "5", "none", "0", "0", NULL};
     role = 1;
@@ -114,6 +156,7 @@ int main(void)
     startup_error = -5;
     run(3, manager);
     assert(!main_calls && !ready_calls && exit_status == 143 && direct_exit);
+#endif
     puts("desktop native entry checks pass");
     return 0;
 }

@@ -151,6 +151,10 @@ pub trait Control: Kernel + Clone {
 }
 /// Additive selected one-app seam; existing Control implementors are unchanged.
 pub trait AppControl: Control {
+    #[cfg(native_package_import)]
+    fn launch_graphical(&mut self, _slot: u64, _record: &[u8; QUERY_LAUNCH_BYTES], _reader: u64, _writer: u64) -> i64 {
+        -38
+    }
     #[cfg(native_package_query)]
     fn launch_query(
         &mut self,

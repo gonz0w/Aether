@@ -61,13 +61,21 @@ int64_t aefd_startup_start(struct aefd_startup *b, aefd_native_call call,
     const unsigned char *raw = b->scratch;
     struct aether_fs_session_identity identity;
     b->status = -22;
+#ifdef AEFD_XCB_TERMINAL
+    if (!aefd_terminal_identity(raw, observed.memory, pid, parent, &identity) ||
+#else
     if (!aether_fs_session_decode(raw + 16, 32, observed.memory, (long)pid,
                                   (long)parent, &identity) ||
+#endif
         aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
 #if defined(AEFD_PACKAGE_HASH) && !defined(AEFD_DEVELOPMENT)
             0
 #elif defined(AEFD_ZSH_PROCESS_BINDINGS)
-            (identity.slot == 1 ? AEFD_MODE_CONTROL : 0)
+            (identity.slot == 1
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+             || aefd_graphical_shell(raw, identity)
+#endif
+             ? AEFD_MODE_CONTROL : 0)
 #elif defined(AEFD_TERMINAL_MODE_BINDINGS)
             AEFD_MODE_CONTROL
 #else

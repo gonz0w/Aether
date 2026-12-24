@@ -141,6 +141,8 @@ def provider_flags(base, profile, helper=False):
         flags += ["-DAEFD_PACKAGE_IMPORT"]
     if profile.get("development"):
         flags += ["-DAEFD_DEVELOPMENT"]
+        if profile.get("development_desktop"):
+            flags += ["-DAEFD_DEVELOPMENT_DESKTOP"]
         if profile.get("development_make"):
             flags += ["-DAEFD_DEVELOPMENT_MAKE"]
     if helper:
@@ -606,7 +608,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False, development_make=False):
+def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False, development_make=False, development_desktop=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -754,7 +756,7 @@ fi
     }
     if hash_leaf:
         profiles = {("development" if development else "import" if package_import else "query" if query else "mawk" if mawk else "hash"): dict(
-                                 mawk=mawk, query=query, package_import=package_import, development=development, development_make=development_make,
+                                 mawk=mawk, query=query, package_import=package_import, development=development, development_make=development_make, development_desktop=development_desktop,
                                  filesystem=True, external=True, home_redirection=False,
                                  login_startup=False, home_cwd=False, home_cwd_exec=False,
                                  operator_note=False, hash_leaf=True)}
@@ -862,7 +864,10 @@ def main():
                           help="link the interactive development shell and bytecount")
     selected.add_argument("--import-only", action="store_true",
                           help="link the selected native import shell for target fit")
+    parser.add_argument("--development-desktop", action="store_true")
     args = parser.parse_args()
+    if args.development_desktop and (not args.development_only or args.development_make):
+        parser.error("desktop requires --development-only without Make")
     args.development_only |= args.development_make
     if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")
@@ -898,7 +903,7 @@ def main():
             _main(hash_leaf=args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only,
                   mawk=args.mawk_only, query=args.query_only or args.import_only or args.development_only,
                   package_import=args.import_only or args.development_only, development=args.development_only,
-                  development_make=args.development_make)
+                  development_make=args.development_make, development_desktop=args.development_desktop)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

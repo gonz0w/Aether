@@ -68,6 +68,8 @@ impl Peer {
     };
 }
 pub struct Tree {
+    #[cfg(native_development_desktop)]
+    pub graphical: bool,
     peers: [Peer; PEERS],
     epochs: [u32; PEERS],
     poisoned: bool,
@@ -84,6 +86,8 @@ pub enum Settlement {
 impl Tree {
     pub const fn new() -> Self {
         Self {
+            #[cfg(native_development_desktop)]
+            graphical: false,
             peers: [Peer::EMPTY; PEERS],
             epochs: [0; PEERS],
             poisoned: false,
@@ -134,6 +138,21 @@ impl Tree {
         };
         self.epochs[0] = 1;
         Ok(())
+    }
+    #[cfg(native_development_desktop)]
+    pub fn graphical_root(&mut self, index: usize, generation: u64) -> Result<Identity, i64> {
+        if !self.graphical || !(1..=2).contains(&index) || generation == 0 || self.at(index).is_some()
+            || self.epochs[index] >= fd_startup::PROCESS_GENERATIONS { return Err(-28); }
+        let parent = self.peers[0].identity.ok_or(-9)?;
+        self.shell(parent)?;
+        let slot = index as u32 + 1;
+        let epoch = self.epochs[index] + 1;
+        let id = Identity::admitted(slot, epoch, 0xb0000000 | u64::from(epoch) << 8 | u64::from(slot + 1))
+            .map_err(i64::from)?;
+        self.peers[index] = Peer { identity: Some(id), parent: parent.pid, generation, phase: Phase::Ready, ..Peer::EMPTY };
+        self.epochs[index] = epoch;
+        self.admitted = self.admitted.checked_add(1).ok_or(-28)?;
+        Ok(id)
     }
     pub fn shell(&self, identity: Identity) -> Result<(), i64> {
         let peer = self.peer(identity)?;
@@ -190,6 +209,11 @@ impl Tree {
     }
     #[cfg(native_development_terminal)]
     pub fn foreground_capacity(&self, parent: Identity) -> bool {
+        #[cfg(native_development_desktop)]
+        if self.graphical {
+            return self.peers[1..=2].iter().any(|p| p.identity == Some(parent))
+                && self.peers[3..5].iter().any(|p| p.identity.is_none());
+        }
         // Settled children still count until Zsh collects their wait status.
         self.peers[0].identity == Some(parent)
             && self.peers[1..].iter().filter(|p| p.identity.is_some()).count() < 2
@@ -213,7 +237,11 @@ impl Tree {
         {
             return Err(-22);
         }
-        let index = (1..PEERS)
+        #[cfg(native_development_desktop)]
+        let range = if self.graphical { 3..5 } else { 1..PEERS };
+        #[cfg(not(native_development_desktop))]
+        let range = 1..PEERS;
+        let index = range
             .filter(|i| {
                 self.peers[*i].phase == Phase::Empty
                     && self.epochs[*i] < fd_startup::PROCESS_GENERATIONS

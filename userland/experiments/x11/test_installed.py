@@ -42,6 +42,12 @@ class Installed(unittest.TestCase):
             subprocess.run([work / 'test'], check=True, timeout=10)
 
     def test_threaded_listener(self):
+        self.check_threaded_transport('-DAEFD_XVFB')
+
+    def test_threaded_terminal_transport(self):
+        self.check_threaded_transport('-DAEFD_XCB_TERMINAL')
+
+    def check_threaded_transport(self, profile):
         inputs = HERE.parents[2] / '.deps/x11'
         fd = HERE.parent / 'filesystem-service'
         with tempfile.TemporaryDirectory() as name:
@@ -66,7 +72,7 @@ class Installed(unittest.TestCase):
                          fd / 'fd-desktop-socket.c', fd / 'fd-client.c'):
                 obj = work / (unit.name + '.o')
                 subprocess.run(['cc', '-std=gnu11', '-DAEFD_DESKTOP', '-DAEFD_EXEC_BINDINGS',
-                                '-DAEFD_FORK_BINDINGS', '-DAEFD_XVFB', '-I', fd, '-I', trans,
+                                '-DAEFD_FORK_BINDINGS', profile, '-I', fd, '-I', trans,
                                 '-I', work / server.recipe.PROTO / 'include', '-c', unit, '-o', obj],
                                check=True, timeout=30)
                 objects.append('-Clink-arg=' + str(obj))
@@ -176,10 +182,32 @@ int main(void) {
             with self.assertRaisesRegex(ValueError, 'unsafe installed path'):
                 check()
 
+    def test_display_binds_the_producer_and_decoder(self):
+        root = HERE.parents[2]
+        descriptor = str((HERE / 'installed.c').relative_to(root))
+        files = {str((HERE / name).relative_to(root)): server.recipe.digest(HERE / name)
+                 for name in ('installed.c', 'devices.c', 'devices-input.h', 'display-producer.h')}
+        with tempfile.TemporaryDirectory() as name:
+            path = Path(name) / 'inputs.json'
+
+            def check(selected):
+                path.write_text(json.dumps(dict(launch_abi='aether-installed-af-unix-v1',
+                                                root=str(root), descriptor=descriptor, files=selected)))
+                return server.installed_inputs(path, server.recipe.digest(path), display_service=True)
+
+            self.assertEqual(check(files)[0], root)
+            for source in files.keys() - {descriptor}:
+                with self.assertRaisesRegex(ValueError, 'unbound display source'):
+                    check({k: v for k, v in files.items() if k != source})
+                with self.assertRaises(ValueError):
+                    check(files | {source: '0' * 64})
+
     def test_installed_cannot_select_diskless_or_devices(self):
-        with self.assertRaisesRegex(ValueError, 'separate runtime'):
-            server.build(Path('/unused'), Path('/unused'), runtime_manifest=Path('/diskless'),
-                         installed_manifest=Path('/installed'))
+        for settings in (dict(runtime_manifest=Path('/diskless')), dict(devices=True),
+                         dict(modules=True), dict(devices=True, display_service=True)):
+            with self.assertRaisesRegex(ValueError, 'separate runtime'):
+                server.build(Path('/unused'), Path('/unused'), installed_manifest=Path('/installed'),
+                             **settings)
 
 
 if __name__ == '__main__':

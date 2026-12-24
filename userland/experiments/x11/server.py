@@ -145,13 +145,17 @@ INSTALLED_WRAPS = ('sysconf','main','_exit','__aether_io','read','write','close'
     'chmod','unlink')
 
 
-def installed_inputs(path, pin):
+def installed_inputs(path, pin, display_service=False):
     recipe.verify(path, pin)
     manifest = json.loads(path.read_text())
     recipe.check(manifest.get('launch_abi') == 'aether-installed-af-unix-v1', 'installed descriptor ABI required')
     root = Path(manifest['root'])
     recipe.check(root.is_absolute(), 'installed input root must be absolute')
     files = manifest['files']
+    if display_service:
+        recipe.check(root == HERE.parents[2], 'display sources must belong to this checkout')
+        for source in ('devices.c', 'devices-input.h', 'display-producer.h'):
+            recipe.check(str((HERE / source).relative_to(root)) in files, 'unbound display source ' + source)
     descriptor = manifest['descriptor']
     recipe.check(descriptor in files, 'descriptor archive pin missing')
     for name, digest in files.items():
@@ -219,22 +223,23 @@ def isolate_core_keys(text):
 
 
 def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, modules=False, display_service=False, installed_manifest=None, installed_sha=None):
-    recipe.check(not installed_manifest or not (runtime_manifest or devices or modules or display_service), 'installed service requires separate runtime selection')
+    recipe.check(not installed_manifest or not (runtime_manifest or devices or modules), 'installed service requires separate runtime selection')
     recipe.check(not modules or (devices and runtime_manifest), 'modules require device runtime')
-    recipe.check(not display_service or (devices and modules), 'display service requires devices and modules')
+    recipe.check(not display_service or installed_manifest or (devices and modules), 'display service requires devices and modules')
     RECEIPT['five_worker_server'] = modules
     RECEIPT['display_service'] = display_service
     tools = recipe.sdk_tools(sdk)
     recipe.check(not recipe.BUILD.is_symlink(), 'refuse symlinked build directory')
     recipe.BUILD.mkdir(exist_ok=True)
-    output = recipe.BUILD / ('xvfb-installed' if installed_manifest else 'xvfb-display' if display_service else 'xvfb-modules' if modules else 'xvfb-devices' if devices else 'xvfb-runtime' if runtime_manifest else 'xvfb-server')
+    installed_output = 'xvfb-installed-display' if display_service else 'xvfb-installed'
+    output = recipe.BUILD / (installed_output if installed_manifest else 'xvfb-display' if display_service else 'xvfb-modules' if modules else 'xvfb-devices' if devices else 'xvfb-runtime' if runtime_manifest else 'xvfb-server')
     recipe.check(not output.exists() and not output.is_symlink(), 'refuse existing Xvfb output')
     with tempfile.TemporaryDirectory(dir=recipe.BUILD, prefix='server-') as directory:
         work = Path(directory)
         sources(inputs, work)
         adapter = None
         if installed_manifest:
-            adapter, manifest = installed_inputs(installed_manifest, installed_sha)
+            adapter, manifest = installed_inputs(installed_manifest, installed_sha, display_service)
         if runtime_manifest:
             adapter, manifest = adapter_inputs(runtime_manifest, manifest_sha)
             keymap = recipe.BUILD / 'keymap/aether-us.xkm'
@@ -357,7 +362,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             text = transport.read_text()
             recipe.check(text.count('trans_mkdir(UNIX_DIR, mode)') == 2, 'unexpected Xtrans directory calls')
             transport.write_text(text.replace('trans_mkdir(UNIX_DIR, mode)', '0'))
-        if devices:
+        if devices or display_service:
             # Skip the disconnect scratch buffer only when the corresponding
             # upstream loop cannot reach a single matching device.
             for unit, kind in [('touch', 'touch'), ('gestures', 'gesture')]:
@@ -379,13 +384,16 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             needle='    (void) mieqInit();'
             recipe.check(text.count(needle)==1,'unexpected DDX input initialization')
             path.write_text(text.replace(needle,needle+'\n    extern void aether_devices_init(DeviceIntPtr,DeviceIntPtr); aether_devices_init(p,k);'))
-            units += ['@devices', '@devicesstart']
+            units.append('@devices')
+            if not installed_manifest:
+                units.append('@devicesstart')
         if display_service:
             cc += ['-DAETHER_DISPLAY_SERVICE']
-        if modules:
+        if modules or display_service:
             events = server / 'dix/events.c'
             events.write_text(isolate_core_keys(events.read_text()))
-            cc += ['-DAETHER_FIVE_WORKER_SERVER']
+            if modules:
+                cc += ['-DAETHER_FIVE_WORKER_SERVER']
         objects = []
         replacements = {'@installed': HERE / 'installed.c', '@devices': HERE / 'devices.c', '@devicesstart': HERE / 'runtime-start.S', '@runtime': HERE / 'runtime.c', '@storage': HERE / 'runtime-storage.c', '@io': HERE / 'server-io.c', '@keymap': HERE / 'precompiled-keymap.c',
                         '@sha1': work / 'libmd-1.1.0/src/sha1.c'}
@@ -459,12 +467,15 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 inspect_runtime_tls(image)
                 recipe.check(not re.search(r'\s__libc_malloc_impl$',linked_map,re.M), 'unbounded libc allocator retained')
             if installed_manifest:
-                installed_inputs(installed_manifest, installed_sha)
+                installed_inputs(installed_manifest, installed_sha, display_service)
                 recipe.check('__wrap_main' in linked_map and 'aefd_startup_native' in linked_map, 'missing installed startup')
                 for symbol in ('__wrap_sysconf', 'aether_fatal_status', 'aether_accept', 'aether_setup',
                                'aether_input', 'aether_request', 'aether_written', 'aether_ipc_mark'):
                     recipe.check(re.search(r'\b' + symbol + r'$', linked_map, re.M),
                                  'missing installed Xvfb hook ' + symbol)
+                recipe.check(bool(re.search(r'\baether_devices_init$', linked_map, re.M)) == display_service,
+                             'installed display selection mismatch')
+                recipe.check('_aether_devices_start' not in linked_map, 'diskless device entry in installed server')
                 RECEIPT['launch_abi'] = 'aether-installed-af-unix-v1'
                 RECEIPT['runtime'] = json.loads((runtime / 'build.json').read_text())
             inspect_transport(image, tools['objdump'], run)
@@ -493,7 +504,7 @@ if __name__ == '__main__':
     parser.add_argument('--modules', action='store_true')
     parser.add_argument('--display-service', action='store_true')
     args = parser.parse_args()
-    if args.display_service and not (args.devices and args.modules): parser.error('display service requires --devices --modules')
+    if args.display_service and not args.installed_manifest and not (args.devices and args.modules): parser.error('display service requires --devices --modules')
     if args.modules and not args.devices: parser.error('modules require --devices')
     if bool(args.installed_manifest) != bool(args.installed_sha256): parser.error('installed manifest and digest required together')
     if args.devices and not args.runtime_manifest: parser.error('devices require runtime adapter manifest')

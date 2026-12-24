@@ -23,7 +23,7 @@ def member(archive, name, digest):
 
 
 def collect(args):
-    receipt, _ = pkg['load'](HERE / 'installed.json', args.receipt_sha256)
+    receipt, _ = pkg['load'](args.payload_receipt, args.receipt_sha256)
     manifest, _ = pkg['load'](args.manifest, receipt['manifest_sha256'])
     pkg['plan'](manifest, receipt)
     archives = {row['archive']: row['sha256'] for row in manifest['inputs']}
@@ -64,6 +64,7 @@ def collect(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--receipt-sha256', required=True)
+    parser.add_argument('--payload-receipt', type=Path, default=HERE / 'installed.json')
     for option in ('manifest', 'xserver', 'go', 'pair', 'licenses', 'sdk', 'x11', 'compiler', 'bundle'):
         parser.add_argument('--' + option, required=True, type=Path)
     collect(parser.parse_args())

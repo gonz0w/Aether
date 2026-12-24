@@ -13,10 +13,16 @@ pub(super) fn stdin_file(binding: Binding) -> Option<u8> {
 pub(super) fn launch_arguments(
     out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
 ) -> Result<(), i64> {
+    shell_arguments(out, b"TERM=vt100")
+}
+
+pub(super) fn shell_arguments(
+    out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES], term: &[u8],
+) -> Result<(), i64> {
     let argv: &[&[u8]] = &[b"zsh", b"-d", b"-i", b"+m"];
     let env: &[&[u8]] = &[
         b"HOME=/home",
-        b"TERM=vt100",
+        term,
         b"TERMINFO=/home/.terminfo",
         b"ZDOTDIR=/dev",
         b"PS1=AETHER-ZSH> ",
@@ -56,6 +62,14 @@ pub(super) fn admit_shell(engine: Status) -> Result<(), i64> {
 }
 
 impl<K: AppControl> Runtime<K> {
+    fn graphical_mode_owner(&self, i: usize) -> bool {
+        #[cfg(native_development_desktop)]
+        { return self.dual.active && self.dual.swapped && matches!(i, 1 | 2)
+            && self.id(i).ok().is_some_and(|id| self.tty.as_ref().is_some_and(|(_, _, who, _)| who.identity == id.handle)); }
+        #[cfg(not(native_development_desktop))]
+        { let _ = i; false }
+    }
+
     pub(super) fn note_request(&mut self, op: u8, result: u32) {
         self.recent.rotate_left(2);
         self.recent[4] = op;
@@ -78,8 +92,8 @@ impl<K: AppControl> Runtime<K> {
 
     fn development_mode(&mut self, i: usize, raw: &[u8; 32]) -> Result<bool, i64> {
         let op = word(raw, 0);
-        // MODE is a separate grant, held only by the original interactive shell.
-        if i != 0 || self.id(i)?.handle != 0xb0000102 {
+        // MODE belongs to the serial shell or a designated graphical shell.
+        if (i != 0 || self.id(i)?.handle != 0xb0000102) && !self.graphical_mode_owner(i) {
             let mut reply = tty_mode::error(op, -13);
             self.io(i, &mut reply, true)?;
             return Ok(true);
@@ -124,6 +138,16 @@ impl<K: AppControl> Runtime<K> {
                 if self.ctl(0x20001, target, 0)?.0 != 0 {
                     return Err(-125);
                 }
+                #[cfg(native_development_desktop)]
+                if self.console.pty.attached {
+                    if self.dual.active {
+                        if self.console.pty.len == 0 { break; }
+                        return Ok(false);
+                    }
+                    self.poll_pty()?;
+                    if self.console.pty.len == 0 { break; }
+                    continue;
+                }
                 match self.kernel.transmitter_empty() {
                     0 => break,
                     -11 => (),
@@ -146,8 +170,83 @@ impl<K: AppControl> Runtime<K> {
         Ok(true)
     }
 
+    #[cfg(native_development_desktop)]
+    fn development_desktop(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
+        let admission = (|| {
+            if self.dual.active { return Err(-16); }
+            let id = self.id(i)?;
+            self.tree.shell(id)?;
+            desktop_request(i, id.handle, frame)?;
+            if (1..PEER_COUNT).any(|at| self.tree.at(at).is_some()) {
+                return Err(-16);
+            }
+            let (terminal, refs, who, _) = self.tty.as_mut().ok_or(-9)?;
+            terminal.mode_state(*who, &refs.stdin).map_err(tty_errno)?;
+            // No user frame can run during the synchronous kernel handoff.
+            // Keep the mode snapshot and aliases while retiring input history.
+            if terminal.output_pending() { return Err(-16); }
+            self.console.handoff()?;
+            terminal.retire_buffered_io();
+            self.emit(&mut { *core::hint::black_box(b"AETHER DESKTOP CONSOLE v=1\n") })?;
+            let outcome = self.ctl(0x28018, 0xa001, 0)?;
+            if outcome.0 == 3 && outcome.1 == 0 {
+                self.begin_dual(outcome.2)?;
+                return Ok(3);
+            }
+            if outcome.0 == 2 && outcome.1 == 0 {
+                self.console.pty.attach(outcome.2)?;
+                return Ok(2);
+            }
+            if outcome.1 != 0 || outcome.2 != 0 {
+                return Err(-5);
+            }
+            if outcome.0 == -32 {
+                self.console.closed = true;
+                self.tty.as_mut().ok_or(-9)?.0.disconnect();
+                return Err(-32);
+            }
+            if outcome.0 < 0 {
+                return Err(outcome.0);
+            }
+            if !matches!(outcome.0, 0 | 1 | 130) {
+                return Err(-5);
+            }
+            self.console.handoff()?;
+            self.tty.as_mut().ok_or(-9)?.0.retire_buffered_io();
+            Ok(outcome.0 as u32)
+        })();
+        if admission == Ok(3) { return Ok(true); }
+        let mut reply = [0; 32];
+        reply[4..8].copy_from_slice(&0x18u32.to_le_bytes());
+        match admission {
+            Ok(result) => reply[8..12].copy_from_slice(&result.to_le_bytes()),
+            Err(code) => reply[..4].copy_from_slice(&(code as i32).to_le_bytes()),
+        }
+        self.io(i, &mut reply, true)?;
+        Ok(true)
+    }
+
     pub(super) fn development_stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
         let op = word(frame, 0);
+        #[cfg(native_development_desktop)]
+        if matches!(op, 0x19 | 0x1a) {
+            let id = self.id(i)?;
+            self.tree.shell(id)?;
+            let mut request = *frame;
+            request[..4].copy_from_slice(&0x18u32.to_le_bytes());
+            if !self.graphical_mode_owner(i) { desktop_request(i, id.handle, &request)?; }
+            else if word(&request, 4) != tty_mode::CONTROL || request[8..].iter().any(|&b| b != 0) { return Err(-22); }
+            let mut reply = [0; 32];
+            reply[4..8].copy_from_slice(&op.to_le_bytes());
+            let value = if op == 0x19 { self.console.pty.size } else { u32::from(self.console.pty.attached) * 2 };
+            reply[8..12].copy_from_slice(&value.to_le_bytes());
+            self.io(i, &mut reply, true)?;
+            return Ok(true);
+        }
+        #[cfg(native_development_desktop)]
+        if op == 0x18 {
+            return self.development_desktop(i, frame);
+        }
         if matches!(op, 0x10..=0x1f) || word(frame, 4) == tty_mode::CONTROL {
             return self.development_mode(i, frame);
         }
@@ -159,7 +258,7 @@ impl<K: AppControl> Runtime<K> {
         if op == 82 || selector >= 3 {
             if op == 82 {
                 self.tree.shell(e.identity)?;
-                if i != 0 {
+                if i != 0 && !self.graphical_mode_owner(i) {
                     let mut reply = [0; 32];
                     reply[..4].copy_from_slice(&(-23i32).to_le_bytes());
                     self.io(i, &mut reply, true)?;
@@ -187,9 +286,9 @@ impl<K: AppControl> Runtime<K> {
         if !matches!(op, 1..=3) {
             return Err(-22);
         }
+        let eligible = op == 1 && frame[16] == 1 && (i == 0 || self.graphical_mode_owner(i));
         #[cfg(native_development_terminal)]
         let console = &mut self.console;
-        let eligible = op == 1 && frame[16] == 1 && i == 0;
         let mut actual = *frame;
         if op == 1 {
             if frame[16] > 1 || frame[17..].iter().any(|n| *n != 0) {
@@ -214,6 +313,8 @@ impl<K: AppControl> Runtime<K> {
                 }
                 let result = if writing {
                     terminal.write(*who, &reference, bytes, |_, input| {
+                        #[cfg(native_development_desktop)]
+                        if console.pty.attached { return completion(console.pty.write(input), input.len()); }
                         let mut scratch = [0; 16];
                         scratch[..input.len()].copy_from_slice(input);
                         completion(
@@ -302,7 +403,18 @@ impl<K: AppControl> Runtime<K> {
     }
 }
 
-fn completion(raw: i64, offered: usize) -> Completion {
+#[cfg(native_development_desktop)]
+fn desktop_request(i: usize, handle: u64, frame: &[u8; 32]) -> Result<(), i64> {
+    if i != 0 || handle != 0xb0000102 || word(frame, 4) != tty_mode::CONTROL {
+        return Err(-13);
+    }
+    if word(frame, 0) != 0x18 || frame[8..].iter().any(|&byte| byte != 0) {
+        return Err(-22);
+    }
+    Ok(())
+}
+
+pub(super) fn completion(raw: i64, offered: usize) -> Completion {
     if raw >= 0 && raw as u64 <= offered as u64 {
         Completion {
             count: raw as usize,
@@ -348,6 +460,8 @@ impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
                 stop: Stop::Unknown,
             };
         }
+        #[cfg(native_development_desktop)]
+        if self.console.pty.attached { return completion(self.console.pty.write(input), input.len()); }
         let mut scratch = [0; 3];
         scratch[..input.len()].copy_from_slice(input);
         completion(
@@ -369,6 +483,24 @@ impl<K: AppControl> serial_tty::SignalInput for SignalBackend<'_, K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(native_development_desktop)]
+    #[test]
+    fn development_desktop_request_is_exact_and_bound_to_original_shell() {
+        let mut raw = [0; 32];
+        raw[..4].copy_from_slice(&0x18u32.to_le_bytes());
+        raw[4..8].copy_from_slice(&tty_mode::CONTROL.to_le_bytes());
+        assert_eq!(desktop_request(0, 0xb0000102, &raw), Ok(()));
+        for offset in 8..32 {
+            raw[offset] = 1;
+            assert_eq!(desktop_request(0, 0xb0000102, &raw), Err(-22));
+            raw[offset] = 0;
+        }
+        assert_eq!(desktop_request(1, 0xb0000103, &raw), Err(-13));
+        assert_eq!(desktop_request(0, 0xb0000202, &raw), Err(-13));
+        raw[4] ^= 1;
+        assert_eq!(desktop_request(0, 0xb0000102, &raw), Err(-13));
+    }
 
     #[cfg(native_base_development)]
     #[test]

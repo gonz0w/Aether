@@ -206,10 +206,13 @@ def build(args, *, installed=None):
     restart = getattr(args, 'engine_restart', False)
     configured = getattr(args, 'serial_boot', False)
     terminal = getattr(args, 'with_terminal', False)
+    desktop = getattr(args, 'with_desktop', False)
     candidate = getattr(args, 'candidate_wc', False)
+    if desktop and (args.role != 'development' or not terminal):
+        raise ValueError('desktop requires the base terminal Owner')
     if candidate and (args.role != 'development-cc' or not terminal):
         raise ValueError('candidate wc requires the combined compiler terminal')
-    if terminal and (args.role not in ('development', 'development-cc') or installed is not None
+    if terminal and (args.role not in ('development', 'development-cc') or (installed is not None and not desktop)
                      or loss or restart or configured or args.puff_archive or args.zpipe_archive):
         raise ValueError('terminal requires the base or compiler development Owner')
     if configured and (loss or args.role != 'development' or installed is not None):
@@ -331,6 +334,10 @@ def build(args, *, installed=None):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
                 cfg.append('fs_candidate_wc')
+        if getattr(args, 'with_desktop', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
+            if installed is not None and name == 'native_app_runtime':
+                cfg.append('native_base_development')
         if configured and name == 'native_app_runtime':
             cfg = [*cfg, 'native_serial_boot']
         if restart and name == 'native_app_runtime':
@@ -344,7 +351,10 @@ def build(args, *, installed=None):
         for dep in dependencies:
             argv.extend(('--extern', f'{dep}={libraries[dep]}'))
         if name:
-            argv.extend(('-Copt-level=2', '--crate-name=' + name, '--crate-type=rlib'))
+            # Size-optimize the desktop dependencies. Keep filesystem_client's
+            # direct slice comparisons visible to the static stack checker.
+            opt = 'z' if getattr(args, 'with_desktop', False) and name != 'filesystem_client' else '2'
+            argv.extend(('-Copt-level=' + opt, '--crate-name=' + name, '--crate-type=rlib'))
             libraries[name] = output
         else:
             argv.extend(('-Copt-level=z', '-Clto=fat', '-Clinker=' + str(linker),
@@ -394,6 +404,8 @@ pub static LAYOUT: [u64; 2] =
         raise ValueError('engine restart marker does not match Owner selection')
     if loss != (b'AETHER FS STOP\n' in image):
         raise ValueError('engine loss marker does not match Owner selection')
+    if desktop != (b'AETHER DESKTOP CONSOLE v=1\n' in image):
+        raise ValueError('desktop marker does not match Owner selection')
     (work / 'owner.bin').write_bytes(image)
     result = dict(role=args.role, owner_bytes=len(image), owner_sha256=digest(image),
                   runtime_bytes=runtime, runtime_alignment=alignment,
@@ -424,12 +436,16 @@ pub static LAYOUT: [u64; 2] =
                       removal_from=removal[-2], removal_to=removal[-1])
     if terminal:
         result.update(role=args.role + '-terminal')
+    if desktop:
+        result.update(role='development-desktop')
     if restart:
         result.update(role='development-engine-restart')
     if loss:
         result.update(role='development-engine-loss')
     if installed is not None:
         result.update(role='installed', first_boot_sha256=digest(settings))
+        if desktop:
+            result['desktop_console'] = True
     (work / 'owner.json').write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
     return result
@@ -524,6 +540,10 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
                 cfg.append('fs_candidate_wc')
+        if getattr(args, 'with_desktop', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
+            if args.installed_settings and name == 'native_app_runtime':
+                cfg.append('native_base_development')
         if name in (None, 'owner_entry'):
             continue
         output = work / ('lib' + name + '.rlib')
@@ -554,6 +574,10 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
                 cfg.append('fs_candidate_wc')
+        if getattr(args, 'with_desktop', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
+            if args.installed_settings and name == 'native_app_runtime':
+                cfg.append('native_base_development')
         binary = work / (name + '-tests')
         # Compile the normal library above, then exercise the opt-in client
         # replacement path with controlled kernel replies in the test binary.
@@ -679,6 +703,7 @@ def main():
     parser.add_argument('--serial-boot', action='store_true',
                         help='use the configured serial development lifecycle')
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
+    parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
     trial.add_argument('--engine-restart', action='store_true',
                        help='test only, restart the filesystem after Zsh exits')
@@ -701,10 +726,12 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.with_desktop and (args.role != 'development' or not args.with_terminal or args.serial_boot):
+            parser.error('--with-desktop requires development --with-terminal')
         if args.candidate_wc and (args.role != 'development-cc' or not args.with_terminal):
             parser.error('--candidate-wc requires development-cc --with-terminal')
         if args.with_terminal and (args.role not in ('development', 'development-cc') or args.serial_boot
-                                   or args.host_tests or args.installed_settings or args.puff_archive or args.zpipe_archive):
+                                   or args.host_tests or (args.installed_settings and not args.with_desktop) or args.puff_archive or args.zpipe_archive):
             parser.error('--with-terminal requires the base or compiler development Owner')
         if args.serial_boot and (args.role != 'development' or args.runtime_host_tests or args.host_tests or args.engine_loss):
             parser.error('--serial-boot requires a base development image build')

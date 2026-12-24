@@ -19,6 +19,37 @@
 struct aefd_startup_auxv {
     uint64_t memory, input, output;
 };
+#ifdef AEFD_XCB_TERMINAL
+/* Direct, first-generation workers. These bindings validate a greeting on
+ * the delegated channel. Only the owner can grant the corresponding role. */
+static inline int aefd_terminal_identity(const unsigned char raw[AEFD_STARTUP_BYTES],
+                                         uint64_t memory, long pid, long parent,
+                                         struct aether_fs_session_identity *id)
+{
+    unsigned slot = aether_fs_session_u32(raw + 32);
+    if ((slot != 5 && slot != 7) || memcmp(raw + 16, "AEFSH001", 8) ||
+        aether_fs_session_u32(raw + 24) != 29 || aether_fs_session_u32(raw + 28) != 7 ||
+        aether_fs_session_u32(raw + 36) != 1 || aether_fs_session_u32(raw + 40) != 9 ||
+        aether_fs_session_u32(raw + 44) != 1 || parent != 9 ||
+        pid != (slot == 5 ? 13 : 0x100087) || memory != (0x40000100U | (slot + 1)))
+        return 0;
+    /* Empty descriptor rows, sources, history, factory and MODE only. */
+    for (unsigned i = 48 + 64; i < AEFD_STARTUP_BYTES; ++i)
+        if (raw[i]) return 0;
+    *id = (struct aether_fs_session_identity){slot, 1, 1};
+    return 1;
+}
+#endif
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+static inline int aefd_graphical_shell(const unsigned char *raw,
+                                       struct aether_fs_session_identity identity)
+{
+    return (identity.slot == 2 || identity.slot == 3) &&
+        aether_fs_session_u32(raw + 40) == AEFD_PID_STRIDE + 2U &&
+        aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) == 1 &&
+        aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) == AEFD_MODE_CONTROL;
+}
+#endif
 /* Fresh zeroed, stable exclusive storage outside init stack. No other greeting
  * consumer. All supplied observations/transport must be actual delegated native
  * inputs; injected calls exist for host qualification only. No copy/rebase or

@@ -13,6 +13,11 @@ int __wrap_main(int argc, char **argv)
     if (aefd_shell_start())
         __real__exit(143);
     int64_t role = aefd_shell_role();
+#ifdef AEFD_XCB_TERMINAL
+    if ((role != 5 && role != 7) || argc != 1 || !argv || !argv[0] ||
+        strcmp(argv[0], role == 5 ? "aether-terminal" : "aether-terminal-2"))
+        __wrap__exit(143);
+#else
     if (role == 3 || role == 4) {
         const char *name = role == 3 ? "/usr/libexec/aether/Xvfb"
                                      : "/usr/libexec/aether/go-command-client";
@@ -33,6 +38,7 @@ int __wrap_main(int argc, char **argv)
     } else {
         __wrap__exit(143);
     }
+#endif
     if (aefd_shell_ready())
         __wrap__exit(143);
     if (role == 2 && aether_desktop_socket_restore())

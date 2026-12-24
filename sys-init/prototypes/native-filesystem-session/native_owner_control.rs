@@ -261,6 +261,11 @@ impl Control for Native {
 }
 
 impl AppControl for Native {
+    #[cfg(native_package_import)]
+    fn launch_graphical(&mut self, slot: u64, record: &[u8; super::QUERY_LAUNCH_BYTES], reader: u64, writer: u64) -> i64 {
+        if !matches!(slot, 2 | 3) { return -13; }
+        call(0x2300a, [0xa001, 0xc002, slot, record.as_ptr() as u64, reader, writer]).0
+    }
     #[cfg(native_package_query)]
     fn launch_query(
         &mut self,

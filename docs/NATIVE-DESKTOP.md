@@ -755,3 +755,21 @@ python3 -B -m unittest discover -s pkg-mgr/tests -p desktop_development_test.py
 python3 -B -m unittest discover -s tests -p test_desktop_seed.py
 python3 -B -m unittest discover -s tests -p test_desktop_pool.py
 ```
+
+### Visible session preparation (#246 and #249)
+
+The installed four-program profile remains the headless control. To check a
+different producer build, pass an independently pinned `--payload-receipt`
+to the fixture bundle command with its matching `--receipt-sha256`. The
+receipt still binds the Origins manifest and every staged file. This changes
+neither the installed selection nor its launch authority.
+
+See [the X11 checks](../userland/experiments/x11/README.md#installed-display-and-terminal-host-checks-249-246)
+for the separate seat and terminal builds. The filesystem owner keeps serial
+recovery and two independent foreground shells. The Rust seat alone needs
+the framebuffer and input grant. The mapping and PTY tests exercise models
+outside the running kernel. A visible boot still needs an installed Origins
+selection and pkg-mgr receipt for the additional programs, a separate session
+owner, kernel admission and revocation, and a reviewed guest check for both
+windows, shell input, recovery and cold export. The four-program fixture
+cannot provide that evidence.
