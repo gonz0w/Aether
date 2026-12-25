@@ -172,3 +172,74 @@ class Operation:
         self._commit(replace(state, time=self.time(window)))
         self.stop()
         return 'inspection-only'
+
+
+@dataclass(frozen=True)
+class Platform:
+    # Supplied observations, including authenticated time or None.
+    protected: bool
+    trusted_boot: bool
+    window: tuple[int, int] | None
+
+    def check(self, state):
+        require(self.protected is True and self.trusted_boot is True, 'platform')
+        require(state.selection is not None, 'missing selection')
+        require(type(self.window) is tuple and len(self.window) == 2
+                and all(type(t) is int for t in self.window), 'unknown time')
+        low, high = self.window
+        require(state.time <= low <= high < state.selection.expiry, 'time regression or expiry')
+
+
+def reconcile(disk, reservation, live, receipt, platform, *, fenced):
+    """One prepared OC-H4 operation. Return the next step for a supplied anchor."""
+    require(fenced is True, 'writer not fenced')
+    require(disk.pending is not None and disk.pending == reservation, 'missing or wrong reservation')
+    prior, candidate = disk.pending
+    # Recompute this one payload reservation using OC-H4's accounting.
+    # Replay on scratch values never charges the actual disk a second time.
+    scratch = Disk(prior)
+    operation = Operation(scratch, Checkpoint(prior), prior.selection)
+    operation.begin(18)
+    operation.stop()
+    require(candidate == scratch.current, 'invalid successor')
+    platform.check(candidate)
+    require(disk.current in (prior, candidate), 'disk conflict')
+    if receipt is not None:
+        require(receipt == reservation and live == disk.current == candidate, 'confirmation')
+        disk.pending = None
+        return 'inspection-only'
+    if live == prior:
+        require(disk.current == prior, 'disk ahead')
+        return 'extend'
+    require(live == candidate, 'anchor conflict')
+    if disk.current == prior:
+        disk.current = candidate
+        return 'publish'
+    return 'pending'
+
+
+@dataclass
+class Witness:
+    # One enrolled device and one incident, outside the restored copy.
+    state: State
+    outstanding: tuple[State, State] | None = None
+    incident: str = 'fresh'
+
+
+def restore(witness, backup, platform, *, live=None, retired=False,
+            replacement=None, interrupt=False):
+    """Compare intact history or simulate a single independently authorized repair."""
+    require(isinstance(witness, Witness) and witness.outstanding is None
+            and witness.incident == 'fresh', 'unresolved history or spent incident')
+    require(isinstance(backup, State) and backup == witness.state, 'stale or conflicting backup')
+    platform.check(backup)
+    if replacement is None:
+        require(retired is False and live == backup, 'intact anchor mismatch')
+    else:
+        require(retired is True and live is None and type(replacement) is tuple
+                and len({'a', 'b', 'c'}.intersection(replacement)) >= 2, 'replacement authority')
+        witness.incident = 'pending'
+        if interrupt:
+            raise InterruptedError('unconfirmed consumption')
+        witness.incident = 'consumed'
+    return 'inspection-only'

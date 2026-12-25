@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 
+from origins_recovery import Platform, Witness, reconcile, restore
 from origins_recovery import Checkpoint, Disk, Operation, Refused, Selection
 
 
@@ -270,6 +271,124 @@ class Recovery(unittest.TestCase):
             op.finish((12, 20))
         self.assertEqual(self.checkpoint.state.version, 7)
         self.assertEqual(self.checkpoint.state.time, 11)
+
+
+class Disconnected(unittest.TestCase):
+    def setUp(self):
+        # Capture an actual OC-H4 metadata and payload reservation transition.
+        disk = Disk()
+        op = Operation(disk, Checkpoint(), Selection(7, b'meta', (REF,), 20))
+        op.metadata(b'meta', (11, 12))
+        prior = disk.current
+        op.begin(18)
+        op.stop()
+        self.intent = prior, disk.current
+        self.before, self.after = self.intent
+        self.platform = Platform(True, True, (11, 19))
+
+    def step(self, live, published, receipt=None):
+        self.assertEqual(published, self.disk.current)
+        return reconcile(self.disk, self.intent, live, receipt, self.platform,
+                         fenced=True)
+
+    def test_invalid_reservation(self):
+        for bad in [replace(self.after, version=6), replace(self.after, payload=0),
+                    replace(self.after, requests=0), replace(self.after, time=10)]:
+            intent = self.before, bad
+            local = Disk(self.before, intent)
+            with self.assertRaises(Refused):
+                reconcile(local, intent, bad, None, self.platform, fenced=True)
+            self.assertEqual(local, Disk(self.before, intent))
+
+    def test_missing_anchor_is_not_replacement(self):
+        with self.assertRaises(Refused):
+            restore(Witness(self.after), self.after, self.platform, replacement=('a', 'b'))
+
+    def test_disconnected_restart(self):
+        old, new = self.intent
+        self.disk = Disk(old, self.intent)
+        with self.assertRaisesRegex(Refused, 'reservation'):
+            reconcile(self.disk, None, old, None, self.platform, fenced=True)
+        self.assertEqual(self.step(old, old), 'extend')
+        self.assertEqual(self.step(new, old), 'publish')
+        self.disk = deepcopy(self.disk)
+        self.assertEqual(self.step(new, new), 'pending')
+        self.assertEqual(self.step(new, new), 'pending')
+        self.assertEqual(self.disk.pending, self.intent)
+        self.assertEqual(self.step(new, new, self.intent), 'inspection-only')
+        self.assertIsNone(self.disk.pending)
+        self.assertEqual(self.disk.current, new)
+        self.assertEqual(new.retained, 8)
+        with self.assertRaises(Refused):
+            self.step(new, new, self.intent)
+
+    def test_conflicting_observations(self):
+        old, new = self.intent
+        other = replace(new, payload=0)
+        for disk, reservation, live, receipt, fenced in [
+                (old, self.intent, old, None, False),
+                (old, self.intent, None, None, True),
+                (old, self.intent, other, None, True),
+                (other, self.intent, new, None, True),
+                (new, self.intent, old, None, True),
+                (old, (old, other), new, None, True),
+                (old, (replace(old, requests=0), new), new, None, True),
+                (old, self.intent, old, self.intent, True),
+                (new, self.intent, new, (old, other), True)]:
+            local = Disk(disk, self.intent)
+            with self.assertRaises(Refused):
+                reconcile(local, reservation, live, receipt, self.platform, fenced=fenced)
+            self.assertEqual(local, Disk(disk, self.intent))
+
+    def test_platform_at_every_step(self):
+        old, new = self.intent
+        for platform in [Platform(False, True, (11, 12)), Platform(True, False, (11, 12)),
+                         *(Platform(True, True, t) for t in
+                           (None, (10, 12), (13, 12), (11, 20), (11, '19')))]:
+            for live, published in [(old, old), (new, old), (new, new)]:
+                local = Disk(published, self.intent)
+                with self.assertRaises(Refused):
+                    reconcile(local, self.intent, live, None, platform, fenced=True)
+                self.assertEqual(local, Disk(published, self.intent))
+            with self.assertRaises(Refused):
+                restore(Witness(new), new, platform, retired=True, replacement=('a', 'b'))
+
+    def test_exact_restore_and_replacement(self):
+        proof = Witness(self.after)
+        self.assertEqual(restore(proof, self.after, self.platform, live=self.after),
+                         'inspection-only')
+        for signers in [('a', 'a'), ('publisher', 'b'), (), ('a',)]:
+            with self.assertRaises(Refused):
+                restore(proof, self.after, self.platform, retired=True, replacement=signers)
+        for invalid in [None, self.before, replace(self.after, requests=0)]:
+            with self.assertRaises(Refused):
+                restore(proof, invalid, self.platform, retired=True, replacement=('a', 'b'))
+            with self.assertRaises(Refused):
+                restore(proof, self.after, self.platform, live=invalid)
+        self.assertEqual(restore(proof, self.after, self.platform, retired=True, replacement=('a', 'c')),
+                         'inspection-only')
+        self.assertEqual(proof.state, self.after)
+
+    def test_unresolved_and_consumed(self):
+        new = self.after
+        with self.assertRaises(Refused):
+            restore(Witness(self.before, self.intent), self.before, self.platform,
+                    retired=True, replacement=('a', 'b'))
+        for proof in [None,
+                      Witness(new, incident='pending'), Witness(new, incident='unknown')]:
+            with self.assertRaises(Refused):
+                restore(proof, new, self.platform, retired=True, replacement=('a', 'b'))
+        proof = Witness(new)
+        with self.assertRaises(InterruptedError):
+            restore(proof, new, self.platform, retired=True, replacement=('a', 'b'), interrupt=True)
+        self.assertEqual(proof.incident, 'pending')
+        with self.assertRaises(Refused):
+            restore(proof, new, self.platform, retired=True, replacement=('a', 'b'))
+        proof = Witness(new)
+        restore(proof, new, self.platform, retired=True, replacement=('a', 'b'))
+        self.assertEqual(proof.incident, 'consumed')
+        with self.assertRaises(Refused):
+            restore(proof, new, self.platform, retired=True, replacement=('b', 'c'))
 
 
 if __name__ == '__main__':

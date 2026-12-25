@@ -253,6 +253,44 @@ It does not implement authentication, a physical disk, durable flushes,
 concurrent processes, transport framing, role rotation or a real clock.
 Those decisions and native fault tests remain open.
 
+### Disconnected recovery rehearsal
+
+[Issue #462](https://github.com/gonz0w/Aether/issues/462) separates the
+steps hidden by OC-H4's immediate checkpoint. Run the same command above.
+The examples use one enrolled device, one incident and one payload
+reservation on the 18-byte test volume. The independent recorder, protected
+anchor, trusted boot, authenticated time and writer fencing are supplied
+observations. Fencing includes draining outstanding commands. No hardware
+or signature is checked.
+
+The writer prepares the full previous and proposed states. Defer without
+an independent reservation of that exact pair. The test recomputes the
+expected charge on a scratch copy. Recheck the platform and interval at
+each step, including after exchanging offline media. For the selected
+example the lower bound must reach 11 and the upper bound must stay below
+20. Preserve pending state on any refusal.
+
+| Observation with the reservation | Next step |
+| --- | --- |
+| Prior anchor and prior disk | Request one advance. The test supplies the next anchor reading. |
+| Proposed anchor and prior disk | Publish the proposed state, keeping all eight reserved bytes. |
+| Proposed anchor and matching disk | Wait for independent confirmation of the same pair. A lost reply leaves it pending. |
+| Same result with exact confirmation | Clear intent and finish with inspection only. |
+| Missing anchor, conflicting identity, disk ahead or premature confirmation | Stop and retain evidence. |
+
+An intact restore compares the backup with both current independent history
+and the live anchor. For replacement, require explicit retirement of the old
+device, a qualified replacement platform and two distinct custodians from
+the three test identities a, b and c. Publication carries no vote. Missing
+hardware alone grants no replacement. An unresolved reservation blocks
+repair even with a quorum. An interrupted consumption stays pending.
+Neither pending nor spent incidents permit another issuance.
+
+These fixed comparisons assume an already identified operator, device,
+successor and incident. They cannot enroll devices, establish the latest
+record, verify a checkpoint or recover lost evidence. No installed state
+is available to change. Success grants no fresh package eligibility.
+
 ## First bounded experiment: OC-H1
 
 Implemented host fixture: offline byte handoff only, with explicit host fixture

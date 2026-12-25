@@ -309,7 +309,8 @@ execution or real SDK completeness is claimed; runtime/shared adoption stays pen
 
 The normal gate includes the [offline recovery model](ORIGINS-CONSUMER.md#oc-h4-offline-recovery-model).
 Run `python3 -B tests/origins_recovery_test.py -v` for the focused resource,
-restart and rollback examples. No network or native storage is needed.
+restart, disconnected confirmation and replacement examples. No network
+or native storage is needed. See the [rehearsal limits](ORIGINS-CONSUMER.md#disconnected-recovery-rehearsal).
 
 ## Standards follow-up — 2026-09-07 UTC
 
