@@ -369,6 +369,20 @@
   ],
   "coverage_cases": [
     {
+      "id": "ORIGINS-DISCONNECTED",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "source recovery",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_disconnected_restart(",
+      "clauses": ["#462 disconnected recovery"],
+      "oracle": "Reconcile the exact reserved transition and require independent confirmation. Require current history and separate quorum for replacement.",
+      "forbidden": "Repeat an advance, lose a charge, guess completion, reuse a repair or grant installation.",
+      "limits": "One synthetic reservation and incident. No device, time authentication, durable storage or signatures."
+    },
+    {
       "id": "ORIGINS-RECOVERY",
       "surface": "trust",
       "owner": "pkg-mgr maintainer",
