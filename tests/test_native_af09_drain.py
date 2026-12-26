@@ -384,6 +384,14 @@ class NativeAf09Drain(unittest.TestCase):
         tick=block(native,'fn nativeTick(')
         functions+='\n'+tick[:tick.index('    const monotonic')]+'}\n'
         ready=block(block(native,'fn control('),'    if (frame.rax == 0x20004 or frame.rax == 0x20005)')
+        functions+=r"""
+const visible_host=false;
+const visible_peer=false;
+var peer_fragments:u64=0;
+fn retireSeat(_:usize)void{unreachable;}
+const Console=struct{fn modeProbe(_:[2]u64,_:usize,_:u64,_:bool)bool{return false;}};
+const graphical_roots=[2]u64{0,0};
+"""
         functions+='\nfn readyEntry(frame:*const Frame)*const Frame{const caller=&states[active];\n'+ready+'\nreturn select();}\n'
         copy=block(native,'fn copyOperation(')
         tail=copy[copy.index('    require(reader.transfer(active, f.r8, slot)'):]
@@ -402,7 +410,7 @@ class NativeAf09Drain(unittest.TestCase):
         functions+='\nfn idleIrq(frame:*const Frame)*const Frame{'+irq+'@panic("IDLE_ONLY");}\n'
         output=block(native,'        0x10000 + 1 => {')
         functions+='\nfn outputEntry(frame:*const Frame)*const Frame{const s=&states[active];switch(frame.rax){'+output+',else=>unreachable,}return select();}\n'
-        select=block(native,'fn select(')
+        select=block(native,'fn select(')+'\n'+block(native,'fn resumeFrame(').replace('same_root: bool', '_: bool')
         functions+='\n'+select[:select.index('    const s = &states[active];')]+'return &states[active].context().frame;\n}\n'
         text=SCAFFOLD+ordinary_worker_prelude(native)+non_desktop_halt_prelude(native)+restart_prelude(native)+hooks+functions+CASES
         for old,new in (('@import("../../native_af09_drain.zig")','K.Af09'),('@import("../../native_channel.zig")','C'),('@import("native_execution.zig")','E')):

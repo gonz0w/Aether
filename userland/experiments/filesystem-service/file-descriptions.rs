@@ -399,6 +399,14 @@ impl<S: Store, const VIEWS: usize> Descriptions<S, VIEWS> {
         self.descriptors[child] = self.descriptors[parent];
         Ok(())
     }
+    #[cfg(fs_development_desktop)]
+    pub(crate) fn fresh_view(&self, view: usize) -> Result<(), S::Error> {
+        self.view(view)?;
+        if self.descriptors[view].iter().any(Option::is_some) {
+            return Err(Failure::Invalid);
+        }
+        Ok(())
+    }
     #[cfg(any(fs_process_views, native_zsh_process, fs_package_hash))]
     pub(crate) fn settle_view(&mut self, view: usize) -> Result<(), S::Error> {
         self.view(view)?;

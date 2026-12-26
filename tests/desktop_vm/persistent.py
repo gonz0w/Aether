@@ -13,7 +13,9 @@ from openzfs_namespace import (FIXTURE, CURRENT, native_media_snapshot,
 
 ENGINE = '9039e7b1d9a488076e3f8329b3666f39d85385f294d89954dd03df7c2df1753a'
 ROLES = ('seed', 'cold')
+SERVICES = ('package-seed', 'services')
 JOINT = ('seed', 'joint')
+PACKAGE_CHECK = ('package-seed', 'package-cold')
 INSTALLED = ('seed', 'manager', 'module')
 
 
@@ -24,6 +26,46 @@ def payload(engine, supervisor):
     inner = struct.pack('<8sIIII88x', b'AENMX013', len(trap), len(trap),
                         len(trap), len(supervisor)) + trap * 3 + supervisor
     return struct.pack('<8sII32x', b'AENFS020', len(engine), len(inner)) + engine + inner
+
+
+def validate_package_pair(directory, pair):
+    roles = SERVICES if 'services' in pair else PACKAGE_CHECK
+    expected = {'engine', 'writer', 'installed', 'package_state', 'supervisors',
+                'pristine', *roles}
+    if set(pair) != expected:
+        raise ValueError('mixed package verification roles')
+    state, images, owners = pair['package_state'], pair['installed'], pair['supervisors']
+    if (not isinstance(state, dict) or set(state) != {'sha256', 'files', 'origins', 'receipt'}
+            or type(state['files']) is not int or not 0 < state['files'] <= 256
+            or not isinstance(images, dict) or set(images) != {'manager', 'module', 'xserver', 'goclient'}
+            or not isinstance(owners, dict) or set(owners) != set(roles)):
+        raise ValueError('incomplete installed selection')
+    pins = [pair[k] for k in ('engine', 'writer', 'pristine', *roles)]
+    pins.extend(state[k] for k in ('sha256', 'origins', 'receipt'))
+    pins.extend(owners.values())
+    for image in images.values():
+        if (not isinstance(image, dict) or set(image) != {'bytes', 'sha256'}
+                or type(image['bytes']) is not int or not 0 < image['bytes'] <= 5 * 1024**2):
+            raise ValueError('invalid installed program')
+        pins.append(image['sha256'])
+    if (any(not isinstance(pin, str) or not re.fullmatch('[0-9a-f]{64}', pin) for pin in pins)
+            or len(set(pins)) != len(pins) or ENGINE in pins):
+        raise ValueError('invalid or reused package identity')
+    for role, key in zip(roles, ('writer', 'engine')):
+        path = directory / role / 'native-c.bin'
+        if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+                or not 48 <= path.stat().st_size <= 9 * 1024**2):
+            raise ValueError('invalid package payload')
+        raw = path.read_bytes()
+        size = struct.unpack_from('<I', raw, 8)[0]
+        if not 0 < size <= 8 * 1024**2 or len(raw) < 48 + size + 112:
+            raise ValueError('invalid engine size')
+        engine = raw[48:48 + size]
+        length = struct.unpack_from('<I', raw, 48 + size + 20)[0]
+        owner = raw[-length:]
+        if (not 0 < length <= (65536 if role == 'services' else 49152) or hashlib.sha256(engine).hexdigest() != pair[key]
+                or hashlib.sha256(owner).hexdigest() != owners[role] or payload(engine, owner) != raw):
+            raise ValueError('package engine or supervisor mismatch')
 
 
 def supervisor(work, seed, run_build, env):
@@ -113,20 +155,73 @@ def joint_traces():
                    ('exit', 1), ('exit', 0), ('halt', 3), 'pass']
 
 
+DRAW_CAUSES = {0: 'zero completion', 1: 'short completion', 2: 'oversized completion',
+               9: 'closed grant', 13: 'access denied', 14: 'invalid destination',
+               22: 'invalid request', 28: 'quota exhausted', 255: 'other negative result'}
+
+
+def draw_failure(rows):
+    # Only attribute a complete site-29 record after contiguous writer progress.
+    if not 3 <= len(rows) <= 19 or any(offset != 8*i for i, (offset, _) in enumerate(rows)):
+        return None
+    *progress, site, cause, encoded = [value for _, value in rows]
+    if progress and progress[-1] == 255:
+        progress.pop()
+    if (len(progress) > 15 or progress != list(range(1, len(progress) + 1))
+            or site != 29 or cause not in DRAW_CAUSES or not 0 <= encoded <= 255):
+        return None
+    return f'package seed entropy draw failed (site 29, {DRAW_CAUSES[cause]}, requested {encoded + 1} bytes)'
+
+
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES + INSTALLED + JOINT or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK + SERVICES or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
         raise RuntimeError('invalid role or native failure')
     events = []
+    writer = []
+    xmarks = 0
     for line in data[:data.rfind(b'\n') + 1].splitlines():
         if line.startswith(b'NATIVE observation '):
             match = re.fullmatch(rb'NATIVE observation slot=(\d+) generation=(\d+) offset=(\d+) byte=(\d+)', line)
             if not match:
                 raise RuntimeError('invalid observation')
             slot, generation, offset, value = map(int, match.groups())
-            if (slot, generation) != (0, 1):
+            if role == 'services' and slot == 3:
+                # Fixed setup sequence, then requests 2, 4, ... 1024.
+                if xmarks >= 19 or (generation, offset, value) != (1, 8 * xmarks, 221 + xmarks):
+                    raise RuntimeError('invalid X11 startup observation')
+                xmarks += 1
+            elif (slot, generation) != (0, 1):
                 events.append((slot, generation, offset, value))
+            elif role == 'package-seed' and len(writer) < 20:
+                writer.append((offset, value))
+        elif role == 'services' and line.startswith(b'NATIVE desktop exit '):
+            match = re.fullmatch(rb'NATIVE desktop exit slot=([04]) ticks=\d+', line)
+            if not match:
+                raise RuntimeError('unexpected service exit')
+            events.append(('ticks', int(match[1])))
+        elif role == 'services' and line.startswith(b'NATIVE terminal '):
+            if xmarks < 9:
+                raise RuntimeError('missing X11 setup or first reply')
+            match = re.fullmatch(rb'NATIVE terminal slot=([04]) generation=1 kind=1 detail=0', line)
+            if match:
+                events.append(('exit', int(match[1])))
+            else:
+                match = re.fullmatch(rb'NATIVE terminal slot=([123]) generation=1 kind=3 detail=143', line)
+                if not match:
+                    raise RuntimeError('unexpected desktop terminal')
+                events.append(('stop', int(match[1])))
+        elif role == 'services' and line.startswith(b'NATIVE CLEANUP ') and b' phase=7 ' in line:
+            match = re.fullmatch(rb'NATIVE CLEANUP v=1 slot=([0-4]) generation=1 phase=7 '
+                                 rb'selected=6 pages=\d+ reclaimed=([1-5])', line)
+            if not match:
+                raise RuntimeError('invalid desktop reclaim')
+            events.append(('reclaim', int(match[1]), int(match[2])))
         elif line.startswith(b'NATIVE terminal '):
+            if not events and line == b'NATIVE terminal slot=0 generation=1 kind=1 detail=125':
+                reason = draw_failure(writer)
+                if reason:
+                    raise RuntimeError(reason)
             match = re.fullmatch(rb'NATIVE terminal slot=([012]) generation=1 kind=1 detail=([01])', line)
             if not match or int(match[2]) != int(role == 'module' and match[1] == b'1'):
                 raise RuntimeError('unclean application or filesystem exit')
@@ -139,8 +234,17 @@ def observe(role, data, complete=False):
         elif line == b'AETHER NATIVE BLOCK PASS':
             events.append('pass')
     required = ([(6, 0, 0, 216), (6, 0, 8, 217), ('exit', 0), (6, 0, 16, 218),
-                 ('halt', 1), 'pass'] if role == 'seed' else
+                 ('halt', 1), 'pass'] if role in ('seed', 'package-seed') else
                 [(1, 1, 0, 151), ('exit', 1), ('exit', 0), ('halt', 2), 'pass'])
+    if role == 'services':
+        # Only the pinned Go client can occupy slot four. Its successful
+        # exit requires all four replies from the manager-launched module.
+        required = [('exit', 4), ('ticks', 4), ('stop', 1), ('stop', 2), ('reclaim', 2, 1),
+                    ('stop', 3), ('reclaim', 3, 2), ('reclaim', 4, 3), ('reclaim', 1, 4),
+                    ('exit', 0), ('ticks', 0), ('reclaim', 0, 5), ('halt', 5), 'pass']
+    if role == 'package-cold':
+        required = [(6, 0, 0, 219), (6, 0, 8, 220), ('exit', 0), (6, 0, 16, 221),
+                    ('halt', 1), 'pass']
     if role in ('manager', 'module'):
         # The sys-init ready gate must pass before the Owner can cleanly halt.
         required = [('exit', 1), ('exit', 0), ('halt', 2), 'pass']

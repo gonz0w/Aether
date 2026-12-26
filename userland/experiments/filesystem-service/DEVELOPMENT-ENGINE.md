@@ -210,3 +210,24 @@ These controls use a typed backend substitute. Actual disk persistence, export,
 reboot and combined-session acceptance require the selected QEMU integration
 session. Keep compact build and failure receipts and remove owned generated
 outputs after integration under the repository retention policy.
+
+## Visible desktop role reads
+
+The private `fs_visible_roles` selection applies only to the base AF09
+development provider. Before issuing the two usual grants the engine
+resolves six fixed paths under its private dataset root. It checks the
+parent, kind, owner, mode, identity and file link count, then streams each
+file through the bridge in chunks of at most 4096 bytes. It retains the
+six object generations together only after all size, EOF and SHA-256
+checks against the pkg-mgr capture pass. Neither mutable grant covers
+these paths.
+
+Operation 20 uses the authenticated serial supervisor connection. Word 2
+is the live epoch, word 3 the role (1 manager, 2 module, 3 X server,
+4 Go client, 5 seat, 6 terminal), and word 4 a 4096-byte aligned offset
+strictly below the verified length. Remaining request words are zero.
+The request has no body. Success echoes role and offset with the exact
+byte count in word 5, followed by the ordinary padded body. Both terminal
+launches use role 6. A read consumes one request within the existing
+limit. The reply conveys no handle. Disconnect revokes the session and
+shutdown drops the sole view.

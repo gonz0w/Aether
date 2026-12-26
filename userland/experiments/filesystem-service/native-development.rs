@@ -10,6 +10,8 @@ pub(super) fn bootstrap<
     peer: u64,
     out: &mut HomeResult,
 ) -> Result<(Session, Handle), (u64, Error)> {
+    #[cfg(fs_visible_roles)]
+    owner.verify_visible_roles().map_err(|e| (3, e))?;
     let all = Rights::new(31).map_err(|e| (3, e))?;
     let admin = owner.attach(peer, all).map_err(|e| (3, e))?;
     let mut roots = [None, None];

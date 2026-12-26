@@ -90,6 +90,15 @@ int __wrap_setsockopt(int, int, int, const void *, socklen_t);
 int __wrap_getsockopt(int, int, int, void *, socklen_t *);
 int __wrap_ioctl(int, unsigned long, ...);
 
+#ifdef XCB_CONNECT_TEST
+#define _xcb_socket __wrap_socket
+#define getsockopt __wrap_getsockopt
+#define setsockopt __wrap_setsockopt
+#define connect __wrap_connect
+#define close aether_desktop_socket_close
+#include "xcb-open.h"
+#endif
+
 int main(void)
 {
     char data[24] = "abcdefghijklmnopqrstuvw";
@@ -132,6 +141,15 @@ int main(void)
            !memcmp(captured + 16, "/tmp/X0", 7));
     assert(!__wrap_connect(fd, (struct sockaddr *)&addr,
                           offsetof(struct sockaddr_un, sun_path) + 17));
+#ifdef XCB_CONNECT_TEST
+    pairing = 1; /* Allocate a handle, then acknowledge connect and close. */
+    int display = _xcb_open_unix(NULL, "/tmp/.X11-unix/X0");
+    assert(display == 17);
+    assert(captured[4] == 4 && captured[12] == 7 &&
+           !memcmp(captured + 16, "/tmp/X0", 7));
+    assert(!aether_desktop_socket_close(display));
+    pairing = 0;
+#endif
     int alias_calls = calls;
     addr.sun_path[18] = 'x';
     assert(__wrap_connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1 && errno == EINVAL);

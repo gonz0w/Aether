@@ -83,6 +83,10 @@ pub trait Control: Kernel + Clone {
     fn exec_desktop(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> Status {
         (-38, 0, 0)
     }
+    #[cfg(native_desktop_visible)]
+    fn visible_page(&mut self, _role: u64, _offset: u64, _out: &mut [u8; 4096]) -> i64 {
+        -38
+    }
     #[cfg(native_desktop_file)]
     fn desktop_image(&mut self, _op: u64, _grant: u64, _bytes: &[u8], _offset: u64) -> i64 {
         -38
@@ -90,6 +94,7 @@ pub trait Control: Kernel + Clone {
     #[cfg(native_desktop_file)]
     fn launch_desktop_image(
         &mut self,
+        _destination: u64,
         _image: u64,
         _arguments: &[u8; 512],
         _reader: u64,
@@ -150,6 +155,10 @@ pub trait Control: Kernel + Clone {
 }
 /// Additive selected one-app seam; existing Control implementors are unchanged.
 pub trait AppControl: Control {
+    #[cfg(native_package_import)]
+    fn launch_graphical(&mut self, _slot: u64, _record: &[u8; QUERY_LAUNCH_BYTES], _reader: u64, _writer: u64) -> i64 {
+        -38
+    }
     #[cfg(native_package_query)]
     fn launch_query(
         &mut self,
@@ -205,6 +214,17 @@ mod host_trap {
             });
         }
     }
+    #[cfg(native_desktop_visible)]
+    #[test]
+    fn visible_page_borrows_one_page_with_no_filesystem_handle() {
+        let mut page = [0; 4096];
+        let address = page.as_mut_ptr() as u64;
+        assert_eq!(Native.visible_page(6, 4096, &mut page), 0);
+        LAST.with(|last| assert_eq!(
+            *last.borrow(),
+            Some((0x2801c, [0xa001, 6, 4096, address, 4096, 0]))
+        ));
+    }
     #[cfg(native_desktop_installed)]
     #[test]
     fn staged_module_exec_uses_grant_and_zero_tail() {
@@ -232,7 +252,7 @@ mod host_trap {
         let arguments = [0; 512];
         let grant = 0xc1000001;
         assert_eq!(
-            native.launch_desktop_image(grant, &arguments, 200, 203),
+            native.launch_desktop_image(0, grant, &arguments, 200, 203),
             (0, 19, 20)
         );
         LAST.with(|last| {

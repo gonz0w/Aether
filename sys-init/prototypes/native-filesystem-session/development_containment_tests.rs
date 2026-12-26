@@ -9,6 +9,14 @@ const ENGINE: u64 = 0xb0000101;
 struct Trace {
     calls: Vec<u64>,
     output: Vec<u8>,
+    #[cfg(native_development_desktop)]
+    desktop_result: Option<Status>,
+    #[cfg(native_development_desktop)]
+    pty_result: Option<Status>,
+    #[cfg(native_development_desktop)]
+    pty_packets: Vec<u64>,
+    #[cfg(native_development_desktop)]
+    desktop_bytes: Vec<u8>,
     reclaim: i64,
     stale: i64,
     serial_error: bool,
@@ -67,6 +75,12 @@ impl Session {
 struct Native(Rc<RefCell<Trace>>);
 impl Kernel for Native {
     fn transfer(&mut self, cap: u64, bytes: &mut [u8], writing: bool) -> i64 {
+        #[cfg(native_development_desktop)]
+        if self.0.borrow().desktop_result.is_some() {
+            assert!(writing);
+            self.0.borrow_mut().desktop_bytes.extend_from_slice(bytes);
+            return bytes.len() as i64;
+        }
         let mut trace = self.0.borrow_mut();
         let s = trace.session.as_mut().unwrap();
         if writing {
@@ -108,6 +122,23 @@ impl Control for Native {
     }
     fn ctl(&mut self, op: u64, handle: u64, arg: u64) -> Status {
         let mut trace = self.0.borrow_mut();
+        #[cfg(native_development_desktop)]
+        if op == 0x2801b {
+            assert_eq!(handle, 0xa001);
+            trace.pty_packets.push(arg);
+            return trace.pty_result.unwrap();
+        }
+        #[cfg(native_development_desktop)]
+        if op == 0x28018 {
+            trace.calls.push(op);
+            return trace.desktop_result.unwrap();
+        }
+        #[cfg(fs_visible_roles)]
+        if op == 0x2801c {
+            assert_eq!((handle, arg), (0xa001, 0));
+            trace.calls.push(op);
+            return (-5, 0, 0);
+        }
         if let Some(s) = trace.session.as_mut() {
             assert_eq!(arg, 0);
             return s.control(op, handle);
@@ -368,4 +399,208 @@ fn development_results_bind_role_full_sequence_and_closed_status() {
             assert!(decode_receipt(&raw, tag, invalid).is_err());
         }
     }
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn development_desktop_keeps_shell_modes_and_returns_normal_escape_failure() {
+    for result in [0, 130, 1, -16, -32] {
+        let trace = Rc::new(RefCell::new(Trace::default()));
+        let mut slot = Box::new(MaybeUninit::uninit());
+        let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+        let id = Identity::admitted(1, 1, 0xb0000102).unwrap();
+        r.tree.root(id, 1).unwrap();
+        r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
+        let who = serial_tty::Caller { identity: id.handle, generation: 1 };
+        let (mut terminal, refs) = serial_tty::Terminal::admit(id.handle, who,
+            [serial_tty::Rights::READ.union(serial_tty::Rights::MODE), serial_tty::Rights::WRITE, serial_tty::Rights::WRITE],
+            serial_tty::Mode::IMMEDIATE).unwrap();
+        let state = tty_mode::State::admit(&mut terminal, &refs, who).unwrap();
+        let before = terminal.mode_state(who, &refs.stdin).unwrap();
+        r.tty = Some((terminal, refs, who, state));
+        trace.borrow_mut().desktop_result = Some((result, 0, 0));
+        let mut frame = [0; 32];
+        frame[..4].copy_from_slice(&0x18u32.to_le_bytes());
+        frame[4..8].copy_from_slice(&tty_mode::CONTROL.to_le_bytes());
+        #[cfg(fs_visible_roles)]
+        if result == 0 {
+            // No live filesystem loan. Abort once and clear the entire page.
+            trace.borrow_mut().desktop_result = Some((4, 1, 0));
+            let mut work = [0x55; 4096];
+            assert_eq!(r.stream_request(0, &frame, &mut work), Ok(true));
+            assert_eq!(work, [0; 4096]);
+            assert_eq!(word(&trace.borrow().desktop_bytes, 0) as i32, -5);
+            let mut t = trace.borrow_mut();
+            // Native::serial records a zero for each 16-byte chunk of the marker.
+            assert_eq!(t.output.as_slice(), b"AETHER DESKTOP CONSOLE v=1\n");
+            assert_eq!(t.calls.as_slice(), &[0, 0, 0x28018, 0x2801c]);
+            t.output.clear();
+            t.calls.clear();
+            t.desktop_bytes.clear();
+            t.desktop_result = Some((0, 0, 0));
+        }
+        assert_eq!(r.stream(0, &frame), Ok(true));
+        let reply: [u8; 32] = trace.borrow().desktop_bytes.as_slice().try_into().unwrap();
+        assert_eq!(word(&reply, 0) as i32, if result < 0 { result as i32 } else { 0 });
+        assert_eq!(word(&reply, 8), if result < 0 { 0 } else { result as u32 });
+        assert_eq!(r.id(0).unwrap(), id);
+        if result != -32 {
+            let (terminal, refs, who, _) = r.tty.as_ref().unwrap();
+            assert_eq!(terminal.mode_state(*who, &refs.stdin).unwrap(), before);
+        } else {
+            assert!(r.console.closed);
+        }
+        if result != -32 {
+            assert_eq!(r.stream(0, &frame), Ok(true));
+            assert_eq!(r.id(0).unwrap(), id);
+        }
+        assert_eq!(trace.borrow().calls.iter().filter(|&&op| op == 0x28018).count(), if result == -32 { 1 } else { 2 });
+    }
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn development_desktop_refuses_children_before_kernel_or_terminal_access() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    trace.borrow_mut().desktop_result = Some((0, 0, 0));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    r.tree.root(root, 1).unwrap();
+    r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
+    let child = r.tree.stage(root, 1, 2).unwrap();
+    r.tree.copied(child, child.handle as i64).unwrap();
+    r.tree.ready(child).unwrap();
+    let mut frame = [0; 32];
+    frame[..4].copy_from_slice(&0x18u32.to_le_bytes());
+    frame[4..8].copy_from_slice(&tty_mode::CONTROL.to_le_bytes());
+    assert_eq!(r.stream(0, &frame), Ok(true));
+    let trace = trace.borrow();
+    assert_eq!(word(&trace.desktop_bytes, 0) as i32, -16);
+    assert!(!trace.calls.contains(&0x28018));
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn graphical_pty_keeps_slave_modes_and_retires_input_before_serial_return() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let id = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    r.tree.root(id, 1).unwrap();
+    r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
+    let who = serial_tty::Caller { identity: id.handle, generation: 1 };
+    let (mut terminal, refs) = serial_tty::Terminal::admit(id.handle, who,
+        [serial_tty::Rights::READ.union(serial_tty::Rights::MODE), serial_tty::Rights::WRITE, serial_tty::Rights::WRITE],
+        serial_tty::Mode::IMMEDIATE).unwrap();
+    let state = tty_mode::State::admit(&mut terminal, &refs, who).unwrap();
+    let before = terminal.mode_state(who, &refs.stdin).unwrap();
+    r.tty = Some((terminal, refs, who, state));
+    trace.borrow_mut().desktop_result = Some((2, 0, 40 | (24 << 16)));
+    let mut frame = [0; 32];
+    frame[..4].copy_from_slice(&0x18u32.to_le_bytes());
+    frame[4..8].copy_from_slice(&tty_mode::CONTROL.to_le_bytes());
+    assert_eq!(r.stream(0, &frame), Ok(true));
+    assert!(r.console.pty.attached);
+    assert_eq!(r.console.pty.write(b"abc"), 3);
+    trace.borrow_mut().pty_result = Some((2, 256, 80 | (25 << 16)));
+    assert_eq!(r.poll_console(), Ok(true));
+    assert_eq!(trace.borrow().pty_packets[0], 0x0300000000636261);
+    assert_eq!(r.console.pty.size, 80 | (25 << 16));
+    assert_eq!(r.console.read(&mut [0]), 1); // FF is data, never a serial escape.
+    frame[..4].copy_from_slice(&0x19u32.to_le_bytes());
+    trace.borrow_mut().desktop_bytes.clear();
+    assert_eq!(r.stream(0, &frame), Ok(true));
+    assert_eq!(word(&trace.borrow().desktop_bytes, 8), 80 | (25 << 16));
+    trace.borrow_mut().pty_result = Some((2, 66, 80 | (25 << 16)));
+    assert_eq!(r.poll_console(), Ok(true));
+    trace.borrow_mut().pty_result = Some((130, 0, 0));
+    assert_eq!(r.poll_console(), Ok(true));
+    assert!(!r.console.pty.attached);
+    let mut byte = [0];
+    assert_eq!(r.console.read(&mut byte), 1);
+    assert_eq!(byte, [3]);
+    assert_eq!(r.console.read(&mut byte), -11);
+    let (terminal, refs, who, _) = r.tty.as_ref().unwrap();
+    assert_eq!(terminal.mode_state(*who, &refs.stdin).unwrap(), before);
+    assert_eq!(r.id(0).unwrap(), id);
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn dual_partial_start_returns_failure_only_after_the_first_shell_is_settled() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    trace.borrow_mut().desktop_result = Some((3, 0, 40 | (24 << 16)));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    r.tree.root(root, 1).unwrap();
+    r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
+    let who = serial_tty::Caller { identity: root.handle, generation: 1 };
+    let (mut terminal, refs) = serial_tty::Terminal::admit(root.handle, who,
+        [serial_tty::Rights::READ.union(serial_tty::Rights::MODE), serial_tty::Rights::WRITE, serial_tty::Rights::WRITE],
+        serial_tty::Mode::IMMEDIATE).unwrap();
+    let state = tty_mode::State::admit(&mut terminal, &refs, who).unwrap();
+    r.tty = Some((terminal, refs, who, state));
+    let mut frame = [0; 32];
+    frame[..4].copy_from_slice(&0x18u32.to_le_bytes());
+    frame[4..8].copy_from_slice(&tty_mode::CONTROL.to_le_bytes());
+    assert_eq!(r.stream(0, &frame), Ok(true));
+    assert!(r.dual.active);
+    r.tree.graphical = true;
+    let first = r.tree.graphical_root(1, 2).unwrap();
+    r.open_graphical_tty(0, first).unwrap();
+    // No second process exists. Model the first shell's confirmed stop.
+    r.tree.terminal(first, (144, 0, 3)).unwrap();
+    for kind in [Settlement::Streams, Settlement::Files, Settlement::Endpoints, Settlement::NativeReclaim] {
+        r.tree.settled(first, kind, 0).unwrap();
+    }
+    assert_eq!(r.finish_dual((3, 0, 0)), Err(-5));
+    assert!(trace.borrow().desktop_bytes.is_empty());
+    assert_eq!(r.finish_dual((1, 0, 0)), Ok(true));
+    assert_eq!(word(&trace.borrow().desktop_bytes, 8), 1);
+    assert!(!r.dual.active);
+    assert_eq!(r.id(0).unwrap(), root);
+    assert!(r.tree.at(1).is_none() && r.tree.at(2).is_none());
+    assert_eq!(r.tty.as_ref().unwrap().2.identity, root.handle);
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn dual_master_dispatch_routes_bytes_only_to_the_selected_tty() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    r.begin_dual(40 | (24 << 16)).unwrap();
+    let first = Identity::admitted(2, 1, 0xb0000103).unwrap();
+    let second = Identity::admitted(3, 1, 0xb0000104).unwrap();
+    r.open_graphical_tty(0, first).unwrap();
+    r.open_graphical_tty(1, second).unwrap();
+    for (index, text) in [(0, b"one"), (1, b"two")] {
+        r.swap_graphical(index);
+        assert_eq!(r.console.pty.write(text), 3);
+        r.swap_graphical(index);
+    }
+    trace.borrow_mut().pty_result = Some((3, b'b' as u64 + 1, 80 | (25 << 16) | (1 << 32)));
+    assert_eq!(r.poll_dual(), Ok(true));
+    assert_eq!(trace.borrow().pty_packets[0] & 0x00ff_ffff_ffff_ffff, 0x656e6f);
+    r.swap_graphical(0);
+    assert_eq!(r.console.pty.len, 0);
+    let mut byte = [0];
+    assert_eq!(r.console.read(&mut byte), -11);
+    r.swap_graphical(0);
+    r.swap_graphical(1);
+    assert_eq!(r.console.pty.size, 80 | (25 << 16));
+    assert_eq!(r.console.read(&mut byte), 1);
+    assert_eq!(byte, *b"b");
+    r.swap_graphical(1);
+    trace.borrow_mut().pty_result = Some((3, b'a' as u64 + 1, 40 | (24 << 16)));
+    assert_eq!(r.poll_dual(), Ok(true));
+    assert_eq!(trace.borrow().pty_packets[1] & 0x00ff_ffff_ffff_ffff, 0x6f7774);
+    r.swap_graphical(0);
+    assert_eq!(r.console.read(&mut byte), 1);
+    assert_eq!(byte, *b"a");
+    r.swap_graphical(0);
+    assert!(!r.console.pty.attached);
+    assert!(!r.dual.swapped);
 }

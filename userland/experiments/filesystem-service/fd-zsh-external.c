@@ -154,6 +154,16 @@ mode_t aether_zsh_umask(mode_t requested)
     return previous;
 }
 #endif
+#ifdef AEFD_DEVELOPMENT
+static int interactive_shell(void)
+{
+    return startup.identity.slot == 1
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+           || aefd_graphical_tty(&startup)
+#endif
+        ;
+}
+#endif
 int aether_zsh_open(const char *path, int flags, mode_t mode)
 {
 #ifdef AEFD_DEVELOPMENT
@@ -161,7 +171,7 @@ int aether_zsh_open(const char *path, int flags, mode_t mode)
      * Never forward its name to the package or home grant. */
     if (path && !strcmp(path, "/dev/tty")) {
         int saved = errno;
-        int64_t result = live() && startup.identity.slot == 1
+        int64_t result = live() && interactive_shell()
                              ? aefd_libc_open(&startup.context, path,
                                               flags & ~O_LARGEFILE)
                              : -EACCES;
@@ -707,8 +717,9 @@ int __wrap_main(int argc, char **argv)
 #ifdef AEFD_DEVELOPMENT
     (void)argc;
     (void)argv;
-    if (aefd_zsh_admit() || !live() || startup.identity.slot != 1 ||
-        startup.hash_role != 1 || setenv("TERM", "vt100", 1) ||
+    if (aefd_zsh_admit() || !live() || !interactive_shell() ||
+        startup.hash_role != 1 ||
+        setenv("TERM", startup.identity.slot == 1 ? "vt100" : "dumb", 1) ||
         setenv("TERMINFO", "/home/.terminfo", 1) ||
         setenv("HOME", "/home", 1) || setenv("ZDOTDIR", "/dev", 1) ||
         setenv("PS1", "AETHER-ZSH> ", 1) || setenv("PATH", "/pkg", 1) ||
@@ -717,6 +728,15 @@ int __wrap_main(int argc, char **argv)
         failed();
     char program[] = "zsh", no_global_rcs[] = "-d";
     char interactive[] = "-i", no_monitor[] = "+m";
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+    if (aefd_graphical_tty(&startup)) {
+        /* Avoid a full row of PROMPT_SP padding over the seven-byte PTY. */
+        char unset[] = "+o", prompt_sp[] = "PROMPT_SP";
+        char *graphical[] = {program, no_global_rcs, interactive, no_monitor,
+                             unset, prompt_sp, NULL};
+        __wrap__exit(__real_main(6, graphical));
+    }
+#endif
     char *arguments[] = {program, no_global_rcs, interactive, no_monitor, NULL};
     __wrap__exit(__real_main(4, arguments));
 #elif defined(AEFD_PACKAGE_HASH)

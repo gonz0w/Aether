@@ -270,6 +270,20 @@ impl State {
         }
         Ok(())
     }
+    #[cfg(native_package_import)]
+    pub fn graphical(&mut self, pid: u32) -> Result<(), i32> {
+        let (who, epoch) = target(pid)?;
+        if !(1..=2).contains(&who) || self.peers[who].is_some() || self.console.iter().any(Option::is_none) {
+            return Err(-13);
+        }
+        // Fresh endpoints. Never inherit the parked shell's open pipes.
+        self.change_pipes(|pipe| pipe.stage_participant_from(Caller::Parent, who, epoch, [false; 2]))?;
+        self.console_held[who] = [true; 3];
+        self.peers[who] = Some(epoch);
+        self.factory_held[who] = true;
+        self.seen_history[who] = [0; PIPE_COUNT];
+        self.child_ready(pid)
+    }
     /// Only after confirmed no child; never use for an unknown copy outcome.
     pub fn cancel_stage(&mut self, pid: u32) -> Result<(), i32> {
         let (who, epoch) = target(pid)?;

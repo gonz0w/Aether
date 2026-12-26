@@ -22,7 +22,7 @@ const ENV: &[&[u8]] = &[
     b"DISPLAY=:0",
     b"FVWM_USERDIR=/tmp/f",
     b"FVWMMFL_SOCKET_PATH=/tmp/f",
-    #[cfg(native_desktop_joint_probe)]
+    #[cfg(all(native_desktop_joint_probe, not(native_desktop_services)))]
     b"AETHER_IPC_CHECK=1",
 ];
 
@@ -37,16 +37,19 @@ pub enum Error {
 fn put16(raw: &mut [u8; ARGUMENT_BYTES], at: usize, value: usize) {
     raw[at..at + 2].copy_from_slice(&(value as u16).to_le_bytes());
 }
-fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
+pub fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
+    pack_environment(argv, ENV, raw);
+}
+fn pack_environment(argv: &[&[u8]], env: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     raw.fill(0);
     put16(raw, 0, argv.len());
-    put16(raw, 2, ENV.len());
+    put16(raw, 2, env.len());
     put16(raw, 6, 1);
     let mut used = 0;
     for (i, string) in argv
         .iter()
         .enumerate()
-        .chain(ENV.iter().enumerate().map(|(i, string)| (20 + i, string)))
+        .chain(env.iter().enumerate().map(|(i, string)| (20 + i, string)))
     {
         put16(raw, 16 + i * 2, used);
         raw[128 + used..128 + used + string.len()].copy_from_slice(string);
@@ -54,6 +57,53 @@ fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     }
     put16(raw, 4, used);
 }
+/// Two installed terminal roles use a fixed first-generation greeting on their
+/// own delegated channel. The supervisor slot at six is never a terminal role.
+#[cfg(native_desktop_visible)]
+pub fn terminal_startup(
+    slot: u32,
+    handle: u64,
+    generation: u64,
+    out: &mut [u8; 304],
+) -> Result<(), i32> {
+    out.fill(0);
+    if !matches!(slot, 5 | 7) {
+        return Err(-13);
+    }
+    if handle != (0xb0000100 | u64::from(slot + 1)) {
+        return Err(-9);
+    }
+    if generation == 0 {
+        return Err(-22);
+    }
+    out[..8].copy_from_slice(b"AEFDB001");
+    out[8..12].copy_from_slice(&1u32.to_le_bytes());
+    out[12..16].copy_from_slice(&304u32.to_le_bytes());
+    out[16..24].copy_from_slice(b"AEFSH001");
+    for (at, value) in [
+        (24, 29u32), (28, 7), (32, slot), (36, 1), (40, 9), (44, 1),
+    ] {
+        out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    out[48..56].copy_from_slice(b"AEFDT001");
+    out[56..64].copy_from_slice(&generation.to_le_bytes());
+    out[64..72].copy_from_slice(&16u64.to_le_bytes());
+    Ok(())
+}
+
+/// The pinned frontend identifies each launch by its literal argv[0].
+#[cfg(native_desktop_visible)]
+pub fn terminal_arguments(slot: u32, out: &mut [u8; ARGUMENT_BYTES]) -> Result<(), i32> {
+    out.fill(0);
+    let name: &[u8] = match slot {
+        5 => b"aether-terminal",
+        7 => b"aether-terminal-2",
+        _ => return Err(-13),
+    };
+    pack_environment(&[name], &[b"DISPLAY=:0"], out);
+    Ok(())
+}
+
 /// Standalone entry checks use the same ABI header, offsets and environment.
 #[cfg(native_desktop_installed)]
 pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
@@ -65,6 +115,41 @@ pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
         pack(&[b"/usr/local/bin/fvwm3", b"-V"], raw);
     }
 }
+/// The verified Desktop package supplies literal arguments. Parse once at
+/// compile time, with no shell expansion or file access in the supervisor.
+#[cfg(native_desktop_visible)]
+pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
+    const ARGV: [&[u8]; 7] = {
+        let mut bytes: &[u8] = include_bytes!(env!("AETHER_VISIBLE_ARGV"));
+        let mut args: [&[u8]; 7] = [&[]; 7];
+        let mut i = 0;
+        let mut used = 0;
+        while i < args.len() {
+            let mut len = 0;
+            while len < bytes.len() && bytes[len] != b'\n' {
+                assert!(bytes[len] >= 32 && bytes[len] <= 126);
+                len += 1;
+            }
+            assert!(len > 0 && len < 160 && len < bytes.len());
+            let (arg, tail) = bytes.split_at(len);
+            args[i] = arg;
+            bytes = tail.split_at(1).1;
+            used += len + 1;
+            i += 1;
+        }
+        assert!(bytes.is_empty());
+        i = 0;
+        while i < ENV.len() {
+            used += ENV[i].len() + 1;
+            i += 1;
+        }
+        assert!(used <= ARGUMENT_BYTES - 128);
+        args
+    };
+    pack(&ARGV, raw);
+}
+
+#[cfg(not(native_desktop_visible))]
 /// Canonical kernel launch.queryArguments record, independent of module rights.
 pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
     pack(
@@ -74,7 +159,11 @@ pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
             b":0",
             b"-c",
             b"ModulePath /usr/local/libexec/fvwm3/1.1.6",
+            // The packaged services manager starts FvwmMFL in SetRCDefaults.
+            // Only the older launch fixture needs a StartFunction command.
+            #[cfg(not(native_desktop_services))]
             b"-c",
+            #[cfg(not(native_desktop_services))]
             b"AddToFunc StartFunction I Module FvwmMFL",
         ],
         raw,

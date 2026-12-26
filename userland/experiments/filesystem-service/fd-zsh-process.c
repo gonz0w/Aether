@@ -46,7 +46,11 @@ int aefd_zsh_snapshot_decode(const unsigned char *raw, size_t size,
         aether_fs_session_u32(raw + AEFD_FACTORY_OFFSET + 4) !=
 #ifdef AEFD_PACKAGE_HASH
 #ifdef AEFD_DEVELOPMENT
-            (identity.slot == 1 ? AEFD_MODE_CONTROL : 0) ||
+            (identity.slot == 1
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+             || aefd_graphical_shell(raw, identity)
+#endif
+             ? AEFD_MODE_CONTROL : 0) ||
 #else
             0 ||
 #endif
@@ -54,7 +58,11 @@ int aefd_zsh_snapshot_decode(const unsigned char *raw, size_t size,
          aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) > AEFD_HASH_ROLE_MAX) ||
         (identity.slot == 1 && aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1) ||
 #else
-            (identity.slot == 1 ? AEFD_MODE_CONTROL : 0) ||
+            (identity.slot == 1
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+             || aefd_graphical_shell(raw, identity)
+#endif
+             ? AEFD_MODE_CONTROL : 0) ||
         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET) != 1 ||
 #endif
         aether_fs_session_u32(raw + AEFD_ROLE_OFFSET + 4) || aefd_word(raw + AEFD_ROLE_OFFSET + 8, 0))

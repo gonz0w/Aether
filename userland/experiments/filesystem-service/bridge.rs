@@ -225,7 +225,17 @@ impl policy::CreatingBackend for Zpl<'_> {
     }
 }
 
+#[cfg(fs_visible_roles)]
+#[path = "visible-digest.rs"]
+mod visible_digest;
+#[cfg(fs_visible_roles)]
+pub use visible_digest::hash_visible_file;
+
 impl Backend for Zpl<'_> {
+    #[cfg(fs_visible_roles)]
+    fn visible_digest(&mut self, file: Node, size: u64) -> Result<[u8; 32], Error> {
+        hash_visible_file(self, file, size)
+    }
     #[cfg(fs_package_import)]
     fn import_mutation(&mut self, operation: policy::ImportMutation<'_>, utc: Utc)
         -> Result<Completion, Lost> {

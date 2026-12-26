@@ -12,6 +12,8 @@ class Framing(unittest.TestCase):
         source=block((ROOT/'kernel/arch/x86_64/native_c.zig').read_text(),'fn traceStorageChannelWait(')
         base=r'''
 const std=@import("std");
+const installed_probe=false;
+fn quietRoutineWaits()bool{return false;}
 const State=struct{generation:u64=1};
 const states=[_]State{.{},.{},.{},.{},.{},.{},.{.generation=0}};
 const serial=struct{

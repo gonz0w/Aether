@@ -503,6 +503,8 @@ pub struct Files<T: Channel> {
     views: [Option<Binding>; VIEWS],
     cwd: [u8; VIEWS],
     shell: [bool; VIEWS],
+    #[cfg(fs_development_desktop)]
+    graphical: [bool; VIEWS],
     sequence: [u64; VIEWS],
     pending: [bool; VIEWS],
     ticket: Option<(Binding, Exec)>,
@@ -538,6 +540,8 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).views).write([None; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).cwd).write([source::PM; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).shell).write([false; VIEWS]);
+            #[cfg(fs_development_desktop)]
+            core::ptr::addr_of_mut!((*pointer).graphical).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
@@ -565,6 +569,17 @@ impl<T: Channel> Files<T> {
         Client::connect_home_in_place(client, channel, epoch)?;
         // SAFETY: all fields, including Client, are initialized on success.
         Ok(unsafe { slot.assume_init_mut() })
+    }
+    // Supervisor-only loan. No process FILE operation routes here.
+    #[cfg(fs_visible_roles)]
+    pub fn visible_read(&mut self, role: u64, offset: u64, work: &mut [u8; 4096]) -> Result<usize, Error> {
+        if self.retired || !self.descriptions.source.ready || self.views[0].is_none()
+            || self.views[1..].iter().any(Option::is_some) || self.pending.iter().any(|p| *p)
+            || self.ticket.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        self.descriptions.source.client.visible_read(role, offset, work)
     }
     pub fn configure(&mut self, f: impl FnOnce(&mut T) -> Result<(), Error>) -> Result<(), Error> {
         self.descriptions.source.client.configure_channel(f)
@@ -608,6 +623,24 @@ impl<T: Channel> Files<T> {
             Ok(i)
         }
     }
+    // A fresh interactive image owns an empty description table and starts
+    // at /home. It never inherits the waiting serial shell's cwd or handles.
+    #[cfg(fs_development_desktop)]
+    pub fn admit_graphical_shell(&mut self, b: Binding) -> Result<(), Error> {
+        let i = b.index()?;
+        if !(1..=2).contains(&i) || self.retired || self.views[0].is_none()
+            || self.views[i].is_some() || self.pending[i] || self.ticket.is_some()
+            || !self.descriptions.source.ready {
+            return Err(Error::Invalid);
+        }
+        self.descriptions.fresh_view(i).map_err(|_| Error::Protocol)?;
+        self.views[i] = Some(b);
+        self.cwd[i] = source::PM;
+        self.shell[i] = true;
+        self.sequence[i] = 1;
+        self.graphical[i] = true;
+        Ok(())
+    }
     pub fn inherit(&mut self, parent: Binding, child: Binding) -> Result<(), Error> {
         let p = self.view(parent)?;
         let c = child.index()?;
@@ -628,6 +661,8 @@ impl<T: Channel> Files<T> {
         self.views[c] = Some(child);
         self.cwd[c] = self.cwd[p];
         self.shell[c] = true;
+        #[cfg(fs_development_desktop)]
+        { self.graphical[c] = false; }
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         if self.maker == Some(parent) {
             self.shell[c] = false;
@@ -672,6 +707,8 @@ impl<T: Channel> Files<T> {
         self.pending[i] = false;
         self.views[i] = None;
         self.shell[i] = false;
+        #[cfg(fs_development_desktop)]
+        { self.graphical[i] = false; }
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         {
             if self.maker == Some(b) {
@@ -1242,10 +1279,18 @@ impl<T: Channel> Files<T> {
     pub fn fork_allowed(&mut self, b: Binding) -> Result<(), Error> {
         let i = self.view(b)?;
         let allowed = i == 0 && self.shell[i];
+        #[cfg(fs_development_desktop)]
+        let allowed = allowed || self.graphical[i] && self.shell[i];
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         let allowed = allowed || self.maker == Some(b);
         #[cfg(fs_development_terminal)]
-        let children_allowed = self.views[1..].iter().flatten().count() < 2;
+        let children_allowed = self.views[1..].iter().enumerate().filter(|&(offset, v)| {
+            #[cfg(fs_development_desktop)]
+            if self.graphical[offset + 1] { return false; }
+            #[cfg(not(fs_development_desktop))]
+            let _ = offset;
+            v.is_some()
+        }).count() < 2;
         #[cfg(not(fs_development_terminal))]
         let children_allowed = self.views[1..].iter().flatten().all(|v| *v == b);
         if allowed
@@ -1280,6 +1325,8 @@ impl<T: Channel> Files<T> {
         {
             let i = self.view(b)?;
             let a = Arguments::parse(raw)?;
+            #[cfg(fs_development_desktop)]
+            if self.graphical[i] { return Err(Error::Remote(-13)); }
             let allowed = self.shell[i];
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             let allowed = allowed || self.recipe_copy == Some(b) && path != b"/pkg/make";
@@ -2632,3 +2679,7 @@ mod development_command_tests {
         }
     }
 }
+
+#[cfg(all(test, fs_development_desktop))]
+#[path = "graphical-files-tests.rs"]
+mod graphical_files_tests;

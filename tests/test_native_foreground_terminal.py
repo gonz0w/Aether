@@ -39,6 +39,28 @@ fn invoke(post:u64)i64{
  const f:Frame=.{.rax=0x29003,.rdi=handle(2),.rsi=2,.rdx=post};
  _=ttySignalOperation(&f);return @bitCast(states[10].context().frame.rax);
 }
+test "actual graphical shell preflight permits startup without a posting right" {
+ defer {graphical_roots=.{0,0};handoff=.terminal;valid_binding=true;}
+ for ([_]usize{2,3}) |slot| {
+  bind();states[slot]=states[2];states[slot].image_commit=.{};
+  states[slot].ready=false;
+  _=try states[slot].signal_actions.install(2,.ignore);
+  var f:Frame=.{.rax=0x29003,.rdi=handle(slot),.rsi=2};
+  graphical_roots[slot-2]=handle(slot);
+  const before=states[slot];
+  for (0..6) |i| {
+   f.rdx=@intFromBool(i==1);
+   valid_binding=i!=2;
+   handoff=if(i==3).retired else .terminal;
+   graphical_roots[slot-2]=handle(slot)+@as(u64,if(i==4)256 else 0);
+   states[slot].parent_pid=if(i==5)0 else before.parent_pid;
+   _=ttySignalOperation(&f);
+   try std.testing.expectEqual(@as(i64,if(i==0)0 else -13),@as(i64,@bitCast(states[active].context().frame.rax)));
+   states[slot].parent_pid=before.parent_pid;
+   try std.testing.expect(std.meta.eql(before,states[slot]));
+  }
+ }
+}
 test "actual foreground uses the import profile for later slots and generations" {
  for ([_]usize{2, 7, 8, 9}) |slot| {
   for ([_]u64{1, 16, 48}) |generation| {
@@ -146,6 +168,15 @@ class ForegroundTerminal(unittest.TestCase):
  pub const Signals=@import("arch/x86_64/native_signal.zig");
 };''')
         scaffold = scaffold.replace('fn terminalForegroundChild(_:usize)bool{return false;}\n', '').replace('fn finishForegroundChild(_:usize)void{@panic("unexpected foreground termination");}\n', '')
+        scaffold = scaffold[:scaffold.index('const visible_host=')] + r"""
+const visible_host=true;
+const Console=@import("native_desktop_console.zig");
+var graphical_roots=[2]u64{0,0};
+var graphical_probed=[2]bool{false,false};
+var handoff:enum{terminal,retired}=.terminal;
+var valid_binding=true;
+fn hashProcessValid(_:usize,_:bool)bool{return valid_binding;}
+""" + scaffold[scaffold.index('var threaded=false;'):]
         # The import profile has nine application slots and Owner slot 10.
         scaffold = scaffold.replace('states:[7]State','states:[11]State').replace('usize{return 6;}','usize{return 10;}')
         scaffold = scaffold.replace('admitted:bool=true,terminal:bool=false,generation:u64=1,', '''admitted:bool=true,terminal:bool=false,generation:u64=1,ready:bool=false,
@@ -165,7 +196,7 @@ fn rotate()void{active=10;}
 var threaded=false;''')
         scaffold = scaffold.replace('states=@splat(.{});active=1;threaded=false;', 'states=@splat(.{});active=1;threaded=false;closed=0;stopped=0;notified=0;published=0;')
         source = scaffold + 'fn processSlot(slot:usize)bool{return slot>0 and slot<10;}\n'
-        for name in ('handle', 'lookup', 'hashRootValid', 'terminalForegroundChild', 'finishForegroundChild', 'ttySignalOperation', 'deliverPending'):
+        for name in ('handle', 'lookup', 'hashRootValid', 'hashParentSlot', 'terminalForegroundChild', 'finishForegroundChild', 'ttySignalOperation', 'deliverPending'):
             # deliverPending has an error-set opening before its body.
             chunk = body(native, name) if name != 'deliverPending' else native[native.index('fn deliverPending('):native.index('// Opt-in, BSP-only.', native.index('fn deliverPending('))]
             source += chunk.replace('@import("native_pending.zig")', 'K.Pending').replace('@import("native_signal.zig")', 'K.Signals')
@@ -193,7 +224,7 @@ var threaded=false;''')
                 finally:
                     actual.unlink()
                 self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-                self.assertIn('All 6 tests passed',result.stderr)
+                self.assertIn('All 7 tests passed',result.stderr)
                 (folder/'options.zig').write_text('pub const native_development_terminal=false;pub const native_tty_signal_probe=true;pub const native_signal_termination=false;')
                 descriptor,filename=tempfile.mkstemp(prefix='.foreground-disabled-',suffix='.zig',dir=ROOT/'kernel')
                 os.close(descriptor)
@@ -212,6 +243,66 @@ var threaded=false;''')
         finally:
             resource.setrlimit(resource.RLIMIT_FSIZE,old_limit)
             self.assertEqual(before,{p:hashlib.sha256((ROOT/p).read_bytes()).hexdigest() for p in before})
+
+    def test_actual_visible_exchange_schedules_host_shells(self):
+        native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
+        source = r"""
+const std=@import("std");
+const Frame=struct{rax:u64=0,rdx:u64=0,r8:u64=0};
+const State=struct{frame:Frame=.{},fn context(self:*@This())*@This(){return self;}};
+const Console=struct{const operation=0x28018;const slave=0x2801b;};
+const role_page=0x2801c;
+var states:[4]State=@splat(.{});
+var active:usize=0;
+const idle=false;
+var handoff:enum{peer,file,terminal,retired}=.peer;
+const graphical_roots=[2]u64{0xb0000103,0xb0000104};
+var rotations:usize=0;
+var serviced:[2]usize=.{0,0};
+fn supervisorSlot()usize{return 0;}
+fn require(ok:bool)void{std.debug.assert(ok);}
+fn restoreVisibleRoot()void{}
+fn visibleOwner(_: *const Frame)bool{return active==0;}
+fn rotate()void{
+ // Observe the committed reply at the scheduling boundary.
+ require(handoff==.terminal);
+ require(states[0].frame.rax==3 and states[0].frame.rdx==17 and states[0].frame.r8==23);
+ active=2+rotations%2;rotations+=1;
+}
+fn select()*const Frame{if(active>=2)serviced[active-2]+=1;return &states[active].frame;}
+ACTUAL
+
+test "actual PTY rendezvous services both shells without host timer ticks" {
+ rotations=0;serviced=.{0,0};
+ for(0..12)|_|{
+  active=0;handoff=.peer;states[0].frame=.{.rax=Console.slave};
+  _=exchangeVisible(3,17,23);
+ }
+ try std.testing.expectEqual(@as(usize,12),rotations);
+ try std.testing.expectEqual([2]usize{6,6},serviced);
+}
+test "actual upload and retirement replies retain their current scheduling" {
+ for([_]u64{4,0})|code|{
+  active=0;rotations=0;handoff=.peer;
+  states[0].frame=.{.rax=if(code==4)Console.operation else Console.slave};
+  const returned=exchangeVisible(code,17,23);
+  try std.testing.expectEqual(@as(usize,0),rotations);
+  try std.testing.expect(returned==&states[0].frame);
+  try std.testing.expectEqual(code,returned.rax);
+  try std.testing.expectEqual(@as(u64,17),returned.rdx);
+  try std.testing.expectEqual(@as(u64,23),returned.r8);
+  try std.testing.expect(if(code==4) handoff==.file else handoff==.retired);
+ }
+}
+""".replace('ACTUAL', body(native, 'exchangeVisible'))
+        with tempfile.TemporaryDirectory(prefix='visible-exchange-') as temp:
+            folder=Path(temp)
+            actual=folder/'exchange.zig'
+            actual.write_text(source)
+            result=run_capture(['zig','test',str(actual),'--cache-dir',str(folder/'cache'),
+                                '--global-cache-dir',str(folder/'global')],cwd=ROOT,timeout=90)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('All 2 tests passed',result.stderr)
 
     def test_closed_build_selection(self):
         tree=ast.parse((ROOT/'scripts/fs_session.py').read_text())

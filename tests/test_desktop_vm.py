@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import check_desktop_vm as vm
+from desktop_vm import visible_focus as focus
 
 
 def trace(pages=12288, reverse=False):
@@ -145,6 +146,63 @@ def candidate(root, ram_mib, pages, runtime=False):
     serial.write_bytes(runtime_trace(pages) if runtime else trace(pages))
     (root / 'result.json').write_text(json.dumps({'outcome': 'pass', 'ram_mib': ram_mib,
         'sha256': sha, 'serial_sha256': vm.digest(serial)}))
+
+
+class VisibleFocus(unittest.TestCase):
+    @staticmethod
+    def frame(lower, typed, row):
+        rgb = bytearray(800 * 600 * 3)
+        for x in (140, 170, 230):
+            for y in (40, 183):
+                visible = (y == 40) == lower
+                for dy, color in enumerate(('5f5f5f', 'ffffff', 'ffffff', 'bebebe')):
+                    offset = 3 * ((60 + 2 * (y + dy)) * 800 + 80 + 2 * x)
+                    rgb[offset:offset + 3] = bytes.fromhex(color if visible else '211e19')
+        x = (29 if lower else 9) + 72 + 6 * typed
+        offset = 3 * ((60 + 2 * (row + 7)) * 800 + 80 + 2 * x)
+        rgb[offset:offset + 30] = bytes.fromhex('d9bf73') * 10
+        return rgb
+
+    def test_only_current_target_echo_releases_tail_and_return(self):
+        for lower, row, other in [(False, 25, 65), (True, 83, 43)]:
+            sent = []
+            target = (29 if lower else 9, row)
+
+            def locate(rgb, word, pane, at):
+                self.assertEqual((pane, at), (lower, target))
+                self.assertEqual(word, 'AETHER-ZSH> p' if sent else 'AETHER-ZSH>')
+                return at
+
+            def wait_frame(label, predicate):
+                self.assertEqual(sent, [] if label == 'raised' else ['p'])
+                self.assertFalse(predicate(self.frame(not lower, len(sent), other)))
+                if sent:
+                    self.assertFalse(predicate(self.frame(lower, 1, row + 9)))
+                    self.assertFalse(predicate(self.frame(lower, 0, row)))
+                return predicate(self.frame(lower, len(sent), row))
+
+            focus.enter(lower, 'print ok', click=lambda x, y: self.assertEqual(
+                (x, y), (200, 208 if lower else 30)), wait_frame=wait_frame,
+                keys=sent.append, locate=locate)
+            self.assertEqual(sent, ['p', 'rint ok\n'])
+
+    def test_partial_repaint_is_not_a_raise(self):
+        cleared = bytes.fromhex('211e19') * (800 * 600)
+        for lower in (False, True):
+            self.assertFalse(focus.raised(cleared, lower))
+            frame = self.frame(lower, 0, 65 if lower else 25)
+            self.assertTrue(focus.raised(frame, lower))
+            self.assertFalse(focus.raised(frame, not lower))
+            y = 40 if lower else 183
+            offset = 3 * ((60 + 2 * y) * 800 + 80 + 2 * 170)
+            frame[offset:offset + 3] = bytes.fromhex('211e19')
+            self.assertFalse(focus.raised(frame, lower))
+
+    def test_unknown_frame_never_confirms_either_window(self):
+        for lower in (False, True):
+            self.assertFalse(focus.raised(bytes(1440000), lower))
+            with self.assertRaises(ValueError):
+                focus.raised(b'', lower)
 
 
 class DesktopVm(unittest.TestCase):

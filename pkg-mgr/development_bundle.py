@@ -106,6 +106,43 @@ def pack_development(bytecount, wc, tools_sha256, wc_fit, pair, pair_fit):
     return prefix + third
 
 
+def visible_pair_fit(fit, work):
+    """Bind the visible image to the build inputs independent of scratch and clock."""
+    work = work.resolve(strict=True)
+    root = str(work)
+    if (not work.is_relative_to((ROOT.parent / 'userland/build').resolve())
+            or fit.get('provider_profile') != 'development-grep-cut'
+            or not fit.get('commands') or fit['commands'][0]['cwd'] != root):
+        raise ValueError('wrong visible grep/cut build root or profile')
+    config = (work / 'grep-cut/toybox-0.8.14/.config').read_bytes()
+    stamp, newline, body = config.partition(b'\n')
+    pair = fit['candidates']['grep-cut']
+    selection = fit['selection']
+    if (not newline or not body
+            or not re.fullmatch(rb'# [A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-3]\d \d\d:\d\d:\d\d \d{4}', stamp)
+            or selection.get('config_sha256') != _digest(config)
+            or pair.get('config_sha256') != _digest(config)):
+        raise ValueError('unverified visible grep/cut configuration')
+
+    def mapped(arg):
+        logical = '@visible-fit@'
+        if logical in arg:
+            raise ValueError('ambiguous logical scratch path')
+        if arg == '-ffile-prefix-map=' + root + '=/build/aether':
+            return '-ffile-prefix-map=' + logical + '=/build/aether'
+        for prefix in ('', '-I', '-Map=', '-Mroot=', '-Mkernel='):
+            if arg == prefix + root or arg.startswith(prefix + root + '/'):
+                return prefix + logical + arg[len(prefix + root):]
+        return arg
+
+    commands = [dict(step, cwd=mapped(step['cwd']), argv=list(map(mapped, step['argv'])))
+                for step in fit['commands']]
+    stable = _digest(body)
+    candidates = {**fit['candidates'], 'grep-cut': dict(pair, config_sha256=stable)}
+    return dict(fit, candidates=candidates, selection=dict(selection, config_sha256=stable),
+                commands=commands, provider_flags=list(map(mapped, fit['provider_flags'])))
+
+
 def pair_fit_members(binary, tools_sha256, fit):
     """Bind the reviewed read correction and two selectors to one native ELF."""
     _validate(binary, tools_sha256, 176 * 1024)

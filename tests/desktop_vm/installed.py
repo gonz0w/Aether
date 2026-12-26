@@ -2,6 +2,7 @@
 """Provision the real desktop programs in a private OpenZFS test pool."""
 import hashlib
 from pathlib import Path
+import runpy
 import shutil
 import sys
 import tempfile
@@ -40,8 +41,8 @@ def encode(work, files):
               '    const struct desktop_chunk *chunks; size_t count; };']
     assembly = ['.section .rodata.desktop,"a",@progbits']
     table = []
-    for role, path in PATHS.items():
-        data = files[role]
+    for role, data in files.items():
+        path = PATHS.get(role) or {'xserver': 'Xvfb', 'goclient': 'go-command-client'}[role]
         name = Path(path).name
         chunks = []
         for offset in range(0, len(data), CHUNK):
@@ -103,19 +104,41 @@ def validate_writer(engine, digest, files):
                 raise ValueError('writer lacks a selected executable chunk')
 
 
-def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *, joint=False):
+def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *,
+          joint=False, package_pins=None, package_check=False):
+    if package_check and (joint or not package_pins):
+        raise ValueError('package check requires pins and excludes joint launch')
+    if package_pins and not (joint or package_check):
+        raise ValueError('packaged services require joint dispatch')
+    state = {}
+    if package_pins:
+        if writer_path is not None or writer_digest is not None:
+            raise ValueError('package selection requires matched seed and cold builds')
+        from . import package_tree
+        snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+        tree, files = snapshot['capture'](prefix, *package_pins)
+        state['package_state'] = dict(sha256=snapshot['identity'](tree), files=len(tree),
+                                      origins=package_pins[0], receipt=package_pins[1])
+    else:
+        files = programs(prefix)
     from . import persistent as pool
-    files = programs(prefix)
     identities = {role: dict(bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest())
                   for role, raw in files.items()}
     engine = (deps / 'fs-launch-af07-2026-10-25-v3/filesystem.elf').read_bytes()
     if hashlib.sha256(engine).hexdigest() != pool.ENGINE:
         raise ValueError('cold AF07 engine changed')
-    seed = directory / 'seed'
+    seed = directory / ('package-seed' if package_pins else 'seed')
     seed.mkdir()
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         work = Path(temp)
-        if writer_path is None:
+        if package_pins:
+            writer = package_tree.link(work / 'writer', tree, deps, run_build, env,
+                                       cold=False, package_seed=True)
+            writer_digest = hashlib.sha256(writer).hexdigest()
+            shutil.copyfile(work / 'writer/filesystem.json', seed / 'engine.json')
+            engine = package_tree.link(work / 'reader', tree, deps, run_build, env, cold=True)
+            shutil.copyfile(work / 'reader/filesystem.json', directory / 'reader.json')
+        elif writer_path is None:
             writer = seed_engine(work, files, deps, run_build, env)
             writer_digest = hashlib.sha256(writer).hexdigest()
             shutil.copyfile(work / 'filesystem.json', seed / 'engine.json')
@@ -124,7 +147,8 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
                     writer_path.stat().st_size > 8 * 1024**2):
                 raise ValueError('bounded regular writer file required')
             writer = writer_path.read_bytes()
-        validate_writer(writer, writer_digest, files)
+        if not package_pins:
+            validate_writer(writer, writer_digest, files)
         (work / 'program.h').write_text(
             '#define DESKTOP_INSTALLED 1\n' +
             ''.join(f'#define {role.upper()}_BYTES {len(raw)}\n'
@@ -134,26 +158,42 @@ def build(directory, deps, prefix, writer_path, writer_digest, run_build, env, *
         if not 0 < len(boot) <= 49152:
             raise ValueError('writer supervisor exceeds budget')
         (seed / 'native-c.bin').write_bytes(pool.payload(writer, boot))
-        flags = []
-        for role, data in files.items():
-            # Measure cold Owners against these same captured inputs.
-            image = work / Path(PATHS[role]).name
-            image.write_bytes(data)
-            flags += ['--desktop-' + role, str(image)]
-        for role in ('joint',) if joint else files:
-            cold = directory / role
+        if package_check:
+            cold = directory / 'package-cold'
             cold.mkdir()
-            owner = work / (role + '.bin')
-            run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
-                       *flags, '--desktop-entry', role, '--output', str(owner)], cold, 'owner', env)
-            raw = owner.read_bytes()
-            payload = pool.payload(engine, raw)
-            if not 0 < len(raw) <= 65536 or any(
-                    hashlib.sha256(data).digest() not in raw or data in payload
-                    for data in files.values()):
-                raise ValueError('invalid cold image custody')
-            (cold / 'native-c.bin').write_bytes(payload)
+            with (work / 'program.h').open('a') as header:
+                header.write('#define DESKTOP_PACKAGE_COLD 1\n')
+            pool.supervisor(work, cold, run_build, env)
+            check = (work / 'seed.bin').read_bytes()
+            if not 0 < len(check) <= 49152 or check == boot:
+                raise ValueError('invalid cold package supervisor')
+            state['supervisors'] = {role: hashlib.sha256(raw).hexdigest()
+                                    for role, raw in zip(pool.PACKAGE_CHECK, (boot, check))}
+            (cold / 'native-c.bin').write_bytes(pool.payload(engine, check))
+        else:
+            flags = []
+            for role, data in files.items():
+                # Measure cold Owners against these same captured inputs.
+                image = work / (role + '.elf')
+                image.write_bytes(data)
+                flags += ['--desktop-' + role, str(image)]
+            for role in ('joint',) if joint else files:
+                cold = directory / ('services' if package_pins else role)
+                cold.mkdir()
+                owner = work / (role + '.bin')
+                run_build([sys.executable, '-B', str(ROOT / 'sys-init/scripts/measure-desktop-owner.py'),
+                           *flags, '--desktop-entry', role, '--output', str(owner)], cold, 'owner', env)
+                raw = owner.read_bytes()
+                payload = pool.payload(engine, raw)
+                if not 0 < len(raw) <= 65536 or any(
+                        hashlib.sha256(data).digest() not in raw or data in payload
+                        for data in files.values()):
+                    raise ValueError('invalid cold image custody')
+                if package_pins:
+                    state['supervisors'] = {'package-seed': hashlib.sha256(boot).hexdigest(),
+                                            'services': hashlib.sha256(raw).hexdigest()}
+                (cold / 'native-c.bin').write_bytes(payload)
     fixture = deps / 'native-current' / pool.FIXTURE.relative_to(pool.CURRENT)
     initial = pool.prepare_native_fixture(directory, archive=fixture)
-    return dict(engine=pool.ENGINE, installed=identities, writer=writer_digest,
+    return dict(engine=hashlib.sha256(engine).hexdigest(), installed=identities, writer=writer_digest, **state,
                 pristine=initial['sha256'])

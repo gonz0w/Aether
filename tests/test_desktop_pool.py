@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Persistent desktop admission and lifecycle controls. No guest runs."""
+import hashlib
+import json
 import tempfile
 from pathlib import Path
 from unittest import TestCase
@@ -15,15 +17,17 @@ def trace(role):
 
     engine = 'NATIVE terminal slot=0 generation=1 kind=1 detail=0'
     lines = ([row(6, 0, 216), row(6, 8, 217), engine, row(6, 16, 218)]
-             if role == 'seed' else [row(1, 0, 151), engine.replace('slot=0', 'slot=1'), engine])
-    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role == 'seed' else '2'),
+             if role in ('seed', 'package-seed') else [row(1, 0, 151), engine.replace('slot=0', 'slot=1'), engine])
+    if role == 'package-cold':
+        lines = [row(6, 0, 219), row(6, 8, 220), engine, row(6, 16, 221)]
+    lines += ['NATIVE init halted ticks=54 idle=3 reclaimed=' + ('1' if role in ('seed', *pool.PACKAGE_CHECK) else '2'),
               'AETHER NATIVE BLOCK PASS']
     return [line.encode() + b'\n' for line in lines]
 
 
 class Persistent(TestCase):
     def test_order_and_completion(self):
-        for role in pool.ROLES:
+        for role in (*pool.ROLES, *pool.PACKAGE_CHECK):
             lines = trace(role)
             good = b''.join(lines)
             self.assertTrue(pool.observe(role, good, complete=True))
@@ -37,7 +41,7 @@ class Persistent(TestCase):
                 with self.assertRaises(RuntimeError):
                     pool.observe(role, changed, complete=True)
             with self.assertRaises(RuntimeError):
-                pool.observe('cold' if role == 'seed' else 'seed', good)
+                pool.observe('cold' if role in ('seed', 'package-seed') else 'seed', good)
 
     def test_joint_order_and_completion(self):
         def mark(slot, offset, value):
@@ -114,10 +118,160 @@ class Persistent(TestCase):
                     self.assertEqual(boot.call_count, 1)
                     self.assertEqual(boot.call_args.kwargs['role'], 'seed')
 
+    def test_services_require_successful_live_exchange(self):
+        done = b'NATIVE terminal slot=4 generation=1 kind=1 detail=0\n'
+        ticks = b'NATIVE desktop exit slot=4 ticks=123\n'
+        setup = b''.join(f'NATIVE observation slot=3 generation=1 offset={8*i} byte={221+i}\n'.encode()
+                         for i in range(9))
+        more = b'NATIVE observation slot=3 generation=1 offset=72 byte=230\n'
+        self.assertFalse(pool.observe('services', setup))
+        for bad in (b'', setup.rsplit(b'NATIVE', 1)[0], setup.replace(b'byte=227', b'byte=250'),
+                    setup.replace(b'slot=3', b'slot=1'), setup + setup, setup + more + more):
+            with self.assertRaises(RuntimeError):
+                pool.observe('services', bad + done + ticks, True)
+        def stop(slot):
+            return f'NATIVE terminal slot={slot} generation=1 kind=3 detail=143\n'.encode()
+
+        def reclaim(slot, count):
+            return (f'NATIVE CLEANUP v=1 slot={slot} generation=1 phase=7 selected=6 '
+                    f'pages=40448 reclaimed={count}\n').encode()
+
+        lines = [done, ticks, stop(1), stop(2), reclaim(2, 1), stop(3), reclaim(3, 2),
+                 reclaim(4, 3), reclaim(1, 4), done.replace(b'slot=4', b'slot=0'),
+                 ticks.replace(b'slot=4', b'slot=0'), reclaim(0, 5),
+                 b'NATIVE init halted ticks=150 idle=1 reclaimed=5\n', b'AETHER NATIVE BLOCK PASS\n']
+        complete = setup + b''.join(lines)
+        self.assertTrue(pool.observe('services', complete, True))
+        self.assertTrue(pool.observe('services', setup + more + b''.join(lines), True))
+        for i, line in enumerate(lines):
+            prefix = setup + b''.join(lines[:i])
+            self.assertFalse(pool.observe('services', prefix))
+            for suffix in (b'', b''.join(lines[i+1:]), line + b''.join(lines[i:])):
+                with self.assertRaises(RuntimeError):
+                    pool.observe('services', prefix + suffix, True)
+        for data in (complete.replace(b'detail=0', b'detail=74', 1),
+                     complete.replace(lines[9], lines[9].replace(b'detail=0', b'detail=1')),
+                     complete.replace(stop(1), stop(2)), complete.replace(b'detail=143', b'detail=0'),
+                     complete.replace(reclaim(3, 2), reclaim(2, 2)), complete + b'PANIC'):
+            with self.assertRaises(RuntimeError):
+                pool.observe('services', data, True)
+
+    def test_package_only_handoff(self):
+        self.check_handoff(pool.PACKAGE_CHECK)
+
+    def test_service_handoff(self):
+        self.check_handoff(pool.SERVICES)
+
+    def check_handoff(self, roles):
+        def pin(value):
+            return hashlib.sha256(value).hexdigest()
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            manifest = root / 'pair.json'
+            pair = dict(engine=pin(b'reader'), writer=pin(b'writer'), pristine=pin(b'blank'),
+                        package_state=dict(files=145, sha256=pin(b'tree'), origins=pin(b'origins'),
+                                           receipt=pin(b'receipt')), supervisors={},
+                        installed={k: dict(bytes=100, sha256=pin(k.encode()))
+                                   for k in ('manager', 'module', 'xserver', 'goclient')})
+            for role, engine in zip(roles, (b'writer', b'reader')):
+                (root / role).mkdir()
+                owner = role.encode()
+                pair['supervisors'][role] = pin(owner)
+                pair[role] = pin(owner + b'candidate')
+                (root / role / 'native-c.bin').write_bytes(pool.payload(engine, owner))
+                (root / role / 'result.json').write_bytes(b'{}')
+                with self.assertRaises(RuntimeError):
+                    pool.observe(role, b''.join(trace('package-cold' if role == 'package-seed' else 'seed')), True)
+
+            def attempt(selection):
+                manifest.write_bytes(vm.packed(selection))
+                vm.boot_pool(root, vm.digest(manifest))
+
+            with patch.object(vm, 'validate'), patch.object(vm, 'boot') as boot, \
+                    patch.object(pool, 'media', side_effect=['blank', 'stopped', 'stopped', 'final']) as media:
+                for change in (dict(joint=pin(b'joint')), dict(engine=pair['writer']),
+                               dict(engine=pair['writer'], writer=pair['engine']),
+                               dict(installed={}), dict(supervisors={}), dict(package_state={})):
+                    with self.assertRaises(ValueError):
+                        attempt(pair | change)
+                cold = root / roles[1] / 'native-c.bin'
+                original = cold.read_bytes()
+                for raw in (original[:-1], pool.payload(b'reader', b'seed'),
+                            original[:16] + b'!' + original[17:]):
+                    cold.write_bytes(raw)
+                    with self.assertRaises(ValueError):
+                        attempt(pair)
+                cold.write_bytes(original)
+                boot.assert_not_called()
+                attempt(pair)
+                self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(roles))
+                self.assertEqual([c.kwargs['pristine'] for c in media.call_args_list],
+                                 [True, False, False, False])
+                receipt = json.loads((cold.parent / 'export.json').read_bytes())
+                self.assertEqual(receipt, dict(before='stopped', stopped='final', pair=vm.digest(manifest),
+                                               result=pin(b'{}')))
+                self.assertEqual(media.call_args_list[2].args, (root, 'stopped'))
+                with self.assertRaises(FileExistsError):
+                    attempt(pair)
+
+    def test_package_check_requires_a_fresh_pinned_pair(self):
+        for options in (dict(joint=True), dict(package_pins=None), dict(writer=Path('writer')),
+                        dict(prefix=None)):
+            with self.assertRaises(ValueError):
+                vm.prepare_pool(None, None, **(dict(prefix=Path('pkg'), package_check=True,
+                                                     package_pins=['a'*64, 'b'*64]) | options))
+
+    def test_package_progress_cannot_complete_the_seed(self):
+        progress = b''.join(f'NATIVE observation slot=0 generation=1 offset={8*i} byte={value}\n'.encode()
+                            for i, value in enumerate([1, 2, 3, 4, 5, 6, 255]))
+        self.assertFalse(pool.observe('package-seed', progress))
+        with self.assertRaises(RuntimeError):
+            pool.observe('package-seed', progress, True)
+        self.assertTrue(pool.observe('package-seed', progress + b''.join(trace('package-seed')), True))
+
+    def test_extended_kernel_is_package_seed_only(self):
+        for role in ('seed', 'package-seed', 'package-cold', 'joint', 'manager', 'module'):
+            with patch.object(vm, 'run_build', side_effect=InterruptedError) as build:
+                with self.assertRaises(InterruptedError):
+                    vm.compile_guest(Path('unused'), 512, {}, {}, {}, False, role, installed=True)
+                self.assertEqual('-Dnative-desktop-package-seed=true' in build.call_args.args[0],
+                                 role == 'package-seed')
+
+    def test_package_success_cannot_outrun_deadline(self):
+        second = 10**9
+        for wall, steady, final in [(1500, 1, 1500), (1, 1500, 1), (1499, 1, 1500), (1499, 1499, 1499)]:
+            with self.subTest(wall=wall, steady=steady, final=final), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'vars-seed.fd').write_bytes(b'fixture')
+                (root / 'serial.log.fixture').write_bytes(b''.join(trace('package-seed')))
+
+                def launch(*args, **kwargs):
+                    (root / 'serial.log.fixture').rename(root / 'serial.log')
+
+                with patch.object(vm, 'validate', return_value={'ram_mib': 512}), \
+                     patch.object(vm.subprocess, 'Popen', side_effect=launch), \
+                     patch.object(vm, 'stop') as stop, \
+                     patch.object(vm.time, 'time_ns', side_effect=[0, wall * second, final * second]), \
+                     patch.object(vm.time, 'monotonic_ns', side_effect=[0, steady * second, steady * second]):
+                    if max(final, steady) >= 1500:
+                        with self.assertRaises(TimeoutError):
+                            vm.boot(root, 'fixture', role='package-seed', installed=True)
+                    else:
+                        vm.boot(root, 'fixture', role='package-seed', installed=True)
+                    stop.assert_called_once()
+                result = json.loads((root / 'result.json').read_bytes())
+                self.assertEqual(result['outcome'], 'pass' if max(final, steady) < 1500 else 'failed')
+                self.assertEqual(result['elapsed_monotonic_ns'], steady * second)
+                self.assertEqual(result['elapsed_wall_ns'], final * second)
+
     def test_installed_budget_is_profile_bound(self):
         for role in (None, *pool.ROLES):
             self.assertEqual(vm.guest_seconds(role, False), 60)
-        for role in pool.INSTALLED + pool.JOINT:
+        self.assertEqual(vm.guest_seconds('package-seed', True), 1500)
+        with self.assertRaises(ValueError):
+            vm.guest_seconds('package-seed', False)
+        for role in (*pool.INSTALLED, *pool.JOINT, 'package-cold'):
             self.assertEqual(vm.guest_seconds(role, True), 180)
         for role in (None, 'cold', 'other'):
             with self.assertRaises(ValueError):
@@ -165,3 +319,23 @@ class Persistent(TestCase):
             (work / installed.PATHS['module']).write_bytes(files['manager'])
             with self.assertRaises(ValueError):
                 installed.programs(work)
+
+    def test_only_complete_seed_failure_reports_draw_cause(self):
+        def failure(values):
+            rows = [f'NATIVE observation slot=0 generation=1 offset={8*i} byte={value}\n'
+                    for i, value in enumerate(values)]
+            return (''.join(rows) + 'NATIVE terminal slot=0 generation=1 kind=1 detail=125\n').encode()
+
+        full = failure([1, 2, 29, 28, 255])
+        with self.assertRaisesRegex(RuntimeError, 'site 29, quota exhausted, requested 256 bytes'):
+            pool.observe('package-seed', full)
+        with self.assertRaisesRegex(RuntimeError, 'invalid destination, requested 8 bytes'):
+            pool.observe('package-seed', failure([29, 14, 7]))
+        for data in (failure([1, 2, 29]), failure([29, 28]), failure([29, 27, 1]),
+                     failure([29, 28, 256]), failure([2, 29, 28, 1]), failure([29, 28, 1, 1]),
+                     full.replace(b'offset=16', b'offset=8'), full.replace(b'detail=125', b'detail=5')):
+            with self.assertRaisesRegex(RuntimeError, 'unclean'):
+                pool.observe('package-seed', data)
+        for role in ('seed', 'package-cold'):
+            with self.assertRaisesRegex(RuntimeError, 'unclean'):
+                pool.observe(role, full)
