@@ -155,6 +155,12 @@ mode_t aether_zsh_umask(mode_t requested)
 }
 #endif
 #ifdef AEFD_DEVELOPMENT
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+int aether_zsh_graphical(void)
+{
+    return aefd_graphical_tty(&startup);
+}
+#endif
 static int interactive_shell(void)
 {
     return startup.identity.slot == 1

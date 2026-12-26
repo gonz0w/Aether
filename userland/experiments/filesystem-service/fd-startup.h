@@ -84,6 +84,16 @@ static inline int aefd_graphical_tty(const struct aefd_startup *boot)
            (boot->identity.slot == 2 || boot->identity.slot == 3) &&
            boot->context.mode_control == AEFD_MODE_CONTROL;
 }
+/* Called after the current session has resolved a valid descriptor. Zsh
+ * moves its controlling /dev/tty alias to a private duplex descriptor. */
+static inline int aefd_size_tty(const struct aefd_startup *boot,
+                                struct aefd_binding binding)
+{
+    return boot->context.mode_control == AEFD_MODE_CONTROL &&
+           ((binding.kind == AEFD_BIND_TERMINAL && binding.selector <= 2) ||
+            (binding.kind == AEFD_BIND_DUPLEX_TERMINAL && !binding.selector &&
+             aefd_graphical_tty(boot)));
+}
 #endif
 int64_t aefd_startup_start(struct aefd_startup *, aefd_native_call, void *,
                            struct aefd_startup_auxv);

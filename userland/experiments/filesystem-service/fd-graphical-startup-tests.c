@@ -39,13 +39,21 @@ int main(void)
         assert(!aefd_graphical_tty(&boot));
         boot.phase = 2;
         assert(aefd_graphical_tty(&boot));
+        struct aefd_binding tty = {AEFD_BIND_DUPLEX_TERMINAL, 0, 1, 1};
+        assert(aefd_size_tty(&boot, tty));
+        assert(!aefd_size_tty(&boot, (struct aefd_binding){AEFD_BIND_FILE, 0, 0, 0}));
+        tty.selector = 1;
+        assert(!aefd_size_tty(&boot, tty));
+        tty.selector = 0;
         boot.hash_role = 2;
+        assert(!aefd_size_tty(&boot, tty));
         assert(!aefd_graphical_tty(&boot));
         boot.hash_role = 1;
         boot.identity.slot = 4;
         assert(!aefd_graphical_tty(&boot));
         boot.identity.slot = slot;
         boot.context.mode_control = 0;
+        assert(!aefd_size_tty(&boot, tty));
         assert(!aefd_graphical_tty(&boot));
         p(raw, AEFD_FACTORY_OFFSET + 4,
           0); /* ordinary copied shell remains valid */

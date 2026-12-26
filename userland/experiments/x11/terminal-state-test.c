@@ -59,10 +59,25 @@ int main(void)
             bits |= terminal_font[ch - 32][y];
         assert(bits && !(bits & ~31U));
     }
+    unsigned geometry[2];
+    terminal_size(t, 42, 17);
+    assert(window_action(t, 20, 5, geometry) == REQUEST_SIZE);
+    assert(geometry[0] == 232 && geometry[1] == 139);
+    assert(t->cols == 42 && t->rows == 17); /* Wait for ConfigureNotify. */
+    terminal_size(t, 38, 15);
+    assert(window_action(t, 21, 5, geometry) == REQUEST_SIZE);
+    assert(geometry[0] == 256 && geometry[1] == 157);
+    assert(window_action(t, 25, 5, geometry) == CLOSE_WINDOW);
+    assert(window_action(t, 25, 4, geometry) == SEND_KEY);
+    assert(window_action(t, 25, 1, geometry) == SEND_KEY);
+    assert(window_action(t, 20, 0, geometry) == SEND_KEY);
+    assert(window_action(t, 38, 5, geometry) == SEND_KEY);
     terminal_size(t, 0, 0);
+    assert(window_action(t, 20, 5, geometry) == AT_LIMIT);
     assert(t->cols == 1 && t->rows == 1);
     terminal_byte(t, '!');
     terminal_size(t, 999, 999);
+    assert(window_action(t, 21, 5, geometry) == AT_LIMIT);
     assert(t->cols == TERM_COLS && t->rows == TERM_ROWS);
     for (unsigned i = 0; i < 13000; ++i)
         terminal_byte(t, 'a' + i % 26);
