@@ -369,6 +369,20 @@
   ],
   "coverage_cases": [
     {
+      "id": "ORIGINS-ACCOUNTING",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_restart_accounting(",
+      "clauses": ["#466 per-volume charges and restart"],
+      "oracle": "Require capacity on each volume and retain exact pre-dispatch charges across a process boundary.",
+      "forbidden": "Pool unrelated free space, reset allowances, overwrite uncertain charges or trust a stale record.",
+      "limits": "Disposable charge files, supplied checkpoint and modeled capacity. No native enforcement or power-loss qualification."
+    },
+    {
       "id": "ORIGINS-DISCONNECTED",
       "surface": "trust",
       "owner": "pkg-mgr maintainer",

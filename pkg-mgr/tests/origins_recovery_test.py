@@ -1,10 +1,16 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Offline acceptance examples for the proposed source consumer."""
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest import mock
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 
+from origins_recovery import Space, Volume, reserve, reopen
 from origins_recovery import Platform, Witness, reconcile, restore
 from origins_recovery import Checkpoint, Disk, Operation, Refused, Selection
 
@@ -391,5 +397,158 @@ class Disconnected(unittest.TestCase):
             restore(proof, new, self.platform, retired=True, replacement=('b', 'c'))
 
 
+class Accounting(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / 'charge'
+        self.op = charged_operation()
+        self.prior = self.op.state()
+        self.split = Space('cache', 'store', 'history', {
+            'cache': Volume(12, 2, 2), 'store': Volume(6, 1, 1),
+            'history': Volume(6, 2, 1)})
+
+    def test_volume_fit(self):
+        self.split.check(4)
+        for name, volume in self.split.volumes.items():
+            for free in (volume.free - 1, None, True, -1):
+                short = replace(self.split, volumes={
+                    **self.split.volumes, name: replace(volume, free=free)})
+                with self.assertRaisesRegex(Refused, 'space'):
+                    reserve(self.op, short, self.path, 'attempt')
+                self.assertEqual(self.op.state(), self.prior)
+                self.assertIsNone(self.op.inflight)
+                self.assertFalse(self.path.exists())
+        reserve(self.op, self.split, self.path, 'attempt')
+        self.assertEqual(self.op.state().retained, 4)
+        self.op.receive(b'data')
+        self.assertEqual(self.op.finish((12, 13)), 'inspection-only')
+
+    def test_shared_volume_and_retained(self):
+        shared = Space('v', 'v', 'v', {'v': Volume(17, 1, 1)})
+        with self.assertRaisesRegex(Refused, 'space'):
+            replace(shared, volumes={'v': Volume(16, 1, 1)}).check(4)
+        self.op.begin(10)
+        with self.assertRaisesRegex(Refused, 'short'):
+            self.op.receive(b'x')
+        # Net free already excludes the retained byte.
+        reserve(self.op, shared, self.path, 'attempt')
+        self.assertEqual(self.op.state().retained, 5)
+
+    def test_allocation_failure(self):
+        with mock.patch.object(Path, 'open', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                reserve(self.op, self.split, self.path, 'attempt')
+        self.assertFalse(self.path.exists())
+        self.assertIsNone(self.op.inflight)
+        self.assertEqual(self.op.state(), self.prior)
+
+    def test_failed_flush_and_duplicate(self):
+        with mock.patch('origins_recovery.os.fsync', side_effect=OSError('full')):
+            with self.assertRaises(OSError):
+                reserve(self.op, self.split, self.path, 'attempt')
+        original = self.path.read_bytes()
+        self.assertEqual(self.op.state(), self.prior)
+        self.assertIsNone(self.op.inflight)
+        with self.assertRaises(FileExistsError):
+            reserve(self.op, self.split, self.path, 'attempt')
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_directory_flush_failure(self):
+        with mock.patch('origins_recovery.os.fsync', side_effect=[None, OSError('full')]):
+            with self.assertRaises(OSError):
+                reserve(self.op, self.split, self.path, 'attempt')
+        self.assertTrue(self.path.exists())
+        self.assertEqual(self.op.state(), self.prior)
+        self.assertIsNone(self.op.inflight)
+        with self.assertRaises(Refused):
+            reopen(self.path, 'attempt', self.prior)
+
+    def test_restart_space_debt(self):
+        reserve(self.op, self.split, self.path, 'attempt')
+        current = self.op.state()
+        self.op.stop()
+        op = reopen(self.path, 'attempt', current)
+        retry = self.path.with_name('retry')
+        for name in ('cache', 'store', 'history'):
+            room = {'cache': Volume(20, 2, 2), 'store': Volume(10, 1, 1),
+                    'history': Volume(9, 2, 1)}
+            room[name] = replace(room[name], free=room[name].free - 1)
+            with self.assertRaisesRegex(Refused, 'space'):
+                reserve(op, replace(self.split, volumes=room), retry, 'attempt')
+            self.assertFalse(retry.exists())
+        with self.assertRaisesRegex(Refused, 'operation'):
+            reserve(op, self.split, retry, 'other')
+        with self.assertRaisesRegex(Refused, 'volume accounting'):
+            op.begin(100)
+        self.assertEqual(op.state(), current)
+
+    def test_restart_accounting(self):
+        reserve(self.op, self.split, self.path, 'attempt')
+        self.op.stop()
+        result = subprocess.run([sys.executable, '-B', __file__, '--reopen', str(self.path)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '2 4 4 0\n3 8 8 1\nretry limit\n')
+
+    def test_wrong_history(self):
+        with self.assertRaises(FileNotFoundError):
+            reopen(self.path, 'attempt', self.prior)
+        reserve(self.op, self.split, self.path, 'attempt')
+        state = self.op.state()
+        self.op.stop()
+        for name, expected in [('other', state), ('attempt', self.prior),
+                               ('attempt', replace(state, retained=0)),
+                               ('attempt', replace(state, generation=state.generation - 1)),
+                               ('attempt', replace(state, reserved=(('cache', 1),))),
+                               ('attempt', replace(state, payload=0))]:
+            with self.assertRaises(Refused):
+                reopen(self.path, name, expected)
+        data = self.path.read_bytes()
+        for bad in (b'', data[:-1], data + b'x', b'?' + data[1:]):
+            self.path.write_bytes(bad)
+            with self.assertRaises(Refused):
+                reopen(self.path, 'attempt', state)
+            self.assertEqual(self.path.read_bytes(), bad)
+
+
+def charged_operation():
+    disk = Disk()
+    ref = (sha256(b'data').hexdigest(), 4)
+    op = Operation(disk, Checkpoint(), Selection(7, b'meta', (ref,), 20))
+    op.metadata(b'meta', (11, 12))
+    return op
+
+
+def restart_reader(path, scratch):
+    # Independently reconstruct the expected charge, never from the backup.
+    oracle = charged_operation()
+    oracle.begin(10)
+    expected = replace(oracle.state(), attempt='attempt',
+                       reserved=(('cache', 8), ('history', 3), ('store', 4)))
+    oracle.stop()
+    op = reopen(path, 'attempt', expected)
+    state = op.state()
+    print(state.requests, state.payload, state.retained, state.retries)
+    space = Space('cache', 'store', 'history', {
+        'cache': Volume(20, 2, 2), 'store': Volume(10, 1, 1),
+        'history': Volume(9, 2, 1)})
+    next_path = scratch / 'retry'
+    reserve(op, space, next_path, 'attempt')
+    state = op.state()
+    op.stop()
+    op = reopen(next_path, 'attempt', state)
+    state = op.state()
+    print(state.requests, state.payload, state.retained, state.retries)
+    try:
+        reserve(op, space, scratch / 'excess', 'attempt')
+    except Refused as error:
+        print(error)
+
+
 if __name__ == '__main__':
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == '--reopen':
+        with tempfile.TemporaryDirectory() as scratch:
+            restart_reader(Path(sys.argv[2]), Path(scratch))
+    else:
+        unittest.main()
