@@ -3,6 +3,13 @@
 # Fresh graphical shells get their own canonical PTY and conservative renderer.
 if [[ $TERM == dumb ]]; then
     unsetopt zle
+    # Treat the preference as data. Only a fixed prompt may be expanded.
+    if [[ -f /home/desktop-prompt ]] &&
+        IFS= read -r _aether_prompt < /home/desktop-prompt &&
+        [[ $_aether_prompt == workdir ]]; then
+        PS1='[%/] Zsh> '
+    fi
+    unset _aether_prompt
 fi
 _aether_desktop_prompt() {
     local desktop_state

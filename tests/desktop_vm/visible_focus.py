@@ -2,6 +2,7 @@
 """Input guard for the pinned 320x240, two-window FVWM session."""
 
 PROMPT = 'AETHER-ZSH>'
+WORKDIR_PROMPT = '[/home] Zsh>'
 # Stay on exposed client strips, clear of both prompts and the overlap.
 POINTS = ((200, 30), (200, 208))
 
@@ -23,10 +24,10 @@ def raised(rgb, lower):
     return True
 
 
-def cursor_row(rgb, lower, typed):
-    # Each prompt is twelve columns including its trailing space. Require
-    # the live underline at its end so an older command cannot unlock input.
-    x = (29 if lower else 9) + 6 * (12 + typed)
+def cursor_row(rgb, lower, typed, prompt=PROMPT):
+    # Include the trailing space. Require the live underline at the
+    # prompt end so an older command cannot unlock input.
+    x = (29 if lower else 9) + 6 * (len(prompt) + 1 + typed)
     for y in range(65 if lower else 25, 216 if lower else 176, 9):
         offset = 3 * ((60 + 2 * (y + 7)) * 800 + 80 + 2 * x)
         if rgb[offset:offset + 30] == b'\xd9\xbf\x73' * 10:
@@ -34,21 +35,21 @@ def cursor_row(rgb, lower, typed):
     return None
 
 
-def enter(lower, line, *, click, wait_frame, keys, locate):
+def enter(lower, line, *, click, wait_frame, keys, locate, prompt=PROMPT):
     """Never send a command tail or Return until the target echoed its prefix."""
     click(*POINTS[lower])
     x = 29 if lower else 9
 
     def ready(rgb):
-        y = cursor_row(rgb, lower, 0)
-        return y is not None and raised(rgb, lower) and locate(rgb, PROMPT, lower, (x, y))
+        y = cursor_row(rgb, lower, 0, prompt)
+        return y is not None and raised(rgb, lower) and locate(rgb, prompt, lower, (x, y))
 
     pos = wait_frame('raised', ready)
     keys(line[0])
 
     def echoed(rgb):
-        return (raised(rgb, lower) and cursor_row(rgb, lower, 1) == pos[1]
-                and locate(rgb, PROMPT + ' ' + line[0], lower, pos))
+        return (raised(rgb, lower) and cursor_row(rgb, lower, 1, prompt) == pos[1]
+                and locate(rgb, prompt + ' ' + line[0], lower, pos))
 
     wait_frame('first key', echoed)
     keys(line[1:] + '\n')

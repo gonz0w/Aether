@@ -186,6 +186,25 @@ class VisibleFocus(unittest.TestCase):
                 keys=sent.append, locate=locate)
             self.assertEqual(sent, ['p', 'rint ok\n'])
 
+    def test_workdir_prompt_requires_its_own_cursor_and_first_key(self):
+        for lower, row in [(False, 25), (True, 65)]:
+            sent = []
+            target = (29 if lower else 9, row)
+
+            def locate(rgb, word, pane, at):
+                self.assertEqual((pane, at), (lower, target))
+                self.assertEqual(word, '[/home] Zsh> /' if sent else '[/home] Zsh>')
+                return at
+
+            def wait_frame(label, predicate):
+                self.assertFalse(predicate(self.frame(lower, len(sent), row)))
+                return predicate(self.frame(lower, 1 + len(sent), row))
+
+            focus.enter(lower, '/pkg/bytecount', click=lambda x, y: None,
+                        wait_frame=wait_frame, keys=sent.append, locate=locate,
+                        prompt=focus.WORKDIR_PROMPT)
+            self.assertEqual(sent, ['/', 'pkg/bytecount\n'])
+
     def test_partial_repaint_is_not_a_raise(self):
         cleared = bytes.fromhex('211e19') * (800 * 600)
         for lower in (False, True):
