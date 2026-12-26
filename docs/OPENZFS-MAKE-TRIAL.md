@@ -1,6 +1,6 @@
 # Measuring OpenZFS costs for Make
 
-**Design only. Do not start a guest.** [Issue #488](https://github.com/gonz0w/Aether/issues/488)
+**Offline tests only. Do not start a guest.** [Issue #488](https://github.com/gonz0w/Aether/issues/488)
 asks how much storage, memory, I/O and time the existing package path
 uses before adding a reservation. Keep native holds disabled. The
 [assessment](OPENZFS-PACKAGE-SPACE.md) predicts logical work. The current
@@ -108,6 +108,40 @@ add work outside the stage. A sync wait need not equal one device flush.
 Time assignment, commit, sync wait and context reopen separately. With
 seven prior attempts only 89 remain. The 90-attempt preflight must refuse
 before create even for fixed Make. Check that case offline only.
+
+## Offline measurements
+
+Run the [reservation tests](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
+for [#491](https://github.com/gonz0w/Aether/issues/491). The
+[observer](../tests/make_measurement.rs) samples the model's create, write
+and rename transitions and checks the retained charge after restart.
+It covers the Make stage of boot 3 and one cold pass in boot 4.
+The first two boots, package media and actual OpenZFS code are absent.
+
+Each mutation contributes a progress sample and a sync sample. Three
+passes contribute one record per chunk. Nine more cover baseline, reopen,
+launch and both shutdown sequences. The host fixture buffers 423 records
+for fixed Make or 443 for configurable Make, at most 256 bytes each.
+The checker consumes one record at a time and returns a report of at most
+512 bytes only after the final export and end of input. These host bounds
+exclude container and stack overhead.
+
+The fixture supplies synthetic space and memory snapshots, synchronous
+device deltas, read lengths, writer state and millisecond ticks starting
+anew on each boot. The stage ledger travels with the charge across restart.
+Check shared backing once per sample, peak growth above baseline through
+export, minimum adjusted space, mutation-to-sync time, fence-to-drain
+time and reopen through the final cold read. Keep stage, late and cold
+device totals separate from logical reads. Any provider error or lost
+coverage must set the invalid flag. Test missing, repeated and stale
+records at every position, including the final export.
+
+A passing report establishes accounting for these inputs only. The model
+cannot observe allocator events between samples, separate transaction
+groups, measure per-worker stacks or prove that every writer stopped.
+Native work still needs the observation points above, including independent
+device completion tracking, whole-boot totals and linked resource fits.
+Do not use fixture values to size a reservation.
 
 ## Decision gates
 
