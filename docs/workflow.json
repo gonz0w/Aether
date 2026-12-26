@@ -614,6 +614,16 @@
   },
   "test_groups": [
     {
+      "id": "HOST-IPC-326",
+      "reference": "docs/DEVELOPMENT.md",
+      "owner": "Kernel",
+      "budget_seconds": 60,
+      "command": "zig test kernel/host_ipc_bench.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global && zig test kernel/lifetime.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
+      "invariants": "Fixed local grants, FIFO and refusal checks, frame preservation and no guest changes.",
+      "oracle": "Both test roots pass. Report raw awake-clock batch distributions with control, operation counts and retries.",
+      "gaps": "Host models only. Native scheduling, register restore, page cleanup and the #325 guest baseline remain separate."
+    },
+    {
       "id": "HOST-FS-MEMORY-327-328",
       "reference": "docs/DEVELOPMENT.md",
       "owner": "Filesystem service, kernel and sys-init",

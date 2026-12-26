@@ -290,6 +290,41 @@ legacy-profile gap, and [issue4](https://github.com/gonz0w/Aether/issues/4) owns
 any later native qualification after a fresh exact disposition.
 
 
+### Local IPC and scheduling on the host
+
+Run the standalone [Zig test](../kernel/host_ipc_bench.zig) for the host
+portion of [#326](https://github.com/gonz0w/Aether/issues/326) with Zig 0.16.0.
+Neither command builds an image or starts QEMU.
+
+```sh
+zig test kernel/host_ipc_bench.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+zig test kernel/lifetime.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+```
+
+Record the revision, compiler, host architecture, build mode and reported
+awake clock resolution. Each case warms up once, then times 31 batches of
+4096 operations. Keep all batches and report min, median and max in ns per
+batch. The loop control includes both clock reads and a compiler barrier.
+Do not subtract it. Other cases include their checks and the round trip
+adds barriers to keep queued words observable. Individual latencies below
+clock resolution cannot be inferred from the batch distribution.
+
+- Lookup calls `Owner.require` for a live send grant.
+- A round trip delivers 0x1234 and returns 0x5678 through two independent
+  [M2 FIFO](../.planning/M2-CAPABILITIES.md) instances with reversed holders.
+  Each leg checks its received word. The host supplies the reverse route.
+  The boot fixture still has one endpoint and one direction.
+- A handoff advances a progress register, saves a [frame](../kernel/arch/x86_64/context.zig),
+  uses `RunQueue.next` to alternate tasks 6 and 7 and copies the selected
+  frame. Distinct values check every saved field. This excludes interrupt
+  delivery, CR3 changes, hardware register restore and user execution.
+
+Expected refusals and FIFO wrap are separate untimed tests. Reject the run
+on any test failure, preserve failures separately and never retry a failed
+operation in the sample. Check the lifetime model separately. It covers
+the clearing gate only. Actual unmapping, page zeroing, register preservation
+and native timings need guest evidence. No guest interface changes here.
+
 ### Small files and application memory on the host
 
 These checks support [#327](https://github.com/gonz0w/Aether/issues/327)
