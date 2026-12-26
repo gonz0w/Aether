@@ -146,6 +146,32 @@ Do not use fixture values to size a reservation.
 See the [native counter assessment](OPENZFS-MAKE-COUNTERS.md) for the
 selected hooks, resource limits and gaps in both profiles.
 
+### Shared group evidence
+
+The [#507 tests](https://github.com/gonz0w/Aether/issues/507) pair each
+Make mutation with a matching sync target. Targets must increase across
+mutations. Gaps are allowed. Only sync carries evidence about other
+contributors. The fixture adds no records and retains the size limits
+above. Run the [host suite](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests).
+
+For each sync, add one synthetic 4096-byte write to the existing 8192-byte
+pool write. Rotate through home, another install, internal work and an
+unknown contributor. Then repeat with every contributor unknown. Both
+traces must show the same pool traffic, including one flush per group.
+The extra writes model activity outside the selected service ledger.
+An extra charged service attempt invalidates the clean trial.
+
+| Profile | Make mutations | Make staged bytes | Pool writes during stage | Pool bytes written during stage |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed | 84 | 333141 | 168 | 1032192 |
+| Configurable | 88 | 352192 | 176 | 1081344 |
+
+Count known shared groups and groups with unknown contributors separately.
+Even when no companion is observed, report physical traffic only at pool
+scope. Missing device coverage invalidates the entire report even when
+submitted and completed totals agree. The coverage flag is a synthetic
+input. It cannot prove native coverage or authorize settlement.
+
 ## Decision gates
 
 - **Before scheduling**, bind source and observer revisions, OpenZFS pin,

@@ -279,8 +279,8 @@ a clean window measures the whole workload through drain and export.
 Do not use it to release a reservation or promise a worst-case bound.
 Follow the [restart decisions](PACKAGE-SPACE.md#restart-decisions).
 
-The [eight host tests](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
+The [ten host tests](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
 exercise synthetic admission, competing writers, recovery and missing or
 replayed observations. The [bulk fixture](../tests/test_openzfs_fs_bulk.py)
-checks serial separation. The shared-group cases above are source-based
-reasoning. Neither fixture enumerates native contributors.
+checks serial separation. The [shared group tests](OPENZFS-MAKE-TRIAL.md#shared-group-evidence)
+supply synthetic contributors. Neither fixture enumerates native contributors.
