@@ -29,6 +29,15 @@ same image. Develop the [application runtime](#production-application-runtime)
 alongside Cam’s [Go](https://github.com/gonz0w/Aether/issues/411) and
 [X.Org](https://github.com/gonz0w/Aether/issues/247) ports.
 
+For [headless development](https://github.com/gonz0w/Aether/issues/417),
+rebuild a desktop component against a known Aether image. Check the X11
+and Go clients over their separate [local connections](https://github.com/gonz0w/Aether/issues/415),
+collect logs and shut down the session. This lets developers test a change
+before they have a working display or keyboard. R1 still requires a visible
+session with keyboard and pointer input.
+
+Use the [desktop package manifest](https://github.com/gonz0w/aether-desktop/issues/52)
+to check the installed programs, modules, fonts and configuration.
 The package manager installs the desktop. sys-init starts and supervises the
 session separately. X.Org presents through the [display and input service](https://github.com/gonz0w/Aether/issues/249).
 The FVWM-based desktop manages windows and isolated modules. In the
@@ -77,10 +86,18 @@ selected inputs and a way to return a proposal. Show the change, let the
 person pause, reject or take over, and recheck the target and grant when
 applying it. Record completed, refused and uncertain effects across restart.
 
-Use that pattern for a file edit and package plan. An offline recipe needs
-fresh permission on each run. Test manual recovery with all agents disabled.
-Evaluate isolated builds and optional model providers separately. These
-design priorities add no provider, network, snapshot or AI requirement to R1.
+In the [Alpine lakes comparison](https://github.com/gonz0w/aether-desktop/issues/455),
+Aether Desktop owns the interaction design. Aether services enforce the
+limits on the [helper](https://github.com/gonz0w/Aether/issues/400) and
+[check the person’s decision](https://github.com/gonz0w/Aether/issues/401)
+before applying a change. Test [taking over](https://github.com/gonz0w/Aether/issues/402)
+during a file edit and while reviewing a package plan. With agents disabled,
+finish by hand and [reuse the saved steps](https://github.com/gonz0w/Aether/issues/403)
+offline. Ask for fresh permission on each run.
+
+Evaluate [optional providers](https://github.com/gonz0w/Aether/issues/404)
+and [isolated builds](https://github.com/gonz0w/Aether/issues/405) separately.
+These design priorities add no provider, network, snapshot or AI requirement to R1.
 
 ## Filesystem service lifetime acceptance — 2026-10-20
 
