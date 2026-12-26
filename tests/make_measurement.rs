@@ -38,6 +38,128 @@ struct Io {
     flushes: u64,
 }
 
+// One serialized pool queue. Package reads use a separate driver and never
+// supply a pool completion. The wide sequence survives a u16 ring wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Read,
+    Write,
+    Flush,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Request {
+    key: Key,
+    ordinal: usize,
+    sequence: u64,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Device {
+    PackageRead,
+    Submit(Request),
+    Complete {
+        request: Request,
+        used: u16,
+        descriptor: u32,
+        status: u8,
+        length: u32,
+    },
+}
+
+const MAX_REQUESTS: u64 = 25;
+
+fn account(
+    key: Key,
+    ordinal: usize,
+    start: u64,
+    end: u64,
+    events: impl Iterator<Item = Device>,
+) -> Option<(Io, Io)> {
+    // Largest synthetic interval is 24 sectors plus one flush. Allow the
+    // larger package snapshot as well, without buffering a device trace.
+    if end == u64::MAX || end.checked_sub(start)? > MAX_REQUESTS {
+        return None;
+    }
+    let mut pending = None;
+    let mut sequence = start;
+    let mut submitted = Io::default();
+    let mut completed = Io::default();
+    for (index, event) in events.enumerate() {
+        if index >= 688 + 2 * MAX_REQUESTS as usize {
+            return None;
+        }
+        match event {
+            Device::PackageRead => continue,
+            Device::Submit(r) => {
+                if pending.is_some()
+                    || r.key != key
+                    || r.ordinal != ordinal
+                    || r.sequence != sequence
+                    || sequence >= end
+                {
+                    return None;
+                }
+                submitted.count(r.kind);
+                pending = Some(r);
+            }
+            Device::Complete {
+                request,
+                used,
+                descriptor,
+                status,
+                length,
+            } => {
+                if pending.take() != Some(request)
+                    || used != (sequence as u16).wrapping_add(1)
+                    || descriptor != 0
+                    || status != 0
+                    || length != if request.kind == Kind::Read { 513 } else { 1 }
+                {
+                    return None;
+                }
+                completed.count(request.kind);
+                sequence += 1;
+            }
+        }
+    }
+    (pending.is_none() && sequence == end).then_some((submitted, completed))
+}
+
+impl Io {
+    // At most 25 requests per fixture interval.
+    fn count(&mut self, kind: Kind) {
+        match kind {
+            Kind::Read => {
+                self.reads += 1;
+                self.read_bytes += 512;
+            }
+            Kind::Write => {
+                self.writes += 1;
+                self.write_bytes += 512;
+            }
+            Kind::Flush => self.flushes += 1,
+        }
+    }
+}
+
+fn pair(request: Request) -> [Device; 2] {
+    [
+        Device::Submit(request),
+        Device::Complete {
+            request,
+            used: (request.sequence + 1) as u16,
+            descriptor: 0,
+            status: 0,
+            length: match request.kind {
+                Kind::Read => 513,
+                _ => 1,
+            },
+        },
+    ]
+}
+
 // Synthetic observations of other work in a group, never proof of exclusivity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Companion {
@@ -64,6 +186,7 @@ struct Sample {
     event: Event,
     group: Group,
     device_covered: bool,
+    device_end: u64,
     tick_ms: u64,
     allocated: u64,
     available: u64,
@@ -107,10 +230,8 @@ const _: () = assert!(size_of::<Sample>() <= 256 && size_of::<Report>() <= 512);
 
 impl Io {
     fn add(&mut self, delta: Self) -> Option<()> {
-        if (delta.reads == 0) != (delta.read_bytes == 0)
-            || (delta.writes == 0) != (delta.write_bytes == 0)
-            || delta.reads > delta.read_bytes
-            || delta.writes > delta.write_bytes
+        if delta.reads.checked_mul(512)? != delta.read_bytes
+            || delta.writes.checked_mul(512)? != delta.write_bytes
         {
             return None;
         }
@@ -160,6 +281,7 @@ fn measure(
     let mut baseline = 0;
     let mut attempts = prior;
     for (boot, key) in keys.into_iter().enumerate() {
+        let mut device_start = 0u64;
         let mut last_target = 0;
         let mut previous = 0;
         let mut closed = false;
@@ -210,6 +332,18 @@ fn measure(
             {
                 return None;
             }
+            let requests = s
+                .completed
+                .reads
+                .checked_add(s.completed.writes)?
+                .checked_add(s.completed.flushes)?;
+            if requests > MAX_REQUESTS
+                || s.device_end == u64::MAX
+                || s.device_end.checked_sub(device_start)? != requests
+            {
+                return None;
+            }
+            device_start = s.device_end;
             io.add(s.completed)?;
             let backing = (s.owner - s.shared).checked_add(s.service)?;
             if backing == u64::MAX {
@@ -283,6 +417,10 @@ fn measure(
 // Synthetic provider. Use the model's committed byte deltas, including the
 // short fixed tail. Deliberately return memory and transient space before export.
 fn fixture(profile: development_space::Profile, size: u64) -> ([Key; 2], Vec<Sample>) {
+    trace(profile, size, false)
+}
+
+fn trace(profile: development_space::Profile, size: u64, shared: bool) -> ([Key; 2], Vec<Sample>) {
     use Event::*;
     let mut live = Gate::new(FLOOR + OTHER + size + EXTRA, 6);
     assert!(live.reserve(profile, 1));
@@ -299,33 +437,48 @@ fn fixture(profile: development_space::Profile, size: u64) -> ([Key; 2], Vec<Sam
     };
     let mut samples = Vec::with_capacity(MAX_RECORDS);
     let mut now = 0;
+    let mut device_start = 0;
     let mut emit = |key: Key, event: Event, state: super::Charge| {
         assert!(samples.len() < MAX_RECORDS);
         if event == Reopen {
             now = 0;
+            device_start = 0;
         }
         now += if event == Drain { 7 } else { 1 };
         let dirty = matches!(event, Create | Write(_) | Rename);
         let allocated = 8192 + state.spent + if dirty { 2048 } else { 0 };
-        let io = match event {
-            Sync => Io {
-                writes: 1,
-                write_bytes: 8192,
-                flushes: 1,
-                ..Io::default()
-            },
-            Cold(_) => Io {
-                reads: 1,
-                read_bytes: 4096,
-                ..Io::default()
-            },
-            Export => Io {
-                writes: 1,
-                write_bytes: 512,
-                ..Io::default()
-            },
-            _ => Io::default(),
+        let ordinal = samples.len() + 1;
+        let (kind, sectors, flush) = match event {
+            Sync => (Kind::Write, if shared { 24 } else { 16 }, true),
+            Cold(_) => (Kind::Read, 8, false),
+            Export => (Kind::Write, 1, false),
+            _ => (Kind::Read, 0, false),
         };
+        let intake = if event != Baseline {
+            0
+        } else if size == 333141 {
+            651
+        } else {
+            688
+        };
+        let device_end = device_start + sectors + u64::from(flush);
+        let events = std::iter::repeat_n(Device::PackageRead, intake).chain(
+            (device_start..device_end).flat_map(|sequence| {
+                pair(Request {
+                    key,
+                    ordinal,
+                    sequence,
+                    kind: if sequence == device_start + sectors {
+                        Kind::Flush
+                    } else {
+                        kind
+                    },
+                })
+            }),
+        );
+        let (submitted, completed) =
+            account(key, ordinal, device_start, device_end, events).unwrap();
+        device_start = device_end;
         // Leave gaps between targets. A TXG number is not a mutation count.
         let target = 2 * state.attempts;
         let group = match event {
@@ -337,7 +490,7 @@ fn fixture(profile: development_space::Profile, size: u64) -> ([Key; 2], Vec<Sam
             group,
             device_covered: true,
             key,
-            ordinal: samples.len() + 1,
+            ordinal,
             attempts: state.attempts,
             event,
             tick_ms: now,
@@ -346,8 +499,9 @@ fn fixture(profile: development_space::Profile, size: u64) -> ([Key; 2], Vec<Sam
             owner: if dirty { 8192 } else { 4096 },
             service: if dirty { 4096 } else { 6144 },
             shared: 1024,
-            submitted: io,
-            completed: io,
+            submitted,
+            completed,
+            device_end,
             outstanding: u64::from(event == Fence),
             fenced: matches!(event, Fence | Drain | Export),
             invalid: false,
@@ -407,6 +561,8 @@ fn observed_costs() {
         assert_eq!(r.peak_growth, size + 2 + 2048);
         assert_eq!(r.minimum_available, POOL - 8192 - r.peak_growth - 1024);
         assert_eq!(r.peak_backing, 11264);
+        assert_eq!(r.pool.writes, 16 * r.mutations);
+        assert_eq!(r.cold.reads, 8 * writes);
         assert_eq!(r.pool.write_bytes, 8192 * r.mutations);
         assert_eq!(r.pool.flushes, r.mutations);
         assert_eq!(r.pool.reads, 0);
@@ -467,6 +623,16 @@ fn reject_bad_counters_timing_and_cleanup() {
         corrupt(Create, |s| s.attempts += 1);
         corrupt(Create, |s| s.allocated = u64::MAX);
         corrupt(Sync, |s| s.submitted.writes = 0);
+        corrupt(Sync, |s| s.device_end -= 1);
+        corrupt(Sync, |s| {
+            s.completed.writes -= 1;
+            s.completed.write_bytes -= 512;
+            s.submitted = s.completed;
+        });
+        corrupt(Cold(4096), |s| {
+            s.completed.read_bytes -= 1;
+            s.submitted = s.completed;
+        });
         corrupt(Sync, |s| {
             s.completed.flushes = u64::MAX;
             s.submitted = s.completed;
@@ -502,8 +668,9 @@ fn reject_bad_counters_timing_and_cleanup() {
 fn shared_groups_count_pool_activity_once() {
     use Companion::*;
     for ((profile, size), mutations) in PROFILES.into_iter().zip([84, 88]) {
-        let (keys, mut records) = fixture(profile, size);
-        let mut expected = measure(records.iter().copied(), keys, size, 6).unwrap();
+        let (keys, base) = fixture(profile, size);
+        let mut expected = measure(base.into_iter(), keys, size, 6).unwrap();
+        let (keys, mut records) = trace(profile, size, true);
         // Add pool traffic outside this service's attempt ledger. Include
         // create and rename, plus full and short writes in the same trace.
         let mut index = 0;
@@ -511,16 +678,13 @@ fn shared_groups_count_pool_activity_once() {
             if let Group::Synced(target, _) = s.group {
                 let companion = [Home, OtherInstall, Internal, Unknown][index % 4];
                 s.group = Group::Synced(target, companion);
-                s.completed.writes += 1;
-                s.completed.write_bytes += 4096;
-                s.submitted = s.completed;
                 index += 1;
             }
         }
         assert_eq!(index as u64, mutations);
         expected.shared_groups = mutations * 3 / 4;
         expected.unknown_groups = mutations / 4;
-        expected.pool.writes = 2 * mutations;
+        expected.pool.writes = 24 * mutations;
         expected.pool.write_bytes = (8192 + 4096) * mutations;
         assert_eq!(
             measure(records.iter().copied(), keys, size, 6).unwrap(),
@@ -586,6 +750,124 @@ fn reject_inconsistent_group_evidence() {
             records[i].device_covered = false;
             assert!(measure(records.iter().copied(), keys, size, 6).is_none());
             records[i] = original;
+        }
+    }
+}
+
+#[test]
+fn pool_queue_wrap_and_media_separation() {
+    for (profile, size) in PROFILES {
+        let (keys, _) = fixture(profile, size);
+        let key = keys[0];
+        let start = 65534;
+        let trace = [Kind::Read, Kind::Write, Kind::Flush]
+            .into_iter()
+            .enumerate()
+            .flat_map(|(i, kind)| {
+                pair(Request {
+                    key,
+                    ordinal: 3,
+                    sequence: start + i as u64,
+                    kind,
+                })
+            })
+            .flat_map(|e| [e, Device::PackageRead]);
+        let expected = Io {
+            reads: 1,
+            read_bytes: 512,
+            writes: 1,
+            write_bytes: 512,
+            flushes: 1,
+        };
+        assert_eq!(
+            account(key, 3, start, start + 3, trace),
+            Some((expected, expected))
+        );
+    }
+}
+
+#[test]
+fn reject_broken_pool_queue() {
+    use Device::*;
+    for (profile, size) in PROFILES {
+        let (keys, _) = fixture(profile, size);
+        let key = keys[0];
+        for kind in [Kind::Read, Kind::Write, Kind::Flush] {
+            let r = Request {
+                key,
+                ordinal: 3,
+                sequence: 7,
+                kind,
+            };
+            let [submit, done] = pair(r);
+            let bad = |events: &[Device]| {
+                assert!(account(key, 3, 7, 8, events.iter().copied()).is_none())
+            };
+            bad(&[]);
+            bad(&[PackageRead]);
+            bad(&[submit]);
+            let other_kind = if kind == Kind::Read {
+                Kind::Write
+            } else {
+                Kind::Read
+            };
+            bad(&[
+                submit,
+                pair(Request {
+                    kind: other_kind,
+                    ..r
+                })[1],
+            ]);
+            assert!(account(key, 3, 7, 9, [submit, done].into_iter()).is_none());
+            assert!(account(key, 3, 7, 7, std::iter::repeat_n(PackageRead, 739)).is_none());
+            bad(&[done, submit]);
+            bad(&[submit, submit, done]);
+            let next = pair(Request { sequence: 8, ..r });
+            // Keep the total number of events correct while reversing pairs.
+            assert!(account(key, 3, 7, 9, next.into_iter().chain([submit, done])).is_none());
+            assert!(account(key, 3, 7, 9, [submit, done, submit, done].into_iter()).is_none());
+            bad(&[submit, done, done]);
+            bad(&[submit, done, submit, done]);
+            for other in [
+                Request { key: keys[1], ..r },
+                Request {
+                    key: Key {
+                        generation: key.generation - 1,
+                        ..key
+                    },
+                    ..r
+                },
+                Request {
+                    key: Key {
+                        operation: key.operation + 1,
+                        ..key
+                    },
+                    ..r
+                },
+                Request { ordinal: 4, ..r },
+                Request {
+                    sequence: 7 + 65536,
+                    ..r
+                },
+            ] {
+                bad(&pair(other));
+                bad(&[submit, pair(other)[1]]);
+            }
+            for (used, descriptor, status, length) in
+                [(7, 0, 0, 0), (8, 1, 0, 0), (8, 0, 1, 0), (8, 0, 0, 1)]
+            {
+                let expected = if kind == Kind::Read { 513 } else { 1 };
+                bad(&[
+                    submit,
+                    Complete {
+                        request: r,
+                        used,
+                        descriptor,
+                        status,
+                        length: expected - length,
+                    },
+                ]);
+            }
         }
     }
 }

@@ -154,23 +154,54 @@ mutations. Gaps are allowed. Only sync carries evidence about other
 contributors. The fixture adds no records and retains the size limits
 above. Run the [host suite](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests).
 
-For each sync, add one synthetic 4096-byte write to the existing 8192-byte
-pool write. Rotate through home, another install, internal work and an
+For each sync, add eight synthetic sectors to the existing sixteen
+pool write sectors. Rotate through home, another install, internal work and an
 unknown contributor. Then repeat with every contributor unknown. Both
 traces must show the same pool traffic, including one flush per group.
 The extra writes model activity outside the selected service ledger.
 An extra charged service attempt invalidates the clean trial.
 
-| Profile | Make mutations | Make staged bytes | Pool writes during stage | Pool bytes written during stage |
+| Profile | Make mutations | Make staged bytes | Pool sectors written during stage | Pool bytes written during stage |
 | --- | ---: | ---: | ---: | ---: |
-| Fixed | 84 | 333141 | 168 | 1032192 |
-| Configurable | 88 | 352192 | 176 | 1081344 |
+| Fixed | 84 | 333141 | 2016 | 1032192 |
+| Configurable | 88 | 352192 | 2112 | 1081344 |
 
 Count known shared groups and groups with unknown contributors separately.
 Even when no companion is observed, report physical traffic only at pool
 scope. Missing device coverage invalidates the entire report even when
 submitted and completed totals agree. The coverage flag is a synthetic
 input. It cannot prove native coverage or authorize settlement.
+
+### Writable queue evidence
+
+For [#511](https://github.com/gonz0w/Aether/issues/511), follow the
+[development kernel](../kernel/arch/x86_64/native_c.zig) from
+`initializeWithPackage` to `blockOperation`. The
+[device selection](../kernel/arch/x86_64/package_block.zig) separates
+the writable pool in slot 5 from optional package intake in slot 6.
+The [pool queue](../kernel/arch/x86_64/block.zig) publishes the available
+index before notification. Count submission at publication. Match the
+next used index, descriptor head zero and successful status before
+counting completion. The host test also requires a used length of 513 for
+reads and 1 for writes and flushes, including status. The ordinary
+development request path lacks this extra check. The separate claim
+wrapper checks length.
+
+The host fixture streams one pending request at a time. Bind the request
+to the expected key, sample ordinal, operation kind and full sequence.
+Only the ring index wraps at 16 bits. Match each interval against supplied
+start and end counts and check continuity from zero on each modeled boot.
+Missing a whole pair must fail even if the remaining totals agree. The
+fixture supplies synthetic boundaries and device roles. It cannot detect
+a source that omits traffic from both the trace and its boundaries.
+
+Count 512 payload bytes per read or write and zero per flush. Each cold
+chunk models eight reads even for a short logical tail. Each export adds
+one separate sector write. Ignore the 651 fixed or 688 configurable
+package reads. Limit each synthetic interval to 25 pool requests and
+738 input events including package markers. These bounds cover the
+largest shared sync and package snapshot without storing an event log.
+They do not set native limits.
 
 ## Decision gates
 
