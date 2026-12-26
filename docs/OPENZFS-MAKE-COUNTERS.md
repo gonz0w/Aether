@@ -126,13 +126,43 @@ padding and says nothing about stack or linked fit. Even the offline
 report ceiling of 512 bytes would leave only 84 bytes there. Do not copy
 the host representation, allocate a trace buffer or alter the failure path.
 
-First exercise the generated bulk retirement body offline. Under the
-existing exclusive gate, reuse the existing successful retirement count and add
-staged bytes and checked phase totals before `pool_record_clear`. Use
-checked arithmetic and reject overflow before accepting a result. Test
-zero-byte namespace work, final writes of 1365 and 4032 bytes, stale targets, partial
-completion, failed sync and record reuse. Include all added storage in
-the assertion. Keep provider totals separate from Make attribution until
-operation identity is available. Require separate review of any native
-output path and fresh fits before linking a trial. No execution authority
-follows from this assessment.
+### Offline retirement totals
+
+For [#497](https://github.com/gonz0w/Aether/issues/497), the
+[bulk host test](../tests/test_openzfs_fs_bulk.py) inserts a call only
+in its temporary rendering of the generated retirement body. The
+[fixture](../tests/fixtures/openzfs_pool_lifetime.c) keeps eight 64-bit
+totals under the existing exclusive gate. One counts staged bytes.
+Each of the seven roots counts provided write bytes or flush operations
+according to its type. Keep the existing completion count. The phase
+totals describe synthetic provider work, independent of package length.
+
+After all existing checks, compute a successor before clearing the TXG
+record. Overflow marks the observer failed and leaves the previous
+totals and current record intact. The 64 added bytes bring the assertion
+to 7660 of 8192 bytes in the host fixture and x86-64 declaration check.
+The 532-byte difference excludes the temporary successor on the stack,
+code and alignment. The native build still selects the original observer.
+
+Use Python 3.14.7, Clang 21.1.8 and the host SDK from the
+[development prerequisites](DEVELOPMENT.md#source-conventions).
+The existing harness reads `zio.c`, `vdev_file.c`, `dmu_tx.c` and
+`spa_misc.c` from the [pinned OpenZFS source](OPENZFS-PACKAGE-SPACE.md#what-the-pinned-allocator-provides)
+under `.deps/native-current/baseline/source/zfs-<revision>/module/zfs`.
+Run from the repository root.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_openzfs_fs_bulk.py -v
+```
+
+Expect 84 successful retirements and 333141 staged bytes for fixed Make,
+88 and 352192 for configurable Make. Each sequence includes zero-byte
+create and rename. The final writes are 1365 and 4032 bytes respectively.
+Each synthetic transaction supplies one 512-byte write per write root and
+one flush per flush root. The test checks totals after every retirement.
+Failed sync, stale or repeated targets, partial writes, busy state and
+overflow in each new counter must yield no successful summary.
+
+This tests provider accounting with synthetic assignment and waits.
+There is no package identity in these counters. Require operation binding,
+separate review of any native output path and fresh fits before a trial.
