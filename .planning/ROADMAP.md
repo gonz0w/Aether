@@ -29,6 +29,15 @@ same image. Develop the [application runtime](#production-application-runtime)
 alongside Cam’s [Go](https://github.com/gonz0w/Aether/issues/411) and
 [X.Org](https://github.com/gonz0w/Aether/issues/247) ports.
 
+For [headless development](https://github.com/gonz0w/Aether/issues/417),
+rebuild a desktop component against a known Aether image. Check the X11
+and Go clients over their separate [local connections](https://github.com/gonz0w/Aether/issues/415),
+collect logs and shut down the session. This lets developers test a change
+before they have a working display or keyboard. R1 still requires a visible
+session with keyboard and pointer input.
+
+Use the [desktop package manifest](https://github.com/gonz0w/aether-desktop/issues/52)
+to check the installed programs, modules, fonts and configuration.
 The package manager installs the desktop. sys-init starts and supervises the
 session separately. X.Org presents through the [display and input service](https://github.com/gonz0w/Aether/issues/249).
 The FVWM-based desktop manages windows and isolated modules. In the

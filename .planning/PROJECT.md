@@ -19,6 +19,11 @@ Desktop, OpenZFS, Zsh and native packages. Develop application compatibility
 alongside source and binary packaging so people can use a broad range of open-source
 software. Tune the assembled system for a responsive desktop and recovery.
 
+[Aether Desktop](https://github.com/gonz0w/aether-desktop) targets x86_64
+Aether OS for production. Developers can build and test on Linux. The
+[installed session](https://github.com/gonz0w/Aether/issues/246) on Aether
+is where we verify that the desktop works with the OS.
+
 People should be able to delegate selected work to agents, inspect proposals,
 retain control of changes, interrupt work and reuse tools offline. Design shared
 structured actions for desktop, shell and agents around explicit grants and
