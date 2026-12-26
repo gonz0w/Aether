@@ -161,10 +161,24 @@ fn request(kind: u32, sector: u64) error{OutOfRange}!void {
     while (q16(used + 2).* == sequence and remaining > 0) : (remaining -= 1) asm volatile ("pause");
     if (remaining == 0) @panic("block timeout; DMA retained");
     barrier();
-    if (q16(used + 2).* != sequence +% 1 or q32(used + 4 + 8 * @as(usize, sequence % size)).* != 0) @panic("block invalid completion; DMA retained");
-    if (result.* != 0) @panic("block device I/O failed");
+    finishRequest(kind, result, disk_profile) catch |err| switch (err) {
+        error.InvalidCompletion => @panic("block invalid completion; DMA retained"),
+        error.DeviceFailed => @panic("block device I/O failed"),
+        error.InvalidLength => @panic("block invalid completion length; DMA retained"),
+    };
+}
+
+// Called after the DMA barrier, before readSector can copy any data.
+fn finishRequest(kind: u32, result: *volatile u8, comptime check_length: bool) error{ InvalidCompletion, DeviceFailed, InvalidLength }!void {
+    const entry = used + 4 + 8 * @as(usize, sequence % size);
+    if (q16(used + 2).* != sequence +% 1 or q32(entry).* != 0) return error.InvalidCompletion;
+    if (result.* != 0) return error.DeviceFailed;
+    // Only device-written bytes count: data on reads, plus status on all three.
+    if (check_length and q32(entry + 4).* != (if (kind == 0) @as(u32, 513) else 1))
+        return error.InvalidLength;
     sequence +%= 1;
 }
+
 // Only kernel-owned buffers are accepted here. Caller serializes all operations.
 pub fn initialize(pbase: u64, vbase: u64) void {
     physical = pbase;
@@ -326,6 +340,7 @@ fn fence() void {
     barrier();
 }
 const choice_profile = @hasDecl(@import("build_options"), "native_development_choices") and @import("build_options").native_development_choices;
+const disk_profile = choice_profile or (@hasDecl(@import("build_options"), "native_development_disk") and @import("build_options").native_development_disk);
 const PackageDriver = if (choice_profile) package_block.ChoiceDriver(PackageIO) else package_block.Driver(PackageIO);
 
 pub fn initializeWithPackage(pbase: u64, vbase: u64) void {
@@ -360,4 +375,49 @@ pub fn initializeWithPackage(pbase: u64, vbase: u64) void {
 pub fn readPackage(destination: []u8) bool {
     if (destination.len != (if (choice_profile) package_block.choice_bytes else package_block.bytes)) @panic("package block snapshot length");
     return PackageDriver.read(destination) catch @panic("package block read or shutdown failed");
+}
+
+test "pool completion checks the current used entry before advancing" {
+    defer {
+        size = 0;
+        used = 0;
+        sequence = 0;
+        status = 0;
+        @memset(&queue, 0);
+    }
+    for ([_]u16{ 4, 256 }) |depth| {
+        size = depth;
+        used = if (depth == 4) 4096 else 8192;
+        for ([_]u16{ 0, depth - 1, depth, 65535 }) |before| {
+            for ([_]u32{ 0, 1, 4 }) |kind| {
+                sequence = before;
+                const entry = used + 4 + 8 * @as(usize, before % depth);
+                const expected: u32 = if (kind == 0) 513 else 1;
+                q32(entry).* = 0;
+                q32(entry + 4).* = expected;
+                q16(used + 2).* = before;
+                try std.testing.expectError(error.InvalidCompletion, finishRequest(kind, &status, true));
+                q16(used + 2).* = before +% 1;
+                q32(entry).* = 1;
+                try std.testing.expectError(error.InvalidCompletion, finishRequest(kind, &status, true));
+                q32(entry).* = 0;
+                status = 1;
+                try std.testing.expectError(error.DeviceFailed, finishRequest(kind, &status, true));
+                status = 0;
+                for ([_]u32{ 0, expected - 1, expected + 1, 0xffffffff }) |bad| {
+                    q32(entry + 4).* = bad;
+                    try std.testing.expectError(error.InvalidLength, finishRequest(kind, &status, true));
+                    try std.testing.expectEqual(before, sequence);
+                }
+                q32(entry + 4).* = expected;
+                try finishRequest(kind, &status, true);
+                try std.testing.expectEqual(before +% 1, sequence);
+                // The separate claim wrapper retains its own length check.
+                sequence = before;
+                q32(entry + 4).* = 0;
+                try finishRequest(kind, &status, false);
+                try std.testing.expectEqual(before +% 1, sequence);
+            }
+        }
+    }
 }
