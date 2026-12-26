@@ -152,6 +152,9 @@ promise. Free stays 354096 and the other 2000 remain promised.
 
 ## Decisions before implementation
 
+The [OpenZFS assessment](OPENZFS-PACKAGE-SPACE.md) traces the current
+allocation boundary and estimates staging and recovery costs.
+
 The filesystem owners must establish an enforceable allocator bound across
 competing writers, durable record placement, crash ordering and a way to
 close an absent request under a fence. pkg-mgr needs independent history
