@@ -193,3 +193,6 @@ memory high-water marks, drain latency and recovery I/O under pressure.
 Reject any unbounded path or missing evidence. A measured peak alone cannot
 prove a worst-case bound. No guest, layout change or resource increase is
 authorized by this assessment.
+
+The [disposable Make trial design](OPENZFS-MAKE-TRIAL.md) separates the
+first clean measurement from later pressure and interruption tests.
