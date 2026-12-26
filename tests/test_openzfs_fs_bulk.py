@@ -29,13 +29,17 @@ class BulkLifetime(prior.MixedLifetime):
             # generated provider's exclusive success path and budget guard.
             limit = 'sizeof(pool_requests) +'
             commit = '    if (!error) {\n        atomic_store(&pool_retired_txg, target);'
-            if hooks.count(limit) != 1 or flow.count(commit) != 1:
+            bind = '        atomic_store(&pool_record.txg, target);'
+            if hooks.count(limit) != 1 or flow.count(commit) != 1 or flow.count(bind) != 1:
                 raise ValueError('bulk retirement measurement context changed')
-            hooks = hooks.replace(limit, 'sizeof(totals) + ' + limit)
+            hooks = hooks.replace(limit, 'sizeof(totals) + sizeof(operation) + ' + limit)
+            flow = flow.replace(bind, '        operation.bound = operation.caller;\n' + bind)
             flow = flow.replace(commit, """    if (!error) {
         error = count_retirement(staged);
-        if (error)
+        if (error == EOVERFLOW)
             atomic_fetch_or(&pool_problems, AETHER_POOL_OVERFLOW);
+        else if (error)
+            pool_problem();
     }
 """ + commit)
         (out/'pool-vdev-hooks.inc').write_text(hooks)
@@ -64,17 +68,24 @@ class BulkLifetime(prior.MixedLifetime):
     def test_make_retirement_totals(self):
         binary = self.compile(self.flow, 'make-totals', 4096, 4096, measure=True)
         for base, count, size in ((0, 84, 333141), (100, 88, 352192)):
-            for fault in range(14):
+            for fault in range(20):
                 with self.subTest(size=size, fault=fault):
                     result = self.run_mode(base + fault, binary)
                     if fault == 0:
                         self.assertEqual(result.stdout.strip(),
-                                         f'retired={count} staged={size} counter_bytes=64')
+                                         f'retired={count} staged={size} global={count + 2} counter_bytes=96')
                     else:
                         self.assertEqual(result.stdout, '')
 
     def test_make_counter_controls(self):
         for name, old, new, fault in (
+            ('count-home', 'if (operation.bound == HOME_WRITE)\n        return 0;',
+             'if (operation.bound == HOME_WRITE) operation.bound = operation.selected;', 0),
+            ('ignore-generation', 'operation.bound != operation.selected',
+             '(unsigned)operation.bound != (unsigned)operation.selected', 19),
+            ('late-label', 'operation.bound != operation.caller', '0', 16),
+            ('wrong-operation', '!operation.selected || operation.bound != operation.selected', '0', 15),
+            ('wrap-retired', 'next.retired == UINT64_MAX', '0', 18),
             ('lost-stage', 'next.staged += staged;', 'next.staged = staged;', 0),
             ('lost-phase', 'next.phase[i] += delta;', 'next.phase[i] = delta;', 0),
             ('early-publish', 'next.staged += staged;',

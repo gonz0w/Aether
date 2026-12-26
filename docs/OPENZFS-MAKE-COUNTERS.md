@@ -2,8 +2,8 @@
 
 **Keep guest measurement blocked.** Both profiles have enough mutation
 attempts for the planned clean stage. Neither exposes a complete measurement
-record. Start with bounded totals for successful transaction retirement
-in an offline test of the selected provider code. Leave native holds off.
+record. The host test now separates package and home transactions
+using synthetic caller identities. Leave native holds off.
 
 This [#494 assessment](https://github.com/gonz0w/Aether/issues/494) maps the
 [offline observer](../tests/make_measurement.rs) to public Aether 5347309
@@ -128,10 +128,10 @@ the host representation, allocate a trace buffer or alter the failure path.
 
 ### Offline retirement totals
 
-For [#497](https://github.com/gonz0w/Aether/issues/497), the
+In the original [#497](https://github.com/gonz0w/Aether/issues/497) test, the
 [bulk host test](../tests/test_openzfs_fs_bulk.py) inserts a call only
 in its temporary rendering of the generated retirement body. The
-[fixture](../tests/fixtures/openzfs_pool_lifetime.c) keeps eight 64-bit
+[fixture](../tests/fixtures/openzfs_pool_lifetime.c) kept eight 64-bit
 totals under the existing exclusive gate. One counts staged bytes.
 Each of the seven roots counts provided write bytes or flush operations
 according to its type. Keep the existing completion count. The phase
@@ -139,10 +139,26 @@ totals describe synthetic provider work, independent of package length.
 
 After all existing checks, compute a successor before clearing the TXG
 record. Overflow marks the observer failed and leaves the previous
-totals and current record intact. The 64 added bytes bring the assertion
+totals and current record intact. The original 64 added bytes brought the assertion
 to 7660 of 8192 bytes in the host fixture and x86-64 declaration check.
 The 532-byte difference excludes the temporary successor on the stack,
 code and alignment. The native build still selects the original observer.
+
+### Offline operation binding
+
+For [#500](https://github.com/gonz0w/Aether/issues/500), select one Make
+installation per process. The synthetic caller supplies a generation and
+profile in one 64-bit tag. The temporary host code copies the tag under
+the exclusive gate at successful transaction bind. At retirement, require
+the caller to match that copy. Only the selected installation contributes
+to the package count, staged bytes and seven phase totals. A separate
+home tag advances global completion alone. A missing tag, another profile,
+an earlier generation or a changed caller invalidates the run and leaves
+the record and prior totals intact.
+
+The package count adds eight bytes. The selected, caller and bound tags
+add 24 more. The host and x86-64 declaration checks now total 7692 of
+8192 bytes, leaving 500 before accounting for stack or linked costs.
 
 Use Python 3.14.7, Clang 21.1.8 and the host SDK from the
 [development prerequisites](DEVELOPMENT.md#source-conventions).
@@ -156,13 +172,15 @@ python3 -B -m unittest discover -s tests -p test_openzfs_fs_bulk.py -v
 ```
 
 Expect 84 successful retirements and 333141 staged bytes for fixed Make,
-88 and 352192 for configurable Make. Each sequence includes zero-byte
-create and rename. The final writes are 1365 and 4032 bytes respectively.
+88 and 352192 for configurable Make. Each package sequence includes zero-byte
+create and rename. Two additional 4096-byte home writes retire after create
+and immediately before rename, bringing global completions to 86 and 90. The final writes are 1365 and 4032 bytes respectively.
 Each synthetic transaction supplies one 512-byte write per write root and
 one flush per flush root. The test checks totals after every retirement.
 Failed sync, stale or repeated targets, partial writes, busy state and
 overflow in each new counter must yield no successful summary.
 
 This tests provider accounting with synthetic assignment and waits.
-There is no package identity in these counters. Require operation binding,
-separate review of any native output path and fresh fits before a trial.
+It interleaves transactions serially. It cannot authenticate a caller or
+separate multiple writers inside one TXG. Require native identity binding,
+separate review of any output path and fresh fits before a guest trial.
