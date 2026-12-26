@@ -184,3 +184,103 @@ This tests provider accounting with synthetic assignment and waits.
 It interleaves transactions serially. It cannot authenticate a caller or
 separate multiple writers inside one TXG. Require native identity binding,
 separate review of any output path and fresh fits before a guest trial.
+
+## Native writer identity and shared transaction groups
+
+For [#504](https://github.com/gonz0w/Aether/issues/504) on b814c2e, keep
+three questions separate. Which logical changes did Make request? What
+did the pool spend during the observation window? Can any physical cost
+be assigned exclusively to Make? The current native path cannot answer
+the third question. Keep native holds disabled. The rules below describe
+evidence for a future observer. They add no runtime checks.
+
+### Where identity survives
+
+1. The [builder](../sys-init/scripts/build-development.py) uses the
+   development-disk engine for both profiles. The
+   [store](../userland/experiments/filesystem-service/development-store.rs)
+   maps `/dev/pkg/make/import` to Make. The
+   [package Owner](../pkg-mgr/development.rs) knows the selected bytes.
+   The store saves progress in `install_next` after candidate creation.
+   Each progress read checks package and step, then writes a batch or
+   verifies and publishes the held candidate. Bind the boot, writer
+   generation, fresh operation, profile and exact artifact digest **before
+   create**. A batch number or a progress byte cannot identify an install.
+2. The [bootstrap](../userland/experiments/filesystem-service/native-development.rs)
+   selects the package root. The [native entry](../userland/experiments/filesystem-service/native-home.rs)
+   passes the reader value as peer and epoch through
+   [activation](../userland/experiments/filesystem-service/home-activation.rs).
+   The [service](../userland/experiments/filesystem-service/home-service.rs)
+   puts package token 1 and home token 2 in one delegated session.
+   The [request loop](../userland/experiments/filesystem-service/names-service.rs)
+   serializes requests. The peer and epoch cover both grants. Neither
+   identifies the initiating process or a unique installation across boots.
+3. The [development policy](../userland/experiments/filesystem-service/development-engine-policy.rs)
+   can distinguish a held file by its lease, parent and name. Publication
+   checks both directories and the held child for `make-candidate` to
+   `make`. At [write dispatch](../userland/experiments/filesystem-service/owner.rs),
+   the backend gets a node, offset, bytes and time. The package selection
+   and progress step do not travel with them. Correlate the validated
+   request with the Owner operation here, including the ordered mutation,
+   object and generation once known, offset and exact length. Check create
+   against its held parent and verify the resulting child before crediting it.
+   A filename or a client-supplied tag alone cannot authorize attribution.
+4. [Writes](../user/storage/openzfs-volume/zpl-write.c),
+   [create](../user/storage/openzfs-volume/zpl-mutate.c) and
+   [publication](../user/storage/openzfs-volume/zpl-import.inc) assign a
+   transaction and retain its target. An assigned transaction commits even
+   after a later error. On success the provider waits for sync. The
+   [generated hook](../scripts/openzfs_pool.py) passes pool and target to
+   [pool_repeat_bind](../user/storage/openzfs-volume/pool-lifetime.inc).
+   Its one live record and increasing targets prevent reuse. Its epoch
+   protects callbacks. Neither proves that all contributors were observed.
+   The [mixed bridge](../userland/experiments/filesystem-service/mixed-bridge.rs)
+   checks written data, consumes the context and retires the record before
+   reopening. Reopen or reply delivery can still fail after retirement.
+5. The [kernel grant check](../kernel/arch/x86_64/native_c.zig) compares
+   the delegated block recipient's slot and generation. This identifies
+   the storage worker. The [queue](../kernel/arch/x86_64/block.zig) checks
+   used-ring progress, descriptor and status. A completed sector or flush
+   carries no package identity. Keep package disk input separate from pool
+   traffic and count each physical completion once.
+
+### Why a successful wait cannot assign cost
+
+In the [pinned source](OPENZFS-PACKAGE-SPACE.md#what-the-pinned-allocator-provides),
+[dmu_tx.c](https://github.com/openzfs/zfs/blob/71a9f9578616a90c3c14bb59629fb4d31bfd68d1/module/zfs/dmu_tx.c#L1085)
+takes a hold on the [open group](https://github.com/openzfs/zfs/blob/71a9f9578616a90c3c14bb59629fb4d31bfd68d1/module/zfs/txg.c#L319-L340).
+Multiple transactions can hold that number. Sync drains
+[dirty datasets](https://github.com/openzfs/zfs/blob/71a9f9578616a90c3c14bb59629fb4d31bfd68d1/module/zfs/dsl_pool.c#L710-L720)
+and can process [deferred frees](https://github.com/openzfs/zfs/blob/71a9f9578616a90c3c14bb59629fb4d31bfd68d1/module/zfs/spa.c#L10764).
+Even a single observed package bind cannot exclude internal work.
+A second service bind on a live or retired target violates the observer
+contract. Do not bypass that guard to simulate sharing. A contributor
+outside the hook can go unseen. Serial interleaving in #500 exercises
+distinct groups and cannot prove that a shared group occurred.
+
+### Decisions for an offline trace
+
+Require a complete ordered chain from the trusted selection through
+dispatch, assignment, sync, retirement, reopen and acknowledged result.
+Check logical counts separately from pool activity. Use these cases to
+review a proposed trace before using it for a comparison.
+
+| Evidence | Allowed conclusion |
+| --- | --- |
+| One confirmed create, all contiguous writes and a confirmed rename for the same selection | Expect 82 writes and 333141 staged bytes for fixed Make or 86 writes and 352192 bytes for choices. Count both zero-byte mutations. No exclusive physical cost follows. |
+| Two confirmed home writes in distinct intervening groups | Global completions rise to 86 or 90. Package counts stay 84 or 88. Include home use in capacity pressure. Reject the clean trial if its expected attempt sequence changes. |
+| One target includes Make and home, two installs, internal work or unknown contributors | Keep complete device totals once at pool scope only. Withhold the package cost even for equal byte counts. Never prorate, subtract an idle estimate or assign the group to its last writer. |
+| Duplicate bind, stale generation, missing event, counter overflow or incomplete device drain | Invalidate the comparison. Preserve failure evidence. Do not report a partial total as complete. |
+| Dirty write followed by error, lost rename reply or restart before reconciliation | Retain the uncertain charge. Fence old writers and inspect candidate and published state under fresh authority before settlement. Never infer rollback from missing acknowledgement or retry blindly. |
+
+Sharing a group does not undo a confirmed logical write. Reject the
+unsupported accounting claim without changing filesystem behavior. Even
+a clean window measures the whole workload through drain and export.
+Do not use it to release a reservation or promise a worst-case bound.
+Follow the [restart decisions](PACKAGE-SPACE.md#restart-decisions).
+
+The [eight host tests](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
+exercise synthetic admission, competing writers, recovery and missing or
+replayed observations. The [bulk fixture](../tests/test_openzfs_fs_bulk.py)
+checks serial separation. The shared-group cases above are source-based
+reasoning. Neither fixture enumerates native contributors.
