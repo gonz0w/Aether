@@ -307,6 +307,25 @@ explicit mapping/profile/budget controls. [Contract](ORIGINS-CLOSURE.md). No pac
 execution or real SDK completeness is claimed; runtime/shared adoption stays pending.
 
 
+The normal gate includes the [offline recovery model](ORIGINS-CONSUMER.md#oc-h4-offline-recovery-model).
+Run `python3 -B tests/origins_recovery_test.py -v` for the focused resource,
+restart, per-volume reservations, disconnected confirmation and replacement
+examples. The [accounting cases](ORIGINS-CONSUMER.md#space-and-restart-accounting)
+use disposable files and a new Python process. No network
+or native storage is needed. See the [rehearsal limits](ORIGINS-CONSUMER.md#disconnected-recovery-rehearsal).
+
+For [Make disk limits](ORIGINS-CONSUMER.md#native-development-disk-limits)
+run these additional checks from pkg-mgr with a private scratch directory
+and the bare-metal Rust target installed. Only the host tests execute.
+
+```sh
+scratch=$(mktemp -d) || exit 1
+rustc --edition=2021 -Dwarnings --test development_space.rs -o "$scratch/space" &&
+    "$scratch/space" &&
+    rustc --edition=2021 -Dwarnings --crate-type=lib --target=x86_64-unknown-none \
+        development_space.rs -o "$scratch/libspace.rlib"
+```
+
 ## Standards follow-up — 2026-09-07 UTC
 
 [The local test plan](TEST-PLAN.md) now defines critical-case mappings, planned

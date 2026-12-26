@@ -259,6 +259,9 @@
         "tests/origins_source_record.py",
         "tests/origins-source-records.py",
         "tests/origins_closure.py",
+        "tests/origins_recovery.py",
+        "development_space.rs",
+        "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
       "references": [
@@ -276,10 +279,12 @@
         "tests/trust-metadata-corpus.py",
         "tests/origins-source-handoff.py",
         "tests/origins-source-records.py",
+        "development_space.rs",
+        "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
-      "oracle": "Malformed metadata rejects before extraction; exact digests and advisory records; 71 deterministic source-key/order/value mutations with exact diagnostics and unchanged target bytes; eight hash-tool failures preserve input bytes, clean temporary files and stop before signer invocation; OC-H1 exact pinned exporter bytes and semantic corruption/size failures, failed-export consumer gate and unchanged private state; OC-H2 bounded canonical inert JSON inspection, exact negative diagnostics and no admission/state effects; OC-H3 pinned local selection/release/source/SDK/evidence declared-closure graph and object validation",
-      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
+      "oracle": "Malformed metadata rejects before extraction; exact digests and advisory records; 71 deterministic source-key/order/value mutations with exact diagnostics and unchanged target bytes; eight hash-tool failures preserve input bytes, clean temporary files and stop before signer invocation; OC-H1 exact pinned exporter bytes and semantic corruption/size failures, failed-export consumer gate and unchanged private state; OC-H2 bounded canonical inert JSON inspection, exact negative diagnostics and no admission/state effects; OC-H4 offline budget and recovery model, OC-H3 pinned local selection/release/source/SDK/evidence declared-closure graph and object validation",
+      "gap": "Signatures can be tool-unavailable in research helper; remote eligibility/freshness not enforced; origins OC-01\u201308 consumer review pending producer/shared disposition; OC-H1 host byte-only handoff; OC-H4 uses synthetic checkpoints and clocks only, source admission, time and durable trust integration not implemented; OC-H2 inspection only; materialization, SDK/release graph, provenance and trust semantics unresolved; OC-H3 synthetic host-review schemas only, real owner acceptance and SDK completeness pending"
     },
     {
       "id": "native",
@@ -365,6 +370,80 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-ACCOUNTING",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_restart_accounting(",
+      "clauses": ["#466 per-volume charges and restart"],
+      "oracle": "Require capacity on each volume and retain exact pre-dispatch charges across a process boundary.",
+      "forbidden": "Pool unrelated free space, reset allowances, overwrite uncertain charges or trust a stale record.",
+      "limits": "Disposable charge files, supplied checkpoint and modeled capacity. No native enforcement or power-loss qualification."
+    },
+    {
+      "id": "ORIGINS-SETTLEMENT",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_release_restart(",
+      "clauses": [
+        "#473 interrupted release"
+      ],
+      "oracle": "Keep spend across a confirmed release and restart.",
+      "forbidden": "Release on uncertain evidence or refund spent credit.",
+      "limits": "Disposable charge files, supplied checkpoint and modeled capacity. No native enforcement or power-loss qualification."
+    },
+    {
+      "id": "MAKE-SPACE",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "development_space.rs",
+      "anchor": "fn both_disk_profiles(",
+      "clauses": [
+        "#473 Make staging"
+      ],
+      "oracle": "Require both stage space and maximum mutation headroom.",
+      "forbidden": "Accept shortage, overflow or unknown capacity.",
+      "limits": "Standalone arithmetic only. No provider grant or guest execution."
+    },
+    {
+      "id": "ORIGINS-DISCONNECTED",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "source recovery",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_disconnected_restart(",
+      "clauses": ["#462 disconnected recovery"],
+      "oracle": "Reconcile the exact reserved transition and require independent confirmation. Require current history and separate quorum for replacement.",
+      "forbidden": "Repeat an advance, lose a charge, guess completion, reuse a repair or grant installation.",
+      "limits": "One synthetic reservation and incident. No device, time authentication, durable storage or signatures."
+    },
+    {
+      "id": "ORIGINS-RECOVERY",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "source recovery",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_uncertain_publication(",
+      "clauses": ["#460 offline recovery"],
+      "oracle": "Reconcile both sides of publication only with a matching independent checkpoint.",
+      "forbidden": "Resume from missing or stale evidence, reset spent credit or grant installation.",
+      "limits": "Synthetic state transitions only. No actual durable storage or trusted time."
+    },
     {
       "id": "ORIGINS-MAKE-INSTALL",
       "surface": "origins-make-install",

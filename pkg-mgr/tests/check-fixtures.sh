@@ -18,6 +18,7 @@ python3 -B "$repo_root/tests/origins-choice-cases.py"
 python3 -B "$repo_root/tests/origins_make_build_test.py"
 python3 -B "$repo_root/tests/origins_make_install_test.py"
 python3 "$repo_root/tests/origins-closure-cases.py"
+python3 -B "$repo_root/tests/origins_recovery_test.py"
 test_root=$(mktemp -d "${TMPDIR:-/tmp}/pkg-mgr-check.XXXXXX")
 trap 'rm -rf "$test_root"' 0
 trap 'exit 1' HUP INT TERM

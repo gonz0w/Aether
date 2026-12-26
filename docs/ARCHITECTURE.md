@@ -71,6 +71,10 @@ upgrade the existing read-only shell connection into a mutable system-root grant
 Provisioning and bounded CWD/descriptor inheritance remain implementation work;
 this policy does not expand channel, worker, memory or workload limits.
 
+The [package space proposal](PACKAGE-SPACE.md) describes the missing
+allocation and restart guarantees for one native package stage. It grants
+no storage authority.
+
 ## Minimal local mechanisms
 
 Initial object families are capability storage, tasks/address spaces, threads, backed memory, and IPC endpoints. Timer/interrupt delivery supports preemption and essential target events. Fixed pools and fixed-size messages are acceptable restrictions. No dynamic growth occurs implicitly when a pool or queue fills.
