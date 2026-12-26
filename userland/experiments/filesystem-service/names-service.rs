@@ -11,6 +11,27 @@ mod metadata_service;
 #[path = "query-directory-service.rs"]
 mod query_directory_service;
 
+#[cfg(fs_visible_roles)]
+fn visible_request<B: Backend, C: Clock>(
+    binding: &Binding, owner: &mut Owner<B, C>, raw: &Message, body: &mut [u8; MAX_READ],
+) -> Result<Message, Error> {
+    if raw[..8] != MAGIC[..] || word(raw, 1) != 20 || raw[40..].iter().any(|b| *b != 0) {
+        return Err(Error::Invalid);
+    }
+    if word(raw, 2) != binding.epoch {
+        return Err(Error::Stale);
+    }
+    let role = word(raw, 3);
+    let offset = word(raw, 4);
+    let count = owner.visible_read(binding.peer, binding.attachment.session,
+        binding.attachment.root.handle, role, offset, body)?;
+    let mut reply = message(binding.epoch, 0);
+    put(&mut reply, 3, role);
+    put(&mut reply, 4, offset);
+    put(&mut reply, 5, count as u64);
+    Ok(reply)
+}
+
 #[cfg(fs_package_import)]
 fn import_header(binding: &Binding, raw: &Message) -> Result<usize, Error> {
     if raw[..8] != MAGIC[..] || raw[48..].iter().any(|v| *v != 0) {
@@ -257,6 +278,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 || (cfg!(fs_directory_contexts) && matches!(opcode, 13 | 14))
                 || (cfg!(fs_package_query) && opcode == 15)
                 || (cfg!(fs_package_import) && matches!(opcode,16|17))
+                || (cfg!(fs_visible_roles) && opcode == 20)
                 || (cfg!(all(fs_development, not(fs_installed_root))) && opcode == 19)
                 || (cfg!(all(fs_development_make, not(fs_development_disk))) && opcode == 18)
             {
@@ -319,6 +341,14 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                 { import_request(&binding,owner,&raw,&body).unwrap_or_else(|error|failure(epoch,error)) }
                 #[cfg(not(fs_package_import))]
                 { failure(epoch,Error::Invalid) }
+            } else if cfg!(fs_visible_roles) && opcode == 20 {
+                #[cfg(fs_visible_roles)]
+                {
+                    visible_request(&binding, owner, &raw, &mut body)
+                        .unwrap_or_else(|error| failure(epoch, error))
+                }
+                #[cfg(not(fs_visible_roles))]
+                { failure(epoch, Error::Invalid) }
             } else if cfg!(all(fs_development, not(fs_installed_root))) && opcode == 19 {
                 #[cfg(all(fs_development, not(fs_installed_root)))]
                 {
@@ -408,7 +438,8 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             if let Err(code) = send_reply!(&reply) {
                 return Stop::ReplyLost(code);
             }
-            if (opcode == 2
+            if (cfg!(fs_visible_roles) && opcode == 20 && word(&reply, 1) == 0)
+                || (opcode == 2
                 || (cfg!(fs_metadata) && opcode == 12)
                 || (cfg!(fs_directory_contexts) && opcode == 14))
                 || (cfg!(fs_package_query) && opcode == 15 && word(&reply, 1) == 0)

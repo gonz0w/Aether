@@ -2,7 +2,9 @@
 #![no_std]
 //! Checked executable custody for the persistent desktop Owner bootstrap.
 use desktop_file::Staging;
+#[cfg(any(not(native_desktop_visible), test))]
 use filesystem_client::Client;
+#[cfg(any(not(native_desktop_visible), test))]
 use filesystem_service::Channel;
 use owner_control::Control;
 #[repr(C, align(16))]
@@ -25,6 +27,10 @@ pub enum Role {
     XServer,
     #[cfg(native_desktop_services)]
     GoClient,
+    #[cfg(native_desktop_visible)]
+    Display,
+    #[cfg(native_desktop_visible)]
+    Terminal,
 }
 #[cfg(native_desktop_installed)]
 fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
@@ -37,10 +43,16 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
         *b"xserver\0",
         #[cfg(native_desktop_services)]
         *b"goclient",
+        #[cfg(native_desktop_visible)]
+        *b"display\0",
+        #[cfg(native_desktop_visible)]
+        *b"terminal",
     ];
     const PINS: [[u8; 40]; TAGS.len()] = {
         let mut pins = [[0; 40]; TAGS.len()];
-        let magic = if cfg!(native_desktop_services) {
+        let magic = if cfg!(native_desktop_visible) {
+            b"AEDSK003"
+        } else if cfg!(native_desktop_services) {
             b"AEDSK002"
         } else {
             b"AEDSK001"
@@ -74,6 +86,10 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
         Role::XServer => b"Xvfb",
         #[cfg(native_desktop_services)]
         Role::GoClient => b"go-command-client",
+        #[cfg(native_desktop_visible)]
+        Role::Display => b"aether-display",
+        #[cfg(native_desktop_visible)]
+        Role::Terminal => b"aether-terminal",
     };
     Ok((name, &PINS[role as usize]))
 }
@@ -146,7 +162,7 @@ extern crate std;
 #[path = "desktop_program_tests.rs"]
 mod tests;
 
-#[cfg(native_desktop_installed)]
+#[cfg(all(native_desktop_installed, not(native_desktop_visible)))]
 pub fn stage_role<T: Channel, K: Control>(
     client: &mut Client<T>,
     kernel: &mut K,
@@ -188,3 +204,55 @@ pub fn arguments(raw: &mut [u8; 512]) {
 #[cfg(all(test, native_desktop_installed))]
 #[path = "desktop_installed_tests.rs"]
 mod installed_tests;
+
+/// The serial owner alone holds the filesystem channel. A role read borrows
+/// a page until return and never conveys a directory or file descriptor.
+#[cfg(native_desktop_visible)]
+pub fn stage_visible<K: Control>(kernel: &mut K, role: Role) -> Result<u64, i64> {
+    // The native control is a cloneable trap adapter, not a second connection.
+    let mut reader = kernel.clone();
+    stage_pages(Native(kernel), role, |number, offset, out| {
+        reader.visible_page(number, offset, out)
+    })
+}
+
+#[cfg(native_desktop_visible)]
+fn stage_pages<K: Staging>(
+    kernel: K,
+    role: Role,
+    mut read: impl FnMut(u64, u64, &mut [u8; 4096]) -> i64,
+) -> Result<u64, i64> {
+    let (_, pin) = selected(role)?;
+    let size = u64::from_le_bytes(pin[..8].try_into().unwrap());
+    let mut image = Image { kernel, hash: Hash([0; 16]), pin };
+    let grant = image.begin(size);
+    if grant <= 0 {
+        return Err(if grant == 0 { -5 } else { grant });
+    }
+    let grant = grant as u64;
+    let mut page = [0; 4096];
+    let result = (|| {
+        let mut offset = 0;
+        while offset < size {
+            let length = (size - offset).min(4096);
+            let count = read(role as u64 + 1, offset, &mut page);
+            if count != length as i64 {
+                return Err(if count < 0 { count } else { -5 });
+            }
+            if image.append(grant, offset, &page[..length as usize]) != 0 {
+                return Err(-5);
+            }
+            offset += length;
+        }
+        match image.seal(grant) {
+            0 => Ok(grant),
+            n if n < 0 => Err(n),
+            _ => Err(-5),
+        }
+    })();
+    page.fill(0);
+    if result.is_err() && image.revoke(grant) != 0 {
+        return Err(-5);
+    }
+    result
+}

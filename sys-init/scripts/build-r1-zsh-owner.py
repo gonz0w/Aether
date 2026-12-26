@@ -121,7 +121,7 @@ def extract_rx(raw, limit):
     return raw[offset:offset + size]
 
 
-def owner_rows(role, *, installed=False):
+def owner_rows(role, *, installed=False, visible=False):
     """One closed role selects existing crates; hash has its own Runtime body."""
     profiles = json.loads((HERE / 'r1-zsh-owner-profiles.json').read_text())
     shared = {row[0]: row for row in profiles['shared']}
@@ -196,6 +196,8 @@ def owner_rows(role, *, installed=False):
                     cfg.append('fs_installed_root')
             if name in ('native_app_runtime', 'owner_control', 'serial_tty'):
                 cfg.extend(('native_tty_mode_probe','native_tty_signal_probe','native_tty_canonical_probe'))
+        if visible and name in ('filesystem_client', 'filesystem_readonly', 'native_app_runtime'):
+            cfg.append('fs_visible_roles')
         yield name, source, edition, cfg, dependencies
 
 
@@ -278,6 +280,8 @@ def build(args, *, installed=None):
                         or pair_fit.get('sdk_receipt_sha256') != fit.get('sdk_receipt_sha256')
                         or pair_fit.get('sdk_stage_sha256') != fit.get('sdk_stage_sha256')):
                     raise ValueError('missing or mismatched development grep/cut fit')
+                if getattr(args, 'visible_roles', False):
+                    pair_fit = development_bundle.visible_pair_fit(pair_fit, args.pair_fit)
                 reference = development_bundle.pack_development(
                     binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
                     pair.read_bytes(), pair_fit)
@@ -323,7 +327,7 @@ def build(args, *, installed=None):
     elif hash_leaf:
         environment.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(inputs['dirname'].stat().st_size),
                            AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(inputs['sha256sum'].stat().st_size))
-    for name, source, edition, cfg, dependencies in owner_rows(args.role, installed=installed is not None):
+    for name, source, edition, cfg, dependencies in owner_rows(args.role, installed=installed is not None, visible=getattr(args, 'visible_roles', False)):
         output = work / (f'lib{name}.rlib' if name else 'owner.elf')
         argv = [str(rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '--target=x86_64-unknown-none', '-Cpanic=abort', '-Crelocation-model=static',
@@ -516,6 +520,8 @@ def freeze_choices(args, work, environment):
 
 def check_hash_runtime(args):
     """Actual host Runtime/ABI/control bodies; no target or storage qualification."""
+    if args.role in DEVELOPMENT and (args.probe is None or args.probe.stat().st_size != 32):
+        raise ValueError('development --runtime-host-tests requires --probe pointing to the raw 32-byte development.sha256')
     work = args.work.resolve()
     work.mkdir(mode=0o700)
     environment = {'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TMPDIR': str(work)}
@@ -534,7 +540,7 @@ def check_hash_runtime(args):
         environment['AETHER_FIRST_BOOT_FILE'] = str(args.installed_settings.resolve(strict=True))
         environment['AETHER_INSTALLED_LAUNCH'] = str(work / 'launch.bin')
     rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role,
-                           installed=args.installed_settings is not None))
+                           installed=args.installed_settings is not None, visible=args.visible_roles))
     for name, source, edition, cfg, dependencies in rows:
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
@@ -703,6 +709,7 @@ def main():
     parser.add_argument('--serial-boot', action='store_true',
                         help='use the configured serial development lifecycle')
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
+    parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
     trial.add_argument('--engine-restart', action='store_true',
@@ -726,6 +733,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.visible_roles and (not args.with_desktop or args.installed_settings):
+            parser.error('--visible-roles requires the base --with-desktop profile')
         if args.with_desktop and (args.role != 'development' or not args.with_terminal or args.serial_boot):
             parser.error('--with-desktop requires development --with-terminal')
         if args.candidate_wc and (args.role != 'development-cc' or not args.with_terminal):

@@ -32,6 +32,14 @@ pub fn validate(entry: [u64; 8]) -> Result<Binding, Error> {
 pub fn validate_stack(entry: [u64; 8]) -> Result<Binding, Error> {
     validate_abi(entry, 31)
 }
+/// The graphical peer has no pool, engine image or cleanup capabilities.
+#[cfg(native_desktop_visible)]
+pub fn validate_visible(entry: [u64; 8]) -> Result<Binding, Error> {
+    if entry != [31, 0xa001, 0, 0, 0xd001, 0, BASE as u64, BYTES as u64] {
+        return Err(Error::Binding);
+    }
+    Ok(Binding { _private: () })
+}
 pub struct HashBinding {
     _private: (),
 }

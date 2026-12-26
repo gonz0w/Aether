@@ -182,6 +182,34 @@ class DevelopmentBundleTests(unittest.TestCase):
                         effective_table='APPLET(wc)', undefined_symbols=[], syscall_instruction_sites=0,
                         stripped=dict(bytes=len(binary), sha256=hashlib.sha256(binary).hexdigest()))})
 
+    def test_visible_fit_binds_config_and_commands_across_scratch(self):
+        base = ROOT.parent / 'userland/build'
+        base.mkdir(exist_ok=True)
+        results = []
+        for day in (' 1', '12'):
+            with tempfile.TemporaryDirectory(dir=base) as folder:
+                work = Path(folder).resolve()
+                config = work / 'grep-cut/toybox-0.8.14/.config'
+                config.parent.mkdir(parents=True)
+                config.write_bytes(f'# Fri Dec {day} 12:34:56 2026\nCONFIG_CUT=y\n'.encode())
+                fit = self.pair_fit(executable(), 'a' * 64)
+                for row in (fit['selection'], fit['candidates']['grep-cut']):
+                    row['config_sha256'] = hashlib.sha256(config.read_bytes()).hexdigest()
+                fit['commands'] = [dict(cwd=str(work), status='passed',
+                                        argv=['cc', '-I' + str(work / 'include'), '-O2'])]
+                fit['provider_flags'] = [f'-ffile-prefix-map={work}=/build/aether']
+                original = copy.deepcopy(fit)
+                results.append(bundle.visible_pair_fit(fit, work))
+                self.assertEqual(fit, original)
+                fit['commands'][0]['argv'][-1] = '-O3'
+                self.assertNotEqual(results[-1], bundle.visible_pair_fit(fit, work))
+                with self.assertRaises(ValueError):
+                    bundle.visible_pair_fit(fit, work.parent)
+                config.write_bytes(config.read_bytes() + b'CONFIG_EXTRA=y\n')
+                with self.assertRaises(ValueError):
+                    bundle.visible_pair_fit(fit, work)
+        self.assertEqual(*results)
+
     def test_pair_frame_has_one_elf_and_four_logical_files(self):
         tools = 'a' * 64
         binary = executable() + b'pair'

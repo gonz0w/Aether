@@ -81,7 +81,7 @@ def _capture(root, manifest_sha, receipt_sha, *, staged):
                 require(target not in files, 'duplicate installed path')
                 files[target] = (mode, data)
         require(all(files[path] == (0o755, programs[role])
-                    for role, path in pkg['PROGRAMS'].items()), 'inconsistent launch selection')
+                    for role, path in pkg['program_paths'](owners).items()), 'inconsistent launch selection')
         return files, programs
 
 
@@ -93,7 +93,7 @@ def identity(files):
 
 def verify_installed(root, files):
     """Compare installed paths against a captured selection including private state."""
-    for path in pkg['PROGRAMS'].values():
+    for path in pkg['program_paths'](files).values():
         shadow = root / Path(path).name
         require(not shadow.exists() and not shadow.is_symlink(), 'flat launch shadow')
     directories = {str(p) for name in files for p in Path(name).parents if p != Path('.')}

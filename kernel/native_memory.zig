@@ -28,6 +28,7 @@ pub const Page = struct {
 pub const Error = error{ Invalid, Denied, Exhausted };
 pub const leaf_span = 512 * page_size;
 pub const table_capacity = 32;
+pub const visible_engine_pages = 64 * 1024 * 1024 / page_size;
 pub const desktop_engine_pages = 512 * 1024 * 1024 / page_size;
 pub const desktop_tables = table_capacity + desktop_engine_pages / 512;
 pub const vacant_table = std.math.maxInt(usize);
@@ -122,11 +123,11 @@ pub fn length(bytes: u64) Error!usize {
     return (@as(usize, @intCast(bytes)) + (page_size - 1)) / page_size;
 }
 pub fn Arena(comptime quota: usize) type {
-    if (quota == 0 or (quota > 8192 and quota != desktop_engine_pages)) @compileError("unsupported native memory quota");
+    if (quota == 0 or (quota > 8192 and quota != visible_engine_pages and quota != desktop_engine_pages)) @compileError("unsupported native memory quota");
     return struct {
         const Records = if (quota >= 8192) []const Page else *const [quota]Page;
         pub const page_count = quota;
-        pub const max_tables = if (quota == desktop_engine_pages) desktop_tables else table_capacity;
+        pub const max_tables = if (quota > 8192) table_capacity + quota / 512 else table_capacity;
         pub fn planTables(indices: []const usize, total: usize, address: usize, count: usize, create: bool) Error!PlanFor(max_tables) {
             return planTablesFor(max_tables, indices, total, address, count, create);
         }
@@ -690,4 +691,18 @@ test "installed 512 MiB engine maps across windows and uses the last record" {
     const last = try Engine.map(records, page_size, 3, .{});
     try std.testing.expectEqual(base + bytes - page_size, last.address);
     try std.testing.expectError(error.Exhausted, Engine.map(records[0..16384], bytes, 3, .{}));
+}
+
+test "visible serial AF09 admits the denied worker map and enforces its own limit" {
+    const records = try std.testing.allocator.alloc(Page, visible_engine_pages);
+    defer std.testing.allocator.free(records);
+    @memset(records, .{});
+    for (records[0..8167], 0..) |*item, i| item.* = .{ .address = base + i * page_size, .flags = 7 | nx, .anonymous = true };
+    try std.testing.expectError(error.Exhausted, Arena(8192).map(records[0..8192], 106496, 3, .{}));
+    const Engine = Arena(visible_engine_pages);
+    const plan = try Engine.map(records, 106496, 3, .{});
+    try std.testing.expectEqual(26, plan.count);
+    try std.testing.expectEqual(base + 8167 * page_size, plan.address);
+    try std.testing.expectEqual(2, (try Engine.planTables(&.{}, Engine.max_tables, plan.address, plan.count, true)).count);
+    try std.testing.expectError(error.Exhausted, Engine.map(records, (visible_engine_pages - 8167 + 1) * page_size, 3, .{}));
 }

@@ -104,7 +104,7 @@ fn layoutFor(scatter: boot.Scatter, engine: usize, processes: usize, total: usiz
     const leaves = ceil(total, 512);
     const all_leaves = std.math.mul(usize, processes, leaves) catch return error.Exhausted;
     const offset = std.math.add(usize, payload, all_leaves) catch return error.Exhausted;
-    const extra = if (engine == engine_pages) 0 else 2 * (engine / 512) + vm.table_capacity + ceil(engine * @sizeOf(vm.Page), page);
+    const extra = if (engine <= engine_pages) 0 else 2 * (engine / 512) + vm.table_capacity + ceil(engine * @sizeOf(vm.Page), page);
     const mapped = std.math.add(usize, offset, extra) catch return error.Exhausted;
     const tables = ceil(mapped, 512);
     const dirs = ceil(tables, 512);
@@ -153,6 +153,66 @@ fn planRanges(ranges: boot.Scatter, engine: usize, processes: usize, comptime by
         } else high = mid - 1;
     }
     return best orelse error.Exhausted;
+}
+
+pub const VisiblePlan = struct { serial: boot.Region, graphics: Layout };
+
+// select takes the first eligible page in one usable entry. Its prefix is
+// below 1 MiB or sub-page padding. Keep only the tail for the peer, without
+// splitting entries or modifying the firmware map. The peer has no engine.
+pub fn planVisible(entries: []const boot.Entry) boot.Error!VisiblePlan {
+    if (installedPages((try boot.scatter(entries)).total) < vm.visible_engine_pages) return error.Exhausted;
+    const serial = try boot.select(entries, geometry.visible_bytes);
+    const end = serial.physical + serial.bytes;
+    var remaining: [boot.entry_limit]boot.Entry = undefined;
+    const peer = remaining[0..entries.len];
+    @memcpy(peer, entries);
+    for (peer) |*entry| {
+        const limit = entry.base + entry.length;
+        if (entry.kind != 0 or entry.base > serial.physical or limit < end) continue;
+        if (limit == end) {
+            entry.kind = 1;
+        } else {
+            entry.base = end;
+            entry.length = limit - end;
+        }
+        const ranges = try boot.scatter(peer);
+        return .{
+            .serial = serial,
+            .graphics = try planRanges(ranges, 0, try roles.capacity(peer), @import("desktop_metadata.zig").bytesFor),
+        };
+    }
+    return error.Malformed;
+}
+
+test "visible serial reservation excludes every peer frame and supervisor" {
+    const mib = 1 << 20;
+    const entries = [_]boot.Entry{
+        .{ .base = 1 << 32, .length = 40 * mib, .kind = 0 },
+        .{ .base = mib + 1, .length = 400 * mib, .kind = 0 },
+    };
+    const before = entries;
+    const pair = try planVisible(&entries);
+    try std.testing.expectEqualDeep(before, entries);
+    try std.testing.expectEqualDeep(try boot.select(&entries, geometry.visible_bytes), pair.serial);
+    const after = pair.serial.physical + geometry.visible_bytes;
+    const g = pair.graphics;
+    try std.testing.expectEqual(0, g.engine_count);
+    try std.testing.expectEqual(after, g.supervisorFrame(0));
+    for (g.scatter.extents[0..g.scatter.count]) |extent|
+        try std.testing.expect(extent.physical >= after);
+    try std.testing.expect(g.storage_pages + g.total <= g.scatter.total / 2);
+}
+
+test "visible serial exact fit leaves only independent ranges for graphics" {
+    const first = boot.Entry{ .base = 1 << 20, .length = geometry.visible_bytes, .kind = 0 };
+    const high = boot.Entry{ .base = 1 << 32, .length = 320 * 1024 * 1024, .kind = 0 };
+    try std.testing.expectError(error.Exhausted, planVisible(&.{.{ .base = 1 << 20, .length = 384 * 1024 * 1024, .kind = 0 }}));
+    const pair = try planVisible(&.{ first, high });
+    try std.testing.expectEqual(high.base, pair.graphics.supervisorFrame(0));
+    try std.testing.expectError(error.Exhausted, planVisible(&.{first}));
+    try std.testing.expectError(error.Exhausted, planVisible(&.{high}));
+    try std.testing.expectError(error.Malformed, planVisible(&.{ first, first }));
 }
 
 pub fn planInstalled(entries: []const boot.Entry) boot.Error!Layout {

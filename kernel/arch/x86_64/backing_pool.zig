@@ -47,6 +47,14 @@ pub const Partition = struct {
         if (owners != roles.domain_count) return error.Invalid;
         return .{ .first = roles.applicationFirstPage(owner) catch return error.Invalid, .count = roles.mawkApplicationPages(owner) catch return error.Invalid };
     }
+    pub fn visibleSerial(owner: usize, owners: usize) geometry.Error!Partition {
+        const original = try filesystemPackageImport(owner, owners);
+        const extra = @import("../../native_memory.zig").visible_engine_pages - 8192;
+        return if (owner == 0)
+            .{ .first = 0, .count = original.count + extra }
+        else
+            .{ .first = original.first + extra, .count = original.count };
+    }
     pub fn filesystemDevelopmentMake(owner: usize, owners: usize) geometry.Error!Partition {
         const roles = @import("native_import_roles.zig");
         if (owners != roles.domain_count) return error.Invalid;
@@ -69,42 +77,48 @@ pub const Partition = struct {
 
 // One kernel-instance-owned table object. The isolated BSP lab and private
 // native binding use separate instances; no allocator or global cap table.
-pub const Pool = struct {
-    pdpt: Table align(4096) = @splat(0),
-    pd: Table align(4096) = @splat(0),
-    pts: [geometry.leaves]Table align(4096) = @splat(@splat(0)),
-    plan: geometry.Plan = undefined,
-    ready: bool = false,
+pub const Pool = PoolFor(false);
+pub fn PoolFor(comptime visible_serial: bool) type {
+    const count = if (visible_serial) geometry.visible_bytes / geometry.page else geometry.pages;
+    return struct {
+        const Self = @This();
+        pdpt: Table align(4096) = @splat(0),
+        pd: Table align(4096) = @splat(0),
+        pts: [count / 512]Table align(4096) = @splat(@splat(0)),
+        plan: geometry.Plan = undefined,
+        ready: bool = false,
 
-    pub fn initialize(pool: *Pool, plan: geometry.Plan, pbase: u64) void {
-        pool.initializeTables(pbase);
-        pool.plan = plan;
-        for (0..geometry.pages) |i| pool.pts[i / 512][i % 512] = (plan.frame(i) catch unreachable) | 3 | nx;
-    }
-    pub fn initializeTables(pool: *Pool, pbase: u64) void {
-        std.debug.assert(!pool.ready);
-        pool.pdpt[0] = imageFrame(&pool.pd, pbase) | 3;
-        for (&pool.pts, 0..) |*pt, i| pool.pd[i] = imageFrame(pt, pbase) | 3;
-        pool.ready = true;
-    }
-    pub fn attach(pool: *const Pool, root: *Table, pbase: u64) void {
-        std.debug.assert(pool.ready);
-        const value = imageFrame(&pool.pdpt, pbase) | 3;
-        const previous = root[geometry.base >> 39 & 511];
-        std.debug.assert(previous == 0 or previous & ~@as(u64, 1 << 5) == value);
-        root[geometry.base >> 39 & 511] = value;
-    }
-    pub fn entry(pool: *const Pool, index: usize) u64 {
-        std.debug.assert(pool.ready and index < geometry.pages);
-        return pool.pts[index / 512][index % 512];
-    }
-    // Caller owns the reference/mapping transition and required TLB flush.
-    pub fn writable(pool: *Pool, index: usize, enabled: bool) void {
-        std.debug.assert(pool.ready and index < geometry.pages);
-        pool.pts[index / 512][index % 512] = (pool.entry(index) & 0x000f_ffff_ffff_f000) |
-            (if (enabled) @as(u64, 3) else 1) | nx;
-    }
-};
+        pub fn initialize(pool: *Self, plan: geometry.Plan, pbase: u64) void {
+            std.debug.assert(plan.page_count == count);
+            pool.initializeTables(pbase);
+            pool.plan = plan;
+            for (0..count) |i| pool.pts[i / 512][i % 512] = (plan.frame(i) catch unreachable) | 3 | nx;
+        }
+        pub fn initializeTables(pool: *Self, pbase: u64) void {
+            std.debug.assert(!pool.ready);
+            pool.pdpt[0] = imageFrame(&pool.pd, pbase) | 3;
+            for (&pool.pts, 0..) |*pt, i| pool.pd[i] = imageFrame(pt, pbase) | 3;
+            pool.ready = true;
+        }
+        pub fn attach(pool: *const Self, root: *Table, pbase: u64) void {
+            std.debug.assert(pool.ready);
+            const value = imageFrame(&pool.pdpt, pbase) | 3;
+            const previous = root[geometry.base >> 39 & 511];
+            std.debug.assert(previous == 0 or previous & ~@as(u64, 1 << 5) == value);
+            root[geometry.base >> 39 & 511] = value;
+        }
+        pub fn entry(pool: *const Self, index: usize) u64 {
+            std.debug.assert(pool.ready and index < count);
+            return pool.pts[index / 512][index % 512];
+        }
+        // Caller owns the reference/mapping transition and required TLB flush.
+        pub fn writable(pool: *Self, index: usize, enabled: bool) void {
+            std.debug.assert(pool.ready and index < count);
+            pool.pts[index / 512][index % 512] = (pool.entry(index) & 0x000f_ffff_ffff_f000) |
+                (if (enabled) @as(u64, 3) else 1) | nx;
+        }
+    };
+}
 
 fn imageFrame(pointer: anytype, pbase: u64) u64 {
     const address = @intFromPtr(pointer);
@@ -265,4 +279,26 @@ test "desktop reserves only service partitions alongside the shared pool" {
     for (1..6) |slot| try std.testing.expectEqual(0, (try Partition.filesystemDesktop(slot, 7)).count);
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(7, 7));
     try std.testing.expectError(error.Invalid, Partition.filesystemDesktop(1, 11));
+}
+
+test "visible serial partitions have exclusive aliases through the owner tail" {
+    const roles = @import("native_import_roles.zig");
+    const plan = try geometry.Plan.visible(0x200000, 0xffff800000200000);
+    const physical_end = plan.physical + geometry.visible_bytes;
+    try std.testing.expectError(error.Invalid, geometry.Plan.visible(0x200000, geometry.base + geometry.bytes));
+    try std.testing.expectError(error.Invalid, geometry.Plan.visible((1 << 32) - geometry.bytes, 0xffff800000200000));
+    try std.testing.expectError(error.Invalid, Partition.visibleSerial(roles.domain_count, roles.domain_count));
+    var next: usize = 0;
+    for (0..roles.domain_count) |slot| {
+        const part = try Partition.visibleSerial(slot, roles.domain_count);
+        const original = try Partition.filesystemPackageImport(slot, roles.domain_count);
+        try std.testing.expectEqual(next, part.first);
+        try std.testing.expectEqual(if (slot == 0) @as(usize, 16384) else original.count, part.count);
+        try std.testing.expectEqual(geometry.base + next * geometry.page, part.alias());
+        try std.testing.expect((try part.frame(plan, part.count - 1)) < physical_end);
+        try std.testing.expectError(error.Invalid, part.frame(plan, part.count));
+        next += part.count;
+    }
+    try std.testing.expectEqual(176, plan.page_count - next);
+    try std.testing.expectError(error.Invalid, plan.frame(plan.page_count));
 }

@@ -26,7 +26,14 @@ def main():
     parser.add_argument('--desktop-entry', choices=('manager', 'module', 'joint'))
     parser.add_argument('--desktop-xserver', type=Path)
     parser.add_argument('--desktop-goclient', type=Path)
+    parser.add_argument('--visible-root', type=Path)
+    parser.add_argument('--package-pins', nargs=2)
     args = parser.parse_args()
+    visible = args.visible_root is not None
+    if visible != bool(args.package_pins):
+        parser.error('visible session requires both package pins and the staged root')
+    if visible and any(v for k, v in vars(args).items() if k.startswith('desktop_')):
+        parser.error('visible session excludes separate paths and probes')
     services = args.desktop_xserver is not None
     if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
         parser.error('all four installed programs required for services')
@@ -36,6 +43,9 @@ def main():
     installed = args.desktop_manager is not None
     if installed != (args.desktop_module is not None) or (installed and args.desktop_program) or (args.desktop_entry and not installed):
         parser.error('supply a manager/module pair, separately from --desktop-program')
+    if visible:
+        installed = services = True
+        args.desktop_entry = 'joint'
     loading = installed or args.desktop_program is not None
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
@@ -45,10 +55,12 @@ def main():
         if args.desktop_entry != 'joint':
             parser.error('services require joint dispatch')
         selected += ('native_desktop_services',)
+    if visible:
+        selected += ('native_desktop_visible',)
     cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}
-    scratch = root / '.desktop-scratch/measure'
+    scratch = root / ('userland/build' if visible else '.desktop-scratch/measure')
     scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
 
@@ -73,10 +85,22 @@ def main():
         extra_link = []
         program = None
         identities = {}
+        if visible:
+            snapshot = runpy.run_path(str(root / 'pkg-mgr/tools/desktop-snapshot.py'))
+            tree, images = snapshot['capture'](args.visible_root.resolve(strict=True), *args.package_pins)
+            if list(images) != ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal']:
+                raise ValueError('expected the six visible roles')
+            mode, argv = tree['usr/local/share/fvwm3/aether-visible-manager.argv']
+            if mode != 0o644 or len(argv) > 384 or not argv.startswith(b'/usr/local/bin/fvwm3\n'):
+                raise ValueError('invalid packaged manager arguments')
+            source = work / 'manager.argv'
+            source.write_bytes(argv)
+            env['AETHER_VISIBLE_ARGV'] = str(source)
+            roles = images.items()
         if installed:
-            manifest = bytearray((b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
-                data = path.resolve(strict=True).read_bytes()
+                data = path if visible else path.resolve(strict=True).read_bytes()
                 if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
                     raise SystemExit('installed executable exceeds ELF budget')
                 digest = hashlib.sha256(data).digest()
@@ -107,6 +131,8 @@ def main():
         for name, source in config['crates'](root, program=loading) + [
                 ('owner_entry', owner / 'owner_entry.rs'),
                 ('owner_region', owner / 'owner_region.rs')]:
+            if visible and name == 'owner_runtime':
+                source = owner / 'visible_owner.rs'
             obj = work / f'lib{name}.rlib'
             run(name, [rust, '--edition=2024', '-Dwarnings', *cfg,
                        '--target=x86_64-unknown-none', '-Cpanic=abort',

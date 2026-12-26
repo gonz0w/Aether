@@ -12,7 +12,8 @@ from . import installed, seed_engine
 # Keep output and the decoder workspace within the existing 512 KiB buffer.
 CHUNK = 320 * 1024
 SNAPSHOT = ROOT / 'pkg-mgr/tools/desktop-snapshot.py'
-PROGRAMS = runpy.run_path(str(SNAPSHOT))['pkg']['PROGRAMS']
+PACKAGE = runpy.run_path(str(SNAPSHOT))['pkg']
+PROGRAMS = PACKAGE['PROGRAMS']
 
 
 def encode(work, files, cold):
@@ -76,13 +77,47 @@ def encode(work, files, cold):
         rows.append(f'{{"{path.name}",{parent},{mode},{size},{links},{{{digest}}},{pointer},{len(chunks)}}}')
     header += ['static const struct package_node desktop_tree[] = {', ',\n'.join(rows), '};',
                'static const unsigned launch_indices[] = {' +
-               ','.join(str(indices[n]) for n in PROGRAMS.values()) + '};']
+               ','.join(str(indices[n]) for n in PACKAGE['program_paths'](files).values()) + '};']
     (work / 'desktop_tree.h').write_text('\n'.join(header) + '\n')
     if not cold:
         (work / 'images.s').write_text('\n'.join(assembly) + '\n')
 
 
-def provider(work, cold):
+def visible_create(text):
+    """Specialize the private writer only. Keep the original empty-create ABI."""
+    start = text.index('static int hash_create_mode(')
+    end = text.index('int aether_zpl_create(', start)
+    body = text[start:end]
+    signature = body[:body.index('{')]
+    changes = (
+        ('hash_create_mode(', 'desktop_create_data('),
+        ('uint64_t permissions)', 'uint64_t permissions, const void *data, size_t bytes)'),
+        ('if (!out || !created)', 'if (!out || !created || bytes > DESKTOP_INITIAL_MAX || (bytes && !data))'),
+        ('    dmu_tx_hold_sa_create(tx,', '''    if (bytes)
+        dmu_tx_hold_write(tx, DMU_NEW_OBJECT, 0, bytes);
+    dmu_tx_hold_sa_create(tx,'''),
+        ('size = 0, links = 1', 'size = bytes, links = 1'),
+        ('    error = mutation_finish(view, tx, error, out);', '''    if (!error && bytes) {
+        dmu_write(view->os, created->object, 0, bytes, data, tx, DMU_READ_NO_PREFETCH);
+        created->size = bytes;
+        out->bytes_staged = bytes;
+    }
+    error = mutation_finish(view, tx, error, out);'''),
+    )
+    for old, new in changes:
+        if body.count(old) != 1:
+            raise ValueError('visible seed create contract changed: ' + old)
+        body = body.replace(old, new)
+    wrapper = signature + '''{
+    return desktop_create_data(view, directory, directory_generation, name, length,
+                               uid, gid, seconds, nanos, created, out, permissions, NULL, 0);
+}
+
+'''
+    return text[:start] + '#define DESKTOP_INITIAL_MAX 131072U\n' + body + wrapper + text[end:]
+
+
+def provider(work, cold, *, visible_writer=False):
     volume = installed.VOLUME
     source = installed.provider(work)
     if cold:
@@ -93,10 +128,15 @@ def provider(work, cold):
         # Match the existing package import ACL when creating public files.
         mutation = work / 'zpl-mutate.c'
         text = mutation.read_text()
+        # VERIFY0 embeds __FILE__ in the ELF. Name the generated translation
+        # input consistently while retaining the original diagnostic line.
         start = text.index('        uint32_t common =', text.index('static int hash_create_mode('))
         end = text.index('        sa_bulk_attr_t attrs[16];', start)
-        mutation.write_text(text[:start] + '        zfs_ace_hdr_t acl[3];\n'
-                            '        VERIFY0(import_acl_prepare(mode, acl));\n' + text[end:])
+        text = (text[:start] + '        zfs_ace_hdr_t acl[3];\n'
+                '        VERIFY0(import_acl_prepare(mode, acl));\n' + text[end:])
+        if visible_writer:
+            text = '#line 1 "/build/aether/desktop-seed/zpl-mutate.c"\n' + visible_create(text)
+        mutation.write_text(text)
     raw = (volume / 'zpl-read.c').read_text()
     if raw.count('int aether_zpl_lookup(') != 1:
         raise ValueError('OpenZFS lookup contract changed')
@@ -123,7 +163,9 @@ def link(work, files, deps, run_build, env, *, cold, package_seed=False):
         run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-c',
                    str(work / 'images.s'), '-o', str(objects[0])], work, 'pack', env)
     output = work / 'filesystem.elf'
-    seed_engine.build(deps, provider(work, cold), objects, output, run_build, env,
+    visible_writer = package_seed and 'terminal' in PACKAGE['program_paths'](files)
+    source = provider(work, cold, visible_writer=visible_writer)
+    seed_engine.build(deps, source, objects, output, run_build, env,
                       package_seed=package_seed, package_tree=True)
     engine = output.read_bytes()
     if not cold:

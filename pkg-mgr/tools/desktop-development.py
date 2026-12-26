@@ -208,6 +208,20 @@ PROGRAMS = {
     'goclient': 'usr/libexec/aether/go-command-client',
 }
 
+VISIBLE_PROGRAMS = {
+    'display': 'usr/libexec/aether/aether-display',
+    'terminal': 'usr/local/bin/aether-terminal',
+}
+
+
+def program_paths(paths):
+    """Both visible executables are required together in the pinned selection."""
+    extra = set(VISIBLE_PROGRAMS.values())
+    if extra.intersection(paths):
+        require(extra.issubset(paths), 'incomplete visible desktop')
+        return PROGRAMS | VISIBLE_PROGRAMS
+    return PROGRAMS
+
 
 def installed_programs(root, manifest_sha, receipt_sha):
     """Capture verified package bytes once for both seed and cold Owner."""
@@ -219,12 +233,21 @@ def installed_programs(root, manifest_sha, receipt_sha):
             'installed desktop ABI required')
     packages, _, owners = plan(manifest, receipt)
     require(set(PROGRAMS.values()) <= owners.keys(), 'missing installed desktop program')
+    argv = 'usr/local/share/fvwm3/aether-visible-manager.argv'
+    paths = program_paths(owners)
+    if 'display' in paths:
+        require(owners.get(argv) == owners[PROGRAMS['manager']], 'missing manager launch input')
+        item = next(f for f in packages[owners[argv]]['files'] if f['path'] == argv)
+        require(item['mode'] == '0644' and item['input'] == 'installed/aether-visible-manager.argv',
+                'invalid manager launch input')
+    else:
+        require(argv not in owners, 'unexpected manager launch input')
     run('sh', PKG / 'mk/state.sh', 'verify', root)
     actual = run('sh', PKG / 'mk/state.sh', 'owners', root)
     require(actual.splitlines() == sorted(f'{p}\t{n}' for p, n in owners.items()),
             'installed ownership mismatch')
     result = {}
-    for role, path in PROGRAMS.items():
+    for role, path in paths.items():
         name = owners[path]
         item = next(f for f in packages[name]['files'] if f['path'] == path)
         selected = root / 'stage' / name / path

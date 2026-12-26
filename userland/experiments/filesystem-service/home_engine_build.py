@@ -32,8 +32,9 @@ CRATES = (
     ('filesystem_bridge', 'bridge.rs', ('filesystem_metadata', 'filesystem_policy')),
     ('filesystem_service', 'service.rs', ('filesystem_policy',)),
     ('filesystem_activation', 'activation.rs', ('filesystem_policy', 'filesystem_service')))
-BASE = ('--edition=2021', '--target=x86_64-unknown-none', '-Dwarnings',
-    '-Dunsafe_op_in_unsafe_fn', '-Cpanic=abort', '-Copt-level=2',
+LINTS = ('-Dwarnings', '-Dunsafe_op_in_unsafe_fn')
+SAFE_CRATES = ('filesystem_policy', 'filesystem_service', 'filesystem_activation')
+BASE = ('--edition=2021', '--target=x86_64-unknown-none', *LINTS, '-Cpanic=abort', '-Copt-level=2',
     '-Crelocation-model=static', '-Ccodegen-units=1', '-Cno-redzone=yes')
 OLD = frozenset(('aether_fs_service_run', 'aether_fs_namespace_run', 'aether_fs_mixed_run',
     'aether_fs_mixed_wait_run', 'aether_fs_bulk_run', 'aether_fs_runtime_run',
@@ -178,7 +179,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -204,6 +205,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         raise ValueError('installed root excludes development-make')
     if installed:
         profile = (*profile, 'fs_installed_root')
+    if visible_manifest is not None:
+        if not development or development_make or installed or visible_manifest.stat().st_size != 352:
+            raise ValueError('visible roles require the base development provider and six pins')
+        profile = (*profile, 'fs_visible_roles')
     if (package is None) != (package_elf is None):
         raise ValueError('package roles require the matched bytecount ELF')
     if package is not None and source_toolchain is None:
@@ -298,6 +303,8 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         'home_probe_clock_checks.py', 'check-home-wire.py')]
     if removal is not None:
         source_paths.extend((S / 'native-removal.rs', S / 'removal-bridge.rs', R.parent / 'pkg-mgr/removal.rs'))
+    if visible_manifest is not None:
+        source_paths.extend((S / 'visible-roles.rs', S / 'visible-digest.rs', visible_manifest))
     sources = {str(p): sha(p) for p in source_paths}
     inputs = {**sources, **libraries, str(pins_path): sha(pins_path),
         **{tools[name]['path']: tools[name]['sha256'] for name in ('rustc', 'clippy-driver', 'lld', 'nm', 'readelf')}}
@@ -345,6 +352,8 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     if case_id:
         record['home_engine_rust'].update(drain_case=drain_case, drain_case_id=case_id)
     env = proc.clean_env(work)
+    if visible_manifest is not None:
+        env['AETHER_DESKTOP_MANIFEST'] = str(visible_manifest)
     if removal is not None:
         request = folder / 'removal-request.bin'
         request.write_bytes(removal)
@@ -427,7 +436,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
             root = folder / stage
             root.mkdir()
             for name, filename, imports in CRATES:
-                safe = ['-Funsafe-code'] if name in ('filesystem_policy', 'filesystem_service', 'filesystem_activation') else []
+                safe = ['-Funsafe-code'] if name in SAFE_CRATES else []
                 run(stage + '-home-engine-' + name, [tools[compiler]['path'], *flags, *safe,
                     *deps(root, imports), '--crate-name=' + name, '--crate-type=lib', S / filename,
                     '--emit=link=' + str(root / ('lib' + name + '.rlib')) + ',obj=' + str(root / (name + '.o'))])

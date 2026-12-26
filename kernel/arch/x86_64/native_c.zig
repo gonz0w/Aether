@@ -441,6 +441,250 @@ const combined_init = @hasDecl(@import("build_options"), "native_fs_session_init
 const combined_owner_data = @hasDecl(@import("build_options"), "native_fs_owner_data") and @import("build_options").native_fs_owner_data;
 const combined_owner_stack = @hasDecl(@import("build_options"), "native_fs_owner_stack") and @import("build_options").native_fs_owner_stack;
 const combined_operator_note = @hasDecl(@import("build_options"), "native_zsh_operator_note") and @import("build_options").native_zsh_operator_note;
+const visible_peer = @hasDecl(@import("build_options"), "native_visible_peer") and @import("build_options").native_visible_peer;
+const visible_host = @hasDecl(@import("build_options"), "native_visible_host") and @import("build_options").native_visible_host;
+const VisibleBoot = @import("../../limine.zig");
+const Console = @import("../../native_desktop_console.zig");
+const role_page = 0x2801c;
+const Handoff = enum { fresh, peer, file, terminal, retired };
+var handoff: Handoff = .fresh;
+var graphical_roots: [2]u64 = .{ 0, 0 };
+var graphical_probed: [2]bool = .{ false, false };
+var masters: [2]Console.Pty = @splat(.{});
+var first_input = [_]bool{ false, false };
+var focus_rows: u8 = 0;
+var peer_fragments: u64 = 0;
+
+// The visible supervisor reports event classes on its existing yield.
+// No client data or arbitrary register values reach serial.
+fn traceFocus(flags: u64) void {
+    if (flags == 0 or focus_rows >= 64 or flags & ~@as(u64, 0x7f7f7f) != 0) return;
+    focus_rows += 1;
+    var note: [112]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&note, "NATIVE X11 tick={d} wm={x} slot5={x} slot7={x} fragments={d}\n", .{
+        total_ticks, flags & 127, (flags >> 8) & 127, (flags >> 16) & 127, peer_fragments,
+    }) catch unreachable);
+}
+
+var startup_traces: [2]Console.StartupTrace = @splat(.{});
+var loan: [4096]u8 = @splat(0);
+var peer_code: []const u8 = &.{};
+var peer_fb: *const VisibleBoot.Framebuffer = undefined;
+var serial_region: u64 = 0;
+extern fn visible_prepare(u64, u64, [*]const u8, usize, *const VisibleBoot.Framebuffer, u64, *const VisibleBoot.MemoryResponse, u64) void;
+extern fn visible_interrupt(*const Frame) *const Frame;
+extern fn visible_resume(u64, u64, *[4096]u8) *const Frame;
+extern fn visible_exchange(u64, u64, u64) *const Frame;
+extern fn visible_clock(*u64) bool;
+extern fn visible_attach(*Table) void;
+extern fn visible_entropy([*]u8, usize) void;
+
+comptime {
+    if (visible_host) {
+        @export(&exchangeVisible, .{ .name = "visible_exchange" });
+        @export(&readVisibleClock, .{ .name = "visible_clock" });
+        @export(&attachVisibleClock, .{ .name = "visible_attach" });
+        @export(&drawVisibleEntropy, .{ .name = "visible_entropy" });
+    }
+}
+fn readVisibleClock(out: *u64) callconv(.c) bool {
+    out.* = @import("clock.zig").read() catch return false;
+    return true;
+}
+fn attachVisibleClock(high: *Table) callconv(.c) void {
+    @import("clock.zig").attach(high);
+}
+fn drawVisibleEntropy(dest: [*]u8, n: usize) callconv(.c) void {
+    @import("entropy.zig").draw(dest[0..n]);
+}
+fn drawEntropy(dest: []u8) void {
+    if (visible_peer) return visible_entropy(dest.ptr, dest.len);
+    @import("entropy.zig").draw(dest);
+}
+
+pub fn prepareVisibleHost(_: u64, _: u64, code: []const u8, fb: *const VisibleBoot.Framebuffer, _: u64, _: *const VisibleBoot.MemoryResponse) void {
+    require(visible_host and peer_code.len == 0 and code.len > 0 and code.len <= 65536);
+    peer_code = code;
+    peer_fb = fb;
+}
+
+pub fn prepareVisiblePeer(p: u64, v: u64, code: []const u8, fb: VisibleBoot.Framebuffer, hhdm: u64, map: *const VisibleBoot.MemoryResponse, reserved: u64) void {
+    require(visible_peer and desktop_profile and !installed_probe and !vm_probe and reserved != 0);
+    physical = p;
+    virtual = v;
+    serial_region = reserved;
+    supervised = true;
+    launch_profile = true;
+    channel_profile = true;
+    file_profile = true;
+    coexist_profile = true;
+    program_profile = true;
+    connections_profile = true;
+    connections_large = true;
+    session_lifecycle = true;
+    pipeline_session = true;
+    init_profile = true;
+    prepareBacking(hhdm, map);
+    captureSeat(fb, hhdm, map);
+    mapSupervisor(code, &.{});
+}
+
+// Both schedulers use the same private kernel virtual range for different
+// physical pages. Restore the recipient root before even inspecting waits.
+fn restoreVisibleRoot() void {
+    asm volatile ("mov %[p], %%cr3"
+        :
+        : [p] "r" (phys(&states[active].root)),
+        : .{ .memory = true });
+}
+fn visibleOwner(f: *const Frame) bool {
+    const s = &states[active];
+    return active == supervisorSlot() and s.admitted and !s.terminal and !s.on_child and f.rdi == 0xa001;
+}
+fn denyVisible(code: i64) *const Frame {
+    result(&states[active], code);
+    return select();
+}
+fn hostOperation(f: *const Frame) *const Frame {
+    if (!visibleOwner(f) or f.rdx | f.r10 | f.r8 | f.r9 != 0) return denyVisible(-13);
+    switch (f.rax) {
+        Console.operation => {
+            if (handoff != .fresh or f.rsi != 0 or !hashRootValid() or console_recipient != null or console_closed) return denyVisible(-13);
+        },
+        role_page => {
+            if (handoff != .file or f.rsi > loan.len) return denyVisible(-13);
+            if (!readUserBytes(&states[active], 0x909000, loan[0..f.rsi])) return denyVisible(-14);
+        },
+        Console.slave => {
+            if (handoff != .terminal) return denyVisible(-13);
+            if (f.rsi != Console.hangup and !Console.Pty.validReply(f.rsi & ~@as(u64, 3 << 60))) return denyVisible(-22);
+        },
+        else => unreachable,
+    }
+    handoff = .peer;
+    return visible_resume(f.rax, f.rsi, &loan);
+}
+
+fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame {
+    require(handoff == .peer and !idle and active == supervisorSlot());
+    restoreVisibleRoot();
+    const f = &states[active].context().frame;
+    require(visibleOwner(f));
+    switch (code) {
+        4 => {
+            require(f.rax == Console.operation or f.rax == role_page);
+            handoff = .file;
+        },
+        3 => {
+            require(f.rax == role_page or f.rax == Console.slave);
+            handoff = .terminal;
+        },
+        0 => {
+            require(f.rax == Console.slave and graphical_roots[0] != 0 and graphical_roots[1] != 0);
+            handoff = .retired;
+        },
+        else => unreachable,
+    }
+    f.rax = code;
+    f.rdx = first;
+    f.r8 = second;
+    // Peer ticks rotate only the desktop. Give runnable host shells a turn
+    // before the supervisor can enter another synchronous master exchange.
+    if (code == 3) rotate();
+    return select();
+}
+
+fn peerOperation(f: *const Frame) *const Frame {
+    if (f.rax == Console.master) {
+        const caller = &states[active];
+        if ((active != 5 and active != 7) or !caller.admitted or caller.terminal or caller.on_child or
+            caller.generation != 1) return denyVisible(-13);
+        if (handoff == .file and states[5].admitted and states[7].admitted and staged.size == 0)
+            handoff = .terminal;
+        if (handoff != .terminal) return denyVisible(-13);
+        const index: usize = @intFromBool(active == 7);
+        const master = &masters[index];
+        const rc = master.request(f.rdi, f.rsi, f.rdx);
+        if (rc != 0) return denyVisible(rc);
+        var meta = f.rdx | (index << 32);
+        inline for (.{ 5, 7 }, 0..) |slot, i| {
+            const other = &states[slot];
+            if (other.generation == 1 and (!other.admitted or other.terminal)) meta |= @as(u64, 1) << (33 + i);
+        }
+        return visible_exchange(3, if (master.accepted) f.rsi else 0, meta);
+    }
+    if (!visibleOwner(f)) return denyVisible(-13);
+    if (f.rax == role_page) {
+        if (handoff != .file or staged.size == 0 or staged.sealed or f.rdx != staged.used or f.rsi < 1 or f.rsi > 6 or f.rdx >= 5 * 1024 * 1024 or f.rdx % 4096 != 0 or
+            f.r8 != 4096 or f.r9 != 0 or f.r10 > std.math.maxInt(usize) - 4095) return denyVisible(-22);
+        const owner = &states[active];
+        if (byte(owner, f.r10, true) == null or byte(owner, f.r10 + 4095, true) == null) return denyVisible(-14);
+        // All seven image uploads finish before either terminal startup.
+        return visible_exchange(4, f.rsi, f.rdx);
+    }
+    if (!seatClean() or !restartChannelsClosed() or reclaimed != 7 or handoff != .terminal or f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0 or staged.size != 0 or
+        frames.free != frames.total or frames.duplicates != 0 or deferred_pages != 0) return denyVisible(-16);
+    for (states[0..workerCount()], 0..) |*s, slot| {
+        if (slot != active and s.admitted) return denyVisible(-16);
+    }
+    for ([_]usize{ 1, 2, 3, 4, 5, 7, 8 }) |slot| if (states[slot].generation != 1) return denyVisible(-16);
+    handoff = .retired;
+    return visible_exchange(0, 0, 0);
+}
+
+pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
+    require(visible_peer and !idle);
+    restoreVisibleRoot();
+    const s = &states[active];
+    const f = &s.context().frame;
+    switch (op) {
+        Console.operation => {
+            require(handoff == .fresh and active == supervisorSlot());
+            handoff = .file;
+        },
+        role_page => {
+            require(handoff == .file and visibleOwner(f) and f.rax == role_page and response <= page.len);
+            // The request checked both ends before the synchronous handoff.
+            // Rebind each writable fragment under the restored peer root.
+            var offset: usize = 0;
+            while (offset < page.len) {
+                const at = f.r10 + offset;
+                const dest: [*]u8 = @ptrCast(byte(s, at, true) orelse unreachable);
+                const n = @min(page.len - offset, 4096 - at % 4096);
+                @memcpy(dest[0..n], page[offset..][0..n]);
+                offset += n;
+            }
+            @memset(page, 0);
+            result(s, if (response == 0) -5 else @intCast(response));
+        },
+        Console.slave => {
+            require(handoff == .terminal and f.rax == Console.master and (active == 5 or active == 7));
+            const master = &masters[@intFromBool(active == 7)];
+            for (&masters, 0..) |*other, i| {
+                if (response & (@as(u64, 1) << @intCast(60 + i)) != 0) other.closed = true;
+            }
+            const packet = response & ~@as(u64, 3 << 60);
+            const count = master.reply(if (master.closed) Console.hangup else packet);
+            result(s, count);
+            const trace = &startup_traces[@intFromBool(active == 7)];
+            if (trace.record(count)) {
+                var note: [96]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&note, "NATIVE PTY startup slot={d} bytes={d}\n", .{ active, trace.bytes }) catch unreachable);
+            }
+            f.rdx = if (master.closed) 0 else packet & 0x00ffffffffffffff;
+            f.r8 = @intFromBool(master.accepted);
+            const seen = &first_input[@intFromBool(active == 7)];
+            if (!seen.* and master.accepted and count >= 0) {
+                seen.* = true;
+                var note: [96]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&note, "NATIVE PTY first accepted slot={d} tick={d}\n", .{ active, total_ticks }) catch unreachable);
+            }
+        },
+        else => unreachable,
+    }
+    return select();
+}
+
 const Storage = @import("desktop_storage.zig");
 const DesktopMetadata = @import("desktop_metadata.zig");
 var storage: if (desktop_profile) Storage.Storage else void = undefined;
@@ -452,6 +696,89 @@ var frames: if (desktop_profile) Desktop.Frames else void = if (desktop_profile)
 // Credits held for anonymous mappings without a physical frame yet.
 var deferred_pages: usize = 0;
 const desktop_profile = @hasDecl(@import("build_options"), "native_desktop") and @import("build_options").native_desktop;
+const SeatDevices = @import("../../native_desktop_devices.zig");
+const SeatScanout = @import("../../native_desktop_display.zig");
+var seat_grant: @import("../../display_grant.zig").Grant = undefined;
+var seat_captured = false;
+var seat_lifetime: SeatScanout.Lifetime = .{};
+var seat_pixels: [if (visible_peer) SeatScanout.pages else 0][4096]u8 align(4096) = @splat(@splat(0));
+var seat_scanout_tables: [if (visible_peer) 2 else 0]Table align(4096) = @splat(@splat(0));
+var seat_device_table: [if (visible_peer) 512 else 0]u64 align(4096) = @splat(0);
+const SeatIO = struct {
+    pub fn input(_: *@This(), port: u16) u8 {
+        return asm volatile ("inb %[port], %[value]"
+            : [value] "={al}" (-> u8),
+            : [port] "{dx}" (port),
+        );
+    }
+    pub fn output(_: *@This(), port: u16, value: u8) void {
+        serial.out(port, value);
+    }
+};
+pub fn captureSeat(fb: @import("../../limine.zig").Framebuffer, hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) void {
+    require(visible_peer and !seat_captured);
+    seat_grant = SeatDevices.capture(fb, hhdm, map) catch @panic("visible framebuffer rejected");
+    var io = SeatIO{};
+    SeatDevices.initialize(&io) catch @panic("visible input controller rejected");
+    seat_captured = true;
+}
+fn bindSeat(s: *State, slot: usize) void {
+    require(visible_peer and seat_captured and (slot == 3 or slot == 8) and s.generation == 1);
+    const peer: usize = if (slot == 3) 0 else 1;
+    const first = !seat_lifetime.admitted[0] and !seat_lifetime.admitted[1];
+    require(seat_lifetime.admit(peer) and s.pd[SeatScanout.address / memory.leaf_span] == 0);
+    if (first) {
+        var selected: [SeatScanout.pages]u64 = undefined;
+        for (&selected, 0..) |*frame, i| frame.* = phys(&seat_pixels[i]);
+        SeatScanout.mapping(selected, &seat_scanout_tables[0], &seat_scanout_tables[1]) catch @panic("visible scanout rejected");
+        std.mem.writeInt(u32, seat_pixels[0][4..8], 1, .little);
+    }
+    s.pd[SeatScanout.address / memory.leaf_span] = phys(&seat_scanout_tables[peer]) | 7;
+    if (slot == 8) {
+        SeatDevices.mapping(seat_grant, s.pd[SeatDevices.address / memory.leaf_span] != 0, &seat_device_table) catch @panic("visible seat mapping rejected");
+        s.pd[SeatDevices.address / memory.leaf_span] = phys(&seat_device_table) | 7;
+        s.context().frame.r13 = SeatDevices.token;
+    }
+}
+fn retireSeat(slot: usize) void {
+    if (slot != 3 and slot != 8) return;
+    seat_lifetime.revoke();
+    for ([_]usize{ 3, 8 }) |other| {
+        const peer = &states[other];
+        peer.pd[SeatScanout.address / memory.leaf_span] = 0;
+        if (other != slot and peer.admitted and !peer.terminal) peer.frozen = true;
+    }
+    states[8].context().frame.r13 = 0;
+    states[8].pd[SeatDevices.address / memory.leaf_span] = 0;
+    @memset(&seat_device_table, 0);
+    for (&seat_scanout_tables) |*table| @memset(table, 0);
+    for (&seat_pixels) |*page| @memset(page, 0);
+    asm volatile ("mov %[value], %%cr3"
+        :
+        : [value] "r" (phys(&states[active].root)),
+        : .{ .memory = true });
+}
+fn seatInput(f: *const Frame) *const Frame {
+    const s = &states[active];
+    if (!SeatDevices.authorized(active, s.generation, s.admitted and !s.terminal and !s.on_child and !seat_lifetime.retired, f.rdi)) {
+        result(s, -13);
+    } else if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {
+        result(s, -22);
+    } else {
+        var io = SeatIO{};
+        result(s, SeatDevices.read(&io) catch -5);
+    }
+    return select();
+}
+pub fn seatClean() bool {
+    if (!visible_peer or !seat_captured or !seat_lifetime.retired) return false;
+    if (states[3].pd[SeatScanout.address / memory.leaf_span] != 0 or
+        states[8].pd[SeatScanout.address / memory.leaf_span] != 0 or
+        states[8].pd[SeatDevices.address / memory.leaf_span] != 0) return false;
+    for (seat_device_table) |entry| if (entry != 0) return false;
+    for (seat_scanout_tables) |table| for (table) |entry| if (entry != 0) return false;
+    return true;
+}
 comptime {
     if (desktop_profile) {
         const opts = @import("build_options");
@@ -486,7 +813,8 @@ fn processSlot(slot: usize) bool {
 const X11Probe = @import("../../native_desktop.zig");
 const x11_probe = @hasDecl(@import("build_options"), "native_x11_probe") and @import("build_options").native_x11_probe;
 var x11_stages: if (x11_probe) usize else void = if (x11_probe) 0 else {};
-const arena = memory.Arena(if (x11_probe) X11Probe.total_pages else if (installed_probe) memory.desktop_engine_pages else if (service_memory) 8192 else if (@import("build_options").native_memory_large) 2048 else 128);
+const service_pages = if (visible_host) memory.visible_engine_pages else 8192;
+const arena = memory.Arena(if (x11_probe) X11Probe.total_pages else if (installed_probe) memory.desktop_engine_pages else if (service_memory) service_pages else if (@import("build_options").native_memory_large) 2048 else 128);
 const launch = @import("../../native_launch.zig");
 const App = @import("../../native_app.zig");
 const Execution = @import("native_execution.zig").Execution;
@@ -502,7 +830,7 @@ fn contextView(list: *const ContextList) []const *Execution {
 }
 const external_backing = @import("build_options").native_backing;
 const Payload = [arena.page_count][4096]u8;
-const user_tables = memory.table_capacity;
+const user_tables = if (visible_host) arena.max_tables else memory.table_capacity;
 const State = struct {
     root: Table align(4096) = @splat(0),
     pdpt: Table align(4096) = @splat(0),
@@ -565,7 +893,7 @@ const State = struct {
     fn randomize(s: *State, address: usize) void {
         // Runtime admission is independent of the boot bundle's seed count.
         var seed: [16]u8 = undefined;
-        @import("entropy.zig").draw(&seed);
+        drawEntropy(&seed);
         defer @import("entropy.zig").clear(&seed);
         copy(s, address, &seed);
     }
@@ -757,6 +1085,17 @@ const State = struct {
         s.release(slot);
     }
     fn launchDestination(f: *const Frame) ?usize {
+        if (visible_peer) {
+            if (active != supervisorSlot() or f.rax != 0x23002 or !runtimeImage(f.rsi)) return null;
+            const slot: usize = switch (f.rdx) {
+                0 => 1,
+                3, 4, 5, 7, 8 => @intCast(f.rdx),
+                else => return null,
+            };
+            if (slot >= workerCount() or states[slot].generation != 0 or states[slot].admitted) return null;
+            if (slot != 1 and (!states[1].admitted or states[1].terminal or states[1].generation != 1)) return null;
+            return slot;
+        }
         if (f.rdx == 0) return desktopDestination();
         // Only the installed Owner may reserve the two service identities.
         // Keep slot 2 free for the manager's first copy and exec.
@@ -768,6 +1107,7 @@ const State = struct {
         return slot;
     }
     fn desktopDestination() ?usize {
+        if (visible_peer) return null; // Every visible launch/copy has its fixed destination.
         // The first file-backed session needs the same manager identity as
         // the cached boot path. A fork always has an admitted source, so it
         // cannot consume the reserved slot, even after the manager exits.
@@ -928,9 +1268,9 @@ const pipeline_capacity = @import("build_options").native_pipeline_capacity;
 var boot_tables: if (desktop_profile) [2][user_tables]Table else void align(4096) = if (desktop_profile) @splat(@splat(@splat(0))) else {};
 var desktop_kernel_tables: if (desktop_profile) [32]Table else void align(4096) = if (desktop_profile) @splat(@splat(0)) else {};
 var states: [if (desktop_profile) DesktopRoles.domain_count else if (combined_profile) FsRoles.domain_count else if (firewall) Firewall.workers + 1 else if (pipeline_capacity) 6 else 4]State = @splat(.{});
-var backing_pool: if (external_backing) @import("backing_pool.zig").Pool else void = if (external_backing) .{} else {};
+var backing_pool: if (external_backing) @import("backing_pool.zig").PoolFor(visible_host) else void = if (external_backing) .{} else {};
 var backing_partitions: [if (external_backing) states.len else 0]@import("backing_pool.zig").Partition = undefined;
-var service_records: if (service_memory) [8192]Page else void = if (service_memory) @splat(.{}) else {};
+var service_records: if (service_memory) [service_pages]Page else void = if (service_memory) @splat(.{}) else {};
 var small_records: if (service_memory) [if (combined_application_profile) 1 else if (combined_profile) 6 else 3][if (cc_development) FsRoles.cc_owner_pages else if (make_development) FsRoles.make_owner_pages else if (importEnabled()) FsRoles.owner_pages else if ((@hasDecl(@import("build_options"), "native_package_query") and @import("build_options").native_package_query) or (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk)) FsRoles.mawk_owner_pages else 128]Page else void = if (service_memory) @splat(@splat(.{})) else {};
 var application_records: if (combined_application_profile) [FsRoles.process_count][FsRoles.application_pages]Page else void = if (combined_application_profile) @splat(@splat(.{})) else {};
 var service_children: if (service_workers) [82]Child else void = if (service_workers) @splat(.{}) else {};
@@ -969,7 +1309,11 @@ var backing_boot_alias: usize = 0;
 var backing_boot_views = false;
 
 fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig").Entry) void {
-    const layout = (if (installed_probe) Storage.planInstalled(ranges) else Storage.planDesktop(ranges)) catch @panic("desktop memory reservation rejected");
+    const layout = if (visible_peer) blk: {
+        const plan = Storage.planVisible(ranges) catch @panic("visible reservation rejected");
+        require(plan.serial.physical == serial_region and plan.graphics.engine_count == 0);
+        break :blk plan.graphics;
+    } else (if (installed_probe) Storage.planInstalled(ranges) else Storage.planDesktop(ranges)) catch @panic("desktop memory reservation rejected");
     const bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
     require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and physical < 1 << 32 and bytes <= (1 << 32) - physical);
     for (ranges) |range| if (range.kind == 0) {
@@ -979,6 +1323,7 @@ fn prepareDesktop(hhdm: usize, ranges: []const @import("../../boot_backing.zig")
     storage = Storage.build(layout, hhdm, &backing_pool.pdpt) catch @panic("desktop storage mapping rejected");
     DesktopMetadata.bind(&frames, &storage);
     for (states[0..workerCount()], 0..) |*state, owner| {
+        if (visible_peer and owner == 0) continue;
         const ServicePart = @import("backing_pool.zig").Partition;
         const part = if (State.largeEngine(owner)) ServicePart{
             .first = (layout.engineAliasBase() - @import("backing_geometry.zig").base) / 4096,
@@ -1015,31 +1360,36 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
     for (source[0..@intCast(map.count)], 0..) |entry, i| entries[i] = .{ .base = entry.base, .length = entry.length, .kind = entry.kind };
     const ranges = entries[0..@intCast(map.count)];
     if (desktop_profile) return prepareDesktop(hhdm, ranges);
-    const region = planner.select(ranges, geometry.bytes) catch @panic("native backing reservation rejected");
+    const reservation = if (visible_host) geometry.visible_bytes else geometry.bytes;
+    const region = planner.select(ranges, reservation) catch @panic("native backing reservation rejected");
+    if (visible_host) serial_region = region.physical;
     backing_boot_alias = planner.bootAlias(hhdm, region) catch @panic("native backing boot alias rejected");
-    const plan = geometry.Plan.init(region.physical, geometry.bytes, backing_boot_alias) catch @panic("native backing alias geometry rejected");
+    const plan = (if (visible_host) geometry.Plan.visible(region.physical, backing_boot_alias) else geometry.Plan.init(region.physical, region.bytes, backing_boot_alias)) catch @panic("native backing alias geometry rejected");
     const image_bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
     require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and
         physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
         (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
     for (&states, 0..) |*state, owner| {
-        backing_partitions[owner] = (if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
+        backing_partitions[owner] = (if (visible_host) @import("backing_pool.zig").Partition.visibleSerial(owner, states.len) else if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
         bindChildren(state);
         bindPayload(state, backing_boot_alias + backing_partitions[owner].first * 4096);
     }
     backing_pool.initialize(plan, physical);
     const bytes: [*]u8 = @ptrFromInt(backing_boot_alias);
-    @memset(bytes[0..geometry.bytes], 0xa5);
-    @memset(bytes[0..geometry.bytes], 0);
+    @memset(bytes[0..region.bytes], 0xa5);
+    @memset(bytes[0..region.bytes], 0);
     const words: [*]const volatile u64 = @ptrFromInt(backing_boot_alias);
-    for (0..geometry.bytes / 8) |i| require(words[i] == 0);
+    for (0..region.bytes / 8) |i| require(words[i] == 0);
     backing_boot_views = true;
 }
 fn nativeBackingViews() void {
     if (!external_backing) return;
     require(backing_boot_views);
-    for (states[0..if (desktop_profile) workerCount() else states.len], 0..) |*state, owner| bindPayload(state, backing_partitions[owner].alias());
+    for (states[0..if (desktop_profile) workerCount() else states.len], 0..) |*state, owner| {
+        if (visible_peer and owner == 0) continue;
+        bindPayload(state, backing_partitions[owner].alias());
+    }
     backing_boot_views = false;
 }
 fn backingOwner(state: *const State) usize {
@@ -1135,7 +1485,7 @@ const installing_base = @hasDecl(@import("build_options"), "native_storage_insta
 // cleanup. Automated boots still have their independent 330/360 s guard.
 const installed_probe = @hasDecl(@import("build_options"), "native_desktop_installed_probe") and @import("build_options").native_desktop_installed_probe;
 const package_seed = @hasDecl(@import("build_options"), "native_desktop_package_seed") and @import("build_options").native_desktop_package_seed;
-const native_tick_limit: usize = if (installed_probe and package_seed) 150000 else if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
+const native_tick_limit: usize = if (visible_host or visible_peer) 18000 else if (installed_probe and package_seed) 150000 else if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
     if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
@@ -1168,17 +1518,26 @@ fn nativeTick() void {
 }
 fn monotonicRead() @import("../../native_clock.zig").Error!u64 {
     if (@import("build_options").native_clock_ticks) return std.math.mul(u64, total_ticks, 10_000_000) catch error.Overflow;
+    if (visible_peer) {
+        var ns: u64 = undefined;
+        if (!visible_clock(&ns)) return error.Unavailable;
+        return ns;
+    }
     return @import("clock.zig").read();
 }
 fn monotonicNow() ?u64 {
     if (!clock_source) return null;
     return monotonicRead() catch null;
 }
+// Visible clients poll continuously. Keep errors and lifecycle records on UART.
+fn quietRoutineWaits() bool {
+    return visible_host or visible_peer or (@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo);
+}
 fn completeWait(context: *Execution, slot: usize, key: usize, monotonic: ?u64) void {
     const clock_wait = context.wait.monotonic;
     const wait_key = context.wait.address;
     if (context.wait.completeAt(key, total_ticks, monotonic)) |done| {
-        if (clock_wait and done.status == -110 and !(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)) {
+        if (clock_wait and done.status == -110 and !quietRoutineWaits()) {
             var note: [160]u8 = undefined;
             serial.write(std.fmt.bufPrint(&note, "NATIVE CLOCK timeout task={d} now={d} elapsed={d}\n", .{ slot, monotonic.?, done.elapsed }) catch unreachable);
         }
@@ -1226,7 +1585,7 @@ fn channelCount() usize {
     if (desktop_profile) return storage.layout.processes * 2 + 2;
     return if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (@import("build_options").native_service_channel) 2 else if (pipeline_capacity) 10 else if (connections_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 4) else 6) else if (coexist_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 2) else 4) else if (file_profile) 2 else 1;
 }
-var second_bytes: [application_image_bytes]u8 = undefined;
+var second_bytes: [if (visible_peer) 0 else application_image_bytes]u8 = undefined;
 var second_len: usize = 0;
 var second_image: elf.Image = undefined;
 var io_profile = false;
@@ -1310,10 +1669,10 @@ fn restartChannelsClosed() bool {
 var block_rights: u64 = 7;
 var block_recipient: ?struct { slot: usize, generation: u64 } = null;
 var console_recipient: ?struct { slot: usize, generation: u64 } = null;
-var service_bytes: [if (x11_probe) elf.application_limits.file_bytes else if (@import("build_options").native_image_large and !combined_profile) 8 * 1024 * 1024 else application_image_bytes]u8 = undefined;
+var service_bytes: [if (visible_peer) 0 else if (x11_probe) elf.application_limits.file_bytes else if (@import("build_options").native_image_large and !combined_profile) 8 * 1024 * 1024 else application_image_bytes]u8 = undefined;
 var service_len: usize = 0;
 var service_image: elf.Image = undefined;
-var engine_bytes: [if (combined_profile) 8 * 1024 * 1024 else 0]u8 = undefined;
+var engine_bytes: [if (combined_profile and !visible_peer) 8 * 1024 * 1024 else 0]u8 = undefined;
 var engine_len: usize = 0;
 var engine_image: elf.Image = undefined;
 var engine_entropy: [32]u8 = undefined;
@@ -1343,7 +1702,7 @@ fn mapKernel(s: *State) void {
     }
     s.root[511] = phys(&s.kpdp) | 3;
     s.kpdp[510] = phys(&s.kpd) | 3;
-    if (clock_source) @import("clock.zig").attach(&s.kpdp);
+    if (visible_peer) visible_attach(&s.kpdp) else if (clock_source) @import("clock.zig").attach(&s.kpdp);
     for (tables, 0..) |*pt, i| s.kpd[i] = phys(pt) | 3;
     var a = kstart;
     while (a < end) : (a += 4096) {
@@ -1403,14 +1762,17 @@ fn readUserBytes(s: *State, address: usize, output: []u8) bool {
 // This hint owns no translation or pointer. Every hit checks the current
 // authoritative entry and backing extent; a miss scans the unchanged ledger.
 // IF=0 keeps that entry/backing stable only through the current channel copy.
-fn channelByte(s: *State, address: usize, write: bool) ?*u8 {
+fn channelByte(s: *State, address: usize, write: bool, remapped: *bool) ?*u8 {
     if (s.count > s.pages.len) return null;
     const hint = s.channel_page_hint;
     if (hint < s.count and hint < s.backing.len) {
         const page = s.pages[hint];
         if (page.address != 0 and page.flags & 5 == 5 and address >= page.address and address - page.address < 4096) {
             if (write and page.flags & 2 == 0) return null;
-            if (@hasDecl(State, "ensurePrivate") and write and page.cow) s.ensurePrivate(hint);
+            if (@hasDecl(State, "ensurePrivate") and write and page.cow) {
+                remapped.* = true;
+                s.ensurePrivate(hint);
+            }
             return &s.backing[hint][address - page.address];
         }
     }
@@ -1418,25 +1780,29 @@ fn channelByte(s: *State, address: usize, write: bool) ?*u8 {
         if (write and p.flags & 2 == 0) return null;
         if (i >= s.backing.len) return null;
         s.channel_page_hint = i;
-        if (@hasDecl(State, "ensurePrivate") and write and p.cow) s.ensurePrivate(i);
+        if (@hasDecl(State, "ensurePrivate") and write and p.cow) {
+            remapped.* = true;
+            s.ensurePrivate(i);
+        }
         return &s.backing[i][address - p.address];
     };
     return null;
 }
-const ChannelBuffer = struct { first: []u8, second: []u8 };
+const ChannelBuffer = struct { first: []u8, second: []u8, remapped: bool };
 // A <=16-byte channel chunk touches at most two pages. Validate both before
 // queue effects, preserving requested-count validation even for short transfers.
 // IF=0 holds this owner's mappings stable; neither slice leaves this syscall.
 fn channelBuffer(s: *State, address: usize, count: usize, write: bool) ?ChannelBuffer {
     std.debug.assert(count > 0 and count <= 16);
-    const first: [*]u8 = @ptrCast(channelByte(s, address, write) orelse return null);
+    var remapped = false;
+    const first: [*]u8 = @ptrCast(channelByte(s, address, write, &remapped) orelse return null);
     const length = @min(count, 4096 - address % 4096);
     var second: []u8 = first[0..0];
     if (length < count) {
-        const next: [*]u8 = @ptrCast(channelByte(s, address + length, write) orelse return null);
+        const next: [*]u8 = @ptrCast(channelByte(s, address + length, write, &remapped) orelse return null);
         second = next[0 .. count - length];
     }
-    return .{ .first = first[0..length], .second = second };
+    return .{ .first = first[0..length], .second = second, .remapped = remapped };
 }
 fn copy(s: *State, address: usize, bytes: []const u8) void {
     var offset: usize = 0;
@@ -1472,6 +1838,14 @@ fn msr(index: u32, value: u64) void {
     );
 }
 fn select() *const Frame {
+    return resumeFrame(false);
+}
+
+// A visible peer's status query or FIFO fragment returns to its caller
+// without scheduling. Keep the current translations only on those paths
+// and only if no writable page split. Wait completions, FS and FP restore
+// still run. Faults, switches and cross-kernel exchanges always reload.
+fn resumeFrame(same_root: bool) *const Frame {
     refreshWait();
     refreshChannelWaits();
     if (af09_enabled) {
@@ -1488,7 +1862,7 @@ fn select() *const Frame {
         }
     }
     const s = &states[active];
-    asm volatile ("mov %[p], %%cr3"
+    if (!visible_peer or !same_root or idle) asm volatile ("mov %[p], %%cr3"
         :
         : [p] "r" (phys(&s.root)),
         : .{ .memory = true });
@@ -1600,6 +1974,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         block_count = @import("block.zig").sectorCount();
     }
     if (clock_source) @import("clock.zig").initialize(pbase, vbase, hhdm, map) catch @panic("native clock source rejected");
+    if (visible_host) visible_prepare(pbase, vbase, peer_code.ptr, peer_code.len, peer_fb, hhdm, map, serial_region);
     @import("protection.zig").tables();
     const cr0 = asm volatile ("mov %%cr0, %[v]"
         : [v] "=r" (-> u64),
@@ -1642,6 +2017,13 @@ fn result(s: *State, value: i64) void {
     s.context().frame.rax = @bitCast(value);
 }
 pub fn exception(frame: *const Frame) *const Frame {
+    if (visible_host and handoff == .peer) {
+        if (frame.vector == 32) {
+            total_ticks += 1;
+            require(total_ticks < native_tick_limit);
+        }
+        return visible_interrupt(frame);
+    }
     // The dedicated idle frame is the only resumable kernel-mode context.
     // Never save its registers over any blocked user frame.
     if (idle and frame.cs == 8 and frame.vector == 32) {
@@ -1685,8 +2067,22 @@ pub fn exception(frame: *const Frame) *const Frame {
     }
     if (frame.vector != 129) {
         var b: [128]u8 = undefined;
+        if (visible_peer and active == supervisorSlot() and frame.vector == 6 and
+            frame.rax == 0x50545946 and frame.rsi <= 1_000_000 and frame.rdx <= 8)
+        {
+            serial.write(std.fmt.bufPrint(&b, "NATIVE desktop owner error={d} remaining={d} poll_slot={d} ticks={d}\n", .{ @as(i64, @bitCast(frame.rdi)), frame.rsi, frame.rdx, total_ticks }) catch unreachable);
+        }
         serial.write(std.fmt.bufPrint(&b, "NATIVE fault vector={d} rip={x} error={x}\n", .{ frame.vector, frame.rip, frame.error_code }) catch "native fault\n");
         return finish(128 + frame.vector, 2);
+    }
+    if (visible_host and (frame.rax == Console.operation or frame.rax == role_page or frame.rax == Console.slave))
+        return hostOperation(frame);
+    if (visible_peer) {
+        if (frame.rax == 0x28016) return seatInput(frame);
+        if (frame.rax == Console.operation or frame.rax == role_page or frame.rax == Console.master)
+            return peerOperation(frame);
+        if (frame.rax == 0x24000 and frame.rdi != 0xd001)
+            return denyVisible(-13);
     }
     if (virtio_net and frame.rax >= 0x2c000 and frame.rax <= 0x2c005) {
         result(s, networkOperation(frame));
@@ -1847,6 +2243,8 @@ pub fn exception(frame: *const Frame) *const Frame {
             }
         },
         0x1fffe => {
+            if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
+                traceFocus(frame.rsi);
             if (!s.on_child) s.yields = std.math.add(usize, s.yields, 1) catch @panic("native yield counter exhausted");
             result(s, 0);
             rotate();
@@ -2384,7 +2782,7 @@ fn threadOperation(f: *const Frame) *const Frame {
                 result(s, status);
                 s.context().frame.rdx = 0;
                 if (status == 0) {
-                    if (!(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)) {
+                    if (!quietRoutineWaits()) {
                         var note: [160]u8 = undefined;
                         serial.write(std.fmt.bufPrint(&note, "NATIVE CLOCK park task={d} start={d} deadline={d}\n", .{ active, now, f.r10 }) catch unreachable);
                     }
@@ -2696,6 +3094,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         s.input.reader_closed = true;
     }
     s.terminal = true;
+    if (visible_peer) retireSeat(active);
     s.revision += 1;
     if (af09_enabled) {
         if (active == 1 and af09.bound) {
@@ -3201,6 +3600,18 @@ fn startSupervised(envelope: []const u8) noreturn {
         @memcpy(bootstrap[0..32], envelope[16..48]);
         supervisor_code = envelope[48 + @as(usize, len) ..];
     }
+    mapSupervisor(supervisor_code, hash_reference);
+    const s = &states[supervisorSlot()];
+    serial.write("NATIVE SUPERVISION: sys-init owns launch/retry policy; bounded local grants\n");
+    @import("protection.zig").timerStart();
+    msr(0xc0000100, 0);
+    asm volatile ("fxrstor64 (%[p])"
+        :
+        : [p] "r" (&s.context().fp),
+        : .{ .memory = true });
+    restore_context(phys(&s.root), &s.context().frame);
+}
+fn mapSupervisor(supervisor_code: []const u8, hash_reference: []const u8) void {
     const s = &states[supervisorSlot()];
     // The desktop supervisor owns the shared kernel tables. Other domains
     // attach them on admission in load() or copyOperation(), after reset.
@@ -3220,6 +3631,11 @@ fn startSupervised(envelope: []const u8) noreturn {
     if (init_large and @import("build_options").native_init_large_dirty_tail and supervisor_code.len % 4096 != 0) s.backing[supervisor_code.len / 4096][supervisor_code.len % 4096] = 0xa5;
     s.context().frame = .{ .rip = 0x400000, .rsp = 0x801000 - 8, .cs = 0x23, .ss = 0x1b, .flags = 0x202, .rdi = if (combined_profile) (if (combined_init) 29 else 28) else if (storageLifetime()) 27 else if (@import("build_options").native_service_channel_wait) 26 else if (@import("build_options").native_service_channel) 25 else if (session_lifecycle) 24 else if (sustained) 22 else if (pipeline_session and pipeline_console) 23 else if (pipeline_session) 21 else if (pipeline_console) 20 else if (pipeline_capacity) 19 else if (connections_console) 18 else if (connections_large) 17 else if (init_composed) 16 else if (init_large) 15 else if (block_regions) 14 else if (block_profile) 13 else if (console_relay) 12 else if (console_handoff) 11 else if (console_profile) 10 else if (connections_profile) 9 else if (program_profile) 8 else if (coexist_profile) 7 else if (init_profile) 6 else if (file_profile) 5 else if (channel_profile) 4 else if (launch_profile) 3 else if (io_profile) 2 else 1, .rsi = 0xa001, .rdx = if (block_profile) 0xf101 else if (console_profile and !console_relay and !connections_console and !pipeline_console) 0xf001 else if (launch_profile) 0xc001 else 0, .rcx = if (launch_profile) 0xc002 else 0, .r8 = if (channel_profile) 0xd001 else 0, .r9 = if (storageLifetime()) 0xe002 else if (program_profile) 0xc003 else if (init_profile) 0xe001 else 0 };
     ownerDataStartup(&s.context().frame);
+    if (visible_peer) {
+        s.context().frame.rdx = 0;
+        s.context().frame.rcx = 0;
+        s.context().frame.r9 = 0;
+    }
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
         const code_pages = (supervisor_code.len + 4095) / 4096;
         const stack_pages: usize = if (importEnabled()) FsRoles.owner_stack_pages else FsRoles.zsh_external_owner_stack_pages;
@@ -3267,14 +3683,6 @@ fn startSupervised(envelope: []const u8) noreturn {
         serial.write(std.fmt.bufPrint(&note, "NATIVE INIT {s} bytes={d} pages={d} mappings=verified\n", .{ if (init_composed) @as([]const u8, "COMPOSED") else "LARGE", supervisor_code.len, code_pages }) catch "init mapping check\n");
     }
     nativeBackingViews();
-    serial.write("NATIVE SUPERVISION: sys-init owns launch/retry policy; bounded local grants\n");
-    @import("protection.zig").timerStart();
-    msr(0xc0000100, 0);
-    asm volatile ("fxrstor64 (%[p])"
-        :
-        : [p] "r" (&s.context().fp),
-        : .{ .memory = true });
-    restore_context(phys(&s.root), &s.context().frame);
 }
 fn handle(slot: usize) u64 {
     if (sustained) return Sustained.identity(.instance, @intCast(slot), @intCast(states[slot].generation)) catch unreachable;
@@ -3291,6 +3699,10 @@ fn control(frame: *const Frame) *const Frame {
             result(caller, -13);
         } else if (frame.rax == 0x20004) {
             const first_ready = !caller.ready;
+            if (visible_host and first_ready and Console.modeProbe(graphical_roots, active, handle(active), false)) {
+                var note: [64]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&note, "NATIVE PTY ready slot={d} ticks={d}\n", .{ active, total_ticks }) catch unreachable);
+            }
             if (!caller.ready) {
                 caller.revision += 1;
                 publishSustained();
@@ -3373,6 +3785,10 @@ fn control(frame: *const Frame) *const Frame {
         serial.halt();
     }
     if (frame.rax == 0x20000 or (@import("build_options").native_service_channel and frame.rax == 0x20008)) {
+        if (visible_peer) {
+            result(caller, -13);
+            return select();
+        }
         if (@import("build_options").native_service_channel and frame.rax == 0x20000) {
             result(caller, -38);
             return select();
@@ -3453,6 +3869,7 @@ fn control(frame: *const Frame) *const Frame {
                 return select();
             }
             ordinaryQuery(caller, s);
+            if (visible_peer) return resumeFrame(true);
         },
         0x20002 => {
             if (!s.terminal) {
@@ -3513,6 +3930,7 @@ fn control(frame: *const Frame) *const Frame {
                 if (virtio_net and (slot == 0 or (@import("build_options").native_network_demo and slot == 1))) _ = Net.stop();
                 if (channel_profile) closeChannels(slot);
                 s.terminal = true;
+                if (visible_peer) retireSeat(slot);
                 s.revision += 1;
                 publishSustained();
                 if (development_clock) s.development_clock_cap = 0;
@@ -3618,7 +4036,7 @@ fn entropyOperation(f: *const Frame) *const Frame {
             return select();
         };
         var buffer: [Entropy.max_draw]u8 = undefined;
-        @import("entropy.zig").draw(buffer[0..count]);
+        drawEntropy(buffer[0..count]);
         for (buffer[0..count], 0..) |value, i| byte(s, @intCast(f.rsi + i), true).?.* = value;
         @import("entropy.zig").clear(buffer[0..count]);
         if (!@import("build_options").native_entropy_skip_quota) s.entropy_grant = next;
@@ -4399,6 +4817,10 @@ fn copyOperation(f: *const Frame) *const Frame {
         return select();
     }
     const source = &states[from];
+    if (visible_peer and (from != 1 or destination != 2 or source.generation != 1 or states[2].generation != 0)) {
+        result(caller, -13);
+        return select();
+    }
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
         if (!caller.admitted or caller.terminal or (!hashProcessValid(from, true) or (importEnabled() and source.import_callback)) or f.rdx < 2 or f.rdx > hashLastSlot()) {
@@ -4565,6 +4987,12 @@ fn execOperation(f: *const Frame) *const Frame {
         return select();
     };
     const s = &states[slot];
+    if (visible_peer and (slot != 2 or s.generation != 1 or
+        (f.rax == 0x23007 and (!State.runtimeImage(f.rdx) or s.image_commit.sequence != 0))))
+    {
+        result(caller, -13);
+        return select();
+    }
     if (f.rax != 0x23008) {
         if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
             if (!caller.admitted or caller.terminal or slot < 2 or slot > hashLastSlot() or !hashProcessValid(slot, false)) {
@@ -4903,6 +5331,9 @@ fn ordinaryAppEnabled() bool {
 // plans and fixed-pool commit. No channel/user pointer survives this call.
 fn appLaunchOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
+    const graphical = visible_host and handoff == .terminal and
+        (f.rdx == 2 or f.rdx == 3) and graphical_roots[f.rdx - 2] == 0 and
+        hashRootValid();
     if (@hasDecl(@import("build_options"), "native_zsh_file_exec") and @import("build_options").native_zsh_file_exec and f.rsi == 0xc003) {
         result(caller, -13);
         return select();
@@ -4918,7 +5349,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) {
-        if (f.rsi != 0xc002 or f.rdx != 1) {
+        if (f.rsi != 0xc002 or (f.rdx != 1 and !graphical)) {
             result(caller, -13);
             return select();
         }
@@ -4951,7 +5382,7 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
     }
     const retained_namespace = @hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo;
     const hash_profile = @hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash;
-    if (hash_profile and (!retained_namespace or !caller.admitted or caller.terminal or f.rsi != 0xc002 or slot != 1)) {
+    if (hash_profile and (!retained_namespace or !caller.admitted or caller.terminal or f.rsi != 0xc002 or (slot != 1 and !graphical))) {
         result(caller, -13);
         return select();
     }
@@ -5001,7 +5432,10 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
     s.channel_cap = f.r8;
     s.channel_reply_cap = f.r9;
     s.app_binding = binding;
-    if (@hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe) s.tty_signal_owner_generation = caller.generation;
+    if (graphical) {
+        graphical_roots[slot - 2] = handle(slot);
+        s.parent_pid = states[1].generation * states.len + 2;
+    } else if (@hasDecl(@import("build_options"), "native_tty_signal_probe") and @import("build_options").native_tty_signal_probe) s.tty_signal_owner_generation = caller.generation;
     launchStack(s, &record.args, image);
     for (&states) |*owner| aliases(owner, false);
     publishSustained();
@@ -5076,10 +5510,15 @@ fn ttySignalOperation(f: *const Frame) *const Frame {
         return select();
     }
     const foreground_child = terminalForegroundChild(slot);
+    // The graphical shell checks ISIG before readiness. Its supervisor can
+    // query the disposition, but cannot post to it through this exception.
+    const graphical_probe = visible_host and handoff == .terminal and
+        Console.modeProbe(graphical_roots, slot, f.rdi, f.rdx != 0) and
+        target.image_commit.sequence == 0 and hashParentSlot(slot) == 1 and hashProcessValid(slot, true);
     // Foreground children already passed the import profile's binding check.
     // Only the original shell relationship uses the smaller legacy geometry.
     if (!processSlot(slot) or threadedSlot(slot) or
-        (!foreground_child and (target.tty_signal_owner_generation != caller.generation or
+        (!foreground_child and !graphical_probe and (target.tty_signal_owner_generation != caller.generation or
             !target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock))))
     {
         result(caller, -13);
@@ -5099,6 +5538,10 @@ fn ttySignalOperation(f: *const Frame) *const Frame {
         }
         result(caller, 3);
         return select();
+    }
+    if (graphical_probe and !graphical_probed[slot - 2]) {
+        graphical_probed[slot - 2] = true;
+        serial.write(if (slot == 2) "NATIVE PTY mode slot=2\n" else "NATIVE PTY mode slot=3\n");
     }
     const outcome = target.signal_actions.ttySigint(f.rdx == 1) catch {
         result(caller, -95);
@@ -5220,6 +5663,7 @@ fn desktopOperationAllowed(f: *const Frame) bool {
     switch (f.rax) {
         0x23002, 0x23006 => {
             if (f.rax == 0x23002) {
+                if (visible_peer and !State.runtimeImage(f.rsi)) return false;
                 if (State.runtimeImage(f.rsi)) {
                     if (f.rdx != 0 and State.launchDestination(f) == null) return false;
                 } else if (f.rsi != 0xc001 or f.rdx != 1 or root.generation != 0 or child.admitted) return false;
@@ -5227,6 +5671,8 @@ fn desktopOperationAllowed(f: *const Frame) bool {
                 const from = lookup(f.rsi) orelse return false;
                 if (!processSlot(from) or states[from].terminal or (f.rdx != 0 and (from != 1 or f.rdx != 2))) return false;
             }
+            if (visible_peer and f.rax == 0x23002 and f.rdx == 8)
+                return f.r8 == 0 and f.r9 == 0;
             const pair = @import("../../native_channel.zig").connectionPair(channels[0 .. channelCount() - 2], active, f.r8, f.r9) orelse return false;
             return !pair.request.read_started and !pair.request.write_started and
                 !pair.reply.read_started and !pair.reply.write_started;
@@ -5263,7 +5709,8 @@ fn launchOperation(f: *const Frame) *const Frame {
         return select();
     } else f.rdx;
     var failure: i64 = 0;
-    const paired = f.rax == 0x23002;
+    const seat = visible_peer and runtime and destination == 8;
+    const paired = f.rax == 0x23002 and !seat;
     const transferring = f.rax == 0x23001 or paired;
     if (x11_probe and !X11Probe.permitted(f.rax, f.rsi, f.rdx)) {
         result(caller, -13);
@@ -5320,7 +5767,7 @@ fn launchOperation(f: *const Frame) *const Frame {
     load(s, if (third) third_bytes[0..third_len] else if (second) second_bytes[0..second_len] else service_bytes[0..service_len], image, entropy, slot);
     // Explicit service launches join the live manager's session. getppid
     // must agree with the descriptor greeting. This label grants no rights.
-    if (installed_probe and runtime and f.rdx != 0) s.parent_pid = states[1].pid(1);
+    if ((installed_probe or visible_peer) and runtime and f.rdx != 0) s.parent_pid = states[1].pid(1);
     if (transferring) {
         require(ownedChannel(active, f.r8).?.transfer(active, f.r8, slot));
         s.channel_cap = f.r8;
@@ -5340,6 +5787,7 @@ fn launchOperation(f: *const Frame) *const Frame {
         };
     }
     launchStack(s, &args, image);
+    if (visible_peer and (slot == 3 or slot == 8)) bindSeat(s, slot);
     for (&states) |*owner| aliases(owner, false);
     if (@hasDecl(State, "traceImage") and runtime) s.traceImage("launch", slot);
     publishSustained();
@@ -5485,6 +5933,7 @@ fn channelOperation(f: *const Frame) *const Frame {
         const transfer_status: i64 = if (reading and selected.stream.sealed) 0 else -11;
         result(s, transfer_status);
         if (af09_enabled) af09Transfer(selected, reading, 0, transfer_status);
+        if (visible_peer) return resumeFrame(!buffer.remapped);
         return select();
     }
     for (0..amount) |i| {
@@ -5495,6 +5944,10 @@ fn channelOperation(f: *const Frame) *const Frame {
     if (amount > 0) publishSustained();
     result(s, @intCast(amount));
     if (af09_enabled) af09Transfer(selected, reading, amount, @intCast(amount));
+    if (visible_peer) {
+        peer_fragments +|= 1;
+        return resumeFrame(!buffer.remapped);
+    }
     channelHandoff(selected, reading, amount);
     return select();
 }
@@ -5540,7 +5993,7 @@ fn traceStorageChannelWait(owner: usize, phase: []const u8, status: i64) void {
     // A multi-MiB executable generates a successful wait per small IPC
     // transfer. Keep the bounded diagnostic stream for failures and exits.
     if (installed_probe and status == 0) return;
-    if ((@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo) and status == 0) return;
+    if (quietRoutineWaits() and status == 0) return;
     // The traced ABI31 console shares UART with partial shell output. Keep the
     // machine row on its own line; old profiles retain their exact output.
     if (combined_owner_stack) serial.write("\n");
@@ -5637,14 +6090,21 @@ fn closeInit() noreturn {
         s.root[0] = 0;
         closeChannels(i);
     }
-    for (&states) |*s| aliases(s, true);
-    for (&states) |*s| {
-        if (!@import("build_options").native_skip_zero) for (s.payload()) |*page| {
-            @memset(page, 0);
-        };
-        for (s.payload()) |*page| for (page) |v| if (v != 0) {
-            @panic("native init cleanup not zeroed");
-        };
+    // The visible peer has no filesystem engine in slot zero. Its process
+    // windows are sparse and can share read-only frames until the last drop.
+    const owned = if (visible_peer) states[1..workerCount()] else states[0..];
+    for (owned) |*s| aliases(s, true);
+    for (owned) |*s| {
+        if (visible_peer and s.shared()) {
+            if (s.count != 0) s.releaseImage();
+        } else {
+            if (!@import("build_options").native_skip_zero) for (s.payload()) |*page| {
+                @memset(page, 0);
+            };
+            for (s.payload()) |*page| for (page) |v| if (v != 0) {
+                @panic("native init cleanup not zeroed");
+            };
+        }
         s.input = .{};
         @memset(&s.output, 0);
         @memset(&s.errors, 0);

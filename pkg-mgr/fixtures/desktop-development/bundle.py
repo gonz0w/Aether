@@ -25,10 +25,16 @@ def member(archive, name, digest):
 def collect(args):
     receipt, _ = pkg['load'](args.payload_receipt, args.receipt_sha256)
     manifest, _ = pkg['load'](args.manifest, receipt['manifest_sha256'])
-    pkg['plan'](manifest, receipt)
+    _, _, owners = pkg['plan'](manifest, receipt)
+    visible = 'display' in pkg['program_paths'](owners)
+    if visible != (args.display is not None) or visible != (args.terminal is not None):
+        raise ValueError('display and terminal must match the selection')
     archives = {row['archive']: row['sha256'] for row in manifest['inputs']}
     host = manifest['host_compiler']
     direct = {
+        'installed/aether-display': args.display,
+        'installed/aether-terminal': args.terminal,
+        'installed/aether-visible-manager.argv': args.manifest.parent / 'installed/aether-visible-manager.argv',
         'installed/Xvfb': args.xserver,
         'installed/go-command-client': args.go,
         'installed/fvwm3': args.pair / 'stage' / pkg['PROGRAMS']['manager'],
@@ -65,6 +71,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--receipt-sha256', required=True)
     parser.add_argument('--payload-receipt', type=Path, default=HERE / 'installed.json')
+    parser.add_argument('--display', type=Path)
+    parser.add_argument('--terminal', type=Path)
     for option in ('manifest', 'xserver', 'go', 'pair', 'licenses', 'sdk', 'x11', 'compiler', 'bundle'):
         parser.add_argument('--' + option, required=True, type=Path)
     collect(parser.parse_args())

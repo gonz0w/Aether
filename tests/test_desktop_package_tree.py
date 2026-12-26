@@ -52,6 +52,20 @@ class PackageTree(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'membership'):
             verify(self.work, self.files)
 
+    def test_visible_launch_indices_require_both_programs(self):
+        extra = package_tree.PACKAGE['VISIBLE_PROGRAMS']
+        self.files[extra['terminal']] = (0o755, b'terminal')
+        with self.assertRaisesRegex(ValueError, 'incomplete visible desktop'):
+            package_tree.encode(self.work, self.files, True)
+        self.files[extra['display']] = (0o755, b'display')
+        package_tree.encode(self.work, self.files, True)
+        header = (self.work / 'desktop_tree.h').read_text()
+        indices = header.split('launch_indices[] = {')[1].split('}')[0]
+        self.assertEqual(len(set(indices.split(','))), 6)
+        (self.work / 'aether-terminal').touch()
+        with self.assertRaisesRegex(ValueError, 'shadow'):
+            self.snapshot['verify_installed'](self.work, self.files)
+
     def test_cold_selection_has_only_hashes(self):
         self.files['usr/share/licenses/go/LICENSE'] = (0o644, b'z' * (package_tree.CHUNK + 1))
         package_tree.encode(self.work, self.files, True)
@@ -72,6 +86,29 @@ class PackageTree(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'matched seed'):
             installed.build(self.work, None, None, Path('unchecked'), 'a' * 64,
                             None, None, joint=True, package_pins=['b' * 64, 'c' * 64])
+
+    def test_visible_writer_preserves_assertion_and_lines(self):
+        legacy = self.work / 'legacy'
+        legacy.mkdir()
+        package_tree.provider(legacy, False)
+        original = (legacy / 'zpl-mutate.c').read_bytes()
+        self.assertIn(b'VERIFY0(import_acl_prepare(mode, acl));', original)
+        package_tree.provider(self.work, False, visible_writer=True)
+        visible = (self.work / 'zpl-mutate.c').read_bytes()
+        self.assertTrue(visible.startswith(b'#line 1 "/build/aether/desktop-seed/zpl-mutate.c"\n'))
+        self.assertNotIn(b'desktop_create_data', original)
+        self.assertIn(b'VERIFY0(import_acl_prepare(mode, acl));', visible)
+        body = visible.split(b'static int desktop_create_data(', 1)[1].split(b'done:', 1)[0]
+        steps = [b'bytes > DESKTOP_INITIAL_MAX', b'dmu_tx_hold_write(tx, DMU_NEW_OBJECT',
+                 b'mutation_begin(tx', b'mutation_bind(tx', b'size = bytes, links = 1',
+                 b'zap_add(', b'mutation_parent(', b'if (!error && bytes)', b'dmu_write(',
+                 b'out->bytes_staged = bytes', b'mutation_finish(']
+        offsets = [body.index(step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(body.count(b'mutation_finish('), 1)
+        self.assertIn(b'permissions, NULL, 0);', visible)
+        with self.assertRaisesRegex(ValueError, 'contract changed'):
+            package_tree.visible_create(original.decode().replace('size = 0, links = 1', 'size = 1, links = 1'))
 
     def test_cold_refuses_writer_diagnostic(self):
         with self.assertRaisesRegex(ValueError, 'cold reader'):

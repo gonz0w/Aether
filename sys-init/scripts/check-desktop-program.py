@@ -15,12 +15,36 @@ ROOT = Path(__file__).resolve().parents[2]
 OWNER = ROOT / 'sys-init/prototypes/native-filesystem-session'
 
 
+def check_visible_provider(work, digest, run):
+    source = ROOT / 'userland/experiments/filesystem-service'
+    engine = runpy.run_path(str(source / 'home_engine_build.py'))
+    profile = engine['select_profile'](False, False, False, False, False, 0, development=True)
+    flags = ['--edition=2021', *engine['LINTS'], '-Ldependency=' + str(work)]
+    for name in (*profile, 'fs_visible_roles'):
+        flags.extend(['--cfg', name])
+    crates = (*engine['CRATES'], ('filesystem_client', 'client.rs', ('filesystem_service',)))
+    for name, file, imports in crates:
+        output = work / ('lib' + name + '.rlib')
+        safe = ['-Funsafe-code'] if name in engine['SAFE_CRATES'] else []
+        deps = ['--extern=' + dep + '=' + str(work / ('lib' + dep + '.rlib')) for dep in imports]
+        run(['rustc', *flags, *safe, *deps, '--crate-type=lib', '--crate-name=' + name,
+             source / file, '-o', output])
+    for name, _, _ in crates:
+        flags.extend(['--extern', name + '=' + str(work / ('lib' + name + '.rlib'))])
+    run(['rustc', *flags, '--test', '--crate-name=visible_role_tests',
+         source / 'visible-role-tests.rs', '-Clink-arg=' + str(digest), '-o', work / 'relay'])
+    run([work / 'relay', '--test-threads=1'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--desktop-manager', type=Path)
     parser.add_argument('--desktop-module', type=Path)
     parser.add_argument('--desktop-xserver', type=Path)
     parser.add_argument('--desktop-goclient', type=Path)
+    parser.add_argument('--visible-root', type=Path, help='pkg-mgr root for a visible session')
+    parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
+    parser.add_argument('--record', type=Path, help='export the visible manager record for Desktop verification')
     args = parser.parse_args()
     services = args.desktop_xserver is not None
     if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
@@ -28,11 +52,16 @@ def main():
     roles = [('manager', args.desktop_manager), ('module', args.desktop_module)]
     if services:
         roles += [('xserver', args.desktop_xserver), ('goclient', args.desktop_goclient)]
-    installed = args.desktop_manager is not None
-    if installed != (args.desktop_module is not None):
+    visible = args.visible_root is not None
+    if visible != bool(args.package_pins) or (args.record and not visible):
+        parser.error('visible selection requires a pkg-mgr root and both pins')
+    if visible and any(path is not None for _, path in roles):
+        parser.error('visible selection excludes individual image paths')
+    if not visible and bool(args.desktop_manager) != bool(args.desktop_module):
         parser.error('supply both installed executables')
+    installed = visible or args.desktop_manager is not None
     config = runpy.run_path(str(Path(__file__).with_name('check-desktop-owner.py')))
-    scratch = ROOT / '.desktop-scratch/program'
+    scratch = ROOT / ('userland/build' if visible else '.desktop-scratch/program')
     scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
     env = dict(os.environ, RUSTUP_TOOLCHAIN='1.98.0')
@@ -41,8 +70,26 @@ def main():
         pin = work / 'program.pin'
         pin.write_bytes((4).to_bytes(8, 'little') + hashlib.sha256(b'abcd').digest())
         env['AETHER_DESKTOP_PROGRAM_PIN'] = str(pin)
+        if visible:
+            snapshot = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
+            tree, images = snapshot['capture'](args.visible_root.resolve(strict=True), *args.package_pins)
+            if list(images) != ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal']:
+                raise ValueError('expected the six visible roles')
+            mode, argv = tree['usr/local/share/fvwm3/aether-visible-manager.argv']
+            if mode != 0o644 or len(argv) > 384 or not argv.startswith(b'/usr/local/bin/fvwm3\n'):
+                raise ValueError('invalid packaged manager arguments')
+            source = work / 'manager.argv'
+            source.write_bytes(argv)
+            env['AETHER_VISIBLE_ARGV'] = str(source)
+            env['AETHER_VISIBLE_RECORD'] = str(work / 'manager.bin')
+            roles = []
+            for role, data in images.items():
+                image = work / (role + '.elf')
+                image.write_bytes(data)
+                roles.append((role, image))
+            services = True
         if installed:
-            manifest = bytearray((b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
                 data = path.resolve(strict=True).read_bytes()
                 manifest.extend(role.encode().ljust(8,b'\0') + len(data).to_bytes(8,'little') + hashlib.sha256(data).digest() + bytes(8))
@@ -54,6 +101,8 @@ def main():
             flags += ['--cfg', name]
         if services:
             flags += ['--cfg', 'native_desktop_services', '--cfg', 'native_desktop_joint_probe']
+        if visible:
+            flags += ['--cfg', 'native_desktop_visible']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):
@@ -68,6 +117,12 @@ def main():
         run([shutil.which('zig'), 'build-obj', OWNER / 'query_digest.zig', '-O', 'ReleaseSmall',
              '-fno-strip', '--cache-dir', work / 'cache', '--global-cache-dir', work / 'global',
              '-femit-bin=' + str(digest)])
+        if visible:
+            env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS='80')
+            provider = work / 'provider'
+            provider.mkdir()
+            check_visible_provider(provider, digest, run)
+            del env['AETHER_PACKAGE_IMPORT_PHASE'], env['AETHER_PACKAGE_HASH_SEED_MUTATIONS']
         for name, source in config['crates'](ROOT, program=True):
             if name == 'owner_runtime':
                 continue
@@ -88,7 +143,20 @@ def main():
             run(['rustc', *flags, *extra, *deps, '--test', '--crate-name=desktop_program',
                  OWNER / 'desktop_program.rs', '-Clink-arg=' + str(digest), '-o', binary])
             run([binary])
-        if services:
+        if visible:
+            for name, file, filters in [('desktop_exec', 'desktop_exec.rs', ['terminal_']),
+                                        ('owner_runtime', 'visible_owner.rs', [])]:
+                binary = work / (name + '-tests')
+                run(['rustc', *flags, *deps, '--test', '--crate-name=' + name,
+                     OWNER / file, '-Clink-arg=' + str(digest), '-o', binary])
+                run([binary, *filters])
+        if visible and args.record:
+            record = (work / 'manager.bin').read_bytes()
+            if len(record) != 512:
+                raise ValueError('incomplete visible launch record')
+            with args.record.open('xb') as stream:
+                stream.write(record)
+        if services and not visible:
             runtime = work / 'launcher'
             run(['rustc', *flags, *deps, '--test', '--crate-name=owner_runtime',
                  OWNER / 'owner_runtime.rs', '-Clink-arg=' + str(digest), '-o', runtime])

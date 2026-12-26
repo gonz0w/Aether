@@ -55,7 +55,7 @@ static int desktop_verify(aether_zpl_view *view, size_t index)
     return memcmp(digest, entry->digest, sizeof(digest)) ? EIO : 0;
 }
 
-/* Keep AF07's four single-component launch queries. Only a verified root
+/* Keep AF07's fixed single-component launch queries. Only a verified root
  * and the matching object generation may resolve an executable. */
 int aether_zpl_lookup(aether_zpl_view *view, uint64_t directory, uint64_t generation,
                       const unsigned char *name, size_t length, aether_zpl_node *out)
@@ -87,6 +87,15 @@ int aether_zpl_lookup(aether_zpl_view *view, uint64_t directory, uint64_t genera
 extern void *zfs_ZSTD_initStaticDCtx(void *, size_t);
 extern size_t zfs_ZSTD_decompressDCtx(void *, void *, size_t, const void *, size_t);
 
+static int desktop_unpack(const struct desktop_chunk *chunk, unsigned char *buffer, size_t n)
+{
+    void *ctx = zfs_ZSTD_initStaticDCtx(buffer + DESKTOP_CHUNK, DESKTOP_BUFFER - DESKTOP_CHUNK);
+    if (!ctx || !n || n > DESKTOP_CHUNK ||
+        zfs_ZSTD_decompressDCtx(ctx, buffer, n, chunk->bytes, chunk->size) != n)
+        return EIO;
+    return 0;
+}
+
 static int desktop_create(spa_t *spa, size_t index, unsigned char *buffer,
                           const struct timespec *now)
 {
@@ -95,6 +104,28 @@ static int desktop_create(spa_t *spa, size_t index, unsigned char *buffer,
     aether_zpl_node *node = &nodes[index];
     aether_zpl_view *view = NULL;
     aether_zpl_write_result result = {0};
+#ifdef DESKTOP_INITIAL_MAX
+    /* One file, one sync. No second mutation or buffer reuse before retirement. */
+    if (S_ISREG(entry->mode) && entry->size && entry->size <= DESKTOP_INITIAL_MAX) {
+        if (entry->count != 1 || !entry->chunks ||
+            desktop_unpack(entry->chunks, buffer, entry->size))
+            return EIO;
+        int error = aether_zpl_open_write(spa, desktop_dataset, &view);
+        if (!error)
+            error = desktop_create_data(view, parent->object, parent->generation,
+                (const unsigned char *)entry->name, strlen(entry->name),
+                1000, 1000, now->tv_sec, now->tv_nsec, node, &result,
+                entry->mode & 0777, buffer, entry->size);
+        aether_zpl_close(&view);
+        dmu_buf_user_evict_wait();
+        if (!error)
+            error = aether_pool_service_bytes_retire(0, result.txg, result.bytes_staged,
+                                                     result.state, entry->size);
+        if (!error)
+            arc_flush(spa, B_FALSE);
+        return error;
+    }
+#endif
     int error = aether_zpl_open_write(spa, desktop_dataset, &view);
     if (!error && S_ISDIR(entry->mode))
         error = aether_zpl_mkdir(view, parent->object, parent->generation,
@@ -115,9 +146,7 @@ static int desktop_create(spa_t *spa, size_t index, unsigned char *buffer,
         size_t n = entry->size - offset;
         if (n > DESKTOP_CHUNK)
             n = DESKTOP_CHUNK;
-        void *ctx = zfs_ZSTD_initStaticDCtx(buffer + DESKTOP_CHUNK, DESKTOP_BUFFER - DESKTOP_CHUNK);
-        if (!ctx || !n || zfs_ZSTD_decompressDCtx(ctx, buffer, n, entry->chunks[i].bytes,
-                                                   entry->chunks[i].size) != n)
+        if (desktop_unpack(&entry->chunks[i], buffer, n))
             return EIO;
         error = aether_zpl_open_write(spa, desktop_dataset, &view);
         if (!error)

@@ -34,6 +34,10 @@ class Seed(unittest.TestCase):
     def test_installed_supervisor_checks_all_four_lookups(self):
         self.check_installed(['-DXSERVER_BYTES=1324936', '-DGOCLIENT_BYTES=18806'])
 
+    def test_visible_supervisor_checks_all_six_lookups(self):
+        self.check_installed(['-DXSERVER_BYTES=1361552', '-DGOCLIENT_BYTES=28410',
+                              '-DDISPLAY_BYTES=5824', '-DTERMINAL_BYTES=155664'])
+
     def test_package_cold_checks_all_four_lookups(self):
         self.check_installed(['-DDESKTOP_PACKAGE_COLD', '-DXSERVER_BYTES=1358576',
                               '-DGOCLIENT_BYTES=28410'])

@@ -570,6 +570,17 @@ impl<T: Channel> Files<T> {
         // SAFETY: all fields, including Client, are initialized on success.
         Ok(unsafe { slot.assume_init_mut() })
     }
+    // Supervisor-only loan. No process FILE operation routes here.
+    #[cfg(fs_visible_roles)]
+    pub fn visible_read(&mut self, role: u64, offset: u64, work: &mut [u8; 4096]) -> Result<usize, Error> {
+        if self.retired || !self.descriptions.source.ready || self.views[0].is_none()
+            || self.views[1..].iter().any(Option::is_some) || self.pending.iter().any(|p| *p)
+            || self.ticket.is_some()
+        {
+            return Err(Error::Invalid);
+        }
+        self.descriptions.source.client.visible_read(role, offset, work)
+    }
     pub fn configure(&mut self, f: impl FnOnce(&mut T) -> Result<(), Error>) -> Result<(), Error> {
         self.descriptions.source.client.configure_channel(f)
     }

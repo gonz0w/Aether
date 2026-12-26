@@ -75,6 +75,16 @@ struct aefd_startup {
     int64_t status;
     struct aefd_close_result closed;
 };
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+/* Only use after startup validated the actual parent, PID and greeting.
+ * A copied shell has no MODE grant even when it reuses a graphical slot. */
+static inline int aefd_graphical_tty(const struct aefd_startup *boot)
+{
+    return boot->phase == 2 && boot->hash_role == 1 &&
+           (boot->identity.slot == 2 || boot->identity.slot == 3) &&
+           boot->context.mode_control == AEFD_MODE_CONTROL;
+}
+#endif
 int64_t aefd_startup_start(struct aefd_startup *, aefd_native_call, void *,
                            struct aefd_startup_auxv);
 /* Target entry obtains auxv and uses int81 PID/PPID/channel/mask observations.

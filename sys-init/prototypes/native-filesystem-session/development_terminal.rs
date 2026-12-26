@@ -54,12 +54,14 @@ impl Member {
 pub(super) struct Pty {
     pub(super) attached: bool,
     pub(super) size: u32,
+    #[cfg(fs_visible_roles)]
+    pub(super) traced: bool,
     output: [u8; 128],
     pub(super) len: usize,
 }
 #[cfg(native_development_desktop)]
 impl Pty {
-    const NEW: Self = Self { attached: false, size: 0, output: [0; 128], len: 0 };
+    const NEW: Self = Self { attached: false, size: 0, #[cfg(fs_visible_roles)] traced: false, output: [0; 128], len: 0 };
     pub(super) fn attach(&mut self, size: u64) -> Result<(), i64> {
         if self.attached || !Self::valid_size(size) { return Err(-22); }
         *self = Self::NEW;
@@ -702,6 +704,24 @@ mod tests {
 #[cfg(all(test, native_development_desktop))]
 mod pty_tests {
     use super::*;
+    #[test]
+    fn development_first_writes_wait_for_their_own_master() {
+        let mut panes = [Pty::NEW, Pty::NEW];
+        for p in &mut panes {
+            p.attach(42 | (17 << 16)).unwrap();
+            assert_eq!(p.packet(false), (0, 0));
+        }
+        assert_eq!(panes[0].write(b"upper---"), 8);
+        assert_eq!(panes[1].write(b"lower"), 5);
+        for (i, bytes) in [(1, &b"lower"[..]), (0, b"upper--"), (0, b"-")] {
+            let (packet, n) = panes[i].packet(false);
+            assert_eq!(n, bytes.len());
+            assert_eq!(packet >> 56, n as u64);
+            assert_eq!(&packet.to_le_bytes()[..n], bytes);
+            panes[i].accepted(n);
+        }
+        assert!(panes.iter().all(|p| p.len == 0));
+    }
     #[test]
     fn pty_preserves_output_order_and_backpressure() {
         let mut console = Console::NEW;

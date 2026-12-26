@@ -10,7 +10,7 @@ from pathlib import Path
 import unittest
 
 ROOT=Path(__file__).resolve().parents[1]
-SELECTED='(@hasDecl(@import("build_options"), "native_zsh_terminfo") and @import("build_options").native_zsh_terminfo)'
+SELECTED='quietRoutineWaits()'
 
 
 def body(source,anchor):
@@ -39,14 +39,19 @@ def checker_source(source,omission=None):
     elif omission=='timeout':complete=complete.replace(' and !'+SELECTED,'')
     elif omission=='park':park=park.replace('if (!'+SELECTED+') {','if (true) {')
     elif omission is not None:raise ValueError('closed guard omission')
-    actual='\n'.join((complete,channel,'fn clockPark(status:i64) *Frame { const s=&state; const f=&frame; const now:u64=8;'+park+'\nreturn select();\n}'))
+    actual='\n'.join((body(source,'fn quietRoutineWaits('),complete,channel,'fn clockPark(status:i64) *Frame { const s=&state; const f=&frame; const now:u64=8;'+park+'\nreturn select();\n}'))
     actual=actual.replace('@import("build_options")','options')
     return r'''
 const std=@import("std");
 const options=struct{var native_zsh_terminfo=false;const native_service_channel_wait=true;var native_clock_skip_wait=false;};
 const Frame=struct{rax:u64=0,rdx:u64=0,r10:u64=99};
 const Done=struct{status:i64,elapsed:u64};
-const Wait=struct{monotonic:bool=true,done:?Done=null,
+const installed_probe=false;
+const go_clock=false;
+const GoClock=struct{fn completedStatus(_:usize,s:i64)i64{return s;}};
+var visible_host=false;
+var visible_peer=false;
+const Wait=struct{address:usize=0,monotonic:bool=true,done:?Done=null,
  fn completeAt(self:*Wait,key:usize,ticks:u64,now:?u64)?Done{_ = key;_ = ticks;_ = now;const d=self.done;self.done=null;return d;}};
 const Execution=struct{wait:Wait=.{},frame:Frame=.{}};
 const State=struct{generation:u64=1,execution:Execution=.{},fn context(self:*@This())*Execution{return &self.execution;}};
@@ -101,7 +106,7 @@ class ZshTerminfoTraceSource(unittest.TestCase):
         complete,channel,park=emissions(source)
         self.assertIn('if ('+SELECTED+' and status == 0) return;',channel)
         self.assertIn('clock_wait and done.status == -110 and !'+SELECTED,complete)
-        self.assertIn('context.frame.rax = @bitCast(done.status);',complete)
+        self.assertIn('context.frame.rax = @bitCast(if (go_clock) GoClock.completedStatus(wait_key, done.status) else done.status);',complete)
         self.assertIn('context.frame.rdx = done.elapsed;',complete)
         self.assertIn('if (!'+SELECTED+') {',park)
         self.assertIn('} else rotate();',park)

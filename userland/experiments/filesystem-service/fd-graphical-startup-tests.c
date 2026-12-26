@@ -32,6 +32,21 @@ int main(void)
         long pid = AEFD_PID_STRIDE + slot + 1, parent = AEFD_PID_STRIDE + 2;
         assert(aefd_zsh_snapshot_decode(raw, sizeof raw, observed, pid, parent,
                                         &snapshot));
+        struct aefd_startup boot = {0};
+        boot.identity.slot = slot;
+        boot.hash_role = 1;
+        boot.context.mode_control = AEFD_MODE_CONTROL;
+        assert(!aefd_graphical_tty(&boot));
+        boot.phase = 2;
+        assert(aefd_graphical_tty(&boot));
+        boot.hash_role = 2;
+        assert(!aefd_graphical_tty(&boot));
+        boot.hash_role = 1;
+        boot.identity.slot = 4;
+        assert(!aefd_graphical_tty(&boot));
+        boot.identity.slot = slot;
+        boot.context.mode_control = 0;
+        assert(!aefd_graphical_tty(&boot));
         p(raw, AEFD_FACTORY_OFFSET + 4,
           0); /* ordinary copied shell remains valid */
         assert(aefd_zsh_snapshot_decode(raw, sizeof raw, observed, pid, parent,

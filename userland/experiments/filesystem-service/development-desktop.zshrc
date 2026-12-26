@@ -9,8 +9,16 @@ _aether_desktop_prompt() {
     [[ -n ${_aether_serial_term+x} ]] || return 0
     IFS= read -r desktop_state < /dev/desktop-status || return 1
     if [[ $desktop_state == 0 ]]; then
-        export TERM=$_aether_serial_term
-        [[ $_aether_serial_zle == on ]] && setopt zle
+        # A separate PTY leaves serial settings intact. Reassigning TERM
+        # would force Zsh to reload terminfo on the way back to the prompt.
+        [[ $TERM == $_aether_serial_term ]] || export TERM=$_aether_serial_term
+        if [[ $options[zle] != $_aether_serial_zle ]]; then
+            if [[ $_aether_serial_zle == on ]]; then
+                setopt zle
+            else
+                unsetopt zle
+            fi
+        fi
         unset _aether_serial_term _aether_serial_zle
     fi
 }

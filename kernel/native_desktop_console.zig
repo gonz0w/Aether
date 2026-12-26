@@ -83,3 +83,52 @@ test "switching windows cannot spend the sibling's input credit" {
     try std.testing.expectEqual(-32, panes[1].reply(0));
     try std.testing.expectEqual(-32, panes[1].request(0xf201, 'b' + 1, size));
 }
+
+// Count only the start of a visible PTY exchange. Never inspect its bytes.
+pub const StartupTrace = struct {
+    seen: bool = false,
+    bytes: u8 = 0,
+
+    pub fn record(self: *StartupTrace, count: i64) bool {
+        if (count < 0 or count > 7 or self.bytes >= 64) return false;
+        const before = self.bytes;
+        self.bytes += @intCast(count);
+        const first = !self.seen;
+        self.seen = true;
+        return first or (before == 0 and count > 0) or
+            (before < 12 and self.bytes >= 12) or self.bytes >= 64;
+    }
+};
+
+test "visible PTY startup diagnostics are bounded per master" {
+    var traces = [_]StartupTrace{ .{}, .{} };
+    for (&traces, 0..) |*trace, index| {
+        try std.testing.expect(!trace.record(-32) and !trace.record(8));
+        try std.testing.expect(trace.record(@intCast(index)));
+        for (0..1000) |_| try std.testing.expect(!trace.record(0));
+        var emitted: usize = 1;
+        for (0..1000) |_| {
+            if (trace.record(7)) emitted += 1;
+        }
+        try std.testing.expectEqual(4 - index, emitted);
+        try std.testing.expect(trace.bytes >= 64 and trace.bytes <= 70);
+    }
+}
+
+// A slot number alone cannot distinguish a graphical root from a later child.
+pub fn modeProbe(roots: [2]u64, slot: usize, target: u64, posting: bool) bool {
+    return !posting and target != 0 and (slot == 2 or slot == 3) and roots[slot - 2] == target;
+}
+
+test "only the two original graphical handles may probe without posting" {
+    const roots = [2]u64{ 0xb0000103, 0xb0000104 };
+    for (roots, 2..) |target, slot| {
+        try std.testing.expect(modeProbe(roots, slot, target, false));
+        try std.testing.expect(!modeProbe(roots, slot, target, true));
+        try std.testing.expect(!modeProbe(roots, slot, target + 0x100, false));
+        try std.testing.expect(!modeProbe(roots, 5 - slot, target, false));
+    }
+    try std.testing.expect(!modeProbe(.{ 0, 0 }, 2, 0, false));
+    try std.testing.expect(!modeProbe(roots, 1, roots[0], false));
+    try std.testing.expect(!modeProbe(roots, 4, roots[1], false));
+}

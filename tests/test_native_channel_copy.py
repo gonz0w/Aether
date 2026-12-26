@@ -38,6 +38,9 @@ fn channelCount() usize {return channels.len;}
 fn channelInterrupted(_: *State) bool {return false;}
 fn traceStorageChannelWait(_:usize,_:[]const u8,_:i64) void {}
 fn rotate() void {check(committed and response>0 and published>0,"CHANNEL_HANDOFF_COMMITTED");rotations+=1;if(scheduled)active=1-active;}
+const visible_peer=false;
+var peer_fragments:u64=0;
+fn resumeFrame(_:bool)*const Frame{unreachable;}
 fn select() *const Frame {return &returned;}
 fn result(s: *State, value:i64) void {commitResult(s,value);response=value;committed=true;}
 fn require(ok:bool) void {if(!ok) @panic("CHANNEL_STREAM");}
@@ -324,6 +327,28 @@ test "controlled128KiB FIFO removes failed probes without changing completed byt
 '''
 
 
+VISIBLE_CASES = r"""
+test "visible fragments retain translations only without a page split" {
+ for ([_]usize{0, 2}) |slot| {
+  reset();
+  fill(16);
+  states[0].pages[slot].cow=true;
+  states[0].channel_page_hint=slot;
+  retained=true;
+  invoke(true,0x1ff8,16);
+  check(response==16 and !retained and !states[0].pages[slot].cow,"VISIBLE_SPLIT");
+  invoke(true,0x1ff8,16);
+  check(response == -11 and retained,"VISIBLE_EMPTY");
+  states[0].pages[slot].cow=true;
+  invoke(true,0x1ff8,16);
+  check(response == -11 and !retained,"VISIBLE_EMPTY_SPLIT");
+  invoke(false,0x1ff8,16);
+  check(response==16 and retained,"VISIBLE_UNCHANGED");
+ }
+}
+"""
+
+
 class ChannelCopy(unittest.TestCase):
     def test_actual_transfer_boundaries_and_compiling_semantic_omissions(self):
         source = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
@@ -351,14 +376,15 @@ class ChannelCopy(unittest.TestCase):
         close_prelude += '\nconst Firewall = @compileError("OFFLINE_FIREWALL_ACCESS");\n'
         variants = [
             ('actual', helper, function, hint, None),
+            ('visible', helper, function, hint, None),
             ('no-handoff', helper, function.replace('    channelHandoff(selected, reading, amount);', ''), hint, 'CHANNEL_HANDOFF_BOUNDARY'),
             ('early-handoff', helper, function.replace('    result(s, @intCast(amount));', '    channelHandoff(selected, reading, amount);\n    result(s, @intCast(amount));'), hint, 'CHANNEL_HANDOFF_COMMITTED'),
             ('dead-peer-handoff', helper, function.replace(' or !states[peer].admitted or states[peer].terminal', ''), hint, 'CHANNEL_HANDOFF_LIVE'),
             ('wrong-profile-handoff', helper, function.replace('    if (!importEnabled()) return;', ''), hint, 'CHANNEL_HANDOFF_PROFILE'),
-            ('second-write-right', helper.replace('channelByte(s, address + length, write)', 'channelByte(s, address + length, false)'), function, hint, 'CHANNEL_READONLY_SECOND'),
+            ('second-write-right', helper.replace('channelByte(s, address + length, write, &remapped)', 'channelByte(s, address + length, false, &remapped)'), function, hint, 'CHANNEL_READONLY_SECOND'),
             ('contiguous-backing', helper.replace('second = next[0 .. count - length];', '_ = next; second = first[length..count];'), function, hint, 'CHANNEL_BYTES'),
             ('early-effect', helper, function.replace('    const buffer = channelBuffer', '    if (reading and selected.stream.count > 0) { const p = byte(s, @intCast(f.rsi), true) orelse unreachable; p.* = @intCast(selected.stream.pop()); }\n    const buffer = channelBuffer'), hint, 'CHANNEL_QUEUE_UNCHANGED'),
-            ('repeated-lookup', helper, function.replace('const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];', '_ = buffer; const p = byte(s, @intCast(f.rsi + i), reading).?;'), hint, 'CHANNEL_LOOKUP_BOUND'),
+            ('repeated-lookup', helper, function.replace('const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];', 'const p = byte(s, @intCast(f.rsi + i), reading).?;'), hint, 'CHANNEL_LOOKUP_BOUND'),
             ('unchecked-hit-flags', helper, function, hint.replace('page.flags & 5 == 5', 'true'), 'CHANNEL_HINT_FLAGS'),
             ('unchecked-hit-write', helper, function, hint.replace('if (write and page.flags & 2 == 0) return null;', ''), 'CHANNEL_HINT_FLAGS'),
             ('unchecked-hit-count', helper, function, hint.replace('hint < s.count and hint < s.backing.len', 'hint < s.pages.len and hint < s.backing.len'), 'CHANNEL_HINT_COUNT'),
@@ -372,6 +398,13 @@ class ChannelCopy(unittest.TestCase):
                 path = out / (name + '.zig')
                 scaffold = SCAFFOLD
                 cases = CASES
+                if name == 'visible':
+                    scaffold = scaffold.replace('const visible_peer=false;', 'const visible_peer=true;')
+                    scaffold = scaffold.replace('flags: u64 = 0', 'flags: u64 = 0, cow: bool = false')
+                    scaffold = scaffold.replace(' fn context(', ' fn ensurePrivate(s:*State,i:usize)void{s.pages[i].cow=false;}\n fn context(')
+                    scaffold = scaffold.replace('fn resumeFrame(_:bool)*const Frame{unreachable;}',
+                                                'var retained=false; fn resumeFrame(keep:bool)*const Frame{retained=keep;return select();}')
+                    cases = VISIBLE_CASES
                 if name == 'actual':
                     scaffold = scaffold.replace('states:[2]', 'states:[3]').replace('backing:[2]', 'backing:[3]')
                     scaffold = scaffold.replace('channels:[1]', 'channels:[4]')

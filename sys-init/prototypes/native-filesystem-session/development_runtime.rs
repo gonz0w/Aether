@@ -170,8 +170,30 @@ impl<K: AppControl> Runtime<K> {
         Ok(true)
     }
 
+    // Only the blocked original shell can enter this exchange. The kernel
+    // holds the peer request until the synchronous workspace copy returns.
+    #[cfg(fs_visible_roles)]
+    #[inline(never)]
+    fn relay_visible(&mut self, mut result: Status, work: &mut [u8; 4096]) -> Result<Status, i64> {
+        while result.0 == 4 {
+            let read = self.files(|files| files.visible_read(result.1, result.2, work));
+            let count = match read {
+                Ok(n) => n as u64,
+                Err(_) => 0, // Abort the pending peer image without publishing a prefix.
+            };
+            let next = self.ctl(0x2801c, 0xa001, count);
+            work.fill(0);
+            result = next?;
+            if count == 0 {
+                return Err(-5);
+            }
+        }
+        Ok(result)
+    }
+
     #[cfg(native_development_desktop)]
-    fn development_desktop(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
+    fn development_desktop(&mut self, i: usize, frame: &[u8; 32],
+        #[cfg(fs_visible_roles)] work: &mut [u8; 4096]) -> Result<bool, i64> {
         let admission = (|| {
             if self.dual.active { return Err(-16); }
             let id = self.id(i)?;
@@ -189,6 +211,8 @@ impl<K: AppControl> Runtime<K> {
             terminal.retire_buffered_io();
             self.emit(&mut { *core::hint::black_box(b"AETHER DESKTOP CONSOLE v=1\n") })?;
             let outcome = self.ctl(0x28018, 0xa001, 0)?;
+            #[cfg(fs_visible_roles)]
+            let outcome = self.relay_visible(outcome, work)?;
             if outcome.0 == 3 && outcome.1 == 0 {
                 self.begin_dual(outcome.2)?;
                 return Ok(3);
@@ -226,7 +250,8 @@ impl<K: AppControl> Runtime<K> {
         Ok(true)
     }
 
-    pub(super) fn development_stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
+    pub(super) fn development_stream(&mut self, i: usize, frame: &[u8; 32],
+        #[cfg(fs_visible_roles)] work: &mut [u8; 4096]) -> Result<bool, i64> {
         let op = word(frame, 0);
         #[cfg(native_development_desktop)]
         if matches!(op, 0x19 | 0x1a) {
@@ -245,7 +270,7 @@ impl<K: AppControl> Runtime<K> {
         }
         #[cfg(native_development_desktop)]
         if op == 0x18 {
-            return self.development_desktop(i, frame);
+            return self.development_desktop(i, frame, #[cfg(fs_visible_roles)] work);
         }
         if matches!(op, 0x10..=0x1f) || word(frame, 4) == tty_mode::CONTROL {
             return self.development_mode(i, frame);
@@ -286,6 +311,10 @@ impl<K: AppControl> Runtime<K> {
         if !matches!(op, 1..=3) {
             return Err(-22);
         }
+        #[cfg(fs_visible_roles)]
+        let mut trace = None;
+        #[cfg(fs_visible_roles)]
+        let trace_root = self.graphical_mode_owner(i) && !self.console.pty.traced;
         let eligible = op == 1 && frame[16] == 1 && (i == 0 || self.graphical_mode_owner(i));
         #[cfg(native_development_terminal)]
         let console = &mut self.console;
@@ -311,6 +340,10 @@ impl<K: AppControl> Runtime<K> {
                 if let Err(code) = budget.before(kernel) {
                     return code;
                 }
+                #[cfg(fs_visible_roles)]
+                let first = writing && trace_root && !bytes.is_empty();
+                #[cfg(fs_visible_roles)]
+                let before = console.pty.len;
                 let result = if writing {
                     terminal.write(*who, &reference, bytes, |_, input| {
                         #[cfg(native_development_desktop)]
@@ -347,6 +380,22 @@ impl<K: AppControl> Runtime<K> {
                             ReadOutcome::EmptyRequest | ReadOutcome::Eof => 0,
                         })
                 };
+                #[cfg(fs_visible_roles)]
+                if first {
+                    // Report the validated write and actual queue growth together.
+                    // The owner cannot hand off a packet inside this callback.
+                    console.pty.traced = true;
+                    let mut row = *b"P2W00 Q00 00000\n";
+                    row[1] = b'1' + i as u8;
+                    for (field, mut value) in [(3..5, bytes.len()), (7..9, console.pty.len - before),
+                                               (10..15, budget.tick as usize)] {
+                        for digit in row[field].iter_mut().rev() {
+                            *digit = b'0' + (value % 10) as u8;
+                            value /= 10;
+                        }
+                    }
+                    trace = Some(row);
+                }
                 match result {
                     Ok(n) => n as i64,
                     Err(TtyError::UnknownCompletion) => {
@@ -359,6 +408,8 @@ impl<K: AppControl> Runtime<K> {
         if unknown {
             return Err(-5);
         }
+        #[cfg(fs_visible_roles)]
+        if let Some(mut row) = trace { self.emit(&mut row)?; }
         match outcome {
             Outcome::Pending => Ok(false),
             Outcome::Reply(mut reply) => {

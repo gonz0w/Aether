@@ -67,14 +67,23 @@ static void send_name(u64 writer, u64 epoch, u64 opcode, u64 rights)
 #else
 static void check_installed(u64 writer, u64 reader, u64 epoch)
 {
+#if defined(DISPLAY_BYTES) != defined(TERMINAL_BYTES)
+#error "visible session needs the display and terminal together"
+#endif
     u8 names[][64] = {"fvwm3", "FvwmMFL",
 #ifdef XSERVER_BYTES
                       "Xvfb", "go-command-client",
+#ifdef DISPLAY_BYTES
+                      "aether-display", "aether-terminal",
+#endif
 #endif
     };
     const u64 sizes[] = {MANAGER_BYTES, MODULE_BYTES,
 #ifdef XSERVER_BYTES
                          XSERVER_BYTES, GOCLIENT_BYTES,
+#ifdef DISPLAY_BYTES
+                         DISPLAY_BYTES, TERMINAL_BYTES,
+#endif
 #endif
     };
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {

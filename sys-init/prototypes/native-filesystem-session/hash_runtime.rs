@@ -53,6 +53,8 @@ mod first_boot;
 compile_error!("Installed startup requires the dedicated interactive service");
 #[cfg(all(native_development_desktop, any(not(native_base_development), not(native_development_terminal), fs_development_make, fs_development_cc, native_engine_restart)))]
 compile_error!("desktop console requires its separate base development terminal profile");
+#[cfg(all(fs_visible_roles, any(not(native_development_desktop), native_installed)))]
+compile_error!("visible role reads require the base desktop console");
 const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
 #[cfg(native_package_import)]
 type TraceCount = u16;
@@ -704,6 +706,9 @@ impl<K: Control> Channel for Namespace<K> {
             let realtime = op == 18
                 && cfg!(all(native_development, fs_development_make, not(fs_development_disk)))
                 && frame[24..].iter().all(|&byte| byte == 0);
+            let visible = cfg!(fs_visible_roles) && op == 20 && self.import_phase == 8
+                && (1..=6).contains(&q(24)) && q(32) < 5 * 1024 * 1024
+                && q(32) % 4096 == 0 && q(40) | q(48) | q(56) == 0;
             let truncate = op == 19
                 && cfg!(all(native_development, native_package_import, not(native_installed)))
                 && self.import_phase == 8
@@ -714,7 +719,7 @@ impl<K: Control> Channel for Namespace<K> {
                 && (self.import_phase == 4
                     || cfg!(native_development) && self.import_phase == 8 && op == 17);
             if &frame[..8] != b"AFSRPC09"
-                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime || truncate)
+                || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime || truncate || visible)
             {
                 return Err(-22);
             }
@@ -2314,8 +2319,14 @@ impl<K: AppControl> Runtime<K> {
             pipe.retire_if_idle(pending);
         }
     }
-    #[cfg_attr(native_package_import, inline(never))]
+    #[cfg(test)]
+    #[allow(dead_code)]
     fn stream(&mut self, i: usize, frame: &[u8; 32]) -> Result<bool, i64> {
+        self.stream_request(i, frame, #[cfg(fs_visible_roles)] &mut [0; 4096])
+    }
+    #[cfg_attr(native_package_import, inline(never))]
+    fn stream_request(&mut self, i: usize, frame: &[u8; 32],
+                      #[cfg(fs_visible_roles)] work: &mut [u8; 4096]) -> Result<bool, i64> {
         let e = self.expected(i)?;
         let op = word(frame, 0);
         if op == 68 {
@@ -2387,7 +2398,7 @@ impl<K: AppControl> Runtime<K> {
             return Ok(true);
         }
         #[cfg(native_development)]
-        { return self.development_stream(i, frame); }
+        { return self.development_stream(i, frame, #[cfg(fs_visible_roles)] work); }
         #[cfg(not(native_development))]
         {
         if matches!(op, 0x10..=0x1f) || word(frame, 4) == 0x7d000001 {
@@ -2628,7 +2639,7 @@ impl<K: AppControl> Runtime<K> {
         if !self.peers[i].pending {
             self.note_request(frame[0], 0);
         }
-        if self.stream(i, &frame)? {
+        if self.stream_request(i, &frame, #[cfg(fs_visible_roles)] work)? {
             self.peers[i].at = 0;
             self.peers[i].pending = false;
             Ok(true)

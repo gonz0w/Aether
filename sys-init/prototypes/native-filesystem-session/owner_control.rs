@@ -83,6 +83,10 @@ pub trait Control: Kernel + Clone {
     fn exec_desktop(&mut self, _process: u64, _token: u64, _arguments: &[u8; 512]) -> Status {
         (-38, 0, 0)
     }
+    #[cfg(native_desktop_visible)]
+    fn visible_page(&mut self, _role: u64, _offset: u64, _out: &mut [u8; 4096]) -> i64 {
+        -38
+    }
     #[cfg(native_desktop_file)]
     fn desktop_image(&mut self, _op: u64, _grant: u64, _bytes: &[u8], _offset: u64) -> i64 {
         -38
@@ -209,6 +213,17 @@ mod host_trap {
                 )
             });
         }
+    }
+    #[cfg(native_desktop_visible)]
+    #[test]
+    fn visible_page_borrows_one_page_with_no_filesystem_handle() {
+        let mut page = [0; 4096];
+        let address = page.as_mut_ptr() as u64;
+        assert_eq!(Native.visible_page(6, 4096, &mut page), 0);
+        LAST.with(|last| assert_eq!(
+            *last.borrow(),
+            Some((0x2801c, [0xa001, 6, 4096, address, 4096, 0]))
+        ));
     }
     #[cfg(native_desktop_installed)]
     #[test]

@@ -1592,8 +1592,11 @@ parent is the original serial Zsh and whose trusted greeting explicitly supplies
 the grant. Ordinary forked shells continue to accept a zero MODE field. The
 private `/dev/desktop-dual` alias uses the existing desktop request, allowing
 builders to identify the matching provider. A fresh `TERM=dumb` Zsh disables
-ZLE in the packaged startup file. Terminal binding and lifetime policy stay
-with the supervisor.
+ZLE in the packaged startup file. Only the two MODE-authorized graphical
+roots start with `+o PROMPT_SP`. This skips Zsh’s end-of-line marker and
+padding before each prompt on the seven-byte PTY. A prompt can overwrite
+output that lacks a trailing newline. Serial Zsh keeps its default behavior.
+Terminal binding and lifetime policy stay with the supervisor.
 
 From the system root, add `--with-terminal --with-desktop` to the
 `sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests`

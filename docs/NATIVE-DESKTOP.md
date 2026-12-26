@@ -644,7 +644,14 @@ For package-seed, package-cold and services, both wall and monotonic time
 must stay below the role limit from attempt creation through QEMU stop
 and final serial validation. The result records both elapsed times in
 nanoseconds. A late marker cannot authorize a cold boot.
-The writer retires each create and chunk write separately. Slot zero reports
+For the visible six-program seed only, a nonempty regular file of at most
+128 KiB fits one record. The writer decodes it before assignment and reserves
+the new object's data in the create transaction. It sets the size, stages the
+bytes and waits for that transaction to sync. After close and eviction it
+retires the exact byte count once. An error stops the seed without replay.
+Directories, empty files, larger files and the four-program profile retain
+separate namespace and chunk retirement. No transaction spans files.
+Slot zero reports
 one advisory observation per 32 completed entries (byte 1 through 15)
 and byte 255 for the final entry, at most 16 observations. These cannot
 satisfy the supervisor checks. The seed supervisor must report
@@ -773,3 +780,195 @@ selection and pkg-mgr receipt for the additional programs, a separate session
 owner, kernel admission and revocation, and a reviewed guest check for both
 windows, shell input, recovery and cold export. The four-program fixture
 cannot provide that evidence.
+
+### Visible session launch input
+
+[Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns
+the visible FVWM arguments. [Origins #53](https://github.com/gonz0w/Aether-origins/issues/53)
+pins the input in the separate installed visible selection. Use the bundle
+command above with the visible manifest and matching receipt digest, adding
+`--payload-receipt pkg-mgr/fixtures/desktop-development/installed-visible.json`,
+`--display "$DISPLAY_ELF"` and `--terminal "$TERMINAL_ELF"`. The fixture reads
+the argument file beside the Origins manifest under `installed/`. Stage the
+bundle with pkg-mgr using the same manifest, receipt and both digests.
+
+Run the following host check from the Aether root with the resulting private
+package root and a fresh record path.
+
+```sh
+python3 -B sys-init/scripts/check-desktop-program.py --visible-root "$PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256" --record "$RECORD"
+```
+
+The check captures both the six binaries and the manager's mode 0644
+argument file from verified package state. Sys-init encodes the seven literal
+arguments into the kernel's 512-byte record. No shell parses the file.
+Desktop can check the exported record independently. The original headless
+selection keeps its five arguments.
+Aether owns the native session and device handoff. Aether-dist tracks
+release assembly in DIST-051.
+
+### Visible AF09 provider preflight
+
+The visible check also runs the AF09 client and service with a modeled
+dataset populated from the same six images. It compiles the native crate
+list with the production warning and unsafe-code restrictions. The
+filesystem bridge owns the digest calls. Policy checks the complete digest
+and exact length before making any role available.
+
+For the guarded development pool, use the pinned inputs from the
+[R1 source build](../sys-init/docs/R1-ZSH-SOURCE.md). Set `work` to that
+build's input directory and `NEW_DIR` to a fresh path under `userland/build`.
+
+```sh
+python3 -B scripts/r1_openzfs_engine.py development --work "$NEW_DIR" \
+  --support "$work/support" --sdk "$work/sdk/stage/usr" \
+  --runtime "$work/runtime" --toolchain "$work/tools.json" \
+  --visible-root "$PKG_ROOT" --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256"
+```
+
+Compare `visible-roles.bin` with the reviewed AEDSK003 record and the
+snapshot digest in `engine.json` with the seed selection. The engine contains
+the size and digest pins. It must read the executables from the cold pool.
+A successful link leaves the pool import, session handoff and export checks
+open. See the [AF09 contract](../userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md).
+
+For the visible serial owner, use the base development profile with
+`--with-terminal --with-desktop --visible-roles`. The target build takes the
+bytecount ELF as `--probe` and writes the SHA-256 of the complete pkg-mgr
+development bundle to `development.sha256`. For the matching
+`--runtime-host-tests` invocation, pass that raw 32-byte file as `--probe`.
+If the build directory has been retired, decode the matching native receipt's
+`reference_sha256` from hex into a fresh scratch file. These controls cover
+the serial supervisor, including failed handoff cleanup, without booting a VM.
+
+For this visible profile alone, retain the raw grep/cut receipt digest and
+generated Toybox config digest for audit. pkg-mgr verifies both recorded config
+hashes against the build's `.config` before hashing the bytes following its
+generated date line. In the packaged fit record, `@visible-fit@` represents
+the verified scratch directory in command paths and provider flags. Command
+order, arguments, config settings and executable digests remain bound.
+Other profiles continue to hash the original receipt.
+
+The private 512 MiB visible profile requires at least 384 MiB of usable RAM
+after the boot supervisor allowance. Its serial owner reserves 88 MiB first.
+AF09 takes the first 16,384 pages, matching the installed writer's 64 MiB
+budget. Nine 640-page process slots and the 208-page supervisor follow.
+The remaining 176 pages stay unassigned. The peer excludes this entire range
+and receives no filesystem engine. Other serial profiles keep their old quotas.
+
+The builder verifies the pinned runtime and recompiles its original backend
+against the archived object before replacing only the local memory admission
+check. This AF09 runtime accepts exactly 16,384 pages and retains the 82-worker
+limit. The receipt binds both runtime archives and the selected object.
+Run `zig test kernel/desktop_vm_tests.zig --test-filter 'visible serial'`
+to check the old 26-page refusal, the new allocation, limits and disjointness.
+
+Both visible owners suppress routine clock parks, clock expirations and
+successful storage waits on UART. Nonzero storage statuses, process exits and
+cleanup records remain enabled. Each visible PTY master reports its first
+valid reply, first output and crossings of 12 and 64 bytes, coalescing
+simultaneous events. These eight rows at most contain no payload. The serial capture limit stays at 4 MiB.
+Check the emission guards with
+`python3 -B tests/test_native_zsh_terminfo_trace.py`.
+
+For #464 the filesystem supervisor can check the SIGINT disposition of
+each live graphical shell while enabling ISIG. Match the original launch
+handle, serial parent, unchanged image and live channels. This check cannot
+post a signal. Each shell emits at most one private UART mode marker on
+entry to the check and one ready marker after startup. Only a positive
+master byte count establishes delivery. On a graphical supervisor fault,
+detach all roots and release sparse process pages through the normal
+last-reference scrub. The visible peer has no engine in slot zero.
+
+Run `zig test kernel/native_desktop_console.zig` and
+`python3 -B -m unittest discover -s tests -p test_native_foreground_terminal.py -k actual_foreground_operation`
+for the slot, generation and nonposting controls.
+
+The visible AF09 build uses the locked LLVM objcopy with `--strip-debug`
+on the Zig digest object before linking. Its DWARF line table names a private
+cache path and key. The receipt identifies the linked object and both tools.
+Compare the linked object and the complete filesystem ELF across independent
+work directories before admitting the combined image.
+
+Only the visible package seed writer assigns the generated mutation provider
+the logical filename `/build/aether/desktop-seed/zpl-mutate.c`. The OpenZFS
+ACL assertion embeds this name. Keep its line number and compare complete
+writer and payload bytes across fresh roots before review.
+
+### Visible supervisor preflight
+
+The visible program check above includes both terminal startup records and
+the ten-endpoint socket tests. Only the host tests import Rust's standard
+library. Cross-link the separate graphical supervisor from the same staged
+selection, with a fresh output path under `userland/build`.
+
+```sh
+python3 -B sys-init/scripts/measure-desktop-owner.py --visible-root "$PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256" --output "$NEW_DIR/peer.bin"
+```
+
+The supervisor receives no block, engine image or cleanup grant. It requests
+verified role pages from the serial supervisor. Check the reported six image
+identities against the provider and retain the existing limits of 65536 code
+bytes, 4096 resident bytes and 65528 usable stack bytes. A passing measurement
+does not establish live launch, PTY operation, reclamation or export.
+
+The visible peer handles timer interrupts while it owns the CPU. After
+committing each master request to the host supervisor, rotate the host run
+queue before resuming. This gives runnable shells a scheduling opportunity
+even if every timer tick lands on the peer. Upload and retirement replies
+keep their original scheduling. Run the focused boundary regression with
+`python3 -B -m unittest discover -s tests -p test_native_foreground_terminal.py -k actual_visible_exchange`.
+
+For #464, compare the ready tick with the first validated output callback.
+The private supervisor emits one 16-byte UART row per graphical root. In
+`P2W12 Q12 01234`, shell slot 2 requested 12 bytes, 12 entered its own
+queue and the supervisor observed host tick 1234 before the write. Match
+shells 2 and 3 to masters 5 and 7 respectively. Only a positive master
+reply confirms delivery. The trace contains no terminal text.
+
+### Visible input and supervisor progress
+
+For #464 the private QMP driver uses the exposed client strips at (200, 30)
+and (200, 208). The focus guard in `tests/desktop_vm/visible_focus.py`
+checks both overlapping frame edges for a visible bevel and an obscured
+opposite border, then matches the
+prompt at the active underline on the selected grid. Send the first letter
+alone. Require its echo and a one-cell cursor advance on that same row
+before sending the remaining text and Return. A previously echoed command
+or a pointer position alone cannot satisfy this check. The original cold
+deadline covers all input and rendering. Run
+`python3 -B -m unittest discover -s tests -p test_desktop_vm.py -k VisibleFocus`.
+
+The graphical supervisor yields after a productive scan so woken clients
+can use their replies before another sweep. It charges that yield to the
+same million-credit budget. Idle scans still park against the observation
+taken before scanning. The visible program check above covers both paths
+and refusal on exhaustion. A failed runtime retains the terminal UD2.
+For this supervisor only, RAX 0x50545946 identifies a failure with the
+signed error in RDI, remaining credits in RSI and current poll slot in RDX
+(zero outside the main poll). The kernel records those scalars at the fault
+without granting the graphical supervisor serial access.
+
+A visible status query and each completed or empty FIFO transfer return
+to the same peer context. They retain the active address space unless
+validation split a copy-on-write mapping on either page. Scheduling,
+cross-kernel transfers and all faults retain the normal root reload.
+Run `python3 -B -m unittest discover -s tests -p test_native_channel_copy.py`
+for the boundary and split cases.
+
+The visible supervisor uses its existing yield to report bounded X11
+event classes for FVWM and terminal slots 5 and 7. The hexadecimal masks
+use 01 for SetInputFocus, 02 and 04 for button press and release, 08 and
+10 for focus in and out, 20 for the first key press since focus and 40
+for exposure. The fragment count covers all successful peer channel
+transfers. Compare differences between rows on the peer tick clock.
+The PTY acceptance row is a separate master acknowledgment. Neither
+diagnostic includes key contents. Do not equate peer ticks with host
+ticks or the driver's elapsed seconds.
+
+Run the lower command while its prompt is already exposed, then raise
+the upper window for its command and exit. Check the surviving lower
+terminal before exiting it. Serial return restores changed terminal
+settings only. Wait for all reclaims and clean filesystem export.

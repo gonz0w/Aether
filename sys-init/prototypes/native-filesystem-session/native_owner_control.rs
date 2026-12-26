@@ -77,6 +77,10 @@ pub(super) fn exec_file_snapshot(
     .0
 }
 impl Control for Native {
+    #[cfg(native_desktop_visible)]
+    fn visible_page(&mut self, role: u64, offset: u64, out: &mut [u8; 4096]) -> i64 {
+        call(0x2801c, [0xa001, role, offset, out.as_mut_ptr() as u64, 4096, 0]).0
+    }
     #[cfg(native_desktop_file)]
     fn desktop_image(&mut self, op: u64, grant: u64, bytes: &[u8], offset: u64) -> i64 {
         let args = if op == 0x2300c {

@@ -453,6 +453,25 @@ impl<T: Channel> Client<T> {
         self.bindings[index] = Some(Binding { entry, ..binding });
         Ok(entry)
     }
+    /// The serial supervisor retains this client. No file handle is minted.
+    #[cfg(fs_visible_roles)]
+    pub fn visible_read(&mut self, role: u64, offset: u64, out: &mut [u8; MAX_READ]) -> Result<usize> {
+        out.fill(0);
+        self.active()?;
+        if !(1..=6).contains(&role) || offset >= 5 * 1024 * 1024 || offset % MAX_READ as u64 != 0 {
+            return Err(Error::Invalid);
+        }
+        let mut request = self.request(20, role);
+        put(&mut request, 4, offset);
+        let reply = self.exchange(&request)?;
+        if word(&reply, 3) != role || word(&reply, 4) != offset
+            || !(1..=MAX_READ as u64).contains(&word(&reply, 5))
+            || reply[48..].iter().any(|&b| b != 0)
+        {
+            return self.fatal(Error::Protocol);
+        }
+        self.receive_read(word(&reply, 5) as usize, out)
+    }
     pub fn read(
         &mut self,
         handle: Handle,
@@ -485,7 +504,9 @@ impl<T: Channel> Client<T> {
         {
             return self.fatal(Error::Protocol);
         }
-        let count = word(&reply, 5) as usize;
+        self.receive_read(word(&reply, 5) as usize, out)
+    }
+    fn receive_read(&mut self, count: usize, out: &mut [u8; MAX_READ]) -> Result<usize> {
         let received = (|| {
             for offset in (0..count).step_by(FRAME) {
                 let frame = self.receive()?;

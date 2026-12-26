@@ -694,3 +694,60 @@ fn selected_module_image_requires_its_exact_pending_receipt() {
         }
     }
 }
+
+#[cfg(native_desktop_visible)]
+#[test]
+fn terminal_startup_matches_the_installed_frontend_contract() {
+    for (slot, handle, generation) in [(5, 0xb0000106, 1), (7, 0xb0000108, 37)] {
+        let mut raw = [0xa5; 304];
+        terminal_startup(slot, handle, generation, &mut raw).unwrap();
+        let mut expected = [0; 304];
+        expected[..24].copy_from_slice(b"AEFDB001\x01\x00\x00\x00\x30\x01\x00\x00AEFSH001");
+        expected[24..48].copy_from_slice(&[
+            29, 0, 0, 0, 7, 0, 0, 0, slot as u8, 0, 0, 0,
+            1, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0,
+        ]);
+        expected[48..56].copy_from_slice(b"AEFDT001");
+        expected[56..64].copy_from_slice(&generation.to_le_bytes());
+        expected[64] = 16;
+        assert_eq!(raw, expected);
+    }
+    for (slot, handle, generation, error) in [
+        (0, 0xb0000101, 1, -13),
+        (1, 0xb0000102, 1, -13),
+        (6, 0xb0000107, 1, -13),
+        (8, 0xb0000109, 1, -13),
+        (5, 0xb0000206, 1, -9),
+        (7, 0xb0000106, 1, -9),
+        (5, 0xb0000106, 0, -22),
+    ] {
+        let mut raw = [0xa5; 304];
+        assert_eq!(terminal_startup(slot, handle, generation, &mut raw), Err(error));
+        assert_eq!(raw, [0; 304]);
+    }
+}
+
+#[cfg(native_desktop_visible)]
+#[test]
+fn terminal_launch_uses_one_literal_name_and_the_display_environment() {
+    for (slot, strings, env_offset) in [
+        (5, &b"aether-terminal\0DISPLAY=:0\0"[..], 16u8),
+        (7, &b"aether-terminal-2\0DISPLAY=:0\0"[..], 18u8),
+    ] {
+        let mut raw = [0xa5; 512];
+        terminal_arguments(slot, &mut raw).unwrap();
+        let mut expected = [0; 512];
+        expected[0] = 1;
+        expected[2] = 1;
+        expected[4] = strings.len() as u8;
+        expected[6] = 1;
+        expected[56] = env_offset;
+        expected[128..128 + strings.len()].copy_from_slice(strings);
+        assert_eq!(raw, expected);
+    }
+    for slot in [0, 1, 4, 6, 8, u32::MAX] {
+        let mut raw = [0xa5; 512];
+        assert_eq!(terminal_arguments(slot, &mut raw), Err(-13));
+        assert_eq!(raw, [0; 512]);
+    }
+}
