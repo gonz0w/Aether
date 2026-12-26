@@ -38,6 +38,23 @@ struct Io {
     flushes: u64,
 }
 
+// Synthetic observations of other work in a group, never proof of exclusivity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Companion {
+    NoneObserved,
+    Home,
+    OtherInstall,
+    Internal,
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Group {
+    Outside,
+    Assigned(u64),
+    Synced(u64, Companion),
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Sample {
     key: Key,
@@ -45,6 +62,8 @@ struct Sample {
     // Stage ledger snapshot, retained as evidence across the modeled restart.
     attempts: u64,
     event: Event,
+    group: Group,
+    device_covered: bool,
     tick_ms: u64,
     allocated: u64,
     available: u64,
@@ -67,7 +86,11 @@ struct Report {
     pool: Io,
     late: Io,
     cold: Io,
+    // Only the logical mutations and staged bytes belong to Make.
     mutations: u64,
+    staged: u64,
+    shared_groups: u64,
+    unknown_groups: u64,
     sync_ms: u64,
     drain_ms: [u64; 2],
     cold_ms: u64,
@@ -137,13 +160,32 @@ fn measure(
     let mut baseline = 0;
     let mut attempts = prior;
     for (boot, key) in keys.into_iter().enumerate() {
+        let mut last_target = 0;
         let mut previous = 0;
         let mut closed = false;
         let mut next = |expected: Event, io: &mut Io| {
             let s = input.next()?;
             ordinal += 1;
-            if matches!(expected, Create | Write(_) | Rename) {
-                attempts += 1;
+            // The event sequence pairs each assignment with exactly one sync.
+            match (expected, s.group) {
+                (Create | Write(_) | Rename, Group::Assigned(target))
+                    if target > last_target && target != u64::MAX =>
+                {
+                    last_target = target;
+                    attempts += 1;
+                }
+                (Sync, Group::Synced(target, companion)) if target == last_target => {
+                    match companion {
+                        Companion::NoneObserved => {}
+                        Companion::Unknown => report.unknown_groups += 1,
+                        Companion::Home | Companion::OtherInstall | Companion::Internal => {
+                            report.shared_groups += 1
+                        }
+                    }
+                }
+                (Create | Write(_) | Rename | Sync, _) => return None,
+                (_, Group::Outside) => {}
+                _ => return None,
             }
             if expected == Fence {
                 closed = true;
@@ -163,6 +205,7 @@ fn measure(
                 || s.fenced != closed
                 || s.outstanding == u64::MAX
                 || matches!(expected, Drain | Export) && s.outstanding != 0
+                || !s.device_covered
                 || s.submitted != s.completed
             {
                 return None;
@@ -212,6 +255,9 @@ fn measure(
                 let start = next(event, &mut report.pool)?;
                 report.sync_ms += next(Sync, &mut report.pool)? - start;
                 report.mutations += 1;
+                if let Write(bytes) = event {
+                    report.staged += bytes;
+                }
             }
             pass(1, Published, &mut report.pool, &mut next)?;
         } else {
@@ -280,7 +326,16 @@ fn fixture(profile: development_space::Profile, size: u64) -> ([Key; 2], Vec<Sam
             },
             _ => Io::default(),
         };
+        // Leave gaps between targets. A TXG number is not a mutation count.
+        let target = 2 * state.attempts;
+        let group = match event {
+            Create | Write(_) | Rename => Group::Assigned(target),
+            Sync => Group::Synced(target, Companion::NoneObserved),
+            _ => Group::Outside,
+        };
         samples.push(Sample {
+            group,
+            device_covered: true,
             key,
             ordinal: samples.len() + 1,
             attempts: state.attempts,
@@ -346,6 +401,8 @@ fn observed_costs() {
         let r = measure(records.iter().copied(), keys, size, 6).unwrap();
         assert_eq!(records.len() as u64, 5 * writes + 13);
         assert_eq!(r.mutations, writes + 2);
+        assert_eq!(r.staged, size);
+        assert_eq!((r.shared_groups, r.unknown_groups), (0, 0));
         assert_eq!(r.sync_ms, writes + 2);
         assert_eq!(r.peak_growth, size + 2 + 2048);
         assert_eq!(r.minimum_available, POOL - 8192 - r.peak_growth - 1024);
@@ -438,5 +495,97 @@ fn reject_bad_counters_timing_and_cleanup() {
         records[last].outstanding = 0;
         records.swap(1, 2);
         bad(&records);
+    }
+}
+
+#[test]
+fn shared_groups_count_pool_activity_once() {
+    use Companion::*;
+    for ((profile, size), mutations) in PROFILES.into_iter().zip([84, 88]) {
+        let (keys, mut records) = fixture(profile, size);
+        let mut expected = measure(records.iter().copied(), keys, size, 6).unwrap();
+        // Add pool traffic outside this service's attempt ledger. Include
+        // create and rename, plus full and short writes in the same trace.
+        let mut index = 0;
+        for s in &mut records {
+            if let Group::Synced(target, _) = s.group {
+                let companion = [Home, OtherInstall, Internal, Unknown][index % 4];
+                s.group = Group::Synced(target, companion);
+                s.completed.writes += 1;
+                s.completed.write_bytes += 4096;
+                s.submitted = s.completed;
+                index += 1;
+            }
+        }
+        assert_eq!(index as u64, mutations);
+        expected.shared_groups = mutations * 3 / 4;
+        expected.unknown_groups = mutations / 4;
+        expected.pool.writes = 2 * mutations;
+        expected.pool.write_bytes = (8192 + 4096) * mutations;
+        assert_eq!(
+            measure(records.iter().copied(), keys, size, 6).unwrap(),
+            expected
+        );
+        // Keep the same pool deltas when every contributor is unidentified.
+        for s in &mut records {
+            if let Group::Synced(target, _) = s.group {
+                s.group = Group::Synced(target, Unknown);
+            }
+        }
+        expected.shared_groups = 0;
+        expected.unknown_groups = mutations;
+        assert_eq!(
+            measure(records.iter().copied(), keys, size, 6),
+            Some(expected)
+        );
+        // A second charged service mutation would break the clean sequence.
+        records[2].attempts += 1;
+        assert!(measure(records.into_iter(), keys, size, 6).is_none());
+    }
+}
+
+#[test]
+fn reject_inconsistent_group_evidence() {
+    use Group::*;
+    for (profile, size) in PROFILES {
+        let (keys, mut records) = fixture(profile, size);
+        let mut previous = 0u64;
+        for i in 0..records.len() {
+            let original = records[i];
+            let mut reject = |group| {
+                records[i].group = group;
+                assert!(
+                    measure(records.iter().copied(), keys, size, 6).is_none(),
+                    "index {i}"
+                );
+                records[i] = original;
+            };
+            match original.group {
+                Assigned(target) => {
+                    reject(Outside);
+                    reject(Synced(target, Companion::Home));
+                    let sync = records[i + 1];
+                    // Change both halves so equality alone cannot catch replay.
+                    for bad in [0, previous, previous.saturating_sub(1), u64::MAX] {
+                        records[i].group = Assigned(bad);
+                        records[i + 1].group = Synced(bad, Companion::Unknown);
+                        assert!(measure(records.iter().copied(), keys, size, 6).is_none());
+                    }
+                    records[i] = original;
+                    records[i + 1] = sync;
+                    previous = target;
+                }
+                Synced(target, _) => {
+                    reject(Outside);
+                    reject(Assigned(target));
+                    reject(Synced(target + 1, Companion::Home));
+                }
+                Outside => reject(Assigned(1)),
+            }
+            // Equal submitted/completed deltas cannot establish coverage.
+            records[i].device_covered = false;
+            assert!(measure(records.iter().copied(), keys, size, 6).is_none());
+            records[i] = original;
+        }
     }
 }
