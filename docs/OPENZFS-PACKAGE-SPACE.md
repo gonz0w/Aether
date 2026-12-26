@@ -134,10 +134,41 @@ block admission. Close a never-delivered request against late arrival before
 reporting no effect. The [restart decisions](PACKAGE-SPACE.md#restart-decisions)
 apply even after a clean provider reopen.
 
-## Smallest useful next test
+## Offline reservation tests
 
-Start with an offline model of a **single writer gate** across all mutations
-on this development dataset. Require the enforcing provider to exclude or
+The [host model](../tests/package_reservation.rs) for
+[#486](https://github.com/gonz0w/Aether/issues/486) serializes package and
+home writes through one gate. Run from the repository root with Rust 1.98.0.
+
+```sh
+scratch=$(mktemp -d) || exit 1
+rustc +1.98.0 --edition=2021 --crate-type=rlib -Dwarnings pkg-mgr/development_space.rs \
+    -o "$scratch/libdevelopment_space.rlib" &&
+rustc +1.98.0 --edition=2024 --test -Dwarnings tests/package_reservation.rs \
+    --extern development_space="$scratch/libdevelopment_space.rlib" -o "$scratch/cases" &&
+"$scratch/cases" --test-threads=1
+```
+
+Expect five passing tests. The recovery loop examines 85 fixed and 89
+configurable states from admission through rename. At each boundary it
+drops the writer, checks that uncertain settlement blocks work, confirms
+the exact charge, then loses the reply and reconciles the receipt again.
+A home allocation can consume spare bytes and mutation attempts. It must
+leave outstanding promises and the protected floor untouched.
+
+The model uses the existing preflight with the synthetic 3000-byte overhead
+from the [capacity example](PACKAGE-SPACE.md#capacity-and-interference).
+Create and rename each consume one byte, writes consume their length and
+control records are assumed separately funded. One home request can stand
+for an aggregate allocation. The fixture fixes the principal, dataset,
+object binding and selection for each size. A restart copies modeled
+persistent fields into a new gate. Fresh capacity observations, fencing,
+drain and independent confirmation are test inputs. No process crash,
+physical durability, writer enumeration or native enforcement is tested.
+
+## Before native enforcement
+
+Require the enforcing provider to exclude or
 charge every competing allocator, including aliases, and protect metadata,
 copy-on-write overlap, pending frees and recovery work. A service-only gate
 is insufficient if any path bypasses it. Avoid a property update per package
