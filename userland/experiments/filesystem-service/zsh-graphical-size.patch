@@ -1,0 +1,10 @@
+--- a/Src/init.c
++++ b/Src/init.c
+@@ -177,0 +178,7 @@
++	    /* Refresh the active PTY after canonical input, before expansion.
++	     * This profile has no asynchronous SIGWINCH delivery. */
++	    if (toplevel && interact && isset(SHINSTDIN)) {
++		extern int aether_zsh_graphical(void);
++		if (aether_zsh_graphical())
++		    adjustwinsize(1);
++	    }
