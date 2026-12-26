@@ -765,6 +765,35 @@ python3 -B -m unittest discover -s tests -p test_desktop_pool.py
 
 ### Visible session preparation (#246 and #249)
 
+For new visible development candidates use [Desktop main](https://github.com/gonz0w/aether-desktop/tree/main).
+Resolve it once at preparation time in a clean linked worktree. Keep the
+worktree and inputs fixed through review and execution. For example, set
+`DESKTOP` to the Desktop repository and `SOURCE` to a fresh absolute path.
+
+```sh
+set -e
+git -C "$DESKTOP" fetch --no-tags origin refs/heads/main
+revision=$(git -C "$DESKTOP" rev-parse --verify 'FETCH_HEAD^{commit}')
+git -C "$DESKTOP" worktree add --detach "$SOURCE" "$revision"
+git -C "$SOURCE" log -1 --format='%H %T'
+```
+
+Record that commit and tree with the candidate. Follow the
+[process build](https://github.com/gonz0w/aether-desktop/blob/main/tools/maintenance/AETHER-PACKAGING.md#link-the-native-module-process-client)
+in that checkout for both fvwm3 and FvwmMFL. Use its COPYING and
+THIRD_PARTY_NOTICES.md in the license overlay and compare its
+`tools/maintenance/aether-visible-manager.argv` with the Origins input.
+Review changed payloads against `installed-visible.json` and refresh the
+receipt and digest before staging. Run the loader check, Desktop's
+`verify-visible-stage` and `verify-visible-argv` on the new package and
+sys-init record. Boot only the reviewed bytes, without resolving the
+branch again. Keep the Aether terminal, Origins manifest and launch ABI
+under their own checks.
+
+The current visible receipt records the manager and module built from
+[Desktop 299906d8](https://github.com/gonz0w/aether-desktop/commit/299906d8b3fceb211baf8048250afafa4fcb6361).
+Use this revision for replay of that receipt only.
+
 The installed four-program profile remains the headless control. To check a
 different producer build, pass an independently pinned `--payload-receipt`
 to the fixture bundle command with its matching `--receipt-sha256`. The
@@ -997,3 +1026,30 @@ save a shell-local variable and print `$$` before invoking `desktop`.
 Check status 1 and the original PID and variable, then submit a new command
 at the recovered prompt. Exit 0 and require zero descendants, zero root,
 pipe and mode statuses, both host reclaims and clean disk export.
+
+### Sign out with both graphical terminals open
+
+Wait for the successful read-only Go exchange, both Zsh prompts and
+the completed lower-window raise. Leave both shells open. Capture the
+windows and click the exposed root to their right (306, 110 on the
+320×240 desktop). Use `visible_focus.activate_quit` with a fresh capture
+on each poll. It checks the entire **5. Quit Fvwm** label at the same
+position in two consecutive frames using Xvfb's built-in 6×13 fixed
+font at 2× scale. Save the matching frame before pressing `5`. A border
+repaint or pointer movement alone must never authorize input. Reject any
+key accepted by a terminal PTY. Run the VisibleFocus controls above.
+
+The manager closes its X connection before it exits. Sys-init keeps the
+server and seat running until it observes that normal status 0. An early
+exit, fault or nonzero status cannot authorize sign-out. FvwmMFL may
+finish first only after pipe EOF and successful removal of its socket.
+Module exit alone cannot initiate sign-out.
+
+The existing bounded drain stops both terminal clients and any remaining
+module, then retires the seat and server. Require seven graphical reclaims,
+revoked seat mappings, empty channels and full frame accounting. The serial
+owner collects both graphical shells before returning status 0. Check the
+original PID and shell-local variable, run a new serial command, then
+exit 0. Expect four host reclaims including the serial shell and filesystem
+engine, two collected descendants, zero cleanup errors and clean export.
+This uses the reviewed 1500/180 profile. Graphics stays retired until reboot.

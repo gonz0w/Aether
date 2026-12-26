@@ -226,6 +226,8 @@ pub struct Runtime<K> {
     streams: State,
     socket: Socket,
     parent: Option<Plan>,
+    module_eof: bool,
+    module_unlinked: bool,
 }
 fn source(i: usize) -> Source {
     Source {
@@ -251,6 +253,8 @@ impl<K: Control> Runtime<K> {
             )?,
             socket: Socket::default(),
             parent: None,
+            module_eof: false,
+            module_unlinked: false,
         })
     }
     // The fault bridge only receives bounded counters and a slot, never a frame.
@@ -502,7 +506,16 @@ impl<K: Control> Runtime<K> {
                     .unwrap_or_else(|e| e);
                 return Ok(status(ready));
             }
-            return Ok(self.socket.request(i, raw));
+            let reply = self.socket.request(i, raw);
+            if i == MODULE
+                && word(raw, 4) == 16
+                && word(&reply, 0) == 0
+                && word(raw, 12) == 6
+                && &raw[16..22] == b"/tmp/f"
+            {
+                self.module_unlinked = true;
+            }
+            return Ok(reply);
         }
         if i > MODULE {
             return Err(-13);
@@ -531,6 +544,12 @@ impl<K: Control> Runtime<K> {
             Outcome::Reply(reply) => reply,
             Outcome::Pending => status(-11),
         };
+        // FvwmMFL may observe pipe EOF before FVWM publishes its exit.
+        // Only a nonempty read of an authenticated pipe can witness EOF.
+        if i == MODULE && op == 1 && word(raw, 8) >= 3 && word(raw, 12) != 0 && word(&reply, 0) == 0
+        {
+            self.module_eof = true;
+        }
         if i == MANAGER && op == 3 && word(&reply, 0) == 0 {
             if let Some(plan) = self.parent.as_mut() {
                 let index = word(raw, 8) as usize;
@@ -546,6 +565,19 @@ impl<K: Control> Runtime<K> {
         }
         Ok(reply)
     }
+    fn normal_exit(&self, i: usize) -> bool {
+        match i {
+            GO_CLIENT | TERMINAL_A | TERMINAL_B => true,
+            MANAGER | MODULE => {
+                self.socket.committed
+                    && self.peers[GO_CLIENT].done
+                    && self.peers[TERMINAL_A].generation != 0
+                    && self.peers[TERMINAL_B].generation != 0
+                    && (i == MANAGER || (self.module_eof && self.module_unlinked))
+            }
+            _ => false,
+        }
+    }
     fn exited(&mut self, i: usize, stopping: bool) -> Result<bool> {
         let p = self.peers[i];
         if p.done {
@@ -557,7 +589,7 @@ impl<K: Control> Runtime<K> {
         }
         check(
             (stopping && kind == 3 && code == 144)
-                || (kind == 1 && code == 1 && matches!(i, GO_CLIENT | TERMINAL_A | TERMINAL_B)),
+                || (kind == 1 && code == 1 && self.normal_exit(i)),
         )?;
         if i != SEAT {
             self.socket.retire(i);
@@ -643,6 +675,14 @@ impl<K: Control> Runtime<K> {
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
             progress |= self.poll(i, work)?;
+            // Quit closes the display before the manager exits. Once its
+            // clean exit is confirmed, retire the masters without waiting
+            // for shell input. The serial owner reaps both slave sessions
+            // before acknowledging the desktop command.
+            if i == MANAGER && self.peers[i].done {
+                self.polling = 0;
+                return Ok(true);
+            }
         }
         self.polling = 0;
         self.streams.retire_idle([false; 4]);
@@ -726,6 +766,7 @@ mod scheduling {
         replies: usize,
         yields: usize,
         parks: usize,
+        manager: Status,
     }
     impl af07_transport::Kernel for Client {
         fn transfer(&mut self, _: u64, bytes: &mut [u8], writing: bool) -> i64 {
@@ -751,8 +792,9 @@ mod scheduling {
         }
     }
     impl Control for Client {
-        fn ctl(&mut self, op: u64, _: u64, _: u64) -> Status {
+        fn ctl(&mut self, op: u64, target: u64, _: u64) -> Status {
             match op {
+                0x20001 if target == handle(MANAGER) => self.manager,
                 0x20001 => (0, 1, 0),
                 0x2a000 => (0, 17, 2),
                 0x1fffe => {
@@ -802,11 +844,51 @@ mod scheduling {
             replies: 0,
             yields: 0,
             parks: 0,
+            manager: (0, 1, 0),
         })
         .unwrap();
         owner.install(X_SERVER, [1, 2, 3, 4]);
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
+    }
+    #[test]
+    fn quit_requires_an_established_session_and_module_cleanup_is_not_quit() {
+        let mut owner = session();
+        assert!(!owner.normal_exit(MANAGER));
+        owner.socket.committed = true;
+        owner.peers[TERMINAL_A].generation = 1;
+        owner.peers[TERMINAL_B].generation = 1;
+        assert!(!owner.normal_exit(MANAGER));
+        owner.peers[GO_CLIENT].done = true;
+        assert!(owner.normal_exit(MANAGER));
+        assert!(!owner.normal_exit(MODULE));
+        owner.module_eof = true;
+        assert!(!owner.normal_exit(MODULE));
+        owner.module_unlinked = true;
+        assert!(owner.normal_exit(MODULE));
+        assert!(!owner.normal_exit(SEAT));
+        assert!(!owner.normal_exit(X_SERVER));
+        owner.peers[TERMINAL_A].generation = 0;
+        assert!(!owner.normal_exit(MANAGER));
+        assert!(!owner.normal_exit(MODULE));
+    }
+    #[test]
+    fn only_clean_manager_exit_ends_dispatch_with_two_open_terminals() {
+        let mut owner = session();
+        owner.install(MANAGER, [5, 6, 7, 8]);
+        owner.socket.committed = true;
+        owner.peers[GO_CLIENT].done = true;
+        owner.peers[TERMINAL_A].generation = 1;
+        owner.peers[TERMINAL_B].generation = 1;
+        for rejected in [(2, 1, 1), (144, 1, 3), (1, 1, 2)] {
+            owner.kernel.manager = rejected;
+            assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-5));
+        }
+        owner.kernel.manager = (1, 1, 1);
+        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(true));
+        assert!(owner.peers[MANAGER].done);
+        assert!(!owner.peers[TERMINAL_A].done && !owner.peers[TERMINAL_B].done);
+        assert_eq!(owner.kernel.replies, 0);
     }
     #[test]
     fn busy_replies_do_not_require_empty_scans_before_the_producer_runs() {

@@ -53,3 +53,75 @@ def enter(lower, line, *, click, wait_frame, keys, locate, prompt=PROMPT):
 
     wait_frame('first key', echoed)
     keys(line[1:] + '\n')
+
+
+# Ink rows of "5. Quit Fvwm" in the installed X server's built-in fixed
+# 6x13 font. Exclude blank margins and the separate mnemonic underline.
+QUIT_INK = (
+    '#####..............###..........................#####...................',
+    '#.................#...#.........#....#..........#.......................',
+    '#.................#...#..............#..........#.......................',
+    '#.##..............#...#.#...#..##...####........#.....#...#.#...#.##.#..',
+    '##..#.............#...#.#...#...#....#..........####..#...#.#...#.#.#.#.',
+    '....#.............#...#.#...#...#....#..........#.....#...#.#.#.#.#.#.#.',
+    '....#.............#...#.#...#...#....#..........#......#.#..#.#.#.#.#.#.',
+    '#...#...#.........#.#.#.#..##...#....#..#.......#......#.#..#.#.#.#.#.#.',
+    '.###...###.........###...##.#..###....##........#.......#....#.#..#...#.',
+    '........#.............#.................................................',
+)
+
+
+def ready_for_menu(rgb):
+    """Check both lower corners and the middle of the last painted bevel."""
+    if not raised(rgb, True):
+        return False
+    for x in (27, 145, 284):
+        offset = 3 * ((60 + 2 * 223) * 800 + 80 + 2 * x)
+        strip = b''.join(rgb[i:i + 3] for i in range(offset, offset + 4 * 4800, 4800))
+        if strip != bytes.fromhex('5f5f5f ffffff ffffff bebebe'):
+            return False
+    return True
+
+
+def quit_item(rgb):
+    """Locate the entire Quit label in the doubled 320x240 scanout."""
+    if len(rgb) != 800 * 600 * 3:
+        raise ValueError('incomplete visible frame')
+    # The monochrome menu uses black ink on a light background. Find
+    # candidate top rows cheaply, then check every doubled RGB pixel.
+    ink = bytes(ord('#') if value < 96 else ord('.') for value in range(256))
+    top = QUIT_INK[0].encode()
+    for y in range(241 - len(QUIT_INK)):
+        start = 3 * ((60 + 2 * y) * 800 + 80)
+        row = rgb[start:start + 320 * 6:6].translate(ink)
+        x = row.find(top)
+        while x >= 0:
+            at = start + 6 * x
+            fg, bg = rgb[at:at + 3], rgb[at + 30:at + 33]
+            for dy, mask in enumerate(QUIT_INK):
+                line = b''.join((fg if c == '#' else bg) * 2 for c in mask)
+                offset = at + dy * 4800
+                if not (rgb.startswith(line, offset) and rgb.startswith(line, offset + 2400)):
+                    break
+            else:
+                return x, y
+            x = row.find(top, x + 1)
+    return None
+
+
+def activate_quit(wait_frame, stroke):
+    """Require the same rendered item on consecutive captures before typing."""
+    previous = None
+    ready = False
+
+    def stable(rgb):
+        nonlocal previous, ready
+        found = quit_item(rgb)
+        ready = found is not None and found == previous
+        previous = found
+        return ready
+
+    wait_frame('rendered FVWM Quit item', stable)
+    if not ready:
+        raise ValueError('Quit item not confirmed')
+    stroke('5')
