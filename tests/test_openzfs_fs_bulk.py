@@ -21,15 +21,37 @@ class BulkLifetime(prior.MixedLifetime):
         cls.binary = cls.compile(cls.flow, 'bulk')
 
     @classmethod
-    def compile(cls, flow, name, stage=PATTERN, selection=PATTERN):
+    def compile(cls, flow, name, stage=PATTERN, selection=PATTERN, *, measure=False, defect=None):
         out=cls.prior.base.base.output
-        (out/'pool-vdev-hooks.inc').write_text(cls.hooks)
+        hooks = cls.hooks
+        if measure:
+            # Only the host translation unit sees the counters. Keep the
+            # generated provider's exclusive success path and budget guard.
+            limit = 'sizeof(pool_requests) +'
+            commit = '    if (!error) {\n        atomic_store(&pool_retired_txg, target);'
+            if hooks.count(limit) != 1 or flow.count(commit) != 1:
+                raise ValueError('bulk retirement measurement context changed')
+            hooks = hooks.replace(limit, 'sizeof(totals) + ' + limit)
+            flow = flow.replace(commit, """    if (!error) {
+        error = count_retirement(staged);
+        if (error)
+            atomic_fetch_or(&pool_problems, AETHER_POOL_OVERFLOW);
+    }
+""" + commit)
+        (out/'pool-vdev-hooks.inc').write_text(hooks)
         (out/'pool-bulk-lifetime.inc').write_text(flow)
         fixture=(ROOT/'tests/fixtures/openzfs_pool_lifetime.c').read_text().replace('4096',str(stage))
         macro=('#define aether_pool_lifetime_retire(error,target,staged,state) '
                '(('+str(selection)+') == 0 ? aether_pool_namespace0_retire(error,target,staged,state) : '
                'aether_pool_service_bytes_retire(error,target,staged,state,('+str(selection)+')))\n')
         fixture=fixture.replace('int main(int argc, char **argv)',macro+'int main(int argc, char **argv)',1)
+        if measure:
+            fixture = '#define MAKE_TOTALS 1\n' + fixture
+            if defect:
+                old, new = defect
+                if fixture.count(old) != 1:
+                    raise ValueError('counter control context changed')
+                fixture = fixture.replace(old, new)
         source=out/'bulk-fixture.c';source.write_text(fixture)
         binary=out/name;sdk=subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
         result=subprocess.run(['/opt/homebrew/Cellar/llvm@21/21.1.8/bin/clang','-std=gnu11','-O2',
@@ -38,6 +60,33 @@ class BulkLifetime(prior.MixedLifetime):
             capture_output=True,text=True,timeout=30)
         if result.returncode:raise RuntimeError(result.stdout+result.stderr)
         return binary
+
+    def test_make_retirement_totals(self):
+        binary = self.compile(self.flow, 'make-totals', 4096, 4096, measure=True)
+        for base, count, size in ((0, 84, 333141), (100, 88, 352192)):
+            for fault in range(14):
+                with self.subTest(size=size, fault=fault):
+                    result = self.run_mode(base + fault, binary)
+                    if fault == 0:
+                        self.assertEqual(result.stdout.strip(),
+                                         f'retired={count} staged={size} counter_bytes=64')
+                    else:
+                        self.assertEqual(result.stdout, '')
+
+    def test_make_counter_controls(self):
+        for name, old, new, fault in (
+            ('lost-stage', 'next.staged += staged;', 'next.staged = staged;', 0),
+            ('lost-phase', 'next.phase[i] += delta;', 'next.phase[i] = delta;', 0),
+            ('early-publish', 'next.staged += staged;',
+             'next.staged += staged; totals = next;', 13),
+            ('wrap-stage', 'UINT64_MAX - next.staged < staged', '0', 6),
+            ('wrap-phase', 'UINT64_MAX - next.phase[i] < delta', '0', 13),
+        ):
+            with self.subTest(defect=name):
+                binary = self.compile(self.flow, name, 4096, 4096, measure=True,
+                                      defect=(old, new))
+                for base in (0, 100):
+                    self.run_mode(base + fault, binary, expected=1)
 
     def test_fixed_eight_mixed_and_host64_synthetic_reuse_same_observer(self):
         self.assertIn('observer bytes=7596 records=1 completed=8',self.run_mode(0).stdout)
