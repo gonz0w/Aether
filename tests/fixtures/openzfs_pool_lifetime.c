@@ -1,6 +1,113 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Original graph/provider bodies, synthetic TXGs and controlled borrows. */
+#ifdef MAKE_TOTALS
+#include <stdint.h>
+struct retirement_totals {
+    uint64_t staged;
+    /* In root order, bytes for writes and counts for flushes. */
+    uint64_t phase[7];
+};
+static struct retirement_totals totals;
+static int count_retirement(uint64_t staged);
+#endif
 #include "lifetime-flow-base.inc"
+
+#ifdef MAKE_TOTALS
+/* Only called under the exclusive gate after all retirement checks.
+ * Publish the whole successor or leave every prior total unchanged. */
+static int count_retirement(uint64_t staged)
+{
+    ASSERT(atomic_load(&pool_gate) == 1);
+    struct retirement_totals next = totals;
+    if (UINT64_MAX - next.staged < staged)
+        return EOVERFLOW;
+    next.staged += staged;
+    for (unsigned i = 0; i < 7; ++i) {
+        struct pool_phase *phase = &pool_record.phases[i];
+        uint64_t delta = pool_phase_write(i + 1)
+                             ? atomic_load(&phase->provided_bytes)
+                             : atomic_load(&phase->provided_flushes);
+        if (UINT64_MAX - next.phase[i] < delta)
+            return EOVERFLOW;
+        next.phase[i] += delta;
+    }
+    totals = next;
+    return 0;
+}
+
+enum fault {
+    CLEAN, FAILED_SYNC, STALE, PARTIAL, BUSY, REPLAY, STAGED_OVERFLOW,
+    PHASE_OVERFLOW
+};
+
+static int measure_make(unsigned size, unsigned fault)
+{
+    const unsigned chunk = 1u << 12;
+    unsigned chunks = (size + chunk - 1) / chunk;
+    unsigned tail = size - (chunks - 1) * chunk;
+    REQUIRE(tail == (size == 333141 ? 1365 : 4032));
+    for (unsigned n = 0; n < chunks + 2; ++n) {
+        uint64_t target = 7 + 2 * n;
+        unsigned staged = n == 0 || n > chunks ? 0 : n == chunks ? tail : chunk;
+        unsigned inject = n == chunks ? fault : CLEAN;
+        selected_tx.tx_txg = target;
+        REQUIRE(!aether_pool_hooks_bind_transaction(&selected_tx));
+        if (inject == PARTIAL)
+            mode = 4;
+        REQUIRE(!repeat_phases(n + 1, target));
+        aether_pool_txg_observe(&dp, target, target, inject == FAILED_SYNC ? EIO : 0);
+        if (inject == BUSY)
+            atomic_store(&witness.operations[127].state, 2);
+        if (inject == STAGED_OVERFLOW)
+            totals.staged = UINT64_MAX - staged + 1;
+        if (inject >= PHASE_OVERFLOW)
+            totals.phase[inject - PHASE_OVERFLOW] = UINT64_MAX;
+        struct retirement_totals before = totals;
+        int error = staged ? aether_pool_service_bytes_retire(
+                                 0, target - (inject == STALE ? 2 : 0), staged, 2, staged)
+                           : aether_pool_namespace0_retire(0, target, 0, 2);
+        if (inject != CLEAN && inject != REPLAY) {
+            int expected = inject >= STAGED_OVERFLOW ? EOVERFLOW
+                           : inject == BUSY ? EBUSY
+                           : inject == STALE ? ESTALE : EIO;
+            REQUIRE(error == expected);
+            REQUIRE(!memcmp(&before, &totals, sizeof(totals)));
+            REQUIRE(atomic_load(&pool_completed) == n);
+            REQUIRE(atomic_load(&pool_record.txg) == target);
+            REQUIRE(atomic_load(&pool_retired_txg) == target - 2);
+            REQUIRE(!atomic_load(&pool_gate));
+            if (inject >= STAGED_OVERFLOW)
+                REQUIRE(atomic_load(&pool_problems) & AETHER_POOL_OVERFLOW);
+            if (inject == PARTIAL)
+                REQUIRE(atomic_load(&witness.problems) & AETHER_POOL_PARTIAL_WRITE);
+            if (inject == FAILED_SYNC)
+                REQUIRE(!atomic_load(&pool_record.synced));
+            REQUIRE(aether_pool_hooks_check_ordered());
+            return 0;
+        }
+        REQUIRE(!error && !aether_pool_hooks_check_ordered());
+        REQUIRE(atomic_load(&pool_completed) == n + 1);
+        REQUIRE(totals.staged == (n < chunks ? n * chunk : size));
+        /* repeat_phases submits a single sector or one flush per root. */
+        for (unsigned i = 0; i < 7; ++i) {
+            unsigned unit = i == 1 || i == 3 || i == 5 ? 512 : 1;
+            REQUIRE(totals.phase[i] == (n + 1) * unit);
+        }
+    }
+    if (fault == REPLAY) {
+        struct retirement_totals before = totals;
+        REQUIRE(aether_pool_namespace0_retire(0, selected_tx.tx_txg, 0, 2) == ESTALE);
+        REQUIRE(!memcmp(&before, &totals, sizeof(totals)));
+        REQUIRE(atomic_load(&pool_completed) == chunks + 2);
+        REQUIRE(aether_pool_hooks_check_ordered());
+        return 0;
+    }
+    printf("retired=%u staged=%llu counter_bytes=%zu\n", chunks + 2,
+           (unsigned long long)totals.staged, sizeof(totals));
+    return 0;
+}
+#endif
+
 static pthread_mutex_t pin_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t pin_cond = PTHREAD_COND_INITIALIZER;
 static int pinned, released;
@@ -21,7 +128,11 @@ int main(int argc, char **argv)
 {
     REQUIRE(argc == 2);
     unsigned scenario = atoi(argv[1]);
+#ifdef MAKE_TOTALS
+    REQUIRE(scenario % 100 < PHASE_OVERFLOW + 7 && scenario / 100 <= 1);
+#else
     REQUIRE(scenario <= 75);
+#endif
     memset(bytes, 0x5b, sizeof(bytes));
     spa.spa_dsl_pool = &dp;
     REQUIRE(!aether_zfs_volume_bind(17));
@@ -39,6 +150,12 @@ int main(int argc, char **argv)
         sizeof(pool_synced) + sizeof(pool_observer) + sizeof(pool_spa) +
         sizeof(pool_dp) + sizeof(pool_transaction) + sizeof(pool_publication) +
         sizeof(pool_problems);
+#ifdef MAKE_TOTALS
+    REQUIRE(budget + sizeof(totals) == 7660);
+    int result = measure_make(scenario < 100 ? 333141 : 352192, scenario % 100);
+    vdev_file_close(&leaf);
+    return result;
+#endif
     REQUIRE(budget <= 8192);
     unsigned loops = scenario == 75 ? 64 : 8;
     for (unsigned n = 0; n < loops; ++n) {
