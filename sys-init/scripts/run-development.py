@@ -52,6 +52,7 @@ TRUNCATE_INPUTS = {
 }
 
 RUN = b'/pkg/bytecount --decimal < /home/saved; print "RUN $?"\r'
+RUN_RESULT = re.compile(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n')
 CHECK_PACKAGES = (
     b'pkg list; print "LIST $?"\r',
     b'pkg verify; print "VERIFY $?"\r',
@@ -1653,6 +1654,23 @@ def check_combined_failure(raw, transport):
     return observed
 
 
+def bytecount_seconds(raw, inputs, stages, times):
+    """Attribute both checked outputs to their own prompt intervals."""
+    require(len(times) == len(stages) == len(inputs), 'incomplete prompt timing')
+    durations = []
+    for index, command in enumerate(inputs):
+        if command != RUN:
+            continue
+        start = stages[index]['uart_offset']
+        end = stages[index + 1]['prompt_offset']
+        output = raw[start:end].replace(b'\r', b'')
+        require(RUN_RESULT.search(output),
+                'bytecount result outside its prompt interval')
+        durations.append(times[index + 1] - times[index])
+    require(len(durations) == 2 and min(durations) >= 0, 'invalid bytecount timing')
+    return durations
+
+
 def check(raw, mode, transport, make_choice=None, *, role='development'):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
@@ -1701,7 +1719,7 @@ def check(raw, mode, transport, make_choice=None, *, role='development'):
                             listing + b'LIST 0']:
         require(b'\n' + line + b'\n' in text, f'missing output {line!r}')
     # Kernel child exit and reclamation records share the UART with Zsh.
-    runs = re.findall(rb'(?m)^6\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*RUN 0\n', text)
+    runs = RUN_RESULT.findall(text)
     require(len(runs) == 2, 'bytecount result mismatch')
     for count, label in [(b'2', b'LINES'), (b'0', b'EMPTY'), (b'2', b'SOURCES')]:
         pattern = rb'(?m)^' + count + rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n'
@@ -2301,8 +2319,10 @@ def run_selected(args, image, report, configured, role):
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
+        prompt_times = [] if role == 'development' and mode in ('first', 'install', 'cold') else None
         start = int(time.time())
-        raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
+        raw, transport = capture(argv, prompt_times=prompt_times, file_limit=boot.FIXTURE_BYTES + 8192,
+                                 manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  recovery_install=mode == 'recovery-install',
                                  failure=mode in ('failure', 'engine-loss', 'recovery-damage'), ready_marker=PROMPT,
@@ -2356,6 +2376,9 @@ def run_selected(args, image, report, configured, role):
             variables.unlink()
             return result
         observed = check(raw, mode, transport, choice)
+        if prompt_times is not None:
+            result['bytecount_prompt_seconds'] = bytecount_seconds(
+                raw, inputs, transport['input_stages'], prompt_times)
         if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES, *LOCAL_STAGES):
             result.update(status='passed', observed=observed)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS:

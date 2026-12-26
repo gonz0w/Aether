@@ -257,7 +257,8 @@ class Transfer:
 
 
 def run_session(transfer, started, deadline, manual, failure, inputs, pending_signal,
-                ready_marker=PROMPT, session_seconds=SESSION_SECONDS, terminal_check=None):
+                ready_marker=PROMPT, session_seconds=SESSION_SECONDS, terminal_check=None,
+                prompt_times=None):
     record = transfer.record
     prompt_by = started + FIRST_PROMPT_SECONDS
     active_until = min(deadline, started + session_seconds) - STOP_SECONDS
@@ -303,6 +304,8 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
             if stage < len(inputs):
                 if transfer.pending or raw.find(marker, prompt + len(marker)) >= 0:
                     raise RuntimeError('guest prompt repeated before input was accepted')
+                if prompt_times is not None:
+                    prompt_times.append(now - started)
                 record['input_stages'].append({'prompt_offset': prompt, 'uart_offset': len(raw),
                                                'input_bytes': len(inputs[stage]), 'accepted_bytes': 0})
                 data = inputs[stage]
@@ -359,7 +362,7 @@ def stop(child, transfer, record, owned, deadline):
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
             stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None,
-            recovery_install=False):
+            recovery_install=False, prompt_times=None):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup', 'pipeline'):
         raise ValueError('invalid framed terminal selection')
@@ -421,7 +424,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                 if child.stdin is not None:
                     os.set_blocking(child.stdin.fileno(), False)
                 record['terminal'] = run_session(transfer, started, deadline, manual, failure, inputs,
-                                                 pending_signal, ready_marker, session_seconds, terminal_check)
+                                                 pending_signal, ready_marker, session_seconds, terminal_check,
+                                                 prompt_times)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 record['error'] = str(error)
             finally:

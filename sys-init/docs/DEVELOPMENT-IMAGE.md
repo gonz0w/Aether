@@ -613,6 +613,42 @@ and the scripted UART trace for failures. Manual sessions do not save a
 transcript. Keep only compact evidence after testing and remove owned build
 and session files once the emulator is confirmed stopped.
 
+### Measure the base serial session
+
+For [#325](https://github.com/gonz0w/Aether/issues/325), use the default
+[build](#build) and the first, install and cold commands in
+[Focused checks](#focused-checks). Keep one ISO and one disposable disk
+through all three boots. Use a fresh session path and the pinned test pool
+for each sequence. Record the source revision, local diff digest, default
+build command, tool lock, Python and QEMU versions, firmware, ISO and fixture
+digests. Use offline pc-q35-11.1, TCG, one qemu64 CPU and 256 MiB.
+Keep the development image separate from installed-media results in #239.
+
+After each successful command, record these host monotonic seconds from
+the session's current `export.json` before starting the next boot.
+
+- `transport.first_prompt_seconds` measures capture start before QEMU
+  launch through observation of the first complete Zsh prompt.
+- `bytecount_prompt_seconds` gives two durations in execution order.
+  Each starts at the prompt that triggers the command and ends at the
+  next prompt. This includes serial transfer, shell and child cleanup.
+  Both runs must print 6 and RUN 0 for the six bytes of `abcdef`.
+  Keep the repeat separate because wc commands run between calls.
+- `transport.elapsed_seconds` includes host stop and capture cleanup.
+  Disk hashing and receipt publication happen later. None of these
+  observations measures guest CPU time.
+
+For a separately authorized comparison, preselect three sequential
+sequences per build, no discarded warmup, no concurrent builds or guests.
+Report median and range separately by boot stage and invocation. Cold
+means a new QEMU process reopening the stopped disk. Host caches may
+persist. Record host contention and retain outliers. Stop at the first
+unexpected result, keep the failure and report incomplete coverage
+without retries. Require the initial denied write, later saved-file
+readback, checked child reclaim, clean halt, confirmed stop and matching
+disk identity and digest at each handoff. Never sample an attempt or
+reuse a disk after uncertain export. This recipe grants no execution.
+
 ## Filesystem failure before shell admission
 
 On the base development image the Owner checks the current filesystem handle
