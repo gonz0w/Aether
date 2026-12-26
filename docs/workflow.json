@@ -614,6 +614,26 @@
   },
   "test_groups": [
     {
+      "id": "HOST-IPC-326",
+      "reference": "docs/DEVELOPMENT.md",
+      "owner": "Kernel",
+      "budget_seconds": 60,
+      "command": "zig test kernel/host_ipc_bench.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global && zig test kernel/lifetime.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global",
+      "invariants": "Fixed local grants, FIFO and refusal checks, frame preservation and no guest changes.",
+      "oracle": "Both test roots pass. Report raw awake-clock batch distributions with control, operation counts and retries.",
+      "gaps": "Host models only. Native scheduling, register restore, page cleanup and the #325 guest baseline remain separate."
+    },
+    {
+      "id": "HOST-FS-MEMORY-327-328",
+      "reference": "docs/DEVELOPMENT.md",
+      "owner": "Filesystem service, kernel and sys-init",
+      "budget_seconds": 120,
+      "command": "Follow Small files and application memory on the host in docs/DEVELOPMENT.md for the optimized Rust owner tests, Python receipt checks and three Zig model roots.",
+      "invariants": "No guest or storage changes. Measure exact reads and checked completions. Count each partition once and require complete child cleanup.",
+      "oracle": "All focused tests pass. Keep 31 host batches per size, count repeats separately and reject malformed resource observations.",
+      "gaps": "No durable export, native service latency or live memory peak. Optional historical replay needs paired private inputs."
+    },
+    {
       "id": "AT-DESKTOP-LOADER",
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel, sys-init and userland",

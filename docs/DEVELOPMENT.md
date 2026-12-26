@@ -290,6 +290,115 @@ legacy-profile gap, and [issue4](https://github.com/gonz0w/Aether/issues/4) owns
 any later native qualification after a fresh exact disposition.
 
 
+### Local IPC and scheduling on the host
+
+Run the standalone [Zig test](../kernel/host_ipc_bench.zig) for the host
+portion of [#326](https://github.com/gonz0w/Aether/issues/326) with Zig 0.16.0.
+Neither command builds an image or starts QEMU.
+
+```sh
+zig test kernel/host_ipc_bench.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+zig test kernel/lifetime.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+```
+
+Record the revision, compiler, host architecture, build mode and reported
+awake clock resolution. Each case warms up once, then times 31 batches of
+4096 operations. Keep all batches and report min, median and max in ns per
+batch. The loop control includes both clock reads and a compiler barrier.
+Do not subtract it. Other cases include their checks and the round trip
+adds barriers to keep queued words observable. Individual latencies below
+clock resolution cannot be inferred from the batch distribution.
+
+- Lookup calls `Owner.require` for a live send grant.
+- A round trip delivers 0x1234 and returns 0x5678 through two independent
+  [M2 FIFO](../.planning/M2-CAPABILITIES.md) instances with reversed holders.
+  Each leg checks its received word. The host supplies the reverse route.
+  The boot fixture still has one endpoint and one direction.
+- A handoff advances a progress register, saves a [frame](../kernel/arch/x86_64/context.zig),
+  uses `RunQueue.next` to alternate tasks 6 and 7 and copies the selected
+  frame. Distinct values check every saved field. This excludes interrupt
+  delivery, CR3 changes, hardware register restore and user execution.
+
+Expected refusals and FIFO wrap are separate untimed tests. Reject the run
+on any test failure, preserve failures separately and never retry a failed
+operation in the sample. Check the lifetime model separately. It covers
+the clearing gate only. Actual unmapping, page zeroing, register preservation
+and native timings need guest evidence. No guest interface changes here.
+
+### Small files and application memory on the host
+
+These checks support [#327](https://github.com/gonz0w/Aether/issues/327)
+and [#328](https://github.com/gonz0w/Aether/issues/328). Start at the public
+root. No command launches a guest. Keep output directories private and
+remove the generated test binaries after recording aggregate results.
+
+For the Rust 1.98.0 [home owner tests](../userland/experiments/filesystem-service/home-tests.rs),
+use the same feature selection as the home delegation check. Use fresh
+storage for each session. Stop at the first failure and keep it visible.
+
+```sh
+(
+  set -e
+  cd userland/experiments/filesystem-service
+  work="$(mktemp -d)"
+  echo "$work"
+  rustc --edition=2021 -Dwarnings --crate-type=lib --crate-name=filesystem_metadata \
+    metadata-lib.rs -O -o "$work/libfilesystem_metadata.rlib"
+  rustc --edition=2021 -Dwarnings -Funsafe-code -O -C overflow-checks=yes --test owner.rs \
+    --extern filesystem_metadata="$work/libfilesystem_metadata.rlib" \
+    --cfg fs_namespace --cfg fs_lifetimes --cfg fs_mixed --cfg fs_wait --cfg fs_bulk \
+    --cfg fs_runtime --cfg fs_activation --cfg fs_names --cfg fs_directories \
+    --cfg fs_metadata --cfg fs_directory_contexts --cfg fs_home -o "$work/home"
+  "$work/home" --test-threads=1 --include-ignored --nocapture
+)
+```
+
+For each of 1, 6 and 16 bytes, exclude one warmup batch and keep all
+31 batches of 128 sessions. Each number sums 128 individual host Instant
+intervals in nanoseconds. Report the median and range with the empty
+control. Leave the control in the results without subtracting it. Each
+session has nine timed owner calls, plus untimed provisioning, validation
+and a stale-handle check. Each successful provider write and both reads
+copy the selected byte count once each. This counts explicit payload
+copies in the test backend only. A reopen is a fresh lookup after close.
+Shutdown drops the synthetic backend. Service waits, IPC copies, OpenZFS,
+block completion, durable export and cold disk reads are outside this test.
+
+For memory accounting, run these checks with Python 3 and Zig 0.16.0.
+
+```sh
+(cd sys-init/tests && python3 -B -m unittest test_host_resources test_development_runner test_development_sessions)
+zig test kernel/native_memory.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+zig test kernel/native_channel.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+zig test kernel/arch/x86_64/native_import_roles.zig -O ReleaseSafe --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+```
+
+For optional offline replay set `uart` and `export_file` to absolute paths
+from the same successful [first check](../sys-init/docs/DEVELOPMENT-IMAGE.md#focused-checks)
+on the base development image. Use the export saved before the next boot.
+The paired artifacts must come from trusted custody. The stopped disk
+digest does not authenticate the UART. Never publish the raw inputs.
+
+```sh
+(cd sys-init/tests && python3 -B - "$uart" "$export_file" <<'PY'
+import json, sys
+from pathlib import Path
+from test_host_resources import resources
+print(resources(Path(sys.argv[1]).read_bytes(), json.loads(Path(sys.argv[2]).read_text())))
+PY
+)
+```
+
+The [offline reader](../sys-init/tests/test_host_resources.py) checks
+prompt offsets, command results, admission capacities and all seven cleanup
+phases. The three refused requests still create children. No exec admission
+does not imply no allocation. Compare the two bytecount admissions separately.
+Count each fixed partition once, even after reclaim. An admission reports
+occupied page records at load time. It cannot show later mapping changes,
+peak use, shared pages, thread storage, handles or live queue occupancy.
+The final count covers supervised domains only. Zeroing and unmapping are
+inferred from checked phase ordering, never independently probed here.
+
 ## Source conventions
 
 | Language | Current owner profile |

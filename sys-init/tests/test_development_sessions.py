@@ -295,5 +295,47 @@ class DevelopmentSessions(unittest.TestCase):
         self.assertEqual(serial.STOP_SECONDS, 9)
 
 
+class BytecountTimingTests(unittest.TestCase):
+    def test_scripted_prompt_intervals(self):
+        class Transfer:
+            record = dict(input_stages=[])
+            overflow = framed = False
+            sources = [1]
+            pending = b''
+            child = object()
+            uart = bytearray(serial.PROMPT)
+
+            def pump(self, until, operator_input):
+                self.record['input_stages'][-1]['accepted_bytes'] = len(self.pending)
+                if self.pending == development.RUN:
+                    self.uart.extend(b'echo\r\n6\r\nNATIVE terminal slot=2\nRUN 0\r\n' + serial.PROMPT)
+                elif self.pending == b'exit 0\r':
+                    self.uart.extend(b'\nNATIVE init halted ticks=1 idle=1 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
+                else:
+                    self.uart.extend(b'\n' + serial.PROMPT)
+                self.pending = b''
+
+        transfer = Transfer()
+        times = []
+        inputs = (development.RUN, b'other\r', development.RUN, b'exit 0\r')
+        with patch.object(serial, 'exited', return_value=False), \
+                patch.object(serial.time, 'monotonic', side_effect=[11, 12, 15, 17, 20]):
+            self.assertEqual(serial.run_session(transfer, 10, 120, False, False, inputs, [],
+                                                prompt_times=times), 'halt')
+        self.assertEqual(times, [1, 2, 5, 7])
+        stages = transfer.record['input_stages']
+        measure = development.bytecount_seconds
+        self.assertEqual(measure(transfer.uart, inputs, stages, times), [1, 2])
+        for malformed in (times[:-1], [1, 2, 5, 4]):
+            with self.assertRaises(ValueError):
+                measure(transfer.uart, inputs, stages, malformed)
+        for old, new in [(b'6', b'7'), (b'RUN 0', b'RUN 1')]:
+            with self.assertRaises(ValueError):
+                measure(transfer.uart.replace(old, new, 1), inputs, stages, times)
+        with self.assertRaises(ValueError):
+            measure(transfer.uart, inputs, [dict(stages[0], uart_offset=stages[1]['prompt_offset']),
+                                            *stages[1:]], times)
+
+
 if __name__ == '__main__':
     unittest.main()
