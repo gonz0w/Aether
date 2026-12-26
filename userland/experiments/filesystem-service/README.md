@@ -1598,6 +1598,13 @@ padding before each prompt on the seven-byte PTY. A prompt can overwrite
 output that lacks a trailing newline. Serial Zsh keeps its default behavior.
 Terminal binding and lifetime policy stay with the supervisor.
 
+In development Zsh, run `print workdir > /home/desktop-prompt` to show the
+working directory in both graphical terminals at their next launch. In
+`/home` the prompt reads `[/home] Zsh>`. Only the first newline-terminated
+line is checked for the literal `workdir`. The file is never sourced.
+Use `rm /home/desktop-prompt` to restore the default on the next launch.
+Serial Zsh keeps its original prompt.
+
 From the system root, add `--with-terminal --with-desktop` to the
 `sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests`
 command with the pinned terminfo, probe digest, rustc and fresh work path.
