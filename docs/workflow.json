@@ -614,6 +614,16 @@
   },
   "test_groups": [
     {
+      "id": "HOST-FS-MEMORY-327-328",
+      "reference": "docs/DEVELOPMENT.md",
+      "owner": "Filesystem service, kernel and sys-init",
+      "budget_seconds": 120,
+      "command": "Follow Small files and application memory on the host in docs/DEVELOPMENT.md for the optimized Rust owner tests, Python receipt checks and three Zig model roots.",
+      "invariants": "No guest or storage changes. Measure exact reads and checked completions. Count each partition once and require complete child cleanup.",
+      "oracle": "All focused tests pass. Keep 31 host batches per size, count repeats separately and reject malformed resource observations.",
+      "gaps": "No durable export, native service latency or live memory peak. Optional historical replay needs paired private inputs."
+    },
+    {
       "id": "AT-DESKTOP-LOADER",
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel, sys-init and userland",

@@ -7,6 +7,8 @@ use std::{cell::RefCell, rc::Rc, vec::Vec};
 struct State {
     lookups: usize,
     writes: usize,
+    reads: usize,
+    short: bool,
     mutations: usize,
     clocks: usize,
     drops: usize,
@@ -64,11 +66,16 @@ impl Backend for Graph {
     }
     fn read(&mut self, file: Node, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
         assert_eq!(file.object, 4);
-        let state = self.0.borrow();
+        let mut state = self.0.borrow_mut();
+        state.reads += 1;
         let start = (offset as usize).min(state.length);
         let count = out.len().min(state.length - start);
         out[..count].copy_from_slice(&state.bytes[start..start + count]);
-        Ok(count)
+        Ok(if state.short {
+            count.saturating_sub(1)
+        } else {
+            count
+        })
     }
     fn write(&mut self, file: Node, offset: u64, bytes: &[u8], _: Utc) -> Result<Completion, Lost> {
         assert_eq!(file.object, 4, "SYSTEM_WRITE_REACHED_PROVIDER");
@@ -84,7 +91,7 @@ impl Backend for Graph {
         Ok(Completion {
             error: 0,
             txg: state.writes as u64,
-            bytes_staged: bytes.len() as u64,
+            bytes_staged: bytes.len() as u64 - u64::from(state.short),
             state: 2,
         })
     }
@@ -578,4 +585,114 @@ fn shutdown_closes_every_grant_and_backend_once() {
     assert_eq!(state.borrow().drops, 1);
     owner.shutdown();
     assert_eq!(state.borrow().drops, 1);
+}
+
+#[test]
+fn incomplete_io_never_publishes_partial_data_or_replays_a_write() {
+    let (mut owner, source, home, state) = setup();
+    let s = source.session;
+    let file = owner
+        .lookup(7, s, home.handle, b"data", rights(6))
+        .unwrap()
+        .handle;
+    let mut out = [1; MAX_READ];
+    assert_eq!(
+        owner.read(7, s, file, 0, MAX_READ + 1, &mut out),
+        Err(Error::Invalid)
+    );
+    assert_eq!(
+        owner.write(7, s, file, 0, &[1; MAX_READ + 1]),
+        Err(Error::Invalid)
+    );
+    assert_eq!((state.borrow().reads, state.borrow().writes), (0, 0));
+    owner.write(7, s, file, 0, b"ab").unwrap();
+    assert_eq!(owner.read(7, s, file, 0, 3, &mut out), Ok(2));
+    assert!(out[2..].iter().all(|&v| v == 0));
+    state.borrow_mut().short = true;
+    assert_eq!(
+        owner.read(7, s, file, 0, 2, &mut out),
+        Err(Error::InvalidCompletion)
+    );
+    assert!(out.iter().all(|&v| v == 0));
+    assert_eq!(
+        owner.write(7, s, file, 0, b"cd"),
+        Err(Error::InvalidCompletion)
+    );
+    assert_eq!(owner.stat(7, s, file), Err(Error::Poisoned));
+    assert_eq!((state.borrow().writes, state.borrow().drops), (2, 1));
+}
+
+// One fresh in-memory provider per pass. The control includes the same
+// clock pair. Keep verification and setup outside individual measurements.
+#[test]
+#[ignore = "explicit host measurement only"]
+fn small_file_costs() {
+    use std::{hint::black_box, time::Instant};
+    const BATCH: usize = 128;
+    const LABELS: [&str; 10] = [
+        "control", "create", "open", "write", "close", "reopen", "first", "repeat", "release",
+        "shutdown",
+    ];
+    fn time<T>(total: &mut u128, operation: impl FnOnce() -> T) -> T {
+        let start = Instant::now();
+        let result = black_box(operation());
+        *total += start.elapsed().as_nanos();
+        result
+    }
+    for size in [1, 6, 16] {
+        for batch in 0..=31 {
+            let mut ns = [0; LABELS.len()];
+            for _ in 0..BATCH {
+                let (mut owner, source, home, state) = setup();
+                let target = owner
+                    .attach_home(7, source.session, home.handle, 8)
+                    .unwrap();
+                let s = target.session;
+                let parent = target.home.handle;
+                let bytes = black_box(&b"abcdefghijklmnop"[..size]);
+                time(&mut ns[0], || ());
+                time(&mut ns[1], || {
+                    owner.namespace(8, s, parent, Mutation::Create(b"created"))
+                })
+                .unwrap();
+                let file = time(&mut ns[2], || {
+                    owner.lookup(8, s, parent, b"created", rights(6))
+                })
+                .unwrap();
+                let written =
+                    time(&mut ns[3], || owner.write(8, s, file.handle, 0, bytes)).unwrap();
+                assert_eq!(written.bytes, size);
+                assert!(written.assigned_txg.is_some());
+                time(&mut ns[4], || owner.close(8, s, file.handle)).unwrap();
+                let read = time(&mut ns[5], || {
+                    owner.lookup(8, s, parent, b"created", Rights::READ)
+                })
+                .unwrap();
+                assert_eq!(owner.stat(8, s, file.handle), Err(Error::Stale));
+                let mut out = [0; MAX_READ];
+                for total in &mut ns[6..8] {
+                    out.fill(0xa5);
+                    let n = time(total, || {
+                        owner.read(8, s, read.handle, 0, size, black_box(&mut out))
+                    })
+                    .unwrap();
+                    assert_eq!(n, size);
+                    assert!(&out[..n] == bytes && out[n..].iter().all(|&v| v == 0));
+                }
+                time(&mut ns[8], || owner.close(8, s, read.handle)).unwrap();
+                time(&mut ns[9], || owner.shutdown());
+                let st = state.borrow();
+                assert_eq!((st.mutations, st.writes, st.reads, st.drops), (1, 1, 2, 1));
+                assert!(owner.handles.iter().all(Option::is_none));
+                assert!(owner.connections.iter().all(Option::is_none));
+            }
+            if batch > 0 {
+                std::eprint!("\nsize={size} sessions={BATCH} batch={batch}");
+                for (label, total) in LABELS.iter().zip(ns) {
+                    std::eprint!(" {label}_ns={total}");
+                }
+                std::eprintln!();
+            }
+        }
+    }
 }

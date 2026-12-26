@@ -1715,3 +1715,18 @@ changes and malformed replies. Verify startup through the production
 command engine, the resulting environment and final ENOENT using the
 [installed guest check](../../../docs/NATIVE-DESKTOP.md#manager-and-module-together).
 Keep generic filesystem support and graphical qualification separate.
+
+## Small-file host measurements
+
+For [#327](https://github.com/gonz0w/Aether/issues/327), the
+[host procedure](../../../docs/DEVELOPMENT.md#small-files-and-application-memory-on-the-host)
+reuses the home delegation test provider. The opt-in measurement keeps
+the existing 16-byte fixture and checks both reads after a fresh lookup.
+Short completions must clear invalid output or retire the owner without
+replay. The extra counters and fault selection live only in test code.
+No production storage, unsafe code, grants or limits change.
+
+The optimized host suite passed 17 tests including the measurement and
+the separate short-completion test. Peer-agent source review found no
+issues in the test and procedure. The provider has no disk or export
+operation. Service timing and durability still need native evidence.
