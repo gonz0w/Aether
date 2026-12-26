@@ -182,10 +182,27 @@ the writable pool in slot 5 from optional package intake in slot 6.
 The [pool queue](../kernel/arch/x86_64/block.zig) publishes the available
 index before notification. Count submission at publication. Match the
 next used index, descriptor head zero and successful status before
-counting completion. The host test also requires a used length of 513 for
-reads and 1 for writes and flushes, including status. The ordinary
-development request path lacks this extra check. The separate claim
-wrapper checks length.
+counting completion. For [#515](https://github.com/gonz0w/Aether/issues/515),
+both Make disk profiles also require the exact number of device-written
+bytes. A read returns 512 data bytes plus one status byte. Writes and
+flushes return only the status byte. After the DMA barrier, check the
+current used entry before advancing the wrapping sequence or copying read
+data. A length mismatch stops the kernel with DMA retained. The separate
+claim wrapper keeps its existing check. Package intake uses its own queue.
+
+Run the offline regression from the repository root with Zig 0.16.0.
+
+```sh
+zig test kernel/native_block_test.zig
+zig test kernel/arch/x86_64/package_block.zig
+zig test kernel/native_storage_claim.zig
+```
+
+The [pool test root](../kernel/native_block_test.zig) includes the driver
+test. Look for `pool completion checks the current used entry before advancing`.
+It checks simulated ring entries at depths 4 and 256, including sequence
+wrap, wrong head, stale index, device failure and incorrect lengths.
+The tests do not exercise real DMA or establish independent I/O coverage.
 
 The host fixture streams one pending request at a time. Bind the request
 to the expected key, sample ordinal, operation kind and full sequence.
