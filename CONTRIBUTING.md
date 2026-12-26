@@ -1,6 +1,6 @@
 # Contributing to Aether
 
-Thanks for taking an interest in this hobby OS. A clear reproduction, a confusing
+Thanks for taking an interest in Aether. A clear reproduction, a confusing
 paragraph explained, or a useful research note can help as much as a patch.
 
 Public bug reports and feature requests are welcome in [Issues](https://github.com/gonz0w/Aether/issues).
