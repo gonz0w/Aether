@@ -446,8 +446,7 @@ const visible_host = @hasDecl(@import("build_options"), "native_visible_host") a
 const VisibleBoot = @import("../../limine.zig");
 const Console = @import("../../native_desktop_console.zig");
 const role_page = 0x2801c;
-const Handoff = enum { fresh, peer, file, terminal, retired };
-var handoff: Handoff = .fresh;
+var handoff: Console.Handoff = .fresh;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
 var masters: [2]Console.Pty = @splat(.{});
@@ -579,6 +578,10 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
             require(f.rax == role_page or f.rax == Console.slave);
             handoff = .terminal;
         },
+        1 => {
+            require(f.rax == role_page and graphical_roots[0] == 0 and graphical_roots[1] == 0);
+            handoff = .retired;
+        },
         0 => {
             require(f.rax == Console.slave and graphical_roots[0] != 0 and graphical_roots[1] != 0);
             handoff = .retired;
@@ -622,14 +625,17 @@ fn peerOperation(f: *const Frame) *const Frame {
         // All seven image uploads finish before either terminal startup.
         return visible_exchange(4, f.rsi, f.rdx);
     }
-    if (!seatClean() or !restartChannelsClosed() or reclaimed != 7 or handoff != .terminal or f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0 or staged.size != 0 or
+    if (!seatClean() or !restartChannelsClosed() or f.rdx | f.r10 | f.r8 | f.r9 != 0 or staged.size != 0 or
         frames.free != frames.total or frames.duplicates != 0 or deferred_pages != 0) return denyVisible(-16);
     for (states[0..workerCount()], 0..) |*s, slot| {
         if (slot != active and s.admitted) return denyVisible(-16);
     }
-    for ([_]usize{ 1, 2, 3, 4, 5, 7, 8 }) |slot| if (states[slot].generation != 1) return denyVisible(-16);
+    const roles = [_]usize{ 1, 2, 3, 4, 5, 7, 8 };
+    var generations: [roles.len]u64 = undefined;
+    for (roles, 0..) |slot, i| generations[i] = states[slot].generation;
+    if (!Console.canRetire(f.rsi, handoff, reclaimed, generations)) return denyVisible(-16);
     handoff = .retired;
-    return visible_exchange(0, 0, 0);
+    return visible_exchange(f.rsi, 0, 0);
 }
 
 pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {

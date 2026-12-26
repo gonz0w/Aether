@@ -972,3 +972,28 @@ Run the lower command while its prompt is already exposed, then raise
 the upper window for its command and exit. Check the surviving lower
 terminal before exiting it. Serial return restores changed terminal
 settings only. Wait for all reclaims and clean filesystem export.
+
+### Partial startup recovery
+
+For the manager loss probe only, add `--stop-before-manager-greeting`
+to the visible `measure-desktop-owner.py` command with both package pins.
+Keep the ordinary installed images and serial owner. Once X listens,
+sys-init queries the live manager and stops it through its existing handle.
+The ordinary greeting must hit a closed reader (EPIPE) and the manager
+must have a confirmed forced stop. Any other probe outcome fails closed.
+
+Within the existing 1500-tick drain, require stops with detail 143 and
+phase 7 reclamation of slots 1, 8 and 3 in order. Sys-init closes both
+retained channel ends for each connected child and checks stale handles.
+Only this first-generation set can return 1 during image transfer, before
+either graphical shell exists. Both this path and the seven-child
+successful return require a retired seat with cleared mappings, empty
+ownerless channels, no live children, no staged image and all frames back.
+The desktop stays retired. Other startup failures remain outside this probe.
+
+Run `zig test kernel/native_desktop_console.zig` and the visible exchange
+and program checks above. For a separately reviewed fresh 1500/180 pair,
+save a shell-local variable and print `$$` before invoking `desktop`.
+Check status 1 and the original PID and variable, then submit a new command
+at the recovered prompt. Exit 0 and require zero descendants, zero root,
+pipe and mode statuses, both host reclaims and clean disk export.

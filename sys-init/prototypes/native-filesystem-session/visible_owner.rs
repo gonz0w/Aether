@@ -611,11 +611,9 @@ impl<K: Control> Runtime<K> {
         work.fill(0);
         Ok(true)
     }
-    fn settle(&mut self) -> Result<()> {
+    fn settle(&mut self, roles: &[usize]) -> Result<()> {
         let deadline = Deadline::after(self.observe()?.tick, 1500)?;
-        for i in [
-            GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER,
-        ] {
+        for &i in roles {
             deadline.check(self.kernel.observe_events())?;
             if !self.exited(i, false)? {
                 check(self.kernel.ctl(0x20007, handle(i), 0).0 == 0)?;
@@ -687,11 +685,30 @@ impl<K: Control> Runtime<K> {
                 self.park(seen, None)?;
             }
         }
-        self.greet(MANAGER)?;
-        while !self.dispatch(work)? {}
-        self.settle()?;
-        // A successful handback never resumes this retired owner.
-        self.kernel.ctl(0x28018, 0xa001, 0);
+        // The probe removes the real reader. It must still exercise the
+        // ordinary greeting and prove the manager's terminal status.
+        #[cfg(native_desktop_manager_loss)]
+        {
+            check(self.kernel.ctl(0x20001, handle(MANAGER), 0).0 == 0)?;
+            check(self.kernel.ctl(0x20007, handle(MANAGER), 0).0 == 0)?;
+        }
+        match self.greet(MANAGER) {
+            Err(-32) => {
+                check(self.exited(MANAGER, true)?)?;
+                self.settle(&[MANAGER, SEAT, X_SERVER])?;
+                self.kernel.ctl(0x28018, 0xa001, 1);
+            }
+            Ok(()) if !cfg!(native_desktop_manager_loss) => {
+                while !self.dispatch(work)? {}
+                self.settle(&[
+                    GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER,
+                ])?;
+                self.kernel.ctl(0x28018, 0xa001, 0);
+            }
+            Ok(()) => return Err(-5),
+            Err(code) => return Err(code),
+        }
+        // Neither handback may resume the retired owner.
         Err(-5)
     }
 }

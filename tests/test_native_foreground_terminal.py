@@ -256,7 +256,7 @@ var states:[4]State=@splat(.{});
 var active:usize=0;
 const idle=false;
 var handoff:enum{peer,file,terminal,retired}=.peer;
-const graphical_roots=[2]u64{0xb0000103,0xb0000104};
+var graphical_roots=[2]u64{0xb0000103,0xb0000104};
 var rotations:usize=0;
 var serviced:[2]usize=.{0,0};
 fn supervisorSlot()usize{return 0;}
@@ -282,9 +282,10 @@ test "actual PTY rendezvous services both shells without host timer ticks" {
  try std.testing.expectEqual([2]usize{6,6},serviced);
 }
 test "actual upload and retirement replies retain their current scheduling" {
- for([_]u64{4,0})|code|{
+ for([_]u64{4,0,1})|code|{
   active=0;rotations=0;handoff=.peer;
-  states[0].frame=.{.rax=if(code==4)Console.operation else Console.slave};
+  graphical_roots=if(code==1).{0,0} else .{0xb0000103,0xb0000104};
+  states[0].frame=.{.rax=switch(code){4=>Console.operation,1=>role_page,else=>Console.slave}};
   const returned=exchangeVisible(code,17,23);
   try std.testing.expectEqual(@as(usize,0),rotations);
   try std.testing.expect(returned==&states[0].frame);

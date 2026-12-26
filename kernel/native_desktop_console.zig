@@ -2,6 +2,7 @@
 //! A single synchronous foreground call. The filesystem supervisor owns
 //! the waiting shell. The desktop supervisor retains its epoch across calls.
 const std = @import("std");
+pub const Handoff = enum { fresh, peer, file, terminal, retired };
 pub const operation = 0x28018;
 pub const master = 0x2801a;
 pub const slave = 0x2801b;
@@ -131,4 +132,32 @@ test "only the two original graphical handles may probe without posting" {
     try std.testing.expect(!modeProbe(.{ 0, 0 }, 2, 0, false));
     try std.testing.expect(!modeProbe(roots, 1, roots[0], false));
     try std.testing.expect(!modeProbe(roots, 4, roots[1], false));
+}
+
+// Slot order is manager, module, X, Go, terminals A and B, seat.
+// A failed greeting precedes module admission and all PTY exchanges.
+pub fn canRetire(status: u64, phase: Handoff, reclaimed: u64, generations: [7]u64) bool {
+    return switch (status) {
+        0 => phase == .terminal and reclaimed == 7 and std.mem.eql(u64, &generations, &@as([7]u64, @splat(1))),
+        1 => phase == .file and reclaimed == 3 and std.mem.eql(u64, &generations, &.{ 1, 0, 1, 0, 0, 0, 1 }),
+        else => false,
+    };
+}
+
+test "visible retirement requires exact phase, generation set and reclaims" {
+    const started = [7]u64{ 1, 0, 1, 0, 0, 0, 1 };
+    try std.testing.expect(canRetire(1, .file, 3, started));
+    try std.testing.expect(!canRetire(1, .file, 2, started));
+    try std.testing.expect(!canRetire(1, .terminal, 3, started));
+    try std.testing.expect(!canRetire(0, .file, 3, started));
+    try std.testing.expect(!canRetire(2, .file, 3, started));
+    try std.testing.expect(canRetire(0, .terminal, 7, @splat(1)));
+    for (0..started.len) |i| {
+        var wrong = started;
+        wrong[i] += 1;
+        try std.testing.expect(!canRetire(1, .file, 3, wrong));
+        wrong = @splat(1);
+        wrong[i] = 0;
+        try std.testing.expect(!canRetire(0, .terminal, 7, wrong));
+    }
 }
