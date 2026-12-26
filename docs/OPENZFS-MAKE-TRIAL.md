@@ -1,0 +1,145 @@
+# Measuring OpenZFS costs for Make
+
+**Design only. Do not start a guest.** [Issue #488](https://github.com/gonz0w/Aether/issues/488)
+asks how much storage, memory, I/O and time the existing package path
+uses before adding a reservation. Keep native holds disabled. The
+[assessment](OPENZFS-PACKAGE-SPACE.md) predicts logical work. The current
+runner can check publication and persistence but cannot attribute peak
+space or prove writer drain. Instrumentation and execution need separate
+review and owner approval.
+
+## Two independent sessions
+
+Use public Aether 3378a60 as the design reference. Propose one sequential
+pass through each row, fixed first. Follow the [disk procedure](../sys-init/docs/DEVELOPMENT-IMAGE.md#read-only-make-disk)
+and [choice procedure](../sys-init/docs/DEVELOPMENT-IMAGE.md#four-configurable-make-packages).
+Use a new private session and a fresh 64 MiB writable pool from the same
+pinned fixture for each row. Never attach an operator disk, installer
+image, network or another session's pool.
+
+| Profile and runner flag | Import medium | Installed bytes | Executable bytes |
+| --- | ---: | ---: | ---: |
+| AENFS016 `--with-package-disk` | 651 × 512 | 333141 | 296016 |
+| AENFS019 `--with-make-choices` | 688 × 512 | 352192 | 302960 |
+
+Check the [fixed disk](../kernel/native_fs_package_import.zig),
+[choice table](../kernel/native_make_choices.zig) and
+[client lengths](../pkg-mgr/development.rs) independently. Exclude the
+64-byte header in both rows. Exclude 107 trailing bytes on the fixed
+disk. Include the configurable padding. Require the independently reviewed
+256-byte table and matching disk and installed digests for `vanilla`.
+The other three choices share the size but can compress differently.
+Leave lean, docs and corrected for separately approved fresh sessions.
+
+For each profile freeze one ISO. Run these four automated
+[checks](../sys-init/scripts/run-development.py) in order. Require the
+same pool identity and previous successful export hash at each handoff.
+Keep the writable fixture at slot 5. Slot 6 must be absent except in step 3.
+
+1. `first` creates saved data and imports bytecount and wc on the fresh pool.
+2. `install` checks saved data and imports toybox-dev. Keep
+   this export as the pre-Make reference. Do not restore it for a retry.
+3. `make-install` attaches only the matching read-only package disk via
+   `--package-disk`. Add `--make-choice vanilla` only in the second row.
+   Require initial absence, one publication and duplicate refusal. Confirm
+   unchanged medium identity and digest through shutdown.
+4. `make-cold` omits both import arguments. Require no installation,
+   matching Make identity including the selected choice where applicable,
+   saved `abcdef`, prior package verification and bytecount output `6`.
+
+Both Make checks must list and verify the package, refuse `-f bad` and
+run only the pinned `--version` invocation successfully. Require complete
+capture, clean export, halt and confirmed process group exit every time.
+Stop the entire trial at the first discrepancy. No retries.
+
+## Measurement plan
+
+Before boot approval, require a reviewed observer and a host check of its
+records. Use fixed counters and high-water marks in preallocated memory.
+Bound record count and bytes before linking. Account for the observer's
+own pages, stack, CPU and output in the fit. No extra pool writes, forced
+syncs, grants or per-request console logging. Reject lost, saturated,
+reordered or uncorrelated samples. The [file-vdev observer](../user/storage/openzfs-volume/pool-vdev-hooks.inc)
+and [phase-specific memory counters](../user/storage/openzfs-volume/import-memory.inc)
+are investigation leads. Require evidence of coverage in the actual linked
+images before using either.
+
+Key each record by session, boot, writer generation, operation and phase.
+Record monotonic start and end ticks with frequency and resolution. Keep
+host deadlines separate. Sample after import of the pool, before package
+create, across every write and sync, at rename, after destination check,
+at admission close, after drain and through export. On cold boot isolate
+pool reopen, lookup, verification, launch and export. Keep whole-boot
+totals alongside those intervals so background work stays visible.
+
+| Question | Required observation |
+| --- | --- |
+| How much space was at risk? | At allocator charge and release, track pool allocated bytes, dataset usage, adjusted available bytes and minimum headroom. Capture peak live allocation above the pre-create baseline through sync and export. Break out data, metadata, overlapping old and new blocks and pending frees by transaction group. Count a free only when reusable. |
+| How much work reached storage? | Count submitted and completed reads, writes, errors, bytes and flushes at the writable device. Separate package input traffic. Report pool bytes written divided by installed bytes for the stage, plus late writes through export. Keep unrelated or unattributed traffic visible. |
+| What was resident? | Track peak live heap, cache, dirty data, stack per worker, mapped pages and simultaneous backing bytes for Owner and filesystem service. Identify shared backing. Report observer overhead separately. Never sum independent peaks as a simultaneous peak. |
+| When did writes stop? | Timestamp admission closure, last accepted request, last completion, final sync and export. Count queued, active and outstanding device work per generation. Measure closure to confirmed drain in milliseconds. Require all writer paths fenced, no late acceptance and zero outstanding work before reuse. |
+| What did recovery read? | Count name lookups, client calls and bytes per full pass separately from physical pool I/O and cache hits. Time cold reopen through verified close and report launch separately. A clean cold read cannot price an interrupted repair. |
+
+For the shared dataset include home and bootstrap work in the totals.
+Do not infer allocator peaks from device traffic or subtract final free
+space from initial free space to size a hold. If the service cannot
+identify every writer or distinguish drain from a successful reply, report
+that gap and stop. A stopped VM alone cannot supply the missing interval.
+
+## Check the counts
+
+Compare one successful stage against the [logical counts](OPENZFS-PACKAGE-SPACE.md#cost-of-one-successful-stage).
+Count attempts at the [policy gate](../userland/experiments/filesystem-service/development-engine-policy.rs)
+including refusals that consume budget. Record actual prior usage. Six
+prior attempts are a boundary example, never an instruction to add writes.
+
+| Stage or pass | Fixed | Vanilla |
+| --- | ---: | ---: |
+| 4096-byte writes in batches of at most five | 82 in 17 | 86 in 18 |
+| Create, writes and rename with successful sync waits | 84 | 88 |
+| Attempts left from 96 given six prior | 6 | 2 |
+| Internal checks in pieces of up to 16 bytes | 20822 | 22012 |
+| Client reads for candidate and destination together | 164 | 172 |
+| One full cold verification pass | 82 calls for 333141 bytes | 86 calls for 352192 bytes |
+
+Separate [internal reads](../userland/experiments/filesystem-service/mixed-bridge.rs)
+from client calls. List, duplicate handling, verification and launch can
+add work outside the stage. A sync wait need not equal one device flush.
+Time assignment, commit, sync wait and context reopen separately. With
+seven prior attempts only 89 remain. The 90-attempt preflight must refuse
+before create even for fixed Make. Check that case offline only.
+
+## Decision gates
+
+- **Before scheduling**, bind source and observer revisions, OpenZFS pin,
+  tool versions, firmware, QEMU, ISO, fixture, pins and media by digest.
+  Require fresh linked and runtime budget reviews under the existing
+  [capacity limits](../pkg-mgr/docs/DEVELOPMENT-CAPACITY.md), including
+  four device pages, 320 Owner pages and the 320 KiB execution window.
+  Require bounded CPU, I/O, memory, shutdown and private evidence storage
+  with room for failed runs. Reject missing fits or any need to raise a
+  limit. Obtain separate approval for the exact eight boots.
+- **During a run**, retain the [serial limits](../sys-init/scripts/persistent_zsh_serial.py)
+  of 60 seconds to first prompt, 330 per session including the stop window
+  of up to 9 seconds, and 360 total per boot including cleanup. Eight
+  boots allow at most 2880 seconds of boot time. Do not borrow unused time.
+  On failure use only bounded shutdown. If stop is uncertain, isolate the
+  session and escalate. Never reopen, repair or reuse suspect media.
+- **After confirmed stop**, follow [compact retention](DEVELOPMENT.md)
+  on success and failure. Keep complete results, counters, commands,
+  source, tool and media hashes, stop evidence and failure summaries.
+  Cap each log at 1 MiB, keeping its tail and original digest if larger.
+  Remove generated disks and images from the trial's own scratch after
+  final use. Retaining failed media requires an explicit owner exception
+  for a specific investigation. Never clean a live or uncertain session.
+  Report observed peaks and remaining margins per profile with unknowns
+  explicit. A missing sample invalidates the comparison even if Make ran.
+
+A complete pair can guide a pressure experiment. It cannot bound worst
+case allocation, establish durability or enable reservations. The current
+path has no durable hold record to measure. Before a later fault trial,
+specify its placement, independent history and protected recovery space.
+Then separately budget competing writers, exact fit and one byte short,
+interruptions around dirty writes and publication, lost settlement replies
+and stale history under the [restart rules](PACKAGE-SPACE.md#restart-decisions).
+Keep uncertain charges and block fresh work until reconciled.
