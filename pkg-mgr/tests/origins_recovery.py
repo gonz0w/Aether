@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""OC-H4. One synthetic selection, one volume, no external input or authority."""
-from dataclasses import dataclass, replace
+"""OC-H4. Synthetic accounting and recovery, no installation authority."""
+from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
+import json
+import os
 import re
 
 
@@ -35,6 +37,8 @@ class State:
     payload: int = 0
     retained: int = 0
     verified: tuple[bytes, ...] = ()
+    attempt: str | None = None
+    reserved: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass
@@ -125,7 +129,7 @@ class Operation:
         self._commit(replace(state, selection=self.selection, time=floor,
                             version=self.selection.version), interrupt)
 
-    def begin(self, capacity):
+    def _plan(self):
         state = self.state()
         require(state.selection is not None and self.inflight is None, 'phase')
         refs = self.selection.refs
@@ -144,13 +148,18 @@ class Operation:
         require(state.payload + cost <= 10, 'payload limit')
         require(state.metadata_bytes + state.payload + cost <= 12,
                 'aggregate limit')
+        charged = replace(state, requests=state.requests + 1, retries=retries,
+                          payload=state.payload + size, retained=state.retained + size)
+        return charged, (digest, size)
+
+    def begin(self, capacity):
+        charged, request = self._plan()
+        state = self.state()
+        require(not state.reserved, 'volume accounting required')
         used = state.retained + sum(map(len, state.verified))
-        require(type(capacity) is int and used + 2 * size + 2 <= capacity, 'disk')
-        # Reserve in full before a response. Loss of the volatile handle
-        # leaves both the byte charge and the scratch reservation intact.
-        self._commit(replace(state, requests=state.requests + 1, retries=retries,
-                            payload=state.payload + size, retained=state.retained + size))
-        self.inflight = digest, size
+        require(type(capacity) is int and used + 2 * request[1] + 2 <= capacity, 'disk')
+        self._commit(charged)
+        self.inflight = request
 
     def receive(self, body):
         state = self.state()
@@ -243,3 +252,67 @@ def restore(witness, backup, platform, *, live=None, retired=False,
             raise InterruptedError('unconfirmed consumption')
         witness.incident = 'consumed'
     return 'inspection-only'
+
+
+@dataclass(frozen=True)
+class Volume:
+    free: int          # Net of existing files, including retained failures.
+    floor: int
+    outstanding: int   # Unallocated promises to other operations.
+
+
+@dataclass(frozen=True)
+class Space:
+    cache: str
+    store: str
+    history: str
+    volumes: dict[str, Volume]
+
+    def check(self, size, prior=()):
+        # All copies may coexist. Two history units and one diagnostic unit.
+        needs = dict(prior)
+        for name, cost in ((self.cache, 2 * size), (self.store, size), (self.history, 3)):
+            require(type(name) is str and 0 < len(name) <= 64, 'space')
+            needs[name] = needs.get(name, 0) + cost
+        for name, need in needs.items():
+            v = self.volumes.get(name)
+            require(isinstance(v, Volume) and all(type(n) is int and n >= 0
+                    for n in (v.free, v.floor, v.outstanding))
+                    and need + v.floor + v.outstanding <= v.free, 'space')
+        return tuple(sorted(needs.items()))
+
+
+def record(state):
+    # One fixed host fixture. Compare exact bytes instead of trusting counters
+    # or deserializing a candidate supplied by the restorable disk.
+    return json.dumps(asdict(state), sort_keys=True, default=bytes.hex).encode()
+
+
+def reserve(op, space, path, attempt):
+    charged, request = op._plan()
+    require(type(attempt) is str and 0 < len(attempt) <= 64
+            and charged.attempt in (None, attempt), 'operation')
+    reserved = space.check(request[1], charged.reserved)
+    charged = replace(charged, attempt=attempt, reserved=reserved)
+    data = record(replace(charged, generation=charged.generation + 1))
+    # Stable private directory, exclusive writer, one file per transition.
+    with path.open('xb') as stream:
+        require(stream.write(data) == len(data), 'short charge')
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    op._commit(charged)
+    op.inflight = request
+
+
+def reopen(path, attempt, expected):
+    # The test supplies a confirmed checkpoint independently of this file.
+    with path.open('rb') as stream:
+        require(expected.attempt == attempt and expected.reserved, 'operation')
+        data = record(expected)
+        require(stream.read(len(data) + 1) == data, 'charge mismatch')
+    return Operation(Disk(expected), Checkpoint(expected), expected.selection)

@@ -253,6 +253,43 @@ It does not implement authentication, a physical disk, durable flushes,
 concurrent processes, transport framing, role rotation or a real clock.
 Those decisions and native fault tests remain open.
 
+### Space and restart accounting
+
+[Issue #466](https://github.com/gonz0w/Aether/issues/466) adds a separate
+OC-H4 example. Run `python3 -B tests/origins_recovery_test.py Accounting -v`
+from pkg-mgr. The example uses a real disposable charge file and synthetic
+volume observations. Its space units do not describe the size of that file.
+
+Before dispatch, group simultaneous needs by stable volume identity.
+Count a temporary and verified copy on the cache volume, a staging copy
+on the store volume, and two history units plus one diagnostic unit on
+the history volume. Add this operation's outstanding charges from its
+checkpoint. Deduct the owner's floor and promises to other operations once
+per volume. Report free space net of existing files, including earlier
+retained failures. Do not count those files as outstanding promises too.
+Reject unknown capacity. Spare space on another volume cannot help.
+
+For a four-byte request the three needs are 8, 4 and 3 units. On a shared
+volume with a floor of one and one promised elsewhere, 17 fits and 16
+fails. On split volumes each must fit separately. A retry after interruption
+requires another full reservation. No release or cleanup is modeled.
+
+Write the operation identity, next generation, selection, counters and
+per-volume charges to an exclusive new file. Flush the file and directory
+before issuing a request. On failure leave any file for diagnosis. A file
+alone cannot prove a commit. A fresh interpreter compares its exact bytes
+against the independently supplied confirmed state before using that state.
+Unknown confirmation requires reconciliation. Never infer a new allowance
+from an absent, partial, changed or older file.
+
+The test loses the request handle after charging four bytes. The reader
+retains the four bytes and two requests including metadata. After one retry
+it observes eight charged payload bytes and three requests. A further retry
+fails. This exercise assumes a stable private directory, an exclusive
+writer and an independent test checkpoint. It covers the pre-dispatch
+reservation only. It provides no filesystem quota, trusted witness,
+power-loss guarantee, native installation or fresh eligibility.
+
 ### Disconnected recovery rehearsal
 
 [Issue #462](https://github.com/gonz0w/Aether/issues/462) separates the
