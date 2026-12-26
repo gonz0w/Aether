@@ -765,6 +765,35 @@ python3 -B -m unittest discover -s tests -p test_desktop_pool.py
 
 ### Visible session preparation (#246 and #249)
 
+For new visible development candidates use [Desktop main](https://github.com/gonz0w/aether-desktop/tree/main).
+Resolve it once at preparation time in a clean linked worktree. Keep the
+worktree and inputs fixed through review and execution. For example, set
+`DESKTOP` to the Desktop repository and `SOURCE` to a fresh absolute path.
+
+```sh
+set -e
+git -C "$DESKTOP" fetch --no-tags origin refs/heads/main
+revision=$(git -C "$DESKTOP" rev-parse --verify 'FETCH_HEAD^{commit}')
+git -C "$DESKTOP" worktree add --detach "$SOURCE" "$revision"
+git -C "$SOURCE" log -1 --format='%H %T'
+```
+
+Record that commit and tree with the candidate. Follow the
+[process build](https://github.com/gonz0w/aether-desktop/blob/main/tools/maintenance/AETHER-PACKAGING.md#link-the-native-module-process-client)
+in that checkout for both fvwm3 and FvwmMFL. Use its COPYING and
+THIRD_PARTY_NOTICES.md in the license overlay and compare its
+`tools/maintenance/aether-visible-manager.argv` with the Origins input.
+Review changed payloads against `installed-visible.json` and refresh the
+receipt and digest before staging. Run the loader check, Desktop's
+`verify-visible-stage` and `verify-visible-argv` on the new package and
+sys-init record. Boot only the reviewed bytes, without resolving the
+branch again. Keep the Aether terminal, Origins manifest and launch ABI
+under their own checks.
+
+The current visible receipt records the manager and module built from
+[Desktop 56d8bcd5](https://github.com/gonz0w/aether-desktop/commit/56d8bcd5e83f81cd3f1acff688b8da11566df8b7).
+Use this revision for replay of that receipt only.
+
 The installed four-program profile remains the headless control. To check a
 different producer build, pass an independently pinned `--payload-receipt`
 to the fixture bundle command with its matching `--receipt-sha256`. The

@@ -32,6 +32,9 @@ const vm_probe = false;
 const installed_probe = true;
 const development_clock = false;
 const GoClock = @compileError("development clock disabled");
+// This harness loads the manager and module without a graphical seat.
+const visible_peer = false;
+const bindSeat = @compileError("visible seat disabled");
 const x11_probe = false;
 const X11Probe = @compileError("diskless X11 disabled");
 const nx = memory.nx;
