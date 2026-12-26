@@ -791,7 +791,7 @@ branch again. Keep the Aether terminal, Origins manifest and launch ABI
 under their own checks.
 
 The current visible receipt records the manager and module built from
-[Desktop 56d8bcd5](https://github.com/gonz0w/aether-desktop/commit/56d8bcd5e83f81cd3f1acff688b8da11566df8b7).
+[Desktop 299906d8](https://github.com/gonz0w/aether-desktop/commit/299906d8b3fceb211baf8048250afafa4fcb6361).
 Use this revision for replay of that receipt only.
 
 The installed four-program profile remains the headless control. To check a
@@ -1026,3 +1026,30 @@ save a shell-local variable and print `$$` before invoking `desktop`.
 Check status 1 and the original PID and variable, then submit a new command
 at the recovered prompt. Exit 0 and require zero descendants, zero root,
 pipe and mode statuses, both host reclaims and clean disk export.
+
+### Sign out with both graphical terminals open
+
+Wait for the successful read-only Go exchange, both Zsh prompts and
+the completed lower-window raise. Leave both shells open. Capture the
+windows and click the exposed root to their right (306, 110 on the
+320×240 desktop). Use `visible_focus.activate_quit` with a fresh capture
+on each poll. It checks the entire **5. Quit Fvwm** label at the same
+position in two consecutive frames using Xvfb's built-in 6×13 fixed
+font at 2× scale. Save the matching frame before pressing `5`. A border
+repaint or pointer movement alone must never authorize input. Reject any
+key accepted by a terminal PTY. Run the VisibleFocus controls above.
+
+The manager closes its X connection before it exits. Sys-init keeps the
+server and seat running until it observes that normal status 0. An early
+exit, fault or nonzero status cannot authorize sign-out. FvwmMFL may
+finish first only after pipe EOF and successful removal of its socket.
+Module exit alone cannot initiate sign-out.
+
+The existing bounded drain stops both terminal clients and any remaining
+module, then retires the seat and server. Require seven graphical reclaims,
+revoked seat mappings, empty channels and full frame accounting. The serial
+owner collects both graphical shells before returning status 0. Check the
+original PID and shell-local variable, run a new serial command, then
+exit 0. Expect four host reclaims including the serial shell and filesystem
+engine, two collected descendants, zero cleanup errors and clean export.
+This uses the reviewed 1500/180 profile. Graphics stays retired until reboot.

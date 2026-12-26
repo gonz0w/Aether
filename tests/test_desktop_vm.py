@@ -205,6 +205,56 @@ class VisibleFocus(unittest.TestCase):
                         prompt=focus.WORKDIR_PROMPT)
             self.assertEqual(sent, ['/', 'pkg/bytecount\n'])
 
+    def test_menu_waits_for_both_lower_corners(self):
+        frame = self.frame(True, 0, 65)
+        self.assertFalse(focus.ready_for_menu(frame))
+        for x in (145, 27, 284):
+            self.assertFalse(focus.ready_for_menu(frame))
+            for dy, color in enumerate(('5f5f5f', 'ffffff', 'ffffff', 'bebebe')):
+                offset = 3 * ((60 + 2 * (223 + dy)) * 800 + 80 + 2 * x)
+                frame[offset:offset + 3] = bytes.fromhex(color)
+        self.assertTrue(focus.ready_for_menu(frame))
+
+    def test_quit_requires_all_letters_and_a_second_matching_frame(self):
+        def frame_at(x, y):
+            rgb = bytearray(bytes.fromhex('bebebe') * (800 * 600))
+            for dy, row in enumerate(focus.QUIT_INK):
+                line = b''.join((b'\0' if c == '#' else b'\xbe') * 6 for c in row)
+                for sub in (0, 1):
+                    start = 3 * ((60 + 2 * (y + dy) + sub) * 800 + 80 + 2 * x)
+                    rgb[start:start + len(line)] = line
+            return rgb
+
+        pos = (173, 142)
+        full = frame_at(*pos)
+        self.assertEqual(focus.quit_item(full), pos)
+        partial = full.copy()
+        # Preserve the number and Quit but remove Fvwm.
+        for y in range(142, 152):
+            offset = 3 * ((60 + 2 * y) * 800 + 80 + 2 * (173 + 48))
+            partial[offset:offset + 144] = b'\xbe' * 144
+        self.assertIsNone(focus.quit_item(partial))
+        self.assertIsNone(focus.quit_item(self.frame(True, 0, 65)))
+        self.assertIsNone(focus.quit_item(bytes(1440000)))
+        with self.assertRaises(ValueError):
+            focus.quit_item(full[:-1])
+
+        frames = iter([partial, full, partial, frame_at(170, 142), full, full])
+        sent = []
+
+        def wait(label, predicate):
+            for rgb in frames:
+                self.assertFalse(sent)
+                if predicate(rgb):
+                    return rgb
+            self.fail('no stable Quit label')
+
+        with self.assertRaises(ValueError):
+            focus.activate_quit(lambda label, predicate: predicate(partial), sent.append)
+        focus.activate_quit(wait, sent.append)
+        self.assertEqual(sent, ['5'])
+        self.assertEqual(list(frames), [])
+
     def test_partial_repaint_is_not_a_raise(self):
         cleared = bytes.fromhex('211e19') * (800 * 600)
         for lower in (False, True):
