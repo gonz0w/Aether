@@ -11,6 +11,7 @@ struct State {
     completion: Result<Completion, Lost>,
     stale_lookup: bool,
     bad_read: bool,
+    fail_read: bool,
 }
 
 struct Provider(Rc<RefCell<State>>);
@@ -45,8 +46,12 @@ impl Backend for Provider {
     fn read(&mut self, file: Node, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
         let mut state = self.0.borrow_mut();
         state.calls[2] += 1;
+        // A provider can touch the entire borrowed slice even on short reads.
+        out.fill(0x55);
+        if state.fail_read {
+            return Err(Error::Backend(5));
+        }
         if state.bad_read {
-            out.fill(0x55);
             return Ok(out.len() + 1);
         }
         let bytes = if file.object == 3 {
@@ -106,6 +111,7 @@ fn setup() -> (Service, Rc<RefCell<State>>) {
         }),
         stale_lookup: false,
         bad_read: false,
+        fail_read: false,
     }));
     (
         Owner::new(Provider(state.clone()), Time(state.clone()), 1).unwrap(),
@@ -484,10 +490,70 @@ fn bounded_tables_and_serial_overflow_deny_before_backend() {
 }
 
 #[test]
+fn read_clears_dirty_provider_tail_and_untouched_reply_suffix() {
+    let (mut owner, _) = setup();
+    let a = owner.attach(11, Rights::ALL).unwrap();
+    let reader = file(&mut owner, 11, a, Rights::READ).handle;
+    for (offset, length) in [(0, 0), (0, 1), (0, 4), (2, 7), (4, 8), (0, MAX_READ)] {
+        let mut reply = [0xa5; MAX_READ];
+        let expected = &b"abcd"[offset..(offset + length).min(4)];
+        assert_eq!(
+            owner.read(11, a.session, reader, offset as u64, length, &mut reply),
+            Ok(expected.len())
+        );
+        assert_eq!(&reply[..expected.len()], expected);
+        assert!(reply[expected.len()..].iter().all(|&b| b == 0));
+    }
+    let (mut owner, state) = setup();
+    state.borrow_mut().bytes = vec![0x42; MAX_READ];
+    let a = owner.attach(11, Rights::ALL).unwrap();
+    let full = file(&mut owner, 11, a, Rights::READ).handle;
+    let mut reply = [0xa5; MAX_READ];
+    assert_eq!(
+        owner.read(11, a.session, full, 0, MAX_READ, &mut reply),
+        Ok(MAX_READ)
+    );
+    assert!(reply.iter().all(|&b| b == 0x42));
+}
+
+#[test]
+fn rejected_reads_clear_the_whole_reply_before_dispatch() {
+    let (mut owner, state) = setup();
+    let a = owner.attach(11, Rights::ALL).unwrap();
+    let reader = file(&mut owner, 11, a, Rights::READ).handle;
+    let writer = file(&mut owner, 11, a, Rights::WRITE).handle;
+    let stale = file(&mut owner, 11, a, Rights::READ).handle;
+    owner.close(11, a.session, stale).unwrap();
+    for (handle, offset, length, error) in [
+        (writer, 0, 1, Error::Denied),
+        (stale, 0, 1, Error::Stale),
+        (a.root.handle, 0, 1, Error::IsDirectory),
+        (reader, u64::MAX, 1, Error::Invalid),
+        (reader, 0, MAX_READ + 1, Error::Invalid),
+    ] {
+        let mut reply = [0xa5; MAX_READ];
+        assert_eq!(
+            owner.read(11, a.session, handle, offset, length, &mut reply),
+            Err(error)
+        );
+        assert!(reply.iter().all(|&b| b == 0));
+    }
+    assert_eq!(state.borrow().calls[2], 0);
+}
+
+#[test]
 fn read_failure_does_not_leak_provider_bytes() {
     let (mut owner, state) = setup();
     let a = owner.attach(11, Rights::ALL).unwrap();
     let f = file(&mut owner, 11, a, Rights::READ);
+    state.borrow_mut().fail_read = true;
+    let mut reply = [0xa5; MAX_READ];
+    assert_eq!(
+        owner.read(11, a.session, f.handle, 0, 7, &mut reply),
+        Err(Error::Backend(5))
+    );
+    assert!(reply.iter().all(|&b| b == 0));
+    state.borrow_mut().fail_read = false;
     state.borrow_mut().bad_read = true;
     let mut reply = [0xa5; MAX_READ];
     assert_eq!(
