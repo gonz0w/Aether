@@ -1730,3 +1730,30 @@ The optimized host suite passed 17 tests including the measurement and
 the separate short-completion test. Peer-agent source review found no
 issues in the test and procedure. The provider has no disk or export
 operation. Service timing and durability still need native evidence.
+
+### Successful read cleanup experiment
+
+The owner-approved host follow-up to [#327](https://github.com/gonz0w/Aether/issues/327)
+keeps the initial 4 KiB clear and clears the complete reply on provider
+failure or malformed completion. On success the checked count cannot exceed
+the requested length. Only that slice was borrowed, so the owner clears
+the remaining bytes within it. No change to rights, quotas, FFI or wire data.
+
+Run `rustc --edition=2021 -Dwarnings -Funsafe-code -O -C overflow-checks=yes --test owner.rs -o "$work/legacy"`
+and `"$work/legacy" --test-threads=1` from `experiments/filesystem-service`
+with a private absolute work directory. The test provider dirties the full
+slice, including bytes beyond EOF. Check failures, stale handles, denied
+reads, arithmetic limits, both zero and full requests and clean reply tails.
+
+The [home benchmark](../../../docs/DEVELOPMENT.md#small-files-and-application-memory-on-the-host)
+ran against base `ce0476a` and the changed owner on arm64 macOS with Rust
+1.98.0. Ten sequential pairs alternated which executable ran first. Compare
+each pair's medians over 31 batches of 128 calls for each size and stage.
+The median paired reduction was 36–38% for first and repeat reads of 1, 6
+and 16 bytes. Reopening measured 7–14% slower. Summing the nine timed stages
+in each batch before comparing medians gave 18–20% lower totals. These sums
+exclude setup and validation. Both variants passed 15 legacy and 16 home
+checks. Omitting any one of the three clears failed its targeted control.
+These are isolated host results with a synthetic backend. Full-size requests
+still require the same clearing. Native execution, desktop behavior and
+storage qualification remain unverified.

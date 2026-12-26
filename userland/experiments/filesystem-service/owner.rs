@@ -658,7 +658,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         );
         match result {
             Ok(count) if count == expected => {
-                reply[count..].fill(0);
+                // Only the requested slice could change after the initial clear.
+                reply[count..length].fill(0);
                 Ok(count)
             }
             other => {
