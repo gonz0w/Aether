@@ -339,6 +339,9 @@ restart. Settlement must be atomic with the provider's accounting and
 idempotent across lost replies. Neither this calculation nor a free-space
 sample grants a hold. No change to the native path or its limits.
 
+See the [native filesystem proposal](../../docs/PACKAGE-SPACE.md) for
+provider obligations and restart decisions at each staging boundary.
+
 ### Disconnected recovery rehearsal
 
 [Issue #462](https://github.com/gonz0w/Aether/issues/462) separates the
