@@ -7,7 +7,10 @@ import re
 import struct
 
 
-def measure(system, work, rust, tools, run, dependencies, extra_link, guarded_stack=False, extra_cfg=(), file_layout=False):
+def measure(system, work, rust, tools, run, dependencies, extra_link, guarded_stack=False, extra_cfg=(), file_layout=False, desktop_stack=False):
+    if desktop_stack and not guarded_stack:
+        raise ValueError('desktop stack requires guarded ABI31')
+    stack_bytes = 65536 if desktop_stack else 8192 if guarded_stack else 4096
     source = system / 'sys-init/prototypes/native-filesystem-session/native_owner.rs'
     linker = work / 'owner.ld'
     linker.write_text('''ENTRY(_start)
@@ -65,7 +68,7 @@ SECTIONS{ . = 0x400000; .text : { KEEP(*(.text.entry)) *(.text .text.*) *(.rodat
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     try:
-        stack = dict(status='pass', **module.inspect(assembly, elf=elf, stack_bytes=8192 if guarded_stack else 4096))
+        stack = dict(status='pass', **module.inspect(assembly, elf=elf, stack_bytes=stack_bytes))
     except ValueError as error:
         stack = dict(status='blocked', error=str(error), observation=getattr(error, 'observation', None))
     layout = work / 'runtime-layout.rs'
@@ -92,9 +95,14 @@ SECTIONS{ . = 0x400000; .text : { KEEP(*(.text.entry)) *(.text .text.*) *(.rodat
     budget = None
     if guarded_stack:
         roles = system / 'kernel/arch/x86_64/native_fs_roles.zig'
-        match = re.search(r'pub const owner_stack_code_limit = (\d+);', roles.read_text())
-        if not match or int(match[1]) != 49152:
-            raise ValueError('unreviewed ABI31 code budget')
+        if desktop_stack:
+            match = re.search(r'pub const desktop_owner_code_limit = (\d+);', roles.read_text())
+            if not match or int(match[1]) != 65536:
+                raise ValueError('unreviewed desktop code budget')
+        else:
+            match = re.search(r'pub const owner_stack_code_limit = (\d+);', roles.read_text())
+            if not match or int(match[1]) != 49152:
+                raise ValueError('unreviewed ABI31 code budget')
         budget = int(match[1])
     result = dict(code_bytes=sections['.text'], code_pages=(sections['.text'] + 4095) // 4096,
         elf_sha256=hashlib.sha256(raw).hexdigest(), sections=sections,

@@ -99,7 +99,17 @@ Keep the root for inspection. There is intentionally no state-removal command. T
 
 ## Permission schema and compatibility
 
-New registrations use `pkg-state-v2` and observe file modes with `mk/file-mode.sh`, which supports BSD and GNU `stat` syntax and fails if the mode cannot be read or contains unsupported bits. Registration does not chmod payload. Permissions are local registration observations; the existing content manifest/build hash format remains unchanged and does not attest those observations. Binary v2 descriptors bind the full record, including modes.
+New registrations use `pkg-state-v2`. The [mode helper](../mk/file-mode.sh)
+reads a regular file once with Toybox `stat -c '%a'` on the closed import
+PATH (`/pm/bin`). This path selects syntax only and confers no authority.
+Host checks probe `-c` on the current directory before reading the file.
+BSD hosts use the attached format `-f%Mp%03Lp` to retain the special bits.
+Passing a separate `%Lp` could instead name a second filesystem operand
+under Toybox. A failed file query never retries with another format.
+Reject links, non-files, special bits and invalid mode text. Emit only
+`0000` through `0777` and a newline.
+
+Registration does not chmod payload. Permissions are local registration observations; the existing content manifest/build hash format remains unchanged and does not attest those observations. Binary v2 descriptors bind the full record, including modes.
 
 V1 records remain valid for inspection and graph queries. Verification reports `mode-untracked` and exits nonzero for their files. No migration infers expected permissions from potentially changed payload or rewrites old records. Rebuild/register into a fresh private root for v2 transport. Existing records, dependency fingerprints and saved historical evidence remain untouched. Mixed-version inspection is supported; transport requires the root to pass full verification.
 

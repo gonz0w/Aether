@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 #include "fd-libc.h"
+#ifdef AEFD_DESKTOP
+#include "aether_desktop_socket.h"
+#endif
 #if defined(AEFD_ZSH_DIAGNOSTIC) || defined(AEFD_ZSH_PROCESS_BINDINGS)
 #include "fd-zsh-external.h"
 #endif
@@ -146,6 +149,13 @@ struct aefd_redirect_result aefd_shell_redirect(int from, int to)
     return result;
 }
 #ifndef AEFD_EXTERNAL_STARTUP
+#if defined(AEFD_DESKTOP) && !defined(AEFD_LIBC_HOST_TEST)
+/* runtime.a owns the raw symbol; libc read/write/close references are wrapped
+ * at link time so only this admitted context handles desktop descriptor I/O. */
+long __wrap___aether_io(unsigned long, unsigned long, unsigned long,
+                        unsigned long);
+#define __aether_io __wrap___aether_io
+#endif
 long __aether_io(unsigned long op, unsigned long fd, unsigned long pointer,
                  unsigned long count)
 {
@@ -225,6 +235,10 @@ int fcntl(int fd, int command, ...)
         argument = va_arg(ap, int);
         va_end(ap);
     }
+#ifdef AEFD_DESKTOP
+    if (fd >= 16)
+        return aether_desktop_socket_fcntl(fd, command, argument);
+#endif
     return (int)checked(aefd_libc_fcntl(&shell.context, fd, command, argument),
                         saved);
 }
@@ -385,7 +399,7 @@ long __aether_waitpid(int pid, int *status, int options)
     return result;
 }
 
-#ifdef AEFD_ZSH_PROCESS_BINDINGS
+#if defined(AEFD_ZSH_PROCESS_BINDINGS) || defined(AEFD_DESKTOP)
 pid_t waitpid(pid_t pid, int *status, int options)
 {
     int saved = errno;

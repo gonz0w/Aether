@@ -33,6 +33,19 @@ pub fn parseApplication(b: []const u8) Error!Image {
     try applicationWindow(&image);
     return image;
 }
+// Desktop admission is selected by the kernel, never by ELF contents.
+pub const desktop_limits = Limits{ .file_bytes = 5 * 1024 * 1024, .pages = 1280 };
+pub const desktop_end = 0x800000;
+pub fn desktopWindow(image: *const Image) Error!void {
+    try valid(image.count > 0 and image.count <= image.segments.len);
+    for (image.segments[0..image.count]) |segment|
+        try valid(segment.address >= application_low and segment.address < desktop_end and segment.memsz <= desktop_end - segment.address);
+}
+pub fn parseDesktop(b: []const u8) Error!Image {
+    const image = try parseWithLimits(b, desktop_limits);
+    try desktopWindow(&image);
+    return image;
+}
 pub fn parse(b: []const u8) Error!Image {
     return parseWithLimits(b, .{});
 }
@@ -278,4 +291,47 @@ test "selected application file page and window caps preserve old admission" {
     b = fixture();
     putHeader(&b, 2, 1, 7, 4096, 0x201000, 1, 1);
     try std.testing.expectError(error.InvalidImage, parseApplication(&b));
+}
+
+test "desktop ELF caps preserve old profiles and shared validation" {
+    var b = fixture();
+    putHeader(&b, 3, 1, 6, 8192, 0x202000, 4, 1262 * 4096);
+    _ = try parseDesktop(&b); // 1264 image pages plus sixteen stack pages.
+    try std.testing.expectError(error.InvalidImage, parseApplication(&b));
+    try std.testing.expectError(error.InvalidImage, parse(&b));
+    putHeader(&b, 3, 1, 6, 8192, 0x202000, 4, 1263 * 4096);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    b = fixture();
+    putHeader(&b, 2, 1, 5, 4096, desktop_end - 4096, 1, 4096);
+    std.mem.writeInt(u64, b[24..32], desktop_end - 4096, .little);
+    _ = try parseDesktop(&b);
+    try std.testing.expectError(error.InvalidImage, parseApplication(&b));
+    putHeader(&b, 2, 1, 5, 4096, desktop_end - 4096, 1, 4097);
+    _ = try parseWithLimits(&b, desktop_limits);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    putHeader(&b, 2, 1, 5, 4096, desktop_end, 1, 1);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    const large = try std.testing.allocator.alloc(u8, desktop_limits.file_bytes + 1);
+    defer std.testing.allocator.free(large);
+    @memset(large, 0);
+    b = fixture();
+    @memcpy(large[0..b.len], &b);
+    _ = try parseDesktop(large[0..desktop_limits.file_bytes]);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(large));
+    try std.testing.expectError(error.InvalidImage, parseApplication(large[0..desktop_limits.file_bytes]));
+    try std.testing.expectError(error.InvalidImage, parse(large[0..desktop_limits.file_bytes]));
+    for ([_]usize{ 0, 4, 5, 7, 16, 18, 20, 52, 54, 56 }) |at| {
+        b = fixture();
+        b[at] = 0xff;
+        try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    }
+    b = fixture();
+    putHeader(&b, 2, 1, 7, 4096, 0x201000, 1, 1);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    b = fixture();
+    putHeader(&b, 4, 7, 4, 8192, 0x202000, 4, 4097);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
+    b = fixture();
+    putHeader(&b, 6, 3, 4, 512, 0x200200, 8, 8);
+    try std.testing.expectError(error.InvalidImage, parseDesktop(&b));
 }

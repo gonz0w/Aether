@@ -1,34 +1,31 @@
 # Aether project
 
 This file owns product direction. [Root engineering policy](../PROJECT.md) owns
-development decisions. [GitHub Issues](https://github.com/gonz0w/Aether/issues)
-own live work. [STATE](STATE.md#system-work-index) provides navigation.
+development decisions; [STATE](STATE.md#system-work-index) selects current work.
 
 Source organization decision,2026-10-22: kernel, userland, sys-init and pkg-mgr now
 share this repository. Keep Aether-standards separate, component responsibilities
 and runtime authority boundaries intact, original histories and released pins
 preserved. See [the repository guide](../docs/REPOSITORY.md).
 
+
+Updated: 2026-12-22. The integrated desktop mission builds on the accepted VM direction and existing release boundaries.
+
 ## Purpose
 
-Build an operating system where people can do their work offline, delegate
-specific tasks to software agents and take back control at any point.
-Keep the system understandable so people can learn how it works and help
-build it. A small capability kernel with explicit per-core ownership gives
-us a way to explore how independent services can cooperate safely.
+Build an integrated, Unix-inspired desktop operating system for everyday work.
+Aether combines its capability kernel and services with the FVWM-based Aether
+Desktop, OpenZFS, Zsh and native packages. Develop application compatibility
+alongside source and binary packaging so people can use a broad range of open-source
+software. Tune the assembled system for a responsive desktop and recovery.
 
-A person might choose a few images for a field guide, ask a helper to propose a
-cover and keep writing while it works. They can inspect the proposal, correct it
-and take over. A useful sequence can become an editable tool that runs offline
-with fresh permission for its inputs. Ordinary work remains usable with agents
-disabled. This is a product direction, with the proposed trials and their limits
-in the [roadmap](ROADMAP.md#human-control-of-delegated-work) and
-[coordination issue](https://github.com/gonz0w/Aether/issues/398).
-
-The kernel enforces capabilities for specific resources. Keep agent policy,
-inference and review in user space. FVWM-X owns its desktop interaction design and
-independent release plans. Its [human and agent direction](https://github.com/gonz0w/fvwm-x/blob/main/dev-docs/decisions/HUMAN-AGENT-DESKTOP-2026-12-13.md)
-provides the shared scenario for later cross-project work.
+People should be able to delegate selected work to agents, inspect proposals,
+retain control of changes, interrupt work and reuse tools offline. Design shared
+structured actions for desktop, shell and agents around explicit grants and
+revocation. Ordinary work remains possible with agents disabled. Agent services,
+snapshot-based recovery and the wider software ecosystem each need separate
+acceptance. The [integrated desktop priorities](ROADMAP.md#integrated-desktop-priorities) connect
+these goals to the existing releases and work owners.
 
 Aether's swarm is a collection of kernel instances on CPU cores or hardware threads, not a separate kernel per application thread. Measure the benefits and costs of that structure rather than assume superior performance or fault tolerance.
 
@@ -50,13 +47,13 @@ Aether's swarm is a collection of kernel instances on CPU cores or hardware thre
 | Service I/O and device control | Accepted capability-authorized resource services, explicit completion/buffer lifetime and typed device control through the musl backend. [Design](../docs/SERVICE-IO.md); [UP-03](ROADMAP.md#up-03--service-io-completion-and-typed-device-control) tracks required slices |
 | Descriptor ownership | Accepted per-process userland FD tables, shared open-file descriptions with one user-space owner, and capability-enforced native references. [Design](../docs/FILE-DESCRIPTORS.md); existing [UP-01](ROADMAP.md#up-01--inherited-file-ownership-and-composable-processfile-capacity) tracks implementation |
 | C runtime and mapping backend | Accepted small musl port with an Aether-native OS backend; direct anonymous VM operations and service-authorized file/device backing. [Design](../docs/MUSL-VM-BACKEND.md); [VM-02](ROADMAP.md#vm-02--native-mapping-contract-and-musl-backend) follows the required VM-01 slice |
-| Virtual memory | Accepted VM object/internal mapping/pmap separation; VM-object handles, balanced range tree, 4 KiB demand-zero and COW/shared/device backing. [Design](../docs/VIRTUAL-MEMORY.md); implementation queued as [VM-01](ROADMAP.md#vm-01--vm-objects-address-space-mappings-and-pmap) |
+| Virtual memory | Accepted VM object/internal mapping/pmap separation; VM-object handles, balanced range tree, 4 KiB demand-zero and COW/shared/device backing. [Design](../docs/VIRTUAL-MEMORY.md); prioritize the [production application runtime](ROADMAP.md#production-application-runtime) through [VM-01](ROADMAP.md#vm-01--vm-objects-address-space-mappings-and-pmap) |
 | Development machine model | QEMU q35 using software emulation as the reproducible baseline |
 | Boot path | UEFI/OVMF in QEMU with Limine; versions pinned and validated during M1 |
-| First public release | Boot through sys-init into interactive Zsh on the serial console, with a working runner, native package management and persistent OpenZFS filesystem |
+| First public release | Boot through sys-init into interactive Zsh on the serial console, with a working runner, native package management, persistent OpenZFS and interactive Aether Desktop on the boot framebuffer |
 | Physical graphics target | NVIDIA RTX 3060 in an x86_64 UEFI system |
-| Graphics sequence | Boot framebuffer and user-space display service, FVWM-X in QEMU for [R2](https://github.com/gonz0w/Aether/issues/244), then physical framebuffer and native NVIDIA investigation for [R3](https://github.com/gonz0w/Aether/issues/245) |
-| AI/compute | Graphics and display come first. No CUDA commitment. |
+| Graphics sequence | Boot framebuffer, user-space display service, physical framebuffer validation, then native NVIDIA display investigation |
+| AI/compute | Later than graphics/display; no early CUDA compatibility promise |
 | Persistent storage goal | Developer workstation with snapshots and recoverable system upgrades |
 | Filesystem direction | Commit to retained upstream OpenZFS C behind an Aether-userland-owned Rust filesystem service for R1; Aether supplies native engine/block contracts. Deliver persistent shell/packages first; snapshot/rollback follows R1. Future engines may use the Rust service boundary through separately scoped work; general filesystem integration remains unqualified |
 
@@ -81,7 +78,11 @@ RAM-only shell image replaces the persistent target. Aether-userland owns Zsh an
 its TTY/ncurses/startup integration (UL-008/009). Existing dash process/system-shell
 evidence remains useful but cannot qualify interactive Zsh. Snapshot/rollback
 stays post-R1 under the prior decision. Local package media/bundles suffice; networking is not a prerequisite.
-A desktop, accelerated graphics, native NVIDIA modesetting, AI, dynamic membership,
+[R1](https://github.com/gonz0w/Aether/issues/5) also requires interactive
+[Aether Desktop](https://github.com/gonz0w/Aether/issues/244) on the boot framebuffer.
+Prioritize the application runtime alongside Go and X.Org while keeping the
+existing constrained profiles for regression tests.
+Accelerated graphics, native NVIDIA modesetting, AI, dynamic membership,
 live migration, SMT, gang/deadline scheduling and full-kernel formal verification
 remain outside this release. RTX 3060 work remains a later direction.
 
@@ -95,7 +96,7 @@ Graphics support must name its level: writing a framebuffer set up by firmware/b
 
 ## Success
 
-For R1, a contributor can build and boot the system into its serial shell, run external
+A contributor can build and boot the release into its serial shell, run external
 commands through the runner, install and run a package from local media, and
 reboot with files/package state preserved. Capability-denial and worker-fault
 regressions remain passing. Native state ownership and documented limitations

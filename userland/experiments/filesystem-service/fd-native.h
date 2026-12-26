@@ -24,7 +24,7 @@ struct aefd_native {
     int initialized, retired, active, busy, closed;
     struct aefd_close_result receipt;
 };
-#ifdef AEFD_TERMINAL_MODE_BINDINGS
+#if defined(AEFD_TERMINAL_MODE_BINDINGS) || defined(AEFD_DESKTOP)
 int64_t aefd_native_control(struct aefd_native *, const unsigned char[32],
                             unsigned char[32]);
 #endif

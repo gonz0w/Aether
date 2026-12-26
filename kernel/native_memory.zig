@@ -4,12 +4,50 @@ const std = @import("std");
 pub const base: usize = 0x10000000;
 pub const page_size: usize = 4096;
 pub const nx = @as(u64, 1) << 63;
-pub const Page = struct { address: usize = 0, flags: u64 = 0, anonymous: bool = false };
+pub const Page = struct {
+    address: usize = 0,
+    flags: u64 = 0,
+    anonymous: bool = false,
+    deferred: bool = false,
+    cow: bool = false,
+
+    // Until first touch the ledger retains user/write permissions but
+    // clears present, so kernel copies cannot dereference a missing alias.
+    pub fn reserve(address: usize, requested: u64) Page {
+        return .{ .address = address, .flags = requested & ~@as(u64, 1), .anonymous = true, .deferred = true };
+    }
+    pub fn protect(self: *Page, requested: u64) void {
+        self.flags = if (self.deferred) requested & ~@as(u64, 1) else requested;
+    }
+    pub fn faultFlags(self: Page, code: u64) ?u64 {
+        if (!self.deferred or !self.anonymous or (code != 4 and code != 6)) return null;
+        if (self.flags == (nx | 6) or (code == 4 and self.flags == (nx | 4))) return self.flags | 1;
+        return null;
+    }
+};
 pub const Error = error{ Invalid, Denied, Exhausted };
 pub const leaf_span = 512 * page_size;
 pub const table_capacity = 32;
 pub const vacant_table = std.math.maxInt(usize);
-pub const TableReservation = struct { directory: usize, slot: usize, fresh: bool };
+pub const DemandPage = struct { address: usize, slot: usize };
+
+// A caller-owned private reservation needs no per-page record until first
+// touch. The owner serializes this read-only plan through pmap publication.
+pub fn demandZero(pages: []const Page, low: usize, high: usize, fault: usize) Error!DemandPage {
+    if (low == 0 or low >= high or low % page_size != 0 or high % page_size != 0)
+        return error.Invalid;
+    if (fault < low or fault >= high) return error.Denied;
+    const address = fault & ~@as(usize, page_size - 1);
+    var free: ?usize = null;
+    for (pages, 0..) |page, i| {
+        // A non-present PTE can also represent an existing protected page.
+        if (page.address == address) return error.Denied;
+        if (free == null and page.address == 0) free = i;
+    }
+    return .{ .address = address, .slot = free orelse return error.Exhausted };
+}
+
+pub const TableReservation = struct { directory: u16, slot: u16, fresh: bool };
 pub const TablePlan = struct {
     count: usize = 0,
     entries: [table_capacity]TableReservation = undefined,
@@ -56,7 +94,7 @@ pub fn tables(indices: []const usize, total: usize, address: usize, count: usize
         }
         const chosen = selected orelse return error.Exhausted;
         reserved[chosen] = true;
-        plan.entries[plan.count] = .{ .directory = directory, .slot = chosen, .fresh = fresh };
+        plan.entries[plan.count] = .{ .directory = @intCast(directory), .slot = @intCast(chosen), .fresh = fresh };
         plan.count += 1;
     }
     return plan;
@@ -78,7 +116,7 @@ pub fn length(bytes: u64) Error!usize {
 pub fn Arena(comptime quota: usize) type {
     if (quota == 0 or quota > 8192) @compileError("unsupported native memory quota");
     return struct {
-        const Records = if (quota == 8192) []const Page else *const [quota]Page;
+        const Records = if (quota >= 8192) []const Page else *const [quota]Page;
         pub const page_count = quota;
         pub const arena_end = base + quota * page_size;
         // Only successful constructors issue plans. The authoritative owner keeps
@@ -175,7 +213,7 @@ pub fn Arena(comptime quota: usize) type {
                 live > @min(limits.records, pages.len) or n > @min(limits.records, pages.len) - live or !limits.table_available) return error.Exhausted;
             var start: usize = 0;
             var run: usize = 0;
-            if (quota == 8192) {
+            if (quota >= 8192) {
                 var occupied = std.StaticBitSet(quota).initEmpty();
                 for (pages) |p| {
                     if (p.address >= base and p.address < base + pages.len * page_size and p.address % page_size == 0)
@@ -225,7 +263,7 @@ pub fn Arena(comptime quota: usize) type {
             if (address < base or stop > base + pages.len * page_size) return error.Denied;
             const plan = Plan{ .address = @intCast(address), .count = n };
             try plan.checkPins(fs, clear_tid);
-            if (quota == 8192) {
+            if (quota >= 8192) {
                 var covered = std.StaticBitSet(quota).initEmpty();
                 for (pages) |p| {
                     if (p.anonymous and p.address >= address and p.address < stop and p.address % page_size == 0)
@@ -321,7 +359,7 @@ test "late table exhaustion and missing existing table leave metadata unchanged"
 }
 
 test "table reservation rejects invalid geometry and respects fixed bounds" {
-    try std.testing.expectError(error.Invalid, tables(&.{}, 33, 0, 1, true));
+    try std.testing.expectError(error.Invalid, tables(&.{}, table_capacity + 1, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{1}, 0, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{ 1, 1 }, 2, 0, 1, true));
     try std.testing.expectError(error.Invalid, tables(&.{512}, 1, 0, 1, true));
@@ -333,7 +371,8 @@ test "table reservation rejects invalid geometry and respects fixed bounds" {
     try std.testing.expectError(error.Exhausted, tables(&.{}, 0, 0, 1, true));
     try std.testing.expectError(error.Exhausted, tables(&.{}, 32, 0, 32 * 512 + 1, true));
     const full = try tables(&.{}, 32, 0, 32 * 512, true);
-    for (full.entries, 0..) |entry, i| {
+    try std.testing.expectEqual(32, full.count);
+    for (full.entries[0..full.count], 0..) |entry, i| {
         try std.testing.expectEqual(i, entry.slot);
         try std.testing.expectEqual(i, entry.directory);
         try std.testing.expect(entry.fresh);
@@ -569,4 +608,41 @@ test "640-record application view clamps defaults exhaustion ranges and pins" {
     try std.testing.expectError(error.Denied, Service.range(&pages, base, page_size, 0, base + 16));
     try std.testing.expectError(error.Denied, Service.range(&pages, 0x200000, page_size, 0, 0));
     try std.testing.expectError(error.Denied, Service.map(&pages, page_size, 7, .{}));
+}
+
+test "demand-zero preflight reserves only the touched page and reuses holes" {
+    const start = 0x07810000;
+    const limit = 0x08000000;
+    var pages = [_]Page{ .{ .address = base }, .{}, .{ .address = limit } };
+    const before = pages;
+    const plan = try demandZero(&pages, start, limit, start + 7);
+    try std.testing.expectEqual(start, plan.address);
+    try std.testing.expectEqual(1, plan.slot);
+    try std.testing.expectEqual(limit - page_size, (try demandZero(&pages, start, limit, limit - 1)).address);
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, start - 1));
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, limit));
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, std.math.maxInt(usize)));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, start + 1, limit, start + 1));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, start, limit - 1, start));
+    try std.testing.expectError(error.Invalid, demandZero(&pages, limit, start, limit));
+    try std.testing.expectEqualDeep(before, pages);
+    pages[1] = .{ .address = start };
+    try std.testing.expectError(error.Denied, demandZero(&pages, start, limit, start));
+    try std.testing.expectError(error.Exhausted, demandZero(&pages, start, limit, start + page_size));
+}
+
+test "desktop sparse reservations preserve requested access without exposing absent pages" {
+    var record = Page.reserve(base, try flags(1));
+    try std.testing.expect(record.flags & 1 == 0);
+    try std.testing.expectEqual(try flags(1), record.faultFlags(4).?);
+    for ([_]u64{ 0, 2, 5, 6, 7, 20, 36 }) |code| try std.testing.expect(record.faultFlags(code) == null);
+    record.protect(try flags(0));
+    try std.testing.expect(record.faultFlags(4) == null);
+    record.protect(try flags(3));
+    try std.testing.expectEqual(try flags(3), record.faultFlags(6).?);
+    try std.testing.expect(record.flags & 1 == 0);
+    record.deferred = false;
+    record.protect(try flags(1));
+    try std.testing.expect(record.faultFlags(4) == null);
+    try std.testing.expectEqual(try flags(1), record.flags);
 }

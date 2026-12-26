@@ -13,6 +13,61 @@ reject() {
     if "$@" > "$scratch/reject.out" 2> "$scratch/reject.err"; then fail 'invalid operation succeeded'; fi
     test ! -s "$scratch/reject.out" || fail 'invalid state emitted a partial view'
 }
+# Toybox -f queries filesystems. A literal %Lp can make both operands exist.
+(
+    cd "$scratch"
+    mkdir tools
+    : > '%Lp'
+    : > 'mode file'
+    ln -s 'mode file' link
+    cat > tools/stat <<'STAT'
+#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> calls
+case $1 in
+    -c)
+        test "$#" = 3 && test "$2" = '%a' || exit 2
+        if test "$3" = .; then printf '700\n'; exit 0; fi
+        test "$3" = 'mode file' || exit 2
+        printf '%s\n' "$BITS"
+        exit "$RESULT" ;;
+    -f)
+        test -f "$2" && test -f "$3" || exit 2
+        printf 'filesystem one\nfilesystem two\n' ;;
+    *) exit 2 ;;
+esac
+STAT
+    chmod 700 tools/stat
+    read_mode() {
+        env PATH="$scratch/tools:$PATH" BITS="$1" RESULT="$2" \
+            sh "$repo/mk/file-mode.sh" "$3"
+    }
+    printf '0600\n' > expected
+    read_mode 600 0 'mode file' > actual
+    cmp expected actual
+    for bits in '' 888 1777 2755 4755 '600
+777'; do
+        reject read_mode "$bits" 0 'mode file'
+    done
+    reject read_mode 600 1 'mode file'
+    if grep '^-f' calls; then fail 'attempted a filesystem query'; fi
+    : > calls
+    reject read_mode 600 0 link
+    reject read_mode 600 0 tools
+    test ! -s calls || fail 'stat called on a link or directory'
+    # The closed import namespace permits no host probe. Record every call
+    # outside command substitution so an extra query cannot go unnoticed.
+    sh -c '
+        stat() { printf "%s\n" "$@" >> calls; printf "600\n"; }
+        PATH=/pm/bin
+        . "$0"
+    ' "$repo/mk/file-mode.sh" 'mode file' > actual
+    cmp expected actual
+    printf '%s\n' -c '%a' 'mode file' > args
+    cmp args calls
+    chmod 1777 'mode file'
+    reject sh "$repo/mk/file-mode.sh" 'mode file'
+)
 hash() { sh mk/verify-metadata.sh hash-file "$1"; }
 # Build evidence uses the existing generator and repository-relative references.
 make_evidence() {

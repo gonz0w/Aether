@@ -14,14 +14,7 @@ const high: u64 = 1 << 32;
 // memory. A single BSP caller must retain the returned region exclusively.
 pub fn select(entries: []const Entry, bytes: u64) Error!Region {
     if (entries.len == 0 or entries.len > entry_limit or bytes == 0 or bytes % page != 0) return error.Malformed;
-    for (entries, 0..) |entry, i| {
-        if (entry.length == 0) return error.Malformed;
-        const end = std.math.add(u64, entry.base, entry.length) catch return error.Malformed;
-        for (entries[0..i]) |previous| {
-            const previous_end = std.math.add(u64, previous.base, previous.length) catch return error.Malformed;
-            if (entry.base < previous_end and previous.base < end) return error.Malformed;
-        }
-    }
+    try validate(entries);
     for (entries) |entry| {
         if (entry.kind != 0) continue;
         const end = @min(high, entry.base + entry.length);
@@ -32,6 +25,18 @@ pub fn select(entries: []const Entry, bytes: u64) Error!Region {
         return .{ .physical = base, .bytes = bytes };
     }
     return error.Exhausted;
+}
+
+fn validate(entries: []const Entry) Error!void {
+    if (entries.len == 0 or entries.len > entry_limit) return error.Malformed;
+    for (entries, 0..) |entry, i| {
+        if (entry.length == 0) return error.Malformed;
+        const end = std.math.add(u64, entry.base, entry.length) catch return error.Malformed;
+        for (entries[0..i]) |previous| {
+            const previous_end = std.math.add(u64, previous.base, previous.length) catch return error.Malformed;
+            if (entry.base < previous_end and previous.base < end) return error.Malformed;
+        }
+    }
 }
 
 // Only the initial Limine HHDM is used by the isolated probe. Native roots must
@@ -99,4 +104,87 @@ test "boot alias is canonical, bounded and cannot enter the kernel window" {
         .{ .physical = high, .bytes = page },
         .{ .physical = high - page, .bytes = 2 * page },
     }) |bad| try std.testing.expectError(error.Malformed, bootAlias(0xffff800000000000, bad));
+}
+
+// Scatter indices are reservation-local and carry no mapping authority.
+pub const Scatter = struct {
+    extents: [entry_limit]Region = undefined,
+    count: usize = 0,
+    total: usize = 0,
+    supervisor: Region = undefined,
+
+    pub fn frame(self: *const Scatter, ordinal: usize) Error!u64 {
+        if (ordinal >= self.total) return error.Exhausted;
+        var remaining = ordinal;
+        for (self.extents[0..self.count]) |region| {
+            const pages = region.bytes / page;
+            if (remaining < pages) return region.physical + remaining * page;
+            remaining -= @intCast(pages);
+        }
+        unreachable;
+    }
+    pub fn index(self: *const Scatter, physical: u64) Error!usize {
+        if (physical % page != 0) return error.Malformed;
+        var first: usize = 0;
+        for (self.extents[0..self.count]) |region| {
+            if (physical >= region.physical and physical - region.physical < region.bytes)
+                return first + @as(usize, @intCast((physical - region.physical) / page));
+            first += @intCast(region.bytes / page);
+        }
+        return error.Exhausted;
+    }
+};
+
+pub fn scatter(entries: []const Entry) Error!Scatter {
+    try validate(entries);
+    var result = Scatter{};
+    var supervisor = false;
+    for (entries) |entry| {
+        if (entry.kind != 0) continue;
+        const end = @min(@as(u64, 1) << 52, entry.base + entry.length) & ~(page - 1);
+        const start = @max(low, entry.base);
+        const rounded = std.math.add(u64, start, page - 1) catch continue;
+        const base = rounded & ~(page - 1);
+        if (base >= end) continue;
+        result.extents[result.count] = .{ .physical = base, .bytes = end - base };
+        result.count += 1;
+    }
+    std.mem.sort(Region, result.extents[0..result.count], {}, struct {
+        fn less(_: void, a: Region, b: Region) bool {
+            return a.physical < b.physical;
+        }
+    }.less);
+    for (result.extents[0..result.count]) |*region| {
+        if (!supervisor and region.bytes >= 128 * page) {
+            result.supervisor = .{ .physical = region.physical, .bytes = 128 * page };
+            region.physical += 128 * page;
+            region.bytes -= 128 * page;
+            supervisor = true;
+        }
+        result.total = std.math.add(usize, result.total, @intCast(region.bytes / page)) catch return error.Malformed;
+    }
+    if (!supervisor) return error.Exhausted;
+    return result;
+}
+
+test "scatter uses fragmented high RAM without any contiguous 64 MiB requirement" {
+    const entries = [_]Entry{
+        .{ .base = high, .length = 48 * 1024 * 1024, .kind = 0 },
+        .{ .base = low + 1, .length = 8 * page, .kind = 0 },
+        .{ .base = 32 * 1024 * 1024, .length = 48 * 1024 * 1024, .kind = 0 },
+    };
+    const plan = try scatter(&entries);
+    try std.testing.expectEqual(@as(usize, 24576 + 7 - 128), plan.total);
+    try std.testing.expectEqual(@as(u64, 32 * 1024 * 1024), plan.supervisor.physical);
+    for (0..plan.total) |i| {
+        const address = try plan.frame(i);
+        try std.testing.expectEqual(i, try plan.index(address));
+        try std.testing.expect(address < plan.supervisor.physical or address >= plan.supervisor.physical + plan.supervisor.bytes);
+    }
+    try std.testing.expectEqual(high + 48 * 1024 * 1024 - page, try plan.frame(plan.total - 1));
+    try std.testing.expectError(error.Exhausted, plan.frame(plan.total));
+    try std.testing.expectError(error.Exhausted, plan.index(plan.supervisor.physical));
+    try std.testing.expectError(error.Malformed, plan.index(low + 1));
+    try std.testing.expectError(error.Malformed, scatter(&.{ entries[0], entries[0] }));
+    try std.testing.expectError(error.Exhausted, scatter(&.{.{ .base = low, .length = page, .kind = 0 }}));
 }

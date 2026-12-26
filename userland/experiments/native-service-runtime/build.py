@@ -82,7 +82,7 @@ def sealed_sdk(sdk):
     return sha(seal), sha(receipt_path), sealed, archive
 
 
-def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=False):
+def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=False, desktop=False):
     sdk, output = sdk.resolve(), output.resolve()
     need(output.is_relative_to(ROOT / 'build') and not output.exists(),
          'output must be fresh under build')
@@ -175,6 +175,22 @@ def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=Fal
         target.write_text(original.replace(old, new))
         patches.append({'path': relative, 'before': originals[relative],
                         'after': sha(target), 'old': old, 'new': new})
+    if desktop:
+        target = headers / 'src/thread/pthread_create.c'
+        # Round the stack independently so TLS alignment cannot shrink a
+        # caller's non-page-sized stack request.
+        for old, new in [
+            ('size = guard + ROUND(attr._a_stacksize',
+             'size = guard + ROUND(ROUND(attr._a_stacksize)'),
+            ('\t\tif (!stack) {\n\t\t\tstack = tsd - libc.tls_size;',
+             '\t\tif (!stack) {\n\t\t\tstack = (void *)((uintptr_t)(tsd - libc.tls_size) & -4096UL);'),
+        ]:
+            original = target.read_text()
+            before = sha(target)
+            need(original.count(old) == 1, 'desktop stack patch anchor')
+            target.write_text(original.replace(old, new))
+            patches.append({'path': 'src/thread/pthread_create.c',
+                            'before': before, 'after': sha(target), 'old': old, 'new': new})
     guards = [
         ('pthread_mutex_lock', 'int __pthread_mutex_lock(pthread_mutex_t *m)', 'm->_m_type'),
         ('pthread_mutex_trylock', 'int __pthread_mutex_trylock(pthread_mutex_t *m)', 'm->_m_type'),
@@ -213,6 +229,8 @@ def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=Fal
           '-std=c17', '-D_GNU_SOURCE', '-O2', '-Wall', '-Wextra', '-Werror',
           '-ffreestanding', '-fno-builtin', '-fstack-protector-strong', '-nostdinc',
           '-DAETHER_LONG_WAITS', '-Dhidden=__attribute__((__visibility__("hidden")))']
+    if desktop:
+        cc += ['-DAETHER_DESKTOP_RUNTIME']
     if source_build:
         cc += [f'-ffile-prefix-map={output}=/build/aether/runtime',
                f'-ffile-prefix-map={sdk}=/build/aether/sdk',
@@ -265,7 +283,7 @@ def build(sdk, output, *, tools_lock=None, musl_archive=None, candidate_musl=Fal
     run('archive', [tools['ar']['path'], 'rcs', supplemental, *objects])
     symbols = run('symbols', [tools['nm']['path'], '--defined-only', supplemental]).stdout
     (output / 'build.json').write_text(json.dumps({
-        'profile': 'r1-source-runtime-v1' if source_build else 'native-service-runtime-v0',
+        'profile': 'desktop-runtime-v1' if desktop else 'r1-source-runtime-v1' if source_build else 'native-service-runtime-v0',
         'overlays': {name: sha(path) for name, path in overlays.items()},
         'status': 'built, execution required',
         'sources': {p.name: sha(p) for p in HERE.iterdir() if p.is_file()},
@@ -284,6 +302,7 @@ if __name__ == '__main__':
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--tools-lock', type=Path)
     parser.add_argument('--musl-archive', type=Path)
+    parser.add_argument('--desktop', action='store_true')
     parser.add_argument('--candidate-musl', action='store_true', help='require the corrected combined SDK')
     parser.add_argument('--version', action='version', version='aether-service-runtime 0')
     args = parser.parse_args()
@@ -293,6 +312,6 @@ if __name__ == '__main__':
         parser.error('--tools-lock and --musl-archive must be supplied together')
     try:
         print(display(build(args.sdk, args.output, tools_lock=args.tools_lock,
-                            musl_archive=args.musl_archive, candidate_musl=args.candidate_musl)))
+                            musl_archive=args.musl_archive, candidate_musl=args.candidate_musl, desktop=args.desktop)))
     except (OSError, ValueError, KeyError) as error:
         parser.exit(1, display(error) + '\n')

@@ -1,0 +1,19 @@
+{
+  "commit": "39dbcd3ff970d9685cd372b0753fd15b400dec18",
+  "files": {
+    "modules/FvwmMFL/request.c": "ce77c9a949ac37fa41b5acdfca7bfc6ef3a99c4d220b77efc2188649a3af98df",
+    "modules/FvwmMFL/request.h": "c9640916989e410813c902152c15169594f24ca8eb70cd93428ceffd3edc9ff1",
+    "modules/FvwmMFL/FvwmMFL.c": "d68283e2c00d2703307bb334c26f0e15f9ba1f426d8ede519df7266d66fcc7b0",
+    "modules/FvwmMFL/stream.h": "0d9f81e1d19d1b874916cd74dec2a381b74eacf222f8ab307600dd5a4340b550",
+    "libs/cJSON.c": "0027420b409663cbd44e5aeeb2accaf0d6a9ad67c59631e06e4c4cbf6415c3ae",
+    "libs/cJSON.h": "25b0145150d500498e4d209cec69c18c42cf818bffcc54690be3b895a2a16dee",
+    "libs/module_query.h": "0f1230049f455e995f7ff0e6fa5351ca58f5a9f16a3d167e60b4abb5dca366f3",
+    "libs/background_plan.h": "f7bcb16ab1f6e43e28180bebacbe7184fef7726189f6a11ee8c7114e78273b01",
+    "libs/defaults.h": "4c1d25e34fb582540b153e86b2b3b55da5ce1e22515fd1abb07106098363af0f",
+    "libs/module_monitor.h": "b0ffeed6ef8373248627de0f99f6e106282521176ae63e89ef73e773fb864a0f",
+    "libs/json_print_policy.h": "f4c669d060b62d1bc5b4cf195626c3d783414e6709b8026fb9b1a1881446a53b",
+    "libs/Module.h": "dfc7630caa514fc13e2d38e72850af9717f7920f84bc2464777a7e0d2acfa9ac",
+    "COPYING": "4568329b7439a9bd860862c1668fbf7f0d690c031e56ee8336ed92f4d383ab02",
+    "libs/background_plan.c": "6f20a5303bddcbad0e0a7260c07ff62c35885185b0343c3c9db89f7687a526fe"
+  }
+}

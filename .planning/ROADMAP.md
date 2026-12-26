@@ -1,27 +1,94 @@
-# Aether roadmap
+# Aether desktop OS roadmap
 
-This document defines capability gates. [GitHub Issues](https://github.com/gonz0w/Aether/issues)
-own priorities, dependencies and current work. [STATE](STATE.md#system-work-index)
-provides navigation. Dated progress notes below preserve historical context.
+This file owns capability gates and accepted product constraints. The
+[system index](STATE.md#system-work-index) selects work and links its owning record
+for current status and continuation. Dated progress and next-step narration below
+is historical context, not a competing assignment; accepted gates remain binding.
 
-## Release sequence
+Integration now spans the kernel root, `userland/`, `sys-init/` and `pkg-mgr/` in
+one repository. Stable component backlog IDs still apply; another folder's work
+is locally actionable. Aether-standards remains separate. Repository consolidation
+is not a release milestone or a replacement for the persistent Zsh acceptance below.
 
-1. [R1](https://github.com/gonz0w/Aether/issues/5) delivers interactive serial
-   Zsh through sys-init, a working runner, persistent OpenZFS and native package
-   management. Keep the [assembled candidate checks](https://github.com/gonz0w/Aether/issues/29)
-   on the same frozen system. Publication is a separate decision.
-2. [R2](#r2-on-the-boot-framebuffer) adds the installed FVWM-X desktop in QEMU
-   using software rendering.
-3. [R3](#r3-on-the-rtx-3060) brings that desktop to one physical machine and
-   qualifies native display and acceleration separately.
+## Integrated desktop priorities
 
-[Human control of delegated work](#human-control-of-delegated-work) is a
-long-term product goal. None of these releases requires an agent. Graphics
-precedes AI and compute. The desktop project sets its own release numbers.
+The [product mission](PROJECT.md#purpose) puts an integrated, agentic
+workstation first. Judge system work by what someone can do on the installed
+desktop. Prefer an interface that unlocks several real applications over a
+special path for one demo. The [workstation epic](https://github.com/gonz0w/Aether/issues/442)
+connects the owners and the evidence for each step. Each milestone requires
+executable evidence. [GitHub Issues](https://github.com/gonz0w/Aether/issues)
+track current progress.
 
-Each milestone requires executable evidence. M1–M4 remain foundations.
-The kernel, userland, sys-init and pkg-mgr share this repository. Component
-IDs still apply and Aether-standards stays separate.
+### Boot and use one system
+
+[R1](https://github.com/gonz0w/Aether/issues/5) requires **both** persistent
+serial Zsh and [interactive Aether Desktop](https://github.com/gonz0w/Aether/issues/244)
+in x86_64 QEMU. Keep the runner, native package lifecycle and OpenZFS on the
+same image. Develop the [application runtime](#production-application-runtime)
+alongside Cam’s [Go](https://github.com/gonz0w/Aether/issues/411) and
+[X.Org](https://github.com/gonz0w/Aether/issues/247) ports.
+
+The package manager installs the desktop. sys-init starts and supervises the
+session separately. X.Org presents through the [display and input service](https://github.com/gonz0w/Aether/issues/249).
+The FVWM-based desktop manages windows and isolated modules. In the
+[installed session](https://github.com/gonz0w/Aether/issues/246), run a command
+in graphical Zsh, change focus and resize windows. Save a preference and a
+home file, reboot and check both. Recover the serial shell after a failed
+session. Qualify the [assembled image](https://github.com/gonz0w/Aether/issues/29)
+independently of headless tests and Desktop’s own release checks.
+
+### Grow the software catalog and make changes recoverable
+
+After that baseline, select upstream applications that expose shared gaps.
+Start with a terminal tool and a graphical editor. Use their actual needs
+to prioritize POSIX behavior, dynamic linking, shared libraries, fonts,
+clipboard, networking and audio. Work toward a browser workload. Track
+[desktop performance](https://github.com/gonz0w/Aether/issues/324) through
+launch time, input latency, memory under load and idle wakeups. Compare
+the same workload with agents off and on. The [R3 hardware goal](https://github.com/gonz0w/Aether/issues/245)
+has separate physical display and driver evidence.
+
+- Connect [source recipes and dependency resolution](https://github.com/gonz0w/Aether/issues/47)
+  to [signed binary packages](https://github.com/gonz0w/Aether/issues/46).
+  Find a package, inspect its plan, install it, launch it from the shell and
+  desktop, update and remove it. Check offline installation, failed verification,
+  dependency conflicts and interruption before broadening distribution.
+- Coordinate [package and service changes](https://github.com/gonz0w/Aether/issues/44)
+  with [generations and rollback](https://github.com/gonz0w/Aether/issues/48).
+  After R1, test OpenZFS snapshots before upgrades, booting a previous
+  environment, browsing file history and trying edits in a project clone.
+  Show which changes can be undone and preserve unrelated home files.
+
+### Design for delegation from the start
+
+As each service evolves, describe the actions it supports, required grants,
+expected effects and observable results. Reuse those operations from the
+desktop, Zsh tools and authorized agents. Keep policy in the service that
+owns the resource. Keep the kernel focused on capability enforcement and
+the window manager responsive while helpers run.
+
+The [human control work](https://github.com/gonz0w/Aether/issues/398) starts
+with [one manual task](https://github.com/gonz0w/aether-desktop/issues/456)
+and [its decision model](https://github.com/gonz0w/Aether/issues/399).
+If a writer chooses Blue Lake while a helper suggests Copper Ridge for a
+cover, the late proposal must leave Blue Lake intact. Give a helper only the
+selected inputs and a way to return a proposal. Show the change, let the
+person pause, reject or take over, and recheck the target and grant when
+applying it. Record completed, refused and uncertain effects across restart.
+
+In the [Alpine lakes comparison](https://github.com/gonz0w/aether-desktop/issues/455),
+Aether Desktop owns the interaction design. Aether services enforce the
+limits on the [helper](https://github.com/gonz0w/Aether/issues/400) and
+[check the person’s decision](https://github.com/gonz0w/Aether/issues/401)
+before applying a change. Test [taking over](https://github.com/gonz0w/Aether/issues/402)
+during a file edit and while reviewing a package plan. With agents disabled,
+finish by hand and [reuse the saved steps](https://github.com/gonz0w/Aether/issues/403)
+offline. Ask for fresh permission on each run.
+
+Evaluate [optional providers](https://github.com/gonz0w/Aether/issues/404)
+and [isolated builds](https://github.com/gonz0w/Aether/issues/405) separately.
+These design priorities add no provider, network, snapshot or AI requirement to R1.
 
 ## Filesystem service lifetime acceptance — 2026-10-20
 
@@ -1114,24 +1181,51 @@ including required heap behavior,
 calibrated monotonic/UTC, then measured native engine startup/fini/restart. Keep supervisor domains
 small; retained pool size is not an observed engine budget.
 
+## Production application runtime
+
+[VM-01 issue #31](https://github.com/gonz0w/Aether/issues/31) coordinates
+the memory foundation. [Issue #421](https://github.com/gonz0w/Aether/issues/421)
+starts with a larger guarded desktop supervisor stack and bounded demand-zero
+application stack growth. The desktop integration remains under
+[issue #244](https://github.com/gonz0w/Aether/issues/244). GitHub Issues own
+work selection, dependencies and status.
+
+Use real application workloads to verify each capability.
+
+1. Give supervisors and applications guarded stacks with enough usable space.
+   Reserve virtual address ranges independently from physical commitment, then
+   clear and map anonymous pages on first access with bounded accounting.
+2. Provide dynamically allocated processes and threads, general authorized
+   executable loading, and copy-on-write fork with correct ownership and cleanup.
+3. Add configurable resource quotas and reclamation, with explicit exhaustion,
+   isolation, teardown and reuse behavior. Preserve existing constrained profiles
+   for regression and retain frozen qualification inputs and their results.
+4. Verify the enabled runtime on Aether with the window manager, terminal and
+   editor as their dependencies become available. A browser is a longer-term
+   workload for validating the broader runtime and its other dependencies.
+
+Each slice requires native execution evidence for its granted behavior and failure
+paths. Host checks do not establish guest acceptance. The existing R1 desktop and
+persistent serial-shell gates continue to apply. Browser support and the complete
+runtime are not new R1 gates.
+
 ## Core-kernel memory backlog
 
 ### VM-01 — VM objects, address-space mappings and pmap
 
 Added 2026-10-04 at the maintainer's request.
-**Status: accepted architectural direction; implementation queued.**
+**Accepted architectural direction.**
 Owner: Aether kernel; userland owns POSIX translation, filesystem/device services
 retain backing policy, and sys-init retains admission/supervision policy. See the
 [accepted design](../docs/VIRTUAL-MEMORY.md) and
 [architecture contract](../docs/ARCHITECTURE.md#accepted-virtual-memory-direction).
-Progress and executable evidence belong in [STATE](STATE.md).
+Track progress and evidence in [#31](https://github.com/gonz0w/Aether/issues/31).
 
-Priority: core-kernel memory foundation, after protection/capability and explicit
-backing-ownership prerequisites, before general mmap/file/shared/device mapping,
-COW fork and Xorg/Mesa/GPU userspace integration. Preserve the current bounded
-shell/storage order; schedule the smallest VM slice when its concrete consumer
-needs it. This is accepted design, not optional later research or a new desktop
-requirement for R1.
+Prioritize the production application runtime alongside Go and X.Org. Build on
+protection/capability and explicit backing-ownership prerequisites before general
+mmap, file/shared/device mapping and COW fork. Select finite slices against
+concrete consumers while preserving the persistent shell and storage gates. The
+complete VM architecture is not an additional R1 desktop prerequisite.
 
 Dependencies and consumers:
 
@@ -1234,7 +1328,9 @@ qualification, not kernel-owned shell or filesystem policy.
 
 Maintainer direction, 2026-09-06: boot into an interactive serial console is
 acceptable; shell, runner, filesystem and package management are mandatory.
-Native NVIDIA, desktop and network package fetching are not prerequisites.
+The [R1 desktop decision](https://github.com/gonz0w/Aether/issues/5#issuecomment-7850067389)
+adds the [interactive framebuffer session](https://github.com/gonz0w/Aether/issues/244)
+to those requirements. Native NVIDIA and network package fetching remain separate.
 
 | Workstream | Required outcome and owner boundary |
 | --- | --- |
@@ -1374,33 +1470,6 @@ Complete the matching sys-init/userland/pkg-mgr consuming witnesses. Existing
 isolation, IPC and worker-restart regressions remain required. No fixture-only,
 Linux-emulated, host-only or RAM-only result substitutes for this native path.
 
-## R2 on the boot framebuffer
-
-After R1, [R2](https://github.com/gonz0w/Aether/issues/244) requires one
-persistent x86_64 QEMU image. The [local X11 check](https://github.com/gonz0w/Aether/issues/247)
-connects an independent client to X.Org over an authorized stream. Then
-[show the output and route input](https://github.com/gonz0w/Aether/issues/249)
-through the active seat. The Rust display service alone holds the boot
-framebuffer mapping. Off-screen output covers only the first step.
-
-[Install FVWM-X](https://github.com/gonz0w/Aether/issues/246) and start it
-under sys-init. Run an external command in graphical Zsh, change focus and
-move and resize windows. Check keyboard and pointer input, deny unauthorized
-clients and recover to serial after server failure. Start a fresh session
-without stale input. Verify a preference and a home file after a cold boot
-on the same disk. No physical GPU or inference is required.
-
-## R3 on the RTX 3060
-
-After R2, [R3](https://github.com/gonz0w/Aether/issues/245) takes the software
-desktop to one physical x86_64 UEFI machine. Verify the firmware baseline
-in [M5](https://github.com/gonz0w/Aether/issues/49), then assess the selected
-[nvdriver port](https://github.com/gonz0w/Aether/issues/50) and demonstrate
-Aether-controlled scanout in M6. Qualify [accelerated rendering](https://github.com/gonz0w/Aether/issues/248)
-with a visible workload, evidence of GPU execution and a software comparison.
-Test recovery and retain the software path. Quarantine resources if device
-shutdown is uncertain. Compute and broader GPU support remain outside R3.
-
 ## M5 — Physical x86_64 display baseline
 
 Boot the same project on the intended RTX 3060 machine through a removable UEFI boot medium. Record the machine/firmware details and confirm which adapter supplies the boot framebuffer. Validate visible output on the connected monitor, geometry/pitch/pixel format handling, CPU startup, and user isolation.
@@ -1413,76 +1482,7 @@ Investigate one exact GPU/device and connected output before promising a driver 
 
 The first feasibility result must say whether an implementable route exists and list concrete gaps. Native enablement is a separate acceptance point: demonstrate the selected connector/mode and framebuffer scanout under Aether-controlled display setup, with capability-scoped resources and explicit failures. If feasibility is blocked, retain M5 framebuffer support and record the blocker; do not substitute a mock driver or claim completion.
 
-M6 covers native display control. R2 supplies the window system and R3
-checks acceleration separately. A compositor, other hardware and AI or CUDA
-compute remain outside M6.
-
-## Human control of delegated work
-
-The [mission](PROJECT.md#purpose) starts with a task someone can finish
-alone. In the [FVWM-X Alpine lakes comparison](https://github.com/gonz0w/fvwm-x/issues/455),
-a writer chooses a cover for a field guide. While a helper proposes Copper
-Ridge, the writer picks Blue Lake. Even if the helper replies late or the
-session restarts, the writer should return to Blue Lake.
-
-These are proposed trials under [the coordination epic](https://github.com/gonz0w/Aether/issues/398).
-They add no release gate. FVWM-X owns the interaction design. Aether owns
-isolation, service lifetimes and the checks behind each operation.
-
-### Establish one action people can trust
-
-1. **Start by hand.** Use the [manual cover task](https://github.com/gonz0w/fvwm-x/issues/456)
-   to [model preview, apply and discard](https://github.com/gonz0w/Aether/issues/399).
-   Exercise the same action by keyboard and scripted request. Vary the order
-   of edits, replacement, expiry, revocation and retries. Include a replacement
-   with the original name and revision. Keep reproducible examples and state
-   which cases the model covers.
-2. **Limit the helper.** Give [one supervised worker](https://github.com/gonz0w/Aether/issues/400)
-   only selected inputs, bounded scratch space and a way to return a proposal.
-   Keep inference and blocking work outside FVWM-X’s window loop. A worker
-   gets no general command socket, shell, X display, clipboard or network.
-   Test refusal, cleanup and restart against the actual service owners.
-3. **Protect the decision.** A separate desk on a shared X server cannot
-   establish [trusted review](https://github.com/gonz0w/Aether/issues/401).
-   Stay read-only until the user can identify the request and approve the
-   exact change through a protected path. The resource owner must check the
-   live grant, selection, object identity, revision and approved change in
-   the same operation that applies it. A late or repeated request cannot
-   overwrite an edit or apply the change twice.
-
-### Return control to the person
-
-On the installed desktop, [compare manual work and delegation](https://github.com/gonz0w/Aether/issues/402)
-using the [grant](https://github.com/gonz0w/fvwm-x/issues/457) and
-[takeover](https://github.com/gonz0w/fvwm-x/issues/458) trials. Pause one
-job while another continues. Show what finished, what stopped and which
-effects remain uncertain. Cancelling a wait cannot undo a completed write.
-Ask the owner what happened before retrying an uncertain operation.
-
-[Reopen the project and reuse a tool](https://github.com/gonz0w/Aether/issues/403)
-with all agents disabled. A [project space](https://github.com/gonz0w/fvwm-x/issues/459)
-organizes chosen references. An [editable recipe](https://github.com/gonz0w/fvwm-x/issues/462)
-stores known steps. Neither carries permission to future inputs. If FVWM-X
-adopts [touch](https://github.com/gonz0w/fvwm-x/issues/460) or
-[voice](https://github.com/gonz0w/fvwm-x/issues/461), the same target and
-approval checks apply.
-
-Compare corrections, resumption, keyboard access and response time with
-the manual task. Measure processes, memory, wakeups and dependencies with
-helpers enabled and disabled. Report model checks, simulated interactions,
-native tests and observed human use separately.
-
-### Evaluate two independent extensions
-
-- After graphics and the simulated workflow, [evaluate one optional provider](https://github.com/gonz0w/Aether/issues/404).
-  A remote request needs a separate decision about the destination and data.
-  The [isolated network demo](../docs/NATIVE-NETWORK-DEMO.md) establishes
-  no external access. Keep the manual path available on provider loss.
-- With confinement and trusted review, [try a native build](https://github.com/gonz0w/Aether/issues/405)
-  in a disposable workspace. Return a diff and test results. The person
-  chooses whether to accept a change. Package installation stays with
-  pkg-mgr and service startup stays with sys-init. Neither follows from a
-  successful build.
+Accelerated rendering, a compositor/window system, and broader hardware support require later scope. AI/CUDA compute follows graphics and is not part of M6.
 
 ## Later research, without POC dependencies
 

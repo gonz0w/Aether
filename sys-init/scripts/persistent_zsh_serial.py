@@ -358,7 +358,8 @@ def stop(child, transfer, record, owned, deadline):
 
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
-            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None):
+            stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None,
+            recovery_install=False):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup', 'pipeline'):
         raise ValueError('invalid framed terminal selection')
@@ -385,6 +386,14 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         raise ValueError('default SIGCHLD required for direct-child ownership')
 
     session_seconds, total_seconds = (900, 930) if compiler_manual else (SESSION_SECONDS, TOTAL_SECONDS)
+    if type(recovery_install) is not bool:
+        raise ValueError('invalid recovery install selection')
+    if recovery_install:
+        from recovery_workload import INSTALL
+        if (not framed or manual or failure or terminal_check is not None or inputs != INSTALL
+                or pass_fds or import_timing or stdout_limit != LIMITS['stdout']):
+            raise ValueError('extended recovery time requires the fixed Make install')
+        session_seconds, total_seconds = 450, 480
     started = time.monotonic()
     deadline = started + total_seconds
     child = transfer = host_terminal = None

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause
+"""Cross-link the ABI31 desktop Owner and check its existing memory limits."""
+import argparse
+import hashlib
+import shutil
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import time
+
+from owner_measure import measure
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output', type=Path,
+                        help='write the checked Owner code to a new file')
+    parser.add_argument('--desktop-program', type=Path,
+                        help='pin persisted thread ELF bytes for Owner bootstrap')
+    parser.add_argument('--desktop-manager', type=Path)
+    parser.add_argument('--desktop-module', type=Path)
+    parser.add_argument('--desktop-entry', choices=('manager', 'module', 'joint'))
+    args = parser.parse_args()
+    installed = args.desktop_manager is not None
+    if installed != (args.desktop_module is not None) or (installed and args.desktop_program) or (args.desktop_entry and not installed):
+        parser.error('supply a manager/module pair, separately from --desktop-program')
+    loading = installed or args.desktop_program is not None
+    root = Path(__file__).resolve().parents[2]
+    owner = root / 'sys-init/prototypes/native-filesystem-session'
+    config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+    selected = (*config['PROFILE'], *(['native_desktop_file'] if loading else []), *(['native_desktop_installed'] if installed else []), *(['native_desktop_' + args.desktop_entry + '_probe'] if args.desktop_entry else []))
+    cfg = [item for flag in selected for item in ('--cfg', flag)]
+    llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
+    tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}
+    scratch = root / '.desktop-scratch/measure'
+    scratch.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + 300
+
+    env = dict(os.environ)
+
+    def run(label, command):
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise SystemExit('desktop Owner measurement timed out')
+        result = subprocess.run(command, cwd=root, stdout=subprocess.PIPE,
+                                env=env if Path(command[0]).name == "rustc" else None,
+                                timeout=min(180, left), check=True)
+        if sum(p.stat().st_size for p in work.iterdir() if p.is_file()) > 96 * 1024**2:
+            raise SystemExit('desktop Owner scratch exceeded 96 MiB at ' + label)
+        return result.stdout
+
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        work = Path(directory)
+        rust = Path(run('compiler', ['rustup', 'which', '--toolchain', '1.98.0',
+                                     'rustc']).decode().strip())
+        env['DYLD_LIBRARY_PATH'] = str(rust.parent.parent / 'lib')
+        extra_link = []
+        program = None
+        identities = {}
+        if installed:
+            manifest = bytearray(b'AEDSK001' + bytes(8))
+            for role, path in [('manager', args.desktop_manager), ('module', args.desktop_module)]:
+                data = path.resolve(strict=True).read_bytes()
+                if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
+                    raise SystemExit('installed executable exceeds ELF budget')
+                digest = hashlib.sha256(data).digest()
+                identities[role] = {'bytes': len(data), 'sha256': digest.hex()}
+                manifest.extend(role.encode().ljust(8, b'\0') + len(data).to_bytes(8, 'little') + digest + bytes(8))
+            pin = work / 'desktop.manifest'
+            pin.write_bytes(manifest)
+            env['AETHER_DESKTOP_MANIFEST'] = str(pin)
+        if args.desktop_program:
+            program = args.desktop_program.resolve(strict=True).read_bytes()
+            if not 0 < len(program) <= 5 * 1024 * 1024:
+                raise SystemExit('desktop program exceeds image budget')
+            pin = work / 'program.pin'
+            pin.write_bytes(len(program).to_bytes(8, 'little') + hashlib.sha256(program).digest())
+            env['AETHER_DESKTOP_PROGRAM_PIN'] = str(pin)
+        if loading:
+            digest = work / 'digest.o'
+            zig = shutil.which('zig')
+            if not zig:
+                raise SystemExit('desktop digest needs zig')
+            run('digest', [zig, 'build-obj', owner / 'query_digest.zig',
+                '-target', 'x86_64-freestanding-none', '-mcpu=baseline-sse-sse2',
+                '-O', 'ReleaseSmall', '-fno-strip', '-fno-stack-check', '-fno-stack-protector',
+                '--cache-dir', work / 'zig-cache', '--global-cache-dir', work / 'global-cache',
+                '-femit-bin=' + str(digest)])
+            extra_link = ['-Clink-arg=' + str(digest)]
+        deps = ['-Ldependency=' + str(work)]
+        for name, source in config['crates'](root, program=loading) + [
+                ('owner_entry', owner / 'owner_entry.rs'),
+                ('owner_region', owner / 'owner_region.rs')]:
+            obj = work / f'lib{name}.rlib'
+            run(name, [rust, '--edition=2024', '-Dwarnings', *cfg,
+                       '--target=x86_64-unknown-none', '-Cpanic=abort',
+                       '-Copt-level=z', '-Cjump-tables=no', '-Ccodegen-units=1',
+                       '-Crelocation-model=static', '--crate-type=lib',
+                       '--crate-name=' + name, *deps, source, '-o', obj])
+            deps += ['--extern', name + '=' + str(obj)]
+        result = measure(root, work, rust, tools, run, deps, extra_link,
+                         guarded_stack=True, extra_cfg=cfg, desktop_stack=True)
+        if program is not None:
+            result['program_sha256'] = hashlib.sha256(program).hexdigest()
+            result['program_bytes'] = len(program)
+            result['filesystem_loading'] = True
+        if installed:
+            result['installed'] = identities
+            result['entry'] = args.desktop_entry or 'session'
+        result['scope'] = 'Desktop Owner with native controls, cross-linked only.'
+        print(json.dumps({k: result[k] for k in (
+            'raw_sha256', 'code_bytes', 'code_budget', 'runtime_bytes', 'stack',
+            'native_executed', *(['installed', 'entry'] if installed else []), *(['program_sha256', 'program_bytes', 'filesystem_loading'] if program is not None else []))}, sort_keys=True))
+        if not (result['code_fits'] and result['resident_fits'] and
+                result['stack']['status'] == 'pass'):
+            failure = scratch / ('failure-' + str(time.time_ns()))
+            failure.mkdir()
+            raise SystemExit('desktop Owner exceeds ABI31 limits')
+        if args.output:
+            with args.output.open('xb') as output:
+                output.write((work / 'owner.bin').read_bytes())
+
+
+if __name__ == '__main__':
+    main()

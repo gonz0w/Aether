@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 import sys
-from test_native_cleanup import block, af09_prelude, af09_command
+from test_native_cleanup import non_desktop_halt_prelude, block, af09_prelude, af09_command
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'scripts'))
 import storage_lifetime as profile
@@ -87,16 +87,19 @@ test "old init halt still requires console closure" {
 class StorageLifetime(unittest.TestCase):
     def test_actual_kernel_bodies_and_compiling_failure_controls(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
-        prefix=native[native.index('    require(envelope.len > 40);'):native.index('    const direct_native =')]
+        start=native[native.index('pub fn start('):native.index('    const direct_native =')]
+        desktop=next(line for line in start.splitlines() if line.startswith('    const desktop = '))
+        prefix=desktop+'\n'+start[start.index('    require(envelope.len > 40);'):]
         admission='fn admit(envelope:[]const u8)bool{admission_failed=false;\n'+prefix+'\nreturn !admission_failed;}\n'
         # The admission prefix also references default-off network and package profiles.
         selectors = ('firewall_restart', 'firewall', 'socket_link', 'mktemp_reader',
-                     'development', 'combined_operator_note', 'installed_profile',
+                     'development', 'choice_development', 'disk_development',
+                     'cc_development', 'make_development', 'combined_operator_note', 'installed_profile',
                      'partition_profile', 'partition_readonly', 'installing_base')
         defaults = ''.join(next(line for line in native.splitlines()
                                 if line.startswith('const ' + name + ' = ')) + '\n'
                            for name in selectors)
-        bodies=defaults+admission+'\n'+'\n'.join(block(native,'fn '+n+'(') for n in ('importEnabled','queryEnabled','lifecycleEnabled','storageLifetime','ownerEventsEnabled','storageMagic','tickNanoseconds','refreshSustained','sustainedOperation'))
+        bodies=non_desktop_halt_prelude(native)+defaults+admission+'\n'+'\n'.join(block(native,'fn '+n+'(') for n in ('importEnabled','queryEnabled','lifecycleEnabled','storageLifetime','ownerEventsEnabled','storageMagic','tickNanoseconds','refreshSustained','sustainedOperation'))
         variants=[('old',False,bodies),('storage',True,bodies),
           ('authority-omitted',True,bodies.replace('active != supervisorSlot() or f.rdi !=','false or f.rdi !=',1)),
           ('serial-leak',True,bodies.replace('!storageLifetime() and !console_closed','!console_closed')),

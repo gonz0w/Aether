@@ -11,10 +11,12 @@
 
 static unsigned long thread_cap, memory_cap;
 static unsigned capacity;
-static _Atomic unsigned live, admissions, initialized, closing, stopping;
+static _Atomic unsigned live, admissions, initialized, closing;
+static _Atomic unsigned stopping;
 static _Atomic unsigned events;
 static _Atomic int broken;
 static pthread_t reaper;
+enum { reserved_workers = 1, allow_detach = 1 };
 struct record {
     int (*function)(void *);
     void *argument;
@@ -72,7 +74,7 @@ int aether_pthread_admit(const void *attr)
         if (given->_a_stacksize < 16384 ||
             given->_a_stacksize > (capacity == 82 ? 262144 : 131072) ||
             given->_a_guardsize < 4096 || given->_a_guardsize > 8192 ||
-            given->_a_guardsize % 4096 || given->_a_detach > 1)
+            given->_a_guardsize % 4096 || given->_a_detach > allow_detach)
             return ENOTSUP;
         accepted._a_stacksize = given->_a_stacksize;
         accepted._a_guardsize = given->_a_guardsize;
@@ -117,17 +119,38 @@ int __clone(int (*function)(void *), void *stack, int flags, void *argument,
         return -EINVAL;
     record->function = function;
     record->argument = argument;
+#ifdef AETHER_DESKTOP_RUNTIME
+    unsigned long top = (uintptr_t)td->stack;
+    unsigned long end = (uintptr_t)td->map_base + td->map_size;
+    if (top % 4096 || top <= base || aligned > top || top >= end)
+        return -EINVAL;
+    /* Kernel copies require resident buffers. Preserve initialized TLS and
+     * args. */
+    for (unsigned long at = base; at < end; at += 4096) {
+        volatile unsigned char *byte = (void *)at;
+        *byte = *byte;
+    }
+#endif
     struct descriptor request = {1,
                                  96,
                                  (uintptr_t)trampoline,
                                  base,
+#ifdef AETHER_DESKTOP_RUNTIME
+                                 top - base,
+#else
                                  td->map_size - td->guard_size,
+#endif
                                  aligned - 8,
                                  (uintptr_t)td,
                                  (uintptr_t)clear_tid,
                                  (uintptr_t)record,
+#ifdef AETHER_DESKTOP_RUNTIME
+                                 top,
+                                 end - top,
+#else
                                  base,
                                  td->map_size - td->guard_size,
+#endif
                                  (uintptr_t)parent_tid,
                                  0};
     long result = memtrap(0x28006, thread_cap, (uintptr_t)&request, 0, 0);
@@ -227,8 +250,29 @@ int pthread_cancel(pthread_t td)
 }
 int pthread_detach(pthread_t td)
 {
+#ifdef AETHER_DESKTOP_RUNTIME
+    __tl_lock();
+    struct record *record = 0;
+    for (unsigned i = 0; i < capacity; ++i)
+        if (td && records[i].thread == td) {
+            record = &records[i];
+            break;
+        }
+    if (!record || record->joining || record->detached || record->pending) {
+        __tl_unlock();
+        return record ? EINVAL : ESRCH;
+    }
+    /* Compete with musl exit before it takes the list lock. If exit wins,
+     * the ordinary join path owns unmapping and native retirement. */
+    int state = a_cas(&td->detach_state, DT_JOINABLE, DT_DETACHED);
+    if (state == DT_JOINABLE)
+        record->detached = 1;
+    __tl_unlock();
+    return state == DT_JOINABLE ? 0 : pthread_join(td, 0);
+#else
     (void)td;
     return ENOTSUP;
+#endif
 }
 _Noreturn void __unmapself(void *base, size_t bytes)
 {
@@ -297,7 +341,7 @@ int aether_runtime_init(void)
     if (initialized)
         return EALREADY;
     memory_cap = getauxval(0xa000);
-    thread_cap = getauxval(0xa001);
+    thread_cap = getauxval(AETHER_THREAD_AUX);
     if (!memory_cap || !thread_cap ||
         memtrap(0x28007, thread_cap, 0, 0, 0) <= 0)
         return EACCES;
@@ -309,9 +353,15 @@ int aether_runtime_init(void)
                      : "+a"(op), "+d"(total), "+r"(r10), "+r"(r8), "+r"(r9)
                      : "D"(memory_cap), "S"(0UL)
                      : "rcx", "r11", "memory", "cc");
+#ifdef AETHER_DESKTOP_RUNTIME
+    if ((long)op < 0 || r9 < 2 || r9 > 32)
+        return ENOTSUP;
+    capacity = r9;
+#else
     if ((long)op < 0 || (r8 != 8192 && r8 != 128))
         return ENOTSUP;
     capacity = r8 == 8192 ? 82 : 2;
+#endif
     initialized = 1;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -331,7 +381,7 @@ int aether_runtime_finish(void)
         return broken ? broken : ENOSYS;
     __tl_lock();
     closing = 1;
-    if (live != 1) {
+    if (live != reserved_workers) {
         __tl_unlock();
         return EBUSY;
     }
@@ -349,6 +399,17 @@ int aether_libc_timedwait(volatile int *word, int value, clockid_t clock,
     return aether_monotonic_wait(word, value, clock, at, private);
 }
 
+static unsigned long mapping_cap(void)
+{
+#ifdef AETHER_DESKTOP_RUNTIME
+    /* Single-threaded desktop clients allocate before starting any pthread
+     * service. copy_rebind also replaces this auxv entry in the fork child. */
+    return getauxval(0xa000);
+#else
+    return memory_cap;
+#endif
+}
+
 long aether_wait_syscall(long n, long a, long b, long c, long d, long e, long f)
 {
     if ((n == SYS_nanosleep && !c && !d && !e && !f) ||
@@ -364,12 +425,12 @@ long aether_wait_syscall(long n, long a, long b, long c, long d, long e, long f)
     if (n == SYS_mmap) {
         if (a || d != (MAP_PRIVATE | MAP_ANONYMOUS) || e != -1 || f)
             return -ENOSYS;
-        return memtrap(0x22001, memory_cap, b, c, 0);
+        return memtrap(0x22001, mapping_cap(), b, c, 0);
     }
     if (n == SYS_mprotect && !d && !e && !f)
-        return memtrap(0x22002, memory_cap, a, b, c);
+        return memtrap(0x22002, mapping_cap(), a, b, c);
     if (n == SYS_munmap && !c && !d && !e && !f)
-        return memtrap(0x22003, memory_cap, a, b, 0);
+        return memtrap(0x22003, mapping_cap(), a, b, 0);
     if (n == SYS_futex && b == (FUTEX_REQUEUE | FUTEX_PRIVATE)) {
         if (c || d != 1 || !e || f)
             return -ENOTSUP;

@@ -9,8 +9,14 @@ void aefd_fork_test_park(unsigned long *, unsigned long *, unsigned long *,
 #else
 #include <sys/auxv.h>
 #endif
+#if defined(AEFD_DESKTOP) && !defined(AEFD_FORK_HOST_TEST)
+#define DESKTOP_REBIND
+int copy_rebind(unsigned long, unsigned long, unsigned long, unsigned long *,
+                unsigned long *, unsigned long);
+#else
 int copy_rebind(unsigned long, unsigned long, unsigned long, unsigned long *,
                 unsigned long *);
+#endif
 _Noreturn void __real__exit(int);
 _Static_assert(sizeof(unsigned long) == 8 && sizeof(void *) == 8,
                "native x86-64 fork ABI required");
@@ -34,9 +40,17 @@ static int native_rebind(void *context, struct aefd_startup_auxv parent,
     unsigned long input = parent.input, output = parent.output;
     if (getauxval(0xa000) != parent.memory ||
         getauxval(0xa001) != parent.input ||
-        getauxval(0xa002) != parent.output ||
-        !copy_rebind(child.memory, child.input, child.output, &input, &output))
+        getauxval(0xa002) != parent.output)
         return 0;
+#ifdef DESKTOP_REBIND
+    unsigned long thread = *(const unsigned long *)context;
+    if (!copy_rebind(child.memory, child.input, child.output, &input, &output,
+                     thread) || getauxval(0xa006) != thread)
+        return 0;
+#else
+    if (!copy_rebind(child.memory, child.input, child.output, &input, &output))
+        return 0;
+#endif
     return aefd_fork_tls_valid() && input == child.input &&
            output == child.output && getauxval(0xa000) == child.memory &&
            getauxval(0xa001) == child.input &&
@@ -63,7 +77,7 @@ long __aether_fork_stage(void)
 #else
     register unsigned long r10 __asm__("r10") = 0;
     register unsigned long r8 __asm__("r8") = 0, r9 __asm__("r9") = 0;
-    /* Actual copy resumes on private backing. Preserve all three child grant
+    /* Actual copy resumes on private backing. Preserve all child grant
      * outputs before any C call; parent receives positive PID or raw thaw-11.
      */
     __asm__ __volatile__("int $0x81"
@@ -78,7 +92,12 @@ long __aether_fork_stage(void)
             __real__exit(116);
     } else {
         struct aefd_startup_auxv grants = {memory, input, output};
+#ifdef DESKTOP_REBIND
+        unsigned long thread = r8;
+        result = aefd_fork_child(f, grants, native_rebind, &thread);
+#else
         result = aefd_fork_child(f, grants, native_rebind, NULL);
+#endif
         if (result)
             __real__exit(114);
     }

@@ -13,7 +13,7 @@
 #define SECOND 1000000000UL
 static long observe(void)
 {
-    return memtrap(0x2800f, getauxval(0xa001), 0, 0, 0);
+    return memtrap(0x2800f, getauxval(AETHER_THREAD_AUX), 0, 0, 0);
 }
 int __clock_gettime(clockid_t id, struct timespec *out)
 {
@@ -60,7 +60,7 @@ static int park(volatile int *word, int expected, unsigned long deadline)
 #endif
         // RDX completion elapsed is deliberately not a libc result or clock
         // read.
-        long result = memtrap(0x28010, getauxval(0xa001), (uintptr_t)word,
+        long result = memtrap(0x28010, getauxval(AETHER_THREAD_AUX), (uintptr_t)word,
                               (unsigned)expected, until);
         if (result == -ETIMEDOUT) {
             long now = observe();

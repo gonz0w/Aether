@@ -1,0 +1,11 @@
+{
+  "commit": "9c6308ca287bd5ef2a51d6386579af9f67e91ae8",
+  "files": {
+    "modules/FvwmMFL/FvwmMFL.c": "d68283e2c00d2703307bb334c26f0e15f9ba1f426d8ede519df7266d66fcc7b0",
+    "modules/FvwmMFL/request.c": "ce77c9a949ac37fa41b5acdfca7bfc6ef3a99c4d220b77efc2188649a3af98df",
+    "modules/FvwmMFL/request.h": "c9640916989e410813c902152c15169594f24ca8eb70cd93428ceffd3edc9ff1",
+    "modules/FvwmMFL/stream.c": "ed4f4af870d5dbae4dc3d26f5544ab89e1b6d90a4aa4d9dfdf7082d2178a5553",
+    "modules/FvwmMFL/stream.h": "0d9f81e1d19d1b874916cd74dec2a381b74eacf222f8ab307600dd5a4340b550",
+    "modules/FvwmMFL/event_flags.h": "aa241d6aad3d9fe403ccadba225a1a1111743926abd0ea6a7571be71dcfbf7a6"
+  }
+}

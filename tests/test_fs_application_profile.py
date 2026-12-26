@@ -217,7 +217,7 @@ class ApplicationProfile(unittest.TestCase):
             # Keep the shared scaffold unchanged for external/file-exec harnesses.
             scaffold = SCAFFOLD.replace('const State=struct{',
                                         'const State=struct{import_find:bool=false,import_callback:bool=false,')
-            disabled = offline_options(native, 'firewall', 'firewall_restart')
+            disabled = offline_options(native, 'firewall', 'firewall_restart', 'make_development', 'choice_development', 'disk_development')
             disabled += 'const appBindingValid=@compileError("OFFLINE_EXTERNAL_BINDING");\n'
             disabled += 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n'
             (out / 'main.zig').write_text(scaffold + af09_prelude(native) + disabled + api + bodies + aliases)
@@ -293,6 +293,13 @@ class ApplicationProfile(unittest.TestCase):
             for application in (False,True):
                 log=run([*command,*selected,'-Dnative-fs-application-profile='+str(application).lower()],out)
                 self.assertIn('native-fs-application-profile',log)
+            desktop = [*command, *selected, '-Dnative-desktop=true']
+            log = run(desktop, out, 1)
+            self.assertIn('desktop requires the isolated filesystem application profile', log)
+            desktop.append('-Dnative-fs-application-profile=true')
+            self.assertIn('native-desktop', run(desktop, out))
+            log = run([*desktop, '-Dnative-zsh-terminfo=true'], out, 1)
+            self.assertIn('desktop requires the isolated filesystem application profile', log)
             installed = '-Dnative-installed=' + 'ab' * 64
             for extra, refusal in (
                 (['-Dnative-development-make=true'], 'Make development requires the explicit native-development profile'),
@@ -325,7 +332,7 @@ class ApplicationProfile(unittest.TestCase):
 const std=@import("std");const FsSession=@import("composition");const Map=struct{};
 const combined_profile=true;const combined_application_profile=true;const combined_owner_stack=true;const combined_owner_data=true;const combined_init=true;
 const service_memory=true;const external_backing=true;const pipeline_capacity=true;const combined_operator_note=false;
-const mktemp_reader=false;
+const mktemp_reader=false;const vm_probe=false;
 const loopback=false;const virtio_net=false;const socket_link=false;const firewall=false;const firewall_restart=false;
 const installed_profile=false;const partition_profile=false;const development=false;
 const choice_development=false;const cc_development=false;const disk_development=false;const make_development=false;

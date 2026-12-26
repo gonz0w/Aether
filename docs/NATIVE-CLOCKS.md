@@ -1,5 +1,79 @@
 # Native elapsed clock and absolute wait
 
+## Diskless socket read grant
+
+[#415](https://github.com/gonz0w/Aether/issues/415) reuses the worker token
+and monotonic read below. Select `-Dsmp=false -Dnative-socket-clock=true`
+with the private AENMX002 image. The separate AENDSK01 X11 drawing
+image also requires `-Dnative-x11-probe=true`. The installed
+`-Dnative-desktop=true` loader retains its own memory and clock contract.
+The two development clock selectors are mutually
+exclusive. The default is off and release builds refuse either. Only slots
+zero and one receive a token in R12. The owner and third worker receive
+no grant. Token validation includes the active slot and generation. The
+sleep operation returns ENOSYS in the socket profile. The
+[timed poll adapter](../userland/experiments/socket-libc/README.md)
+yields between readiness scans and holds no kernel waiter. No thread,
+memory, RTC or additional device authority follows.
+
+## Diskless Go clock grant
+
+[#414](https://github.com/gonz0w/Aether/issues/414) owns this default-off
+development profile. Cam approved elapsed reads and bounded waits without
+kernel thread creation. Select `-Dsmp=false -Dnative-go-clock=true` with
+the separately reviewed AENFD001 image. Selection rejects memory, threads,
+thread-pair, RTC, the threaded clock, release artifacts and clock diagnostic
+substitutions. The kernel also refuses any envelope other than AENFD001
+before worker admission. The ordinary app clock and existing thread APIs
+retain their contracts.
+
+The kernel supplies a private token to each worker in R12 at its ELF entry.
+The authoritative worker State retains the same token until termination.
+Token identity combines a dedicated kind with the existing nonreused
+worker generation and slot. No memory or thread capability is assigned.
+The supervisor receives no clock token. Caller admission, terminal state,
+role and held token are checked before sampling the source.
+
+Use interrupt 0x81 with the following scalar ABI. No user pointer is accepted.
+
+| RAX | RDI | RSI | Other argument registers | Result |
+| --- | --- | --- | --- | --- |
+| 0x28013 | Clock token | 0 | RDX/R10/R8/R9 all zero | Nonnegative elapsed nanoseconds |
+| 0x28014 | Clock token | Absolute deadline in nanoseconds | RDX/R10/R8/R9 all zero | 0 once the deadline has elapsed |
+
+Disabled operation returns ENOSYS(-38). Missing, foreign, terminal or stale
+authority returns EACCES(-13). Invalid registers or a deadline above INT64_MAX
+or more than 100,000,000 ns in the future return EINVAL(-22). An elapsed
+deadline returns zero immediately. A future deadline parks the current
+execution context using a reserved kernel wait key and the existing
+monotonic wait state. A timer interrupt completes it at or after the
+deadline, returning zero. It does not consume a user futex or create a
+thread. Busy wait state returns EBUSY(-16). A missing or regressing source
+during a wait completes with EIO(-5). Clock sample failures preserve the
+existing ENOSYS(-38), EIO(-5) and EOVERFLOW(-75) results. Normal exit, fault
+and explicit stop clear the token and cancel the wait through existing
+context teardown. Reset and reclaim preserve generation rejection.
+
+The same q35 source initializes and maps its supervisor-only HPET page
+when this profile is selected. The guest never receives an HPET mapping
+or clock adjustment access. Page and worker limits are unchanged.
+
+The pure grant and deadline checks reuse the actual execution wait state.
+Run focused checks from the system root with private caches and existing
+180-second command bounds.
+
+```sh
+ZIG_GLOBAL_CACHE_DIR="$PWD/zig-out/dev-clock/global" ZIG_LOCAL_CACHE_DIR="$PWD/zig-out/dev-clock/local" timeout 180 zig test kernel/native_go_clock.zig
+ZIG_GLOBAL_CACHE_DIR="$PWD/zig-out/dev-clock/global" ZIG_LOCAL_CACHE_DIR="$PWD/zig-out/dev-clock/local" timeout 180 zig test kernel/native_clock.zig
+```
+
+Check incompatible build selections with `zig build --help` before
+preparing the exact guest image. Wrong token, invalid arguments, actual
+elapsed deadlines and repeated worker lifetimes require the independently
+reviewed native witness in #414. Passing the pure checks establishes no
+device or guest result. Remove owned caches after retaining compact evidence.
+
+
 ## Ordinary-app read-only monotonic grant
 
 The [ordinary one-app launch](NATIVE-LAUNCH.md#ordinary-one-app-namespace-launch)
