@@ -303,6 +303,16 @@ pub fn encode(plan: &Plan, role: Role, raw: &mut [u8; STARTUP]) -> Result<(), i6
     )?;
     Ok(())
 }
+#[cfg(native_development_desktop)]
+pub fn graphical_mode(raw: &mut [u8], enable: bool) {
+    p(raw, FACTORY_OFFSET + 4, if enable { 0x7d000001 } else { 0 });
+}
+#[cfg(native_development_desktop)]
+pub fn graphical_fork(raw: &mut [u8]) -> Result<(), i64> {
+    if w(raw, FACTORY_OFFSET + 4) != 0x7d000001 { return Err(-13); }
+    graphical_mode(raw, false);
+    Ok(())
+}
 pub fn request(raw: &[u8], magic: &[u8; 8], expected: Expected) -> Result<(Plan, u64), i64> {
     let length = if magic == FORK_MAGIC {
         FORK

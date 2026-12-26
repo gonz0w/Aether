@@ -79,6 +79,15 @@ fn supervisorSlot()usize{return 6;}fn workerCount()usize{return 6;}
 fn processSlot(slot:usize)bool{return FsRoles.process(slot);}fn threadedSlot(slot:usize)bool{return FsRoles.threaded(slot);}
 fn lifetimeLimit()u64{return 15;}fn channelCount()usize{return 12;}
 fn result(s:*State,value:i64)void{response=value;s.execution.frame.rax=@bitCast(value);}
+const visible_peer=false;
+const visible_host=false;
+const handoff=enum{fresh, terminal}.fresh;
+var graphical_roots=[2]u64{0,0};
+fn hashRootValid()bool{unreachable;}
+fn retireSeat(_:usize)void{unreachable;}
+fn bindSeat(_:*State,_:usize)void{unreachable;}
+var peer_fragments:u64=0;
+fn resumeFrame(_:bool)*const Frame{unreachable;}
 fn select()*const Frame{return &states[active].execution.frame;}
 fn legacyDispatch(_: *const Frame)*const Frame{result(&states[active],777);return select();}
 fn rotate()void{}fn notifyParent(_: *State)void{}

@@ -1,17 +1,30 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Bounded local streams. The Owner supplies authenticated process identities.
+#[cfg(not(native_desktop_visible))]
 const ENDS: usize = 6;
+#[cfg(native_desktop_visible)]
+const ENDS: usize = 10;
 // Indices are supplied by the Owner after checking its live process record.
 const MANAGER: usize = 0;
 const MODULE: usize = 1;
 pub const X_SERVER: usize = 2;
 pub const GO_CLIENT: usize = 3;
+#[cfg(native_desktop_visible)]
+pub const TERMINAL_A: usize = 4;
+#[cfg(native_desktop_visible)]
+pub const TERMINAL_B: usize = 5;
+#[cfg(not(native_desktop_visible))]
 const ROLES: usize = 4;
+#[cfg(native_desktop_visible)]
+const ROLES: usize = 6;
 const FREE: u8 = 0;
 const OPEN: u8 = 1;
 const LISTENING: u8 = 2;
 const CONNECTED: u8 = 3;
 const PENDING: u8 = 4;
+// The visible X server can enqueue one complete core event before
+// its reader runs. The per-call payload and all other streams stay at 16.
+const CAPACITY: usize = if cfg!(native_desktop_visible) { 32 } else { 16 };
 #[derive(Default)]
 struct Endpoint {
     handle: u32,
@@ -19,12 +32,18 @@ struct Endpoint {
     restricted: bool,
     cloexec: u8,
     bound: bool,
-    bytes: [u8; 16],
+    bytes: [u8; CAPACITY],
+    x11: bool,
     len: u8,
     peer: u8,
     listener: u8,
     state: u8,
     backlog: u8,
+}
+impl Endpoint {
+    fn space(&self) -> usize {
+        (if self.x11 { CAPACITY } else { 16 }) - self.len as usize
+    }
 }
 // Directory entries outlive the bound endpoint. A new bind gets a new inode.
 #[derive(Default)]
@@ -39,7 +58,7 @@ struct Node {
 pub struct Socket {
     pub committed: bool,
     retired: [bool; ROLES],
-    services: [u64; 2],
+    services: [u64; ROLES - X_SERVER],
     sequence: u32,
     ends: [Endpoint; ENDS],
     nodes: [Node; ENDS],
@@ -49,7 +68,7 @@ impl Socket {
     // Only trusted image selection can assign these roles. The wire format
     // contains no operation for registering a service or choosing a slot.
     pub fn admit(&mut self, role: usize, generation: u64) -> Result<(), i32> {
-        if !(X_SERVER..=GO_CLIENT).contains(&role)
+        if !(X_SERVER..ROLES).contains(&role)
             || self.retired[role]
             || generation == 0
             || self.services[role - X_SERVER] != 0
@@ -60,10 +79,23 @@ impl Socket {
         Ok(())
     }
     pub fn current(&self, role: usize, generation: u64) -> bool {
-        (X_SERVER..=GO_CLIENT).contains(&role)
+        (X_SERVER..ROLES).contains(&role)
             && !self.retired[role]
             && generation != 0
             && self.services[role - X_SERVER] == generation
+    }
+    #[cfg(any(native_desktop_services, native_desktop_visible))]
+    pub fn listening(&self, owner: usize) -> bool {
+        // Only the X server and committed module may bind restricted
+        // paths. Each owns exactly one such name. Unlink clears the node.
+        self.nodes.iter().any(|node| {
+            node.inode != 0
+                && node.owner as usize == owner
+                && self
+                    .ends
+                    .iter()
+                    .any(|e| e.restricted && e.state == LISTENING && e.handle == node.endpoint)
+        })
     }
     fn allocate(&mut self) -> Result<usize, i32> {
         let at = self.ends.iter().position(|e| e.state == FREE).ok_or(-24)?;
@@ -183,12 +215,15 @@ impl Socket {
         if word(0) != 0x534b || data > 16 || raw[16 + data..].iter().any(|b| *b != 0) {
             return Err(-22);
         }
-        // Only the two authenticated participants can even inspect a service
+        // Only authenticated participants can even inspect a service
         // name. A name by itself never gives a caller the other service.
         let restricted = if matches!(op, 2 | 4 | 14..=16) {
             let path = &raw[16..16 + count];
             let (server, client) = match path {
-                b"/tmp/X0" => (role == X_SERVER, role == MANAGER),
+                b"/tmp/X0" => (
+                    role == X_SERVER,
+                    role == MANAGER || (cfg!(native_desktop_visible) && role > GO_CLIENT),
+                ),
                 b"/tmp/f" => (
                     role == MODULE && self.committed,
                     role == GO_CLIENT || role == MANAGER,
@@ -267,7 +302,9 @@ impl Socket {
                 if end.state != CONNECTED {
                     return Err(-107);
                 }
-                Ok(end.len as i32)
+                // The installed FIONREAD client validates a single transfer
+                // (at most 16 bytes), even with a full X11 event queued.
+                Ok(end.len.min(16) as i32)
             }
             12 => {
                 if count > 1 {
@@ -278,6 +315,9 @@ impl Socket {
                 Ok(0)
             }
             11 => {
+                if cfg!(native_desktop_visible) && role > GO_CLIENT {
+                    return Err(-13);
+                }
                 let other = self
                     .ends
                     .iter()
@@ -348,6 +388,9 @@ impl Socket {
                         return Err(-11);
                     }
                     let remote = self.allocate()?;
+                    let x11 = &name[..count] == b"/tmp/X0";
+                    self.ends[remote].x11 = x11;
+                    self.ends[at].x11 = x11;
                     self.ends[remote].state = PENDING;
                     self.ends[remote].restricted = restricted;
                     self.ends[remote].listener = listener as u8;
@@ -403,7 +446,7 @@ impl Socket {
                         return Err(-32);
                     }
                     let e = &mut self.ends[peer];
-                    let n = count.min(e.bytes.len() - e.len as usize);
+                    let n = count.min(e.space());
                     if n == 0 {
                         return Err(-11);
                     }
@@ -443,7 +486,7 @@ impl Socket {
                 Ok(i32::from(e.len != 0 || peer >= ENDS)
                     | if peer >= ENDS {
                         16
-                    } else if self.ends[peer].len < 16 {
+                    } else if self.ends[peer].space() != 0 {
                         4
                     } else {
                         0
@@ -483,6 +526,145 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(not(native_desktop_visible))]
+    fn ordinary_owner_keeps_six_endpoints_and_four_roles() {
+        let mut s = Socket::default();
+        assert_eq!(ENDS, 6);
+        assert_eq!(s.admit(4, 1), Err(-13));
+        assert!(!s.current(4, 1));
+        for fd in 16..22 {
+            assert!(code(call(&mut s, MANAGER, 1, fd, b"", 0)) > 0);
+        }
+        assert_eq!(code(call(&mut s, MANAGER, 1, 22, b"", 0)), -24);
+    }
+    #[test]
+    #[cfg(native_desktop_visible)]
+    fn visible_terminals_have_only_their_x11_streams() {
+        let mut s = Socket::default();
+        s.exec();
+        assert_eq!(code(call(&mut s, TERMINAL_A, 1, 16, b"", 0)), -13);
+        assert_eq!(s.admit(TERMINAL_A, 0), Err(-13));
+        assert_eq!(s.admit(TERMINAL_A, 41), Ok(()));
+        assert_eq!(s.admit(TERMINAL_B, 42), Ok(()));
+        assert!(!s.current(TERMINAL_A, 42));
+        assert!(s.current(TERMINAL_B, 42));
+        assert_eq!(s.admit(ROLES, 43), Err(-13));
+        for role in [TERMINAL_A, TERMINAL_B] {
+            let terminal = socket(&mut s, role);
+            for path in [b"/tmp/f".as_slice(), b"/tmp/other"] {
+                for op in [2, 4, 14, 15, 16] {
+                    assert_eq!(
+                        code(call(&mut s, role, op, terminal, path, path.len())),
+                        -13
+                    );
+                }
+            }
+            for op in [2, 15, 16] {
+                assert_eq!(code(call(&mut s, role, op, terminal, b"/tmp/X0", 7)), -13);
+            }
+            assert_eq!(code(call(&mut s, role, 14, 0, b"/tmp/X0", 7)), -2);
+            let other = socket(&mut s, role);
+            assert_eq!(
+                code(call(&mut s, role, 11, terminal, b"", other as usize)),
+                -13
+            );
+        }
+    }
+    #[test]
+    #[cfg(native_desktop_visible)]
+    fn visible_four_connections_fit_together_and_retire_independently() {
+        let mut s = Socket::default();
+        s.exec();
+        for role in X_SERVER..ROLES {
+            assert_eq!(s.admit(role, 100 + role as u64), Ok(()));
+        }
+        let x_listener = socket(&mut s, X_SERVER);
+        assert_eq!(
+            code(call(&mut s, X_SERVER, 2, x_listener, b"/tmp/X0", 7)),
+            0
+        );
+        assert_eq!(code(call(&mut s, X_SERVER, 3, x_listener, b"", 2)), 0);
+        let module_listener = socket(&mut s, MODULE);
+        assert_eq!(
+            code(call(&mut s, MODULE, 2, module_listener, b"/tmp/f", 6)),
+            0
+        );
+        assert_eq!(code(call(&mut s, MODULE, 3, module_listener, b"", 1)), 0);
+        let manager = socket(&mut s, MANAGER);
+        assert_eq!(code(call(&mut s, MANAGER, 4, manager, b"/tmp/X0", 7)), 0);
+        let wm_peer = code(call(&mut s, X_SERVER, 5, x_listener, b"", 17)) as u32;
+        let go = socket(&mut s, GO_CLIENT);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 4, go, b"/tmp/f", 6)), 0);
+        let go_peer = code(call(&mut s, MODULE, 5, module_listener, b"", 17)) as u32;
+        let first = socket(&mut s, TERMINAL_A);
+        assert_eq!(code(call(&mut s, TERMINAL_A, 4, first, b"/tmp/X0", 7)), 0);
+        let second = socket(&mut s, TERMINAL_B);
+        assert_eq!(code(call(&mut s, TERMINAL_B, 4, second, b"/tmp/X0", 7)), 0);
+        let first_peer = code(call(&mut s, X_SERVER, 5, x_listener, b"", 18)) as u32;
+        let second_peer = code(call(&mut s, X_SERVER, 5, x_listener, b"", 19)) as u32;
+        assert_eq!(s.ends.iter().filter(|e| e.state != FREE).count(), 10);
+        assert_eq!(code(call(&mut s, TERMINAL_A, 6, second, b"x", 1)), -9);
+        assert_eq!(code(call(&mut s, TERMINAL_B, 6, first, b"x", 1)), -9);
+        assert_eq!(code(call(&mut s, TERMINAL_A, 1, 17, b"", 0)), -24);
+        for (role, writer, reader_role, reader, bytes) in [
+            (MANAGER, manager, X_SERVER, wm_peer, b"manager".as_slice()),
+            (GO_CLIENT, go, MODULE, go_peer, b"query".as_slice()),
+            (TERMINAL_A, first, X_SERVER, first_peer, b"first".as_slice()),
+            (
+                TERMINAL_B,
+                second,
+                X_SERVER,
+                second_peer,
+                b"second".as_slice(),
+            ),
+        ] {
+            assert_eq!(
+                code(call(&mut s, role, 6, writer, bytes, bytes.len())),
+                bytes.len() as i32
+            );
+            assert_eq!(code(call(&mut s, TERMINAL_B, 7, reader, b"", 16)), -9);
+            let reply = call(&mut s, reader_role, 7, reader, b"", 16);
+            assert_eq!(code(reply), bytes.len() as i32);
+            assert_eq!(&reply[16..16 + bytes.len()], bytes);
+        }
+        for byte in [1, 2] {
+            assert_eq!(
+                code(call(&mut s, X_SERVER, 6, first_peer, &[byte; 16], 16)),
+                16
+            );
+        }
+        assert_eq!(code(call(&mut s, TERMINAL_A, 17, first, b"", 0)), 16);
+        assert_eq!(code(call(&mut s, X_SERVER, 9, first_peer, b"", 0)) & 4, 0);
+        assert_eq!(code(call(&mut s, X_SERVER, 6, first_peer, b"x", 1)), -11);
+        for byte in [1, 2] {
+            assert_eq!(
+                &call(&mut s, TERMINAL_A, 7, first, b"", 16)[16..],
+                &[byte; 16]
+            );
+        }
+        assert_eq!(code(call(&mut s, X_SERVER, 9, first_peer, b"", 0)) & 4, 4);
+        s.retire(TERMINAL_A);
+        assert!(!s.current(TERMINAL_A, 104));
+        assert_eq!(s.admit(TERMINAL_A, 204), Err(-13));
+        assert_eq!(code(call(&mut s, TERMINAL_A, 9, first, b"", 0)), -13);
+        assert_eq!(code(call(&mut s, X_SERVER, 9, first_peer, b"", 0)), 17);
+        assert_eq!(code(call(&mut s, X_SERVER, 8, first_peer, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, TERMINAL_B, 6, second, b"live", 4)), 4);
+        assert_eq!(
+            &call(&mut s, X_SERVER, 7, second_peer, b"", 16)[16..20],
+            b"live"
+        );
+        assert_eq!(code(call(&mut s, MANAGER, 6, manager, b"wm", 2)), 2);
+        for role in 0..ROLES {
+            s.retire(role);
+        }
+        assert!(
+            s.ends
+                .iter()
+                .all(|e| e.state == FREE && e.bytes == [0; CAPACITY])
+        );
+    }
+    #[test]
     fn authenticated_roles_cannot_cross_services_or_inherit_x11() {
         let mut s = Socket::default();
         assert_eq!(s.admit(X_SERVER, 0), Err(-13));
@@ -514,6 +696,7 @@ mod tests {
         assert_eq!(code(call(&mut s, MODULE, 3, module, b"", 1)), 0);
         assert_eq!(code(call(&mut s, GO_CLIENT, 4, go, b"/tmp/f", 6)), 0);
         let command = code(call(&mut s, MODULE, 5, module, b"", 17)) as u32;
+        #[cfg(not(native_desktop_visible))]
         assert_eq!(code(call(&mut s, GO_CLIENT, 1, 17, b"", 0)), -24);
         assert_eq!(code(call(&mut s, GO_CLIENT, 6, go, b"query", 5)), 5);
         assert_eq!(code(call(&mut s, X_SERVER, 17, command, b"", 0)), -9);
@@ -531,7 +714,11 @@ mod tests {
         for role in [X_SERVER, MODULE, MANAGER] {
             s.retire(role);
         }
-        assert!(s.ends.iter().all(|e| e.state == FREE && e.bytes == [0; 16]));
+        assert!(
+            s.ends
+                .iter()
+                .all(|e| e.state == FREE && e.bytes == [0; CAPACITY])
+        );
     }
     #[test]
     fn session_instances_do_not_share_names_or_queued_bytes() {

@@ -33,14 +33,41 @@ zig build kernel-check -j2 -Dsmp=false -Dnative-c-image="$image" \
 
 The kernel validates the complete boot memory map and collects page-aligned
 usable ranges above 1 MiB, including fragmented memory above 4 GiB. The
-supervisor reserves 128 contiguous pages, and the engine reserves 8,192 pages
-across the usable ranges. Half the remaining pages are retained as system
+supervisor reserves 128 contiguous pages. The ordinary desktop probe
+reserves 8,192 engine pages across the usable ranges. The installed desktop
+sizes the filesystem service from the remaining usable pages as shown below. Half the remaining pages are retained as system
 headroom. Application frames, ledgers and page tables share the other half.
 The former fixed 40,960-frame application ceiling no longer applies. The
 supervisor mappings and metadata share an architectural 512 GiB virtual window.
 Application capacity is derived from usable RAM and ranges from 7 to 126
 processes. Slots 0 and 6 remain reserved for the engine and supervisor.
 Applications share the pool, with no guaranteed per-slot share. The host loader fixture uses 45,500 frames.
+
+The installed profile uses these thresholds after the supervisor reservation.
+They allow for boot files, firmware and reserved regions below nominal RAM.
+The package writer and cold reader use the same rule.
+
+| Usable memory | Engine budget, including its image |
+| --- | --- |
+| Below 384 MiB | 32 MiB |
+| 384 MiB to below 3 GiB | 64 MiB |
+| 3 GiB to below 6 GiB | 128 MiB |
+| 6 GiB to below 12 GiB | 256 MiB |
+| 12 GiB and above | 512 MiB |
+
+Above 32 MiB the engine uses a separate supervisor-only alias starting
+64 MiB into the backing window. Its ledger, alias leaves and user tables
+follow the application leaves in the charged metadata region. The engine
+retains exclusive scatter frames. A mapping scan uses a 1 KiB bitmap per
+window and carries free runs across windows.
+
+The sizing target is 16 GiB, eight virtual CPUs, 2560 × 1440, sixteen
+terminals, an editor and concurrent builds. With 15.5 GiB of usable memory
+the host planner assigns 512 MiB to the engine, 126 process slots, about
+3.35 GiB to shared application frames and 4.15 GiB to mapping structures
+and metadata. It leaves 7.5 GiB outside those pools. These figures describe
+reservation arithmetic. Workload throughput, CPU scaling and interactive
+capacity still need guest measurements.
 
 Admission still requires a file of at most 5 MiB, at most 1,280 startup
 pages including stack and load segments within `[0x200000, 0x800000)`.
@@ -138,8 +165,8 @@ supervisor copy request with destination zero selects a free application slot.
 The source must be frozen with its current token, and
 each child needs a fresh channel pair. Reclaimed slots can be reused with a new
 generation. Exhausted generations are refused. The existing module image `0xc002` remains available.
-The manager starts on display `:0` with a module path and a StartFunction
-for FvwmMFL. The module receives its path, write FD, read FD, `none`,
+The loader fixture starts the manager on display `:0` with a module path
+and a StartFunction for FvwmMFL. The module receives its path, write FD, read FD, `none`,
 window and context in lowercase hexadecimal. The integrated test uses
 `6 3 none 0 8` after the path. Only those two pipe ends may survive exec in the pipe table. A console
 would require a separate inheritance decision.
@@ -457,3 +484,491 @@ describes descriptor admission, socket limits and the closed exec request.
 The joint check uses real module frames with a headless manager peer.
 Display-dependent commands, wider client access, persistent socket nodes
 and installed graphical qualification with Go and X.Org remain open.
+
+## Four installed programs for #246
+
+This build-only path selects an installed descriptor ABI separately from the
+two-image IPC check. The trusted build inputs are an Origins manifest and
+a payload receipt with independently reviewed SHA-256 digests. The manifest
+uses the desktop development schema with launch_abi set to
+`aether-installed-af-unix-v1`. The receipt binds every payload to that
+manifest. Keep the source notices and dependency records in the staged root.
+The staging tool invokes pkg-mgr registration and verification without
+activating anything.
+
+| Program | Package path | File in the private test pool | Slot |
+| --- | --- | --- | --- |
+| FVWM | usr/local/bin/fvwm3 | fvwm3 | 1 |
+| FvwmMFL | usr/local/libexec/fvwm3/1.1.6/FvwmMFL | FvwmMFL | 2 |
+| X.Org | usr/libexec/aether/Xvfb | Xvfb | 3 |
+| Go command client | usr/libexec/aether/go-command-client | go-command-client | 4 |
+
+### Rebuild the installed package inputs
+
+Use the local [Origins #26](https://github.com/gonz0w/Aether-origins/issues/26)
+selection `packages/inputs/aether-desktop-installed.json`, the guarded SDK,
+the source archives reviewed there and a fresh output directory. No build
+uses a sibling checkout implicitly. Build the libraries, rendering dependencies
+and keymap as described in the [X.Org recipe](../userland/experiments/x11/README.md).
+From the system root build the installed descriptor archive.
+
+```sh
+mkdir -p zig-out/installed
+python3 -B userland/experiments/filesystem-service/desktop-service.py \
+  --sdk "$SDK" --output zig-out/installed/descriptor.a
+```
+
+Check the archive against
+`b3045914e07fe8a014cee7c0c9cfdbe4d6450a423c89f26f0cadaa1206a2e0a8`.
+Follow the installed X.Org recipe to seal the local inputs and link Xvfb.
+Build the [Go helper](../userland/experiments/go-runtime/installed/README.md)
+with the same selected compiler archive used for its license. The helper
+performs a finite read-only exchange and exits. The server has an embedded
+keymap and listens only on the session's X11 endpoint.
+
+Supply absolute physical paths. PAIR is Desktop #52's installed client candidate
+directory containing stage, cJSON-LICENSE.txt and compiler-rt-LICENSE.TXT. LICENSES is the
+matching client overlay's sysroot/usr/share/licenses directory. The overlay
+tree digest in that build receipt is
+`491ce492e97ca3e2b697bb151958190eb090827517660350a8505e09a6378411`.
+BUNDLE must be absent. The collector checks each input against the reviewed
+receipt before writing any payload. It reads named regular notice members
+without unpacking the source trees.
+
+```sh
+ORIGINS_SHA=626066d5f9cdeca1e06aa22f2321d42ef7aa05455fd89f090ef7cf0b5af0c9bd
+RECEIPT=pkg-mgr/fixtures/desktop-development/installed.json
+RECEIPT_SHA=b632962ee5fadda8a0ed811641e98185a0837c99f53fbf1aba569487cf36cda7
+python3 -B pkg-mgr/fixtures/desktop-development/bundle.py \
+  --receipt-sha256 "$RECEIPT_SHA" --manifest "$ORIGINS_MANIFEST" \
+  --xserver userland/build/xvfb-installed/Xvfb.elf \
+  --go zig-out/installed/go-command-client --pair "$PAIR" --licenses "$LICENSES" \
+  --sdk "$SDK" --x11 "$X11_ARCHIVES" --compiler "$GO_ARCHIVE" --bundle "$BUNDLE"
+```
+
+The [Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52)
+pair uses the installed X11 alias and FIONREAD adapter. Build the client
+overlay with this tree's XCB recipe. FVWM opens display :0 through Xlib
+and libxcb. The Unix opener initializes the entire address before connect
+so the adapter can retain strict padding checks. Package admission alone
+does not verify the live X11 exchange or shutdown.
+
+### Stage and prepare
+
+Run from the system root. Supply a new private pkg-mgr root, a fresh
+preparation directory and the existing pinned OpenZFS build dependencies.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-development.py \
+  --manifest "$ORIGINS_MANIFEST" --manifest-sha256 "$ORIGINS_SHA" \
+  --payload-receipt "$RECEIPT" --payload-sha256 "$RECEIPT_SHA" \
+  --bundle "$BUNDLE" --root "$PKG_ROOT"
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --joint --desktop-prefix "$PKG_ROOT" --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Preparation reconstructs the package records using the current pkg-mgr
+recipe and the two reviewed pins. It compares the original staging tree
+against that reconstruction before capturing the four AEDSK002 images.
+A pending replacement, changed recipe, changed dependency, extra record or
+unlisted payload stops the build. The package profile requires a fresh
+writer and cold verifier. Supplying an external writer is refused.
+
+### Installed OpenZFS layout
+
+The isolated desktop pool stores the four executables at the package paths
+above and the notices under `/usr/share/licenses`. The dataset also carries
+`/var/db/pkg-mgr/state/world`, the four v2 records in
+`/var/db/pkg-mgr/state/packages` and the manifests, dependencies, build
+records, origins, receipt and result in `/var/db/pkg-mgr/desktop-evidence`.
+There is one file per installed path. The staged directory structure and
+fixture marker stay on the host. The current selection has 146 files and
+66 directories. Directory creation keeps the existing single-user owner
+1000 and mode 0700. Program modes are 0755, notices 0644 and records 0600.
+
+Only the seed engine contains compressed payloads. Use Python 3.14 with
+zstd 1.5.7 for this build. A 320 KiB output region and 192 KiB static
+OpenZFS decoder workspace share the original 512 KiB seed buffer. Identical
+chunks share compressed storage. Each namespace and write operation retires
+before buffer reuse. The writer creates the result record last. Neither
+that record alone nor a partial tree admits a session. A failed seed needs
+a fresh private fixture. In-place repair and upgrade are outside this profile.
+
+The filesystem service checks the tree before its AF07 handoff on both
+seed and cold import. The cold table has only component names, parent
+indices, metadata, file sizes and digests. Checks cover parent and link
+counts, directory membership, UID/GID, ACLs, modes and SHA-256, including
+zero-length files. The four existing single-component launcher queries
+resolve through the verified parents. A competing flat file fails import.
+Sys-init still streams and checks the selected executable hashes separately.
+
+To verify a private extracted desktop tree on the host, use the following
+command with the reviewed pins. It requires no staging directory, never
+mounts a disk and does not modify the tree. See [pkg-mgr package
+state](../pkg-mgr/docs/PACKAGE-STATE.md#installed-desktop-verification).
+The original AF07 pair and the installed four-program selection have
+different engine identities. The latter still needs guest boot, export,
+reimport and live service evidence. Native package queries and changes to
+the installed state remain separate work.
+
+```sh
+python3 -B pkg-mgr/tools/desktop-snapshot.py --installed "$EXTRACTED_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+python3 -B -m unittest discover -s tests -p test_desktop_package_tree.py
+```
+
+For a package-only candidate, use the same staged pkg-mgr root and pins
+as the installed selection. Preparation builds both engines from one capture.
+It excludes a prebuilt writer and cannot be combined with `--joint`.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" --deps "$DEPS" \
+  --package-check --desktop-prefix "$STAGED_PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA" "$RECEIPT_SHA"
+```
+
+Both package engines specialize the generated AF07 runtime after verifying
+the instrumented v3 backend hash. The engine accepts 8,192, 16,384, 32,768,
+65,536 or 131,072 pages with the same 82 thread slots. The 128-page role
+retains two slots. Other counts and failed queries are rejected. Compare
+the original and selected `runtime_admission` hashes in both build receipts.
+The archived runtime and desktop application thread path stay unchanged.
+
+Review both candidate manifests, the writer and reader hashes, supervisor
+hashes, package identities and pristine media before separately authorizing
+`python3 -B tests/check_desktop_vm.py --boot-pool "$NEW_DIR" --sha256 "$PAIR_SHA"`.
+Only the `package-seed` guest uses `-Dnative-desktop-package-seed=true`
+with the installed probe. Its ceiling is 1,500 seconds and 150,000 ticks.
+The cold reader and other installed roles retain 180 seconds and 18,000 ticks.
+For package-seed, package-cold and services, both wall and monotonic time
+must stay below the role limit from attempt creation through QEMU stop
+and final serial validation. The result records both elapsed times in
+nanoseconds. A late marker cannot authorize a cold boot.
+For the visible six-program seed only, a nonempty regular file of at most
+128 KiB fits one record. The writer decodes it before assignment and reserves
+the new object's data in the create transaction. It sets the size, stages the
+bytes and waits for that transaction to sync. After close and eviction it
+retires the exact byte count once. An error stops the seed without replay.
+Directories, empty files, larger files and the four-program profile retain
+separate namespace and chunk retirement. No transaction spans files.
+Slot zero reports
+one advisory observation per 32 completed entries (byte 1 through 15)
+and byte 255 for the final entry, at most 16 observations. These cannot
+satisfy the supervisor checks. The seed supervisor must report
+216 and 217, a clean filesystem exit, then 218 and one reclaim. The stopped
+disk hash must still match at handoff. The cold reader must verify the tree
+without the writer chunks, check all four file lookups and report 219 and
+220, a clean filesystem exit, then 221 and one reclaim. Each guest must halt
+and report the block pass marker. Any attempted boot consumes the pair.
+Neither guest starts a desktop process. Live service evidence remains separate.
+
+### Package seed entropy failures
+
+For the installed package writer only, the first slot 0 mapping refusal
+due to exhaustion prints one bounded serial row before returning ENOMEM.
+
+```text
+NATIVE SEED MMAP v=1 slot=0 bytes=N backing_free=B records_free=R cause=C
+```
+
+N is the requested byte count. B and R count uncommitted 4 KiB backing
+pages and ledger slots at refusal. C is `quota` for insufficient records,
+`arena` for no contiguous virtual run despite sufficient records, or
+`tables` for a failed leaf table reservation. This describes the first
+refusal only. Correlate it with later allocation errors and the export
+result. The row conveys no addresses and cannot authorize reuse of media.
+Run `python3 -B tests/test_native_mmap_diagnostic.py` from the system root.
+
+The installed desktop filesystem engine uses the
+[renewable service grant](NATIVE-ENTROPY.md#installed-desktop-filesystem-service).
+Only this writer adds two observations to failure site 29. A failed draw
+still terminates the filesystem process with exit 125. No retry or substitute
+data is allowed. The writer and cold reader each start with 4,096 bytes,
+including the eight-byte initialization draw. Each delivered kernel tick
+restores up to 256 bytes within that burst limit. Each draw requests 1 to
+256 bytes.
+
+For a failure during creation, read the slot 0, generation 1 observations
+in order. After any progress markers, three consecutive eight-byte records
+carry site 29, the cause, and the requested chunk length minus one. Thus
+`29 28 255` identifies an exhausted grant on a 256-byte request. The count
+is the size of the failed draw, not the total file size or remaining quota.
+The host reports a specific cause only with an intact sequence and the
+matching terminal exit. A lone 29 cannot establish exhaustion.
+
+| Cause | Meaning |
+| --- | --- |
+| 9, 13 | Closed grant, access denied |
+| 14, 22 | Invalid destination, invalid request |
+| 28 | Insufficient credit for this draw |
+| 0, 1, 2 | Zero, short or oversized completion |
+| 255 | Other negative result |
+
+The diagnostic carries no entropy bytes, pointers or selectors. Successful
+draws add no observations. Keep the cold reader and ordinary AF07 builds
+on their original failure path. For focused host checks run the package
+tree test above and `python3 -B -m unittest discover -s tests -p test_desktop_pool.py`.
+The [original 4 KiB lifetime trial](https://github.com/gonz0w/Aether/issues/451#issuecomment-8005149950)
+reported `29 28 3` on a four-byte draw. The host fixture supplies controlled
+trap results. A fresh reviewed pair must verify the new policy in the guest.
+
+Diskless programs under aether-development
+have a different startup and transport contract. With both pins, `--joint` selects
+a package seed and a headless services boot. Both must export.
+After setup and the first X11 reply, the generation-one slot 4 Go client
+must exit zero after its four replies. Sys-init then enters one 15-second
+drain within the 180-second cold limit. It stops FVWM first, then FvwmMFL
+and Xvfb (kind 3, detail 143). These are controlled stops, distinct from
+application Quit or EOF. It reclaims the module, server, client and manager
+in that order. AF07 must export and exit zero before the fifth reclaim,
+init halt and block pass. Only after QEMU is reaped and the stopped media
+is checked does the harness write the cold export receipt.
+This does not exercise the visible seat.
+
+Sys-init validates file size and SHA-256 while streaming each program from
+the held filesystem connection. Only a verified image may seal. The Owner
+revokes each staging grant after its launch attempt. The supervisor uses
+paired launch 0x23002 with RDX zero for ordinary placement. On the installed
+profile only, 3 or 4 selects an unused first-generation service slot while
+the first manager is live. The manager PID is the session parent reported
+by getppid. Sys-init retains termination and cleanup responsibility. These
+services get fresh channels and empty descriptor maps. They cannot acquire
+the fork factory, access FILE operations or inherit manager pipes.
+
+The manager waits for its startup record while Xvfb starts with display :0.
+Sys-init releases the manager when the authenticated server listens on
+/tmp/X0. The installed manager's SetRCDefaults starts FvwmMFL once
+using its compiled module directory. Sys-init keeps the ModulePath command
+to avoid a startup-file search and omits the redundant StartFunction.
+Desktop #52 resolves only the packaged module without access(X_OK).
+FVWM passes two pipe ends to its copied child in slot 2. The Owner
+verifies the installed module image before replacement. FvwmMFL uses
+the exact session endpoint and poll without the headless probe's signal
+pair, keeping both services within six endpoints. Once it commits and listens
+on /tmp/f, sys-init starts the Go command client. A socket path never grants
+membership. Failure during startup retires admission and retains outstanding
+native cleanup obligations. The limits remain 65,536 code bytes, 4,096
+runtime bytes and 65,528 usable stack bytes. Check every final link.
+
+For focused checks, pass the same four image paths to both tools. Use
+`--desktop-manager`, `--desktop-module`, `--desktop-xserver` and
+`--desktop-goclient` with `sys-init/scripts/check-desktop-program.py` and
+`sys-init/scripts/measure-desktop-owner.py`. Add `--desktop-entry joint` to
+the measurement only. These direct paths are test inputs. Only the package
+command above selects the installed build. Run the following host controls.
+
+```sh
+python3 -B -m unittest discover -s pkg-mgr/tests -p desktop_development_test.py
+python3 -B -m unittest discover -s tests -p test_desktop_seed.py
+python3 -B -m unittest discover -s tests -p test_desktop_pool.py
+```
+
+### Visible session preparation (#246 and #249)
+
+The installed four-program profile remains the headless control. To check a
+different producer build, pass an independently pinned `--payload-receipt`
+to the fixture bundle command with its matching `--receipt-sha256`. The
+receipt still binds the Origins manifest and every staged file. This changes
+neither the installed selection nor its launch authority.
+
+See [the X11 checks](../userland/experiments/x11/README.md#installed-display-and-terminal-host-checks-249-246)
+for the separate seat and terminal builds. The filesystem owner keeps serial
+recovery and two independent foreground shells. The Rust seat alone needs
+the framebuffer and input grant. The mapping and PTY tests exercise models
+outside the running kernel. A visible boot still needs an installed Origins
+selection and pkg-mgr receipt for the additional programs, a separate session
+owner, kernel admission and revocation, and a reviewed guest check for both
+windows, shell input, recovery and cold export. The four-program fixture
+cannot provide that evidence.
+
+### Visible session launch input
+
+[Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns
+the visible FVWM arguments. [Origins #53](https://github.com/gonz0w/Aether-origins/issues/53)
+pins the input in the separate installed visible selection. Use the bundle
+command above with the visible manifest and matching receipt digest, adding
+`--payload-receipt pkg-mgr/fixtures/desktop-development/installed-visible.json`,
+`--display "$DISPLAY_ELF"` and `--terminal "$TERMINAL_ELF"`. The fixture reads
+the argument file beside the Origins manifest under `installed/`. Stage the
+bundle with pkg-mgr using the same manifest, receipt and both digests.
+
+Run the following host check from the Aether root with the resulting private
+package root and a fresh record path.
+
+```sh
+python3 -B sys-init/scripts/check-desktop-program.py --visible-root "$PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256" --record "$RECORD"
+```
+
+The check captures both the six binaries and the manager's mode 0644
+argument file from verified package state. Sys-init encodes the seven literal
+arguments into the kernel's 512-byte record. No shell parses the file.
+Desktop can check the exported record independently. The original headless
+selection keeps its five arguments.
+Aether owns the native session and device handoff. Aether-dist tracks
+release assembly in DIST-051.
+
+### Visible AF09 provider preflight
+
+The visible check also runs the AF09 client and service with a modeled
+dataset populated from the same six images. It compiles the native crate
+list with the production warning and unsafe-code restrictions. The
+filesystem bridge owns the digest calls. Policy checks the complete digest
+and exact length before making any role available.
+
+For the guarded development pool, use the pinned inputs from the
+[R1 source build](../sys-init/docs/R1-ZSH-SOURCE.md). Set `work` to that
+build's input directory and `NEW_DIR` to a fresh path under `userland/build`.
+
+```sh
+python3 -B scripts/r1_openzfs_engine.py development --work "$NEW_DIR" \
+  --support "$work/support" --sdk "$work/sdk/stage/usr" \
+  --runtime "$work/runtime" --toolchain "$work/tools.json" \
+  --visible-root "$PKG_ROOT" --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256"
+```
+
+Compare `visible-roles.bin` with the reviewed AEDSK003 record and the
+snapshot digest in `engine.json` with the seed selection. The engine contains
+the size and digest pins. It must read the executables from the cold pool.
+A successful link leaves the pool import, session handoff and export checks
+open. See the [AF09 contract](../userland/experiments/filesystem-service/DEVELOPMENT-ENGINE.md).
+
+For the visible serial owner, use the base development profile with
+`--with-terminal --with-desktop --visible-roles`. The target build takes the
+bytecount ELF as `--probe` and writes the SHA-256 of the complete pkg-mgr
+development bundle to `development.sha256`. For the matching
+`--runtime-host-tests` invocation, pass that raw 32-byte file as `--probe`.
+If the build directory has been retired, decode the matching native receipt's
+`reference_sha256` from hex into a fresh scratch file. These controls cover
+the serial supervisor, including failed handoff cleanup, without booting a VM.
+
+For this visible profile alone, retain the raw grep/cut receipt digest and
+generated Toybox config digest for audit. pkg-mgr verifies both recorded config
+hashes against the build's `.config` before hashing the bytes following its
+generated date line. In the packaged fit record, `@visible-fit@` represents
+the verified scratch directory in command paths and provider flags. Command
+order, arguments, config settings and executable digests remain bound.
+Other profiles continue to hash the original receipt.
+
+The private 512 MiB visible profile requires at least 384 MiB of usable RAM
+after the boot supervisor allowance. Its serial owner reserves 88 MiB first.
+AF09 takes the first 16,384 pages, matching the installed writer's 64 MiB
+budget. Nine 640-page process slots and the 208-page supervisor follow.
+The remaining 176 pages stay unassigned. The peer excludes this entire range
+and receives no filesystem engine. Other serial profiles keep their old quotas.
+
+The builder verifies the pinned runtime and recompiles its original backend
+against the archived object before replacing only the local memory admission
+check. This AF09 runtime accepts exactly 16,384 pages and retains the 82-worker
+limit. The receipt binds both runtime archives and the selected object.
+Run `zig test kernel/desktop_vm_tests.zig --test-filter 'visible serial'`
+to check the old 26-page refusal, the new allocation, limits and disjointness.
+
+Both visible owners suppress routine clock parks, clock expirations and
+successful storage waits on UART. Nonzero storage statuses, process exits and
+cleanup records remain enabled. Each visible PTY master reports its first
+valid reply, first output and crossings of 12 and 64 bytes, coalescing
+simultaneous events. These eight rows at most contain no payload. The serial capture limit stays at 4 MiB.
+Check the emission guards with
+`python3 -B tests/test_native_zsh_terminfo_trace.py`.
+
+For #464 the filesystem supervisor can check the SIGINT disposition of
+each live graphical shell while enabling ISIG. Match the original launch
+handle, serial parent, unchanged image and live channels. This check cannot
+post a signal. Each shell emits at most one private UART mode marker on
+entry to the check and one ready marker after startup. Only a positive
+master byte count establishes delivery. On a graphical supervisor fault,
+detach all roots and release sparse process pages through the normal
+last-reference scrub. The visible peer has no engine in slot zero.
+
+Run `zig test kernel/native_desktop_console.zig` and
+`python3 -B -m unittest discover -s tests -p test_native_foreground_terminal.py -k actual_foreground_operation`
+for the slot, generation and nonposting controls.
+
+The visible AF09 build uses the locked LLVM objcopy with `--strip-debug`
+on the Zig digest object before linking. Its DWARF line table names a private
+cache path and key. The receipt identifies the linked object and both tools.
+Compare the linked object and the complete filesystem ELF across independent
+work directories before admitting the combined image.
+
+Only the visible package seed writer assigns the generated mutation provider
+the logical filename `/build/aether/desktop-seed/zpl-mutate.c`. The OpenZFS
+ACL assertion embeds this name. Keep its line number and compare complete
+writer and payload bytes across fresh roots before review.
+
+### Visible supervisor preflight
+
+The visible program check above includes both terminal startup records and
+the ten-endpoint socket tests. Only the host tests import Rust's standard
+library. Cross-link the separate graphical supervisor from the same staged
+selection, with a fresh output path under `userland/build`.
+
+```sh
+python3 -B sys-init/scripts/measure-desktop-owner.py --visible-root "$PKG_ROOT" \
+  --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256" --output "$NEW_DIR/peer.bin"
+```
+
+The supervisor receives no block, engine image or cleanup grant. It requests
+verified role pages from the serial supervisor. Check the reported six image
+identities against the provider and retain the existing limits of 65536 code
+bytes, 4096 resident bytes and 65528 usable stack bytes. A passing measurement
+does not establish live launch, PTY operation, reclamation or export.
+
+The visible peer handles timer interrupts while it owns the CPU. After
+committing each master request to the host supervisor, rotate the host run
+queue before resuming. This gives runnable shells a scheduling opportunity
+even if every timer tick lands on the peer. Upload and retirement replies
+keep their original scheduling. Run the focused boundary regression with
+`python3 -B -m unittest discover -s tests -p test_native_foreground_terminal.py -k actual_visible_exchange`.
+
+For #464, compare the ready tick with the first validated output callback.
+The private supervisor emits one 16-byte UART row per graphical root. In
+`P2W12 Q12 01234`, shell slot 2 requested 12 bytes, 12 entered its own
+queue and the supervisor observed host tick 1234 before the write. Match
+shells 2 and 3 to masters 5 and 7 respectively. Only a positive master
+reply confirms delivery. The trace contains no terminal text.
+
+### Visible input and supervisor progress
+
+For #464 the private QMP driver uses the exposed client strips at (200, 30)
+and (200, 208). The focus guard in `tests/desktop_vm/visible_focus.py`
+checks both overlapping frame edges for a visible bevel and an obscured
+opposite border, then matches the
+prompt at the active underline on the selected grid. Send the first letter
+alone. Require its echo and a one-cell cursor advance on that same row
+before sending the remaining text and Return. A previously echoed command
+or a pointer position alone cannot satisfy this check. The original cold
+deadline covers all input and rendering. Run
+`python3 -B -m unittest discover -s tests -p test_desktop_vm.py -k VisibleFocus`.
+
+The graphical supervisor yields after a productive scan so woken clients
+can use their replies before another sweep. It charges that yield to the
+same million-credit budget. Idle scans still park against the observation
+taken before scanning. The visible program check above covers both paths
+and refusal on exhaustion. A failed runtime retains the terminal UD2.
+For this supervisor only, RAX 0x50545946 identifies a failure with the
+signed error in RDI, remaining credits in RSI and current poll slot in RDX
+(zero outside the main poll). The kernel records those scalars at the fault
+without granting the graphical supervisor serial access.
+
+A visible status query and each completed or empty FIFO transfer return
+to the same peer context. They retain the active address space unless
+validation split a copy-on-write mapping on either page. Scheduling,
+cross-kernel transfers and all faults retain the normal root reload.
+Run `python3 -B -m unittest discover -s tests -p test_native_channel_copy.py`
+for the boundary and split cases.
+
+The visible supervisor uses its existing yield to report bounded X11
+event classes for FVWM and terminal slots 5 and 7. The hexadecimal masks
+use 01 for SetInputFocus, 02 and 04 for button press and release, 08 and
+10 for focus in and out, 20 for the first key press since focus and 40
+for exposure. The fragment count covers all successful peer channel
+transfers. Compare differences between rows on the peer tick clock.
+The PTY acceptance row is a separate master acknowledgment. Neither
+diagnostic includes key contents. Do not equate peer ticks with host
+ticks or the driver's elapsed seconds.
+
+Run the lower command while its prompt is already exposed, then raise
+the upper window for its command and exit. Check the surviving lower
+terminal before exiting it. Serial return restores changed terminal
+settings only. Wait for all reclaims and clean filesystem export.

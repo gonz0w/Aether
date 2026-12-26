@@ -54,9 +54,76 @@ def installed_index(base_install, source, pin, settings, record_pin, work):
     return identity
 
 
+VISIBLE_BACKEND = 'db7279e5db84b1c917bc3a65c3c722c304f140c63c4b871d749e786526377aa5'
+VISIBLE_ADMISSION = """    if ((long)op < 0 || r8 != 16384)
+        return ENOTSUP;
+    capacity = 82;"""
+
+
+def visible_runtime(work, runtime, sdk, tools, run):
+    """Specialize only the verified AF09 backend for its fixed 64 MiB grant."""
+    original = runtime / 'libaether_runtime.a'
+    source = runtime / 'overlays/backend.c'
+    old = """    if ((long)op < 0 || (r8 != 8192 && r8 != 128))
+        return ENOTSUP;
+    capacity = r8 == 8192 ? 82 : 2;"""
+    raw = source.read_bytes()
+    need(hashlib.sha256(raw).hexdigest() == VISIBLE_BACKEND and raw.count(old.encode()) == 1,
+         'AF09 runtime source or memory admission changed')
+    local = work / 'visible-runtime'
+    local.mkdir()
+    backend = local / 'backend.c'
+    obj = local / 'backend.o'
+    archive = local / original.name
+    ar = tools['ar']['path']
+    cc = [tools['clang']['path'], '--no-default-config', '--target=x86_64-linux-musl',
+          '--sysroot=' + str(local / 'empty-root'), '-std=c17', '-D_GNU_SOURCE', '-O2',
+          '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
+          '-fstack-protector-strong', '-nostdinc', '-DAETHER_LONG_WAITS',
+          '-Dhidden=__attribute__((__visibility__("hidden")))']
+    for part in ('src/include', 'src/internal', 'arch/x86_64', 'arch/generic'):
+        cc.extend(['-isystem', str(runtime / 'musl' / part)])
+    cc.extend(['-isystem', str(sdk / 'include'), '-I', str(FILESYSTEM.parent / 'native-service-runtime'),
+               '-c', str(backend), '-o', str(obj)])
+    archive.write_bytes(original.read_bytes())
+    need(sha(archive) == RUNTIME_SHA, 'visible runtime copy differs')
+    backend.write_bytes(raw)
+    run('visible-original', cc)
+    need(obj.read_bytes() == run('visible-member', [ar, 'p', str(archive), obj.name]),
+         'AF09 backend rebuild differs from pinned archive')
+    backend.write_bytes(raw.replace(old.encode(), VISIBLE_ADMISSION.encode()))
+    run('visible-backend', cc)
+    run('visible-archive', [ar, 'rcs', str(archive), str(obj)])
+    need(obj.read_bytes() == run('visible-selected', [ar, 'p', str(archive), obj.name]),
+         'AF09 runtime member replacement failed')
+    return local, dict(original=RUNTIME_SHA, source=VISIBLE_BACKEND, backend=sha(backend),
+                       object=sha(obj), archive=sha(archive), engine_pages=16384, workers=82)
+
+
+def visible_inputs(root, package_pins):
+    """Use the authenticated pkg-mgr snapshot and retain only executable pins."""
+    snapshot = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
+    files, images = snapshot['capture'](root.absolute(), *package_pins)
+    need(list(images) == ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal'],
+         'expected the six installed visible roles')
+    roles = bytearray(b'AEDSK003' + bytes(8))
+    for name, data in images.items():
+        need(0 < len(data) <= 5 * 1024 * 1024, 'visible program exceeds image limit')
+        roles.extend(name.encode('ascii').ljust(8, b'\0') + len(data).to_bytes(8, 'little')
+                     + hashlib.sha256(data).digest() + bytes(8))
+    return bytes(roles), snapshot['identity'](files)
+
+
 def build(args):
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
+    visible = getattr(args, 'visible_root', None)
+    package_pins = getattr(args, 'package_pins', None)
+    need((visible is None) == (package_pins is None) and
+         (visible is None or args.role == 'development'),
+         'visible selection requires development, a staged root and both pins')
+    if visible is not None:
+        role_bytes, tree_sha = visible_inputs(visible, package_pins)
     root_role = args.role in ('root-create', 'root-read')
     installed = args.role == 'installed'
     backing = getattr(args, 'installed_backing', None)
@@ -178,6 +245,8 @@ def build(args):
     required_tools = ('clang', 'lld', 'rustc', 'clippy-driver', 'nm', 'readelf')
     if installed:
         required_tools += ('zig', 'objdump', 'objcopy')
+    if visible is not None:
+        required_tools += ('zig', 'objcopy', 'ar')
     for name in required_tools:
         need(sha(Path(tools[name]['path'])) == tools[name]['sha256'], 'tool differs: ' + name)
     work.mkdir(mode=0o700)
@@ -198,6 +267,25 @@ def build(args):
         return run_tool(argv, environment, logs / (label + '.log'),
                         timeout=min(120, remaining), cwd=work)
 
+    visible_manifest = None
+    if visible is not None:
+        selected_runtime, runtime_record = visible_runtime(work, runtime, sdk, tools, run)
+        visible_manifest = work / 'visible-roles.bin'
+        visible_manifest.write_bytes(role_bytes)
+        digest_source = ROOT / 'sys-init/prototypes/native-filesystem-session/query_digest.zig'
+        digest_pin = sha(digest_source)
+        debug_object = work / 'visible-digest.debug.o'
+        digest_object = work / 'visible-digest.o'
+        run('visible-digest', [tools['zig']['path'], 'build-obj', str(digest_source),
+            '-target', 'x86_64-freestanding-none', '-mcpu=baseline-sse-sse2',
+            '-O', 'ReleaseSmall', '-fno-strip', '-fno-stack-check', '-fno-stack-protector',
+            '--cache-dir', str(work / 'zig-cache'), '--global-cache-dir', str(work / 'global-cache'),
+            '-femit-bin=' + str(debug_object)])
+        # Zig's DWARF line table includes the private global cache path and key.
+        # Preserve the symbol table, code, relocations and unwind information.
+        run('visible-strip-debug', [tools['objcopy']['path'], '--strip-debug',
+                                    str(debug_object), str(digest_object)])
+        digest_sha = sha(digest_object)
     resource = run('clang-resource', [tools['clang']['path'], '-print-resource-dir']).decode().strip()
     roots = dict(root=ROOT, work=work, support=support, zfs=support / ZFS, sdk=sdk,
                  runtime=runtime, clang_resource=Path(resource))
@@ -221,6 +309,14 @@ def build(args):
                        root_pool=root_role or installed, install=install and not installed, installed=installed)
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
+    if visible is not None:
+        links = [row[1] for row in actions if row[0] == 'ld.lld' and
+                 row[1][-2:] == ['-o', '@work/filesystem.elf']]
+        need(len(links) == 1, 'expected one final filesystem link')
+        member = '@runtime/libaether_runtime.a'
+        need(links[0].count(member) == 1, 'expected one pinned AF09 runtime archive')
+        links[0][links[0].index(member)] = str(selected_runtime / 'libaether_runtime.a')
+        links[0].insert(-2, str(digest_object))
     if root_role or installed:
         import root_image
         root_image.select(recipe, pool, leaf, install=install, settings=settings is not None, installed=installed)
@@ -245,6 +341,7 @@ def build(args):
                  import_role=import_role, import_inputs=import_files, removal=removal,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
+                 visible_manifest=visible_manifest,
                  development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
@@ -324,6 +421,15 @@ def build(args):
     if hash_role is not None or query_role is not None or import_role is not None:
         key = 'package_import' if import_role else 'package_query' if query_role else 'package_mawk' if mawk else 'package_hash'
         result[key] = frontend_record['home_engine_rust'][key]
+    if visible is not None:
+        need(sha(selected_runtime / 'libaether_runtime.a') == runtime_record['archive']
+             and sha(runtime / 'libaether_runtime.a') == RUNTIME_SHA
+             and sha(digest_source) == digest_pin and sha(digest_object) == digest_sha
+             and visible_manifest.read_bytes() == role_bytes, 'visible inputs changed during build')
+        result['visible'] = dict(runtime=runtime_record, origins=package_pins[0], receipt=package_pins[1],
+            snapshot=tree_sha, manifest=sha(visible_manifest), digest_source=digest_pin,
+            digest_object=digest_sha, zig=tools['zig']['sha256'],
+            objcopy=tools['objcopy']['sha256'])
     if development:
         result['development'] = frontend_record['home_engine_rust']['development']
     if installed:
@@ -345,6 +451,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate-musl', action='store_true', help='require the corrected compiler SDK')
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--visible-root', type=Path, help='verified visible pkg-mgr stage for development')
+    parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
     parser.add_argument('--removal-request', type=Path)
     parser.add_argument('--removal-request-sha256')
     parser.add_argument('--first-boot-settings', type=Path, help='private offline serial settings JSON file')

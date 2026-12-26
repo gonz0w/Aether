@@ -9,7 +9,9 @@
 #include "dix.h"
 #include "os.h"
 #include "mi.h"
+#ifndef AETHER_DISPLAY_SERVICE
 #include "../../../user/native-memory/adapter.h"
+#endif
 #include "devices-input.h"
 #ifdef AETHER_DISPLAY_SERVICE
 #include "display-producer.h"

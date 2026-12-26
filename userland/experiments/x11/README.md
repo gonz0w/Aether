@@ -90,6 +90,17 @@ needed upstream files, removes those files on completion or failure and refuses
 an occupied output directory. Allow at most 256 MiB for this owned build and
 its generated stage, with a 180-second command deadline.
 
+The recipe initializes the pathname socket address in the extracted
+libxcb 1.17.0 xcb_util.c. Its Unix opener passes the full structure to
+connect. Uninitialized bytes after the NUL fail the installed adapter's
+padding check before the Owner sees a request. The pinned source archive
+stays unchanged. Exercise the opener with nonzero stack fill and the
+real adapter using the following command from the system root.
+
+```sh
+python3 -B userland/experiments/x11/test_installed.py Installed.test_xcb_display_connect
+```
+
 The XCB configuration retains the upstream 16,384-byte output queue, uses poll
 and libc pthread synchronization, and disables XDMCP and abstract sockets.
 HAVE_SENDMSG is explicitly zero independently of DRI3. Inspect xcb-undefined.txt
@@ -560,3 +571,138 @@ both replies are settled and all returned allocations freed. The native
 link verifies both request/reply paths and application loader admission.
 Live extension acceptance and pixels still need the separately reviewed
 AENDSK01 guest. A library link alone supplies no server execution evidence.
+
+## Installed X.Org service for #246
+
+The installed build uses the authenticated filesystem Owner's AF_UNIX
+namespace and AEFDB001 startup record for slot 3. It receives the conventional
+X11 address through the checked /tmp/X0 alias. The pkg-mgr input uses
+usr/libexec/aether/Xvfb and launch_abi aether-installed-af-unix-v1.
+The service entry calls the installed desktop runtime initializer before
+entering dix_main. Memory allocation uses the installed runtime's checked
+mapping calls. The runtime provides monotonic clock reads and bounded sleeps.
+The pinned XKB keymap remains embedded and Xtrans directory creation is omitted
+because the session Owner creates and authorizes its private socket namespace.
+
+Build libraries, rendering dependencies and the keymap with the existing
+commands above. Build the service descriptor archive using
+userland/experiments/filesystem-service/desktop-service.py. Take its reviewed
+archive SHA-256 from the descriptor build receipt. From the system root, run
+these commands with absent output paths.
+
+```sh
+python3 -B userland/experiments/x11/installed.py \
+  --descriptor zig-out/installed/descriptor.a \
+  --descriptor-sha256 "$DESCRIPTOR_SHA256" --output "$NEW_MANIFEST"
+python3 -B userland/experiments/x11/server.py --inputs .deps/x11 \
+  --sdk ../native-current/sdk --installed-manifest "$NEW_MANIFEST" \
+  --installed-sha256 "$MANIFEST_SHA256"
+```
+
+The first command prints MANIFEST_SHA256. The build pins the external archive,
+descriptor and runtime source inputs, then compiles the installed runtime
+against the checked SDK. It produces userland/build/xvfb-installed/Xvfb.elf
+and source notices. No fixed-address diskless allocator, private clock token
+or diskless stream transport is linked. Keep the notices alongside the Origins
+package payload. The installed build and diskless flags cannot be combined.
+
+The installed Xtrans listener checks its new descriptor against
+`sysconf(_SC_OPEN_MAX)` before bind. Xvfb supplies 32 for this query to
+cover the existing socket range 16 through 31. Other queries go to libc.
+The target does not implement the rlimit calls used by musl for this query.
+
+The installed Xvfb runtime starts a reaper thread before opening the display.
+The kernel refuses a whole-process channel wait while that thread exists.
+For this server only, the descriptor client yields on EAGAIN during a
+32-byte control exchange and resumes at the current byte offset. Each
+direction keeps its 16,384-attempt limit. A failed yield, other transfer
+error or exhausted budget retires the channel without replaying the request.
+
+With the pinned Xtrans and xorgproto archives in .deps/x11, the installed
+host test below traces the Xtrans listener through the C adapter and Rust
+socket owner. It delays replies behind a yield and models the kernel's
+threaded wait refusal. Expect socket creation, ENOENT on the initial unlink,
+then successful bind and listen. Withhold the first reply to check that
+one request exhausts the budget without a second socket creation.
+
+For #415 the installed server emits bounded numeric observations on slot 3
+through the existing eight-byte observation path. The only permitted peer
+is the manager. No request bodies, paths or identifiers are reported.
+
+| Value | Server observation |
+| --- | --- |
+| 221 | Xtrans accepted the connection |
+| 222 | Authorization succeeded and setup output is about to start |
+| 223–225 | Confirmed writes cover the eight-byte prefix, half the body and the entire setup respectively |
+| 226 | First positive request read after setup |
+| 227 | First dispatch has opcode 98 and five words, consistent with Xlib probing BIG-REQUESTS |
+| 228–229 | Confirmed writes cover 16 then 32 bytes of the first reply |
+| 230–239 | Dispatch counts 2, 4, 8 and successive powers of two through 1024 |
+| 250 | Unexpected first request shape, stop |
+
+These marks measure server progress. They cannot establish client receipt
+alone. The services observer requires 221 through 229 in order before
+Go exit zero and the normal exit tick. Exercise the observer from the
+root with `python3 -B -m unittest discover -s tests -p test_desktop_pool.py -k services_require`.
+
+Only the installed Xvfb build classifies selected FatalError formats at
+AbortServer exit, after upstream cleanup. Codes 151 and 152 mean partial
+and missing listeners, 153 screen creation, 154 poll initialization,
+155 and 156 default text and cursor fonts, 157 and 158 event queue and
+store, 159 screen bookkeeping, 160 allocation, 161 core devices,
+162 XTest and 163 server client creation. Other aborts retain status 1.
+No formatted messages or arguments cross the service boundary.
+
+For the application admission check, copy the resulting ELF to
+zig-out/installed/Xvfb and run the following focused controls.
+
+```sh
+python3 -B -m unittest discover -s userland/experiments/x11 -p test_installed.py
+zig test --cache-dir zig-out/installed/x-cache \
+  --global-cache-dir zig-out/installed/x-global --dep native_elf \
+  -Mroot=userland/experiments/x11/installed-admission.zig \
+  -Mnative_elf=kernel/native_elf.zig
+```
+
+Link inspection requires the real installed descriptor startup, native I/O
+wrapper, Aether interrupt transport and no Linux syscall instruction, external
+imports or runtime relocations. These checks establish target artifact fit
+and build identity. Guest listener admission, real X11 exchange and session
+cleanup need the separately reviewed installed session experiment.
+
+### Installed display and terminal host checks (#249, #246)
+
+For the separate display producer, append `--display-service` to the installed
+server command above. Use the ordinary installed descriptor for Xvfb. This
+writes `userland/build/xvfb-installed-display/Xvfb.elf`. Leave out the
+development `--devices` and `--modules` switches. The producer exchanges
+frames and input with the Rust seat and has no direct device access.
+
+From the system root, use a fresh output directory D and the same SDK and
+X11 libraries as the server. The terminal requires its own descriptor archive.
+
+```sh
+X=userland/experiments/x11
+python3 -B userland/experiments/filesystem-service/desktop-service.py \
+  --sdk "$SDK" --terminal --output "$D/terminal.a"
+python3 -B "$X/terminal.py" --sdk "$SDK" --descriptor "$D/terminal.a" \
+  --output "$D/aether-terminal"
+rustc +1.98.0 --target=x86_64-unknown-none --edition=2024 -C opt-level=z \
+  -C panic=abort -C relocation-model=static -C lto=fat -C codegen-units=1 \
+  -C link-arg=-Tuser/native-init/sustained-worker.ld -C strip=symbols \
+  user/display/desktop.rs -o "$D/display.elf"
+clang -std=c11 -Wall -Wextra -Werror -c "$X/seat-test.c" -o "$D/seat.o"
+rustc +1.98.0 --edition=2024 --test --cfg x11_peer -C link-arg="$D/seat.o" \
+  user/display/desktop.rs -o "$D/seat-test"
+"$D/seat-test"
+zig test kernel/native_desktop_display.zig
+zig test kernel/native_desktop_console.zig
+```
+
+The host tests cover the C producer and Rust peer, generation checks,
+opposite mapping permissions, stale peer rejection and independent PTY
+input credit. The terminal uses the installed /tmp/X0 transport and accepts
+only its assigned first-generation startup identity and matching argv[0]
+(`aether-terminal` or `aether-terminal-2`). Neither terminal inherits
+descriptors. At 320 by 240 the windows overlap. Verify focus and raise on
+each, then close one and verify the survivor before checking serial recovery.

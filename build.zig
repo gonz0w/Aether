@@ -84,6 +84,12 @@ pub fn build(b: *std.Build) void {
     if (development_terminal and (!live or !native_fs_session or !native_fs_application_profile or installed != null or (development_make and !development_cc) or development_disk or choice_encoded != null or development_restart or release_artifact))
         @panic("foreground terminal requires the private base or compiler development profile");
     options.addOption(bool, "native_development_terminal", development_terminal);
+    const visible_owner = b.option([]const u8, "native-visible-owner", "Private measured graphical supervisor for the base development terminal");
+    if (visible_owner != null and (!development_terminal or !live or native_c_image == null or smp or
+        installed != null or development_make or development_disk or development_cc or
+        choice_encoded != null or development_restart or af09_diagnostic or release_artifact))
+        @panic("visible supervisor requires the private base development terminal");
+    options.addOption(bool, "native_visible_host", visible_owner != null);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
@@ -107,6 +113,7 @@ pub fn build(b: *std.Build) void {
         native_package_query or native_package_mawk or installed != null or live or release_artifact))
         @panic("desktop requires the isolated filesystem application profile");
     options.addOption(bool, "native_desktop", native_desktop);
+    if (visible_owner != null and native_desktop) @panic("visible host uses its separate graphical runtime");
     const vm_probe = b.option(bool, "native-desktop-vm-probe", "Diskless desktop memory probe") orelse false;
     if (vm_probe and !native_desktop) @panic("desktop VM probe requires the private desktop profile");
     options.addOption(bool, "native_desktop_vm_probe", vm_probe);
@@ -300,6 +307,10 @@ pub fn build(b: *std.Build) void {
     if (desktop_installed_probe and (!native_desktop or vm_probe or !service_zpl_budget or !native_session_lifecycle))
         @panic("installed desktop probe requires the private desktop ZPL session");
     options.addOption(bool, "native_desktop_installed_probe", desktop_installed_probe);
+    const desktop_package_seed = b.option(bool, "native-desktop-package-seed", "Private installed package writer only") orelse false;
+    if (desktop_package_seed and !desktop_installed_probe)
+        @panic("package seed requires the private installed desktop probe");
+    options.addOption(bool, "native_desktop_package_seed", desktop_package_seed);
     const service_lifetime = b.option(bool, "native-service-lifetime", "Separate private storage idle lifetime; AENBD005 owner ABI27") orelse false;
     if (service_lifetime and (!native_service_activation or !service_zpl_budget or release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or native_session_lifecycle)) @panic("storage lifetime requires the separate private activation writer closure");
     options.addOption(bool, "native_service_lifetime", service_lifetime);
@@ -460,6 +471,28 @@ pub fn build(b: *std.Build) void {
     });
     if (block_test == null and entropy_test == null and (backing_test == null or backing_alias)) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/protection.S"));
     if (smp) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/smp.S"));
+    if (visible_owner) |path| {
+        kernel.root_module.addAnonymousImport("peer.bin", .{ .root_source_file = .{ .cwd_relative = path } });
+        const peer = b.addObject(.{
+            .name = "visible-desktop",
+            .use_llvm = true,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("kernel/visible_peer.zig"),
+                .target = target,
+                .optimize = .Debug,
+                .strip = true,
+                .code_model = .kernel,
+                .red_zone = false,
+                .stack_check = false,
+                .stack_protector = false,
+                .single_threaded = false,
+                .pic = false,
+                .unwind_tables = .none,
+            }),
+        });
+        peer.root_module.addAnonymousImport("build_options", .{ .root_source_file = b.path("kernel/visible_options.zig") });
+        kernel.root_module.addObject(peer);
+    }
     kernel.root_module.addOptions("build_options", options);
     kernel.entry = .{ .symbol_name = "_start" };
     kernel.setLinkerScript(b.path("kernel/arch/x86_64/linker.ld"));

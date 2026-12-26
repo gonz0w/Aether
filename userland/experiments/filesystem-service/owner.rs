@@ -2,6 +2,11 @@
 //! Private userland filesystem policy, derived from the pinned readonly owner.
 //! No native bridge or client wire is selected by this module.
 #![no_std]
+#[cfg(all(fs_visible_roles, any(not(all(fs_development, fs_home_wire)), fs_installed_root, fs_development_make)))]
+compile_error!("visible roles require the base AF09 development provider");
+#[cfg(fs_visible_roles)]
+#[path = "visible-roles.rs"]
+mod visible_roles;
 #[cfg(all(
     fs_development_make,
     not(all(
@@ -250,6 +255,11 @@ impl Node {
 /// Trusted synchronous provider; borrows may not escape a call. Its Drop owns
 /// context cleanup. A future C bridge must preserve the SPA borrow through Drop.
 pub trait Backend {
+    /// Hash a generation already resolved by the private visible bootstrap.
+    #[cfg(fs_visible_roles)]
+    fn visible_digest(&mut self, _file: Node, _size: u64) -> Result<[u8; 32], Error> {
+        Err(Error::Unsupported)
+    }
     #[cfg(fs_package_import)]
     fn import_mutation(&mut self, _operation: ImportMutation<'_>, _utc: Utc)
         -> Result<Completion, Lost> { Err(Lost) }
@@ -381,6 +391,8 @@ pub struct Owner<B: Backend, C: Clock> {
     #[cfg(fs_namespace)]
     identity: Option<Identity>,
     backend: Option<B>,
+    #[cfg(fs_visible_roles)]
+    visible: Option<[Node; 6]>,
     #[cfg(fs_package_bytecount)]
     package_root: Option<Node>,
     #[cfg(all(fs_package_hash, not(fs_package_query)))]
@@ -423,6 +435,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             #[cfg(fs_namespace)]
             identity: None,
             backend: Some(backend),
+            #[cfg(fs_visible_roles)]
+            visible: None,
             #[cfg(fs_package_bytecount)]
             package_root: None,
             #[cfg(all(fs_package_hash, not(fs_package_query)))]

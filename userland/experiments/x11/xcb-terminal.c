@@ -1,0 +1,221 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+#include <poll.h>
+#include <stdint.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include "terminal-state.h"
+#include "terminal-font.h"
+#include <errno.h>
+#include <stdlib.h>
+#include <xcb/xcb.h>
+
+static struct terminal terminal;
+int aether_runtime_init(void);
+static long master(unsigned key, unsigned size, unsigned long *bytes,
+                   unsigned long *accepted)
+{
+    register unsigned long op __asm__("rax") = 0x2801a;
+    register unsigned long cap __asm__("rdi") = 0xf201;
+    register unsigned long input __asm__("rsi") = key;
+    register unsigned long data __asm__("rdx") = size;
+    register unsigned long ack __asm__("r8") = 0;
+    __asm__ __volatile__("int $0x81"
+                         : "+a"(op), "+D"(cap), "+S"(input), "+d"(data),
+                           "+r"(ack)
+                         :
+                         : "rcx", "r11", "memory");
+    *bytes = data;
+    *accepted = ack;
+    return (long)op;
+}
+static void rectangles(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc,
+                       uint32_t color, xcb_rectangle_t *r, unsigned n)
+{
+    if (!n)
+        return;
+    xcb_change_gc(c, gc, XCB_GC_FOREGROUND, &color);
+    xcb_poly_fill_rectangle(c, w, gc, n, r);
+}
+static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
+{
+    xcb_rectangle_t rect[128];
+    unsigned n = 0;
+    for (unsigned y = 0; y < terminal.rows; ++y)
+        for (unsigned x = 0; x < terminal.cols; ++x)
+            if (terminal.dirty[y][x]) {
+                rect[n++] = (xcb_rectangle_t){x * 6 + 2, y * 9 + 2, 6, 9};
+                if (n == 128) {
+                    rectangles(c, w, gc, 0x211e19, rect, n);
+                    n = 0;
+                }
+            }
+    rectangles(c, w, gc, 0x211e19, rect, n);
+    n = 0;
+    for (unsigned y = 0; y < terminal.rows; ++y)
+        for (unsigned x = 0; x < terminal.cols; ++x) {
+            if (!terminal.dirty[y][x])
+                continue;
+            terminal.dirty[y][x] = 0;
+            unsigned b = terminal.cells[y][x];
+            if (b < 32 || b > 126)
+                b = '?';
+            for (unsigned gy = 0; gy < 7; ++gy)
+                for (unsigned gx = 0; gx < 5; ++gx) {
+                    if (!(terminal_font[b - 32][gy] & (16 >> gx)))
+                        continue;
+                    rect[n++] =
+                        (xcb_rectangle_t){x * 6 + gx + 2, y * 9 + gy + 2, 1, 1};
+                    if (n == 128) {
+                        rectangles(c, w, gc, 0xe5dfd3, rect, n);
+                        n = 0;
+                    }
+                }
+        }
+    rectangles(c, w, gc, 0xe5dfd3, rect, n);
+    rect[0] = (xcb_rectangle_t){terminal.x * 6 + 2, terminal.y * 9 + 9, 5, 1};
+    rectangles(c, w, gc, 0xd9bf73, rect, 1);
+}
+static xcb_atom_t atom(xcb_connection_t *c, const char *name)
+{
+    xcb_intern_atom_reply_t *reply = xcb_intern_atom_reply(
+        c, xcb_intern_atom(c, 0, strlen(name), name), NULL);
+    if (!reply)
+        return XCB_NONE;
+    xcb_atom_t result = reply->atom;
+    free(reply);
+    return result;
+}
+int main(int argc, char **argv)
+{
+    if (argc != 1 || !argv || !argv[0] ||
+        (strcmp(argv[0], "aether-terminal") &&
+         strcmp(argv[0], "aether-terminal-2")))
+        return 123;
+    unsigned second = !strcmp(argv[0], "aether-terminal-2");
+    if (aether_runtime_init())
+        return 112;
+    /* The session owner admits a terminal only after X.Org is listening. */
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return 111;
+    struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/tmp/X0"};
+    if (connect(fd, (struct sockaddr *)&address, sizeof address))
+        return 113;
+    xcb_connection_t *c = xcb_connect_to_fd(fd, NULL);
+    if (!c || xcb_connection_has_error(c))
+        return 114;
+    xcb_screen_iterator_t roots = xcb_setup_roots_iterator(xcb_get_setup(c));
+    if (roots.rem != 1)
+        return 115;
+    const xcb_screen_t *s = roots.data;
+    xcb_window_t w = xcb_generate_id(c);
+    uint32_t attrs[] = {0x211e19, XCB_EVENT_MASK_EXPOSURE |
+                                      XCB_EVENT_MASK_KEY_PRESS |
+                                      XCB_EVENT_MASK_STRUCTURE_NOTIFY |
+                                      XCB_EVENT_MASK_FOCUS_CHANGE};
+    xcb_create_window(c, s->root_depth, w, s->root, second ? 28 : 4,
+                      second ? 40 : 4, 260, 160, 0,
+                      XCB_WINDOW_CLASS_INPUT_OUTPUT, s->root_visual,
+                      XCB_CW_BACK_PIXEL | XCB_CW_EVENT_MASK, attrs);
+    const char *title = second ? "Aether Terminal 2" : "Aether Terminal";
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_NAME,
+                        XCB_ATOM_STRING, 8, strlen(title), title);
+    xcb_atom_t protocols = atom(c, "WM_PROTOCOLS"),
+               close = atom(c, "WM_DELETE_WINDOW");
+    if (!protocols || !close)
+        return 116;
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, protocols, XCB_ATOM_ATOM,
+                        32, 1, &close);
+    xcb_gcontext_t gc = xcb_generate_id(c);
+    xcb_create_gc(c, gc, w, 0, NULL);
+    xcb_map_window(c, w);
+    xcb_flush(c);
+    terminal_size(&terminal, 42, 17);
+    unsigned mapped = 0, ready = 0, redraw = 1;
+    int status = 0;
+    for (;;) {
+        /* A busy reader must not block resize, close or the PTY pump. */
+        xcb_generic_event_t *event;
+        for (unsigned i = 0; i < 32 && (event = xcb_poll_for_event(c)); ++i) {
+            unsigned type = event->response_type & 127;
+            if (!type) {
+                status = 117;
+                free(event);
+                goto done;
+            }
+            if (type == XCB_EXPOSE) {
+                memset(terminal.dirty, 1, sizeof terminal.dirty);
+                redraw = 1;
+            } else if (type == XCB_CONFIGURE_NOTIFY) {
+                redraw = 1;
+                xcb_configure_notify_event_t *e = (void *)event;
+                terminal_size(&terminal, e->width > 4 ? (e->width - 4) / 6 : 1,
+                              e->height > 4 ? (e->height - 4) / 9 : 1);
+            } else if (type == XCB_MAP_NOTIFY) {
+                mapped = 1;
+                xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
+                                    XCB_CURRENT_TIME);
+            } else if (type == XCB_KEY_PRESS && ready) {
+                xcb_key_press_event_t *e = (void *)event;
+                if (!terminal_enqueue(
+                        &terminal,
+                        terminal_key(&terminal, e->detail, e->state))) {
+                    /* Never let an overflow silently alter a shell command. */
+                    free(event);
+                    status = 122;
+                    goto done;
+                }
+            } else if (type == XCB_CLIENT_MESSAGE) {
+                xcb_client_message_event_t *e = (void *)event;
+                if (e->window == w && e->type == protocols && e->format == 32 &&
+                    e->data.data32[0] == close) {
+                    free(event);
+                    goto done;
+                }
+            } else if (type == XCB_DESTROY_NOTIFY) {
+                free(event);
+                goto done;
+            }
+            free(event);
+        }
+        if (xcb_connection_has_error(c)) {
+            status = 118;
+            break;
+        }
+        if (mapped) {
+            unsigned long data, accepted;
+            long n =
+                master(terminal_front(&terminal),
+                       terminal.cols | terminal.rows << 16, &data, &accepted);
+            if (n == -32)
+                break;
+            if (n < 0 || n > 7 || accepted > 1 ||
+                (accepted && !terminal.pending)) {
+                status = 119;
+                break;
+            }
+            ready = 1;
+            if (accepted)
+                terminal_ack(&terminal);
+            for (long i = 0; i < n; ++i)
+                terminal_byte(&terminal, (unsigned char)(data >> (8 * i)));
+            if (redraw || n)
+                draw(c, w, gc);
+            redraw = 0;
+            if (xcb_flush(c) <= 0) {
+                status = 120;
+                break;
+            }
+        }
+        if (poll(NULL, 0, 1)) {
+            status = 121;
+            break;
+        }
+    }
+done:
+    xcb_destroy_window(c, w);
+    xcb_free_gc(c, gc);
+    xcb_flush(c);
+    xcb_disconnect(c);
+    return status;
+}

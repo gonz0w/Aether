@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: BSD-2-Clause */
 /* Query-only libc entry points over the current process's bound FILE channel. */
 #include <stdarg.h>
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+#include <sys/ioctl.h>
+#endif
 static mode_t query_mask = 0077;
 
 mode_t umask(mode_t requested)
@@ -50,6 +53,42 @@ int aefd_query_openat(int directory, const char *path, int flags, mode_t mode)
     int64_t status = enter(&boot);
     if (status)
         return result(status, saved);
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+    if (!strcmp(path, "/dev/desktop") || !strcmp(path, "/dev/desktop-dual") || !strcmp(path, "/dev/desktop-status")) {
+        unsigned char request[32] = {0}, reply[32];
+        uint32_t operation = !strcmp(path, "/dev/desktop-status") ? 0x1a : 0x18, control = boot->context.mode_control;
+        memcpy(request, &operation, 4);
+        memcpy(request + 4, &control, 4);
+        if ((flags & ~(O_NOCTTY | O_LARGEFILE)) != O_RDONLY ||
+            mode || control != AEFD_MODE_CONTROL) {
+            status = -EACCES;
+        } else {
+            status = aefd_native_control(&boot->context.native, request, reply);
+            if (!status) {
+                int32_t code;
+                uint32_t echoed, outcome;
+                memcpy(&code, reply, 4);
+                memcpy(&echoed, reply + 4, 4);
+                memcpy(&outcome, reply + 8, 4);
+                if (echoed != operation || code > 0 || code < -4095 ||
+                    (code && outcome) || (outcome != 0 && outcome != 1 && outcome != 2 && outcome != 130)) {
+                    status = -EIO;
+                } else {
+                    status = code;
+                    for (unsigned i = 12; i < 32; ++i)
+                        if (reply[i]) status = -EIO;
+                    if (!status)
+                        path = outcome == 2 ? "/dev/desktop-result/2" : outcome == 130 ? "/dev/desktop-result/130" :
+                               outcome == 1 ? "/dev/desktop-result/1" : "/dev/desktop-result/0";
+                }
+            }
+        }
+        if (status) {
+            aefd_native_leave(&boot->context.native);
+            return result(status, saved);
+        }
+    }
+#endif
     int64_t selector = query_directory(boot, directory, path);
     size_t length = strnlen(path, 256);
     status = selector < 0 ? selector : length == 256 ? -ENAMETOOLONG :
@@ -266,3 +305,45 @@ long aefd_query_raw_getdents(int fd, void *buffer, size_t capacity)
         aefd_native_leave(&boot->context.native);
     return (long)status;
 }
+
+#ifdef AEFD_DEVELOPMENT_DESKTOP
+/* The existing shell's private MODE reference also reads its PTY size.
+ * No device selector or writable window-size operation is accepted. */
+int ioctl(int fd, int operation, ...)
+{
+    int saved = errno;
+    if (operation != TIOCGWINSZ) return result(-ENOTTY, saved);
+    va_list ap;
+    va_start(ap, operation);
+    struct winsize *size = va_arg(ap, struct winsize *);
+    va_end(ap);
+    if (!size) return result(-EFAULT, saved);
+    struct aefd_startup *boot = NULL;
+    int64_t status = enter(&boot);
+    if (status) return result(status, saved);
+    struct aefd_binding binding;
+    status = aefd_session_binding(&boot->context.session, fd, &binding);
+    if (!status && (binding.kind != AEFD_BIND_TERMINAL || binding.selector > 2 ||
+                    boot->context.mode_control != AEFD_MODE_CONTROL)) status = -ENOTTY;
+    unsigned char request[32] = {0}, reply[32];
+    uint32_t op = 0x19, control = AEFD_MODE_CONTROL, dimensions = 0;
+    memcpy(request, &op, 4);
+    memcpy(request + 4, &control, 4);
+    if (!status) status = aefd_native_control(&boot->context.native, request, reply);
+    if (!status) {
+        int32_t code;
+        uint32_t echoed;
+        memcpy(&code, reply, 4);
+        memcpy(&echoed, reply + 4, 4);
+        memcpy(&dimensions, reply + 8, 4);
+        status = code;
+        if (echoed != op || code > 0 || code < -4095) status = -EIO;
+        for (unsigned i = 12; i < 32; ++i) if (reply[i]) status = -EIO;
+        unsigned cols = dimensions & 65535, rows = dimensions >> 16;
+        if (!status && (!cols || cols > 120 || !rows || rows > 50)) status = -ENOTTY;
+        if (!status) *size = (struct winsize){ .ws_row = rows, .ws_col = cols };
+    }
+    aefd_native_leave(&boot->context.native);
+    return result(status, saved);
+}
+#endif

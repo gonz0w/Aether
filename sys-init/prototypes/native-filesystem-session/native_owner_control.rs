@@ -77,6 +77,10 @@ pub(super) fn exec_file_snapshot(
     .0
 }
 impl Control for Native {
+    #[cfg(native_desktop_visible)]
+    fn visible_page(&mut self, role: u64, offset: u64, out: &mut [u8; 4096]) -> i64 {
+        call(0x2801c, [0xa001, role, offset, out.as_mut_ptr() as u64, 4096, 0]).0
+    }
     #[cfg(native_desktop_file)]
     fn desktop_image(&mut self, op: u64, grant: u64, bytes: &[u8], offset: u64) -> i64 {
         let args = if op == 0x2300c {
@@ -98,6 +102,7 @@ impl Control for Native {
     #[cfg(native_desktop_file)]
     fn launch_desktop_image(
         &mut self,
+        destination: u64,
         image: u64,
         arguments: &[u8; 512],
         reader: u64,
@@ -107,7 +112,7 @@ impl Control for Native {
             0x23002,
             // Staged images request placement, unlike the fixed boot cache.
             // The Owner checks the returned first-generation identity.
-            [0xa001, image, 0, arguments.as_ptr() as u64, reader, writer],
+            [0xa001, image, destination, arguments.as_ptr() as u64, reader, writer],
         )
     }
 
@@ -260,6 +265,11 @@ impl Control for Native {
 }
 
 impl AppControl for Native {
+    #[cfg(native_package_import)]
+    fn launch_graphical(&mut self, slot: u64, record: &[u8; super::QUERY_LAUNCH_BYTES], reader: u64, writer: u64) -> i64 {
+        if !matches!(slot, 2 | 3) { return -13; }
+        call(0x2300a, [0xa001, 0xc002, slot, record.as_ptr() as u64, reader, writer]).0
+    }
     #[cfg(native_package_query)]
     fn launch_query(
         &mut self,

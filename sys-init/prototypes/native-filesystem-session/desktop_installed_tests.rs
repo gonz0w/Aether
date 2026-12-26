@@ -92,6 +92,39 @@ fn installed_bytes_stream_and_seal_under_exact_roles() {
         assert_eq!(kernel.bytes, bytes.len());
     }
 }
+#[cfg(native_desktop_services)]
+#[test]
+fn service_images_are_distinct_and_verified_before_seal() {
+    for (role, data) in [
+        (
+            Role::XServer,
+            &include_bytes!(env!("AETHER_TEST_XSERVER"))[..],
+        ),
+        (
+            Role::GoClient,
+            &include_bytes!(env!("AETHER_TEST_GOCLIENT"))[..],
+        ),
+        #[cfg(native_desktop_visible)]
+        (
+            Role::Display,
+            &include_bytes!(env!("AETHER_TEST_DISPLAY"))[..],
+        ),
+        #[cfg(native_desktop_visible)]
+        (
+            Role::Terminal,
+            &include_bytes!(env!("AETHER_TEST_TERMINAL"))[..],
+        ),
+    ] {
+        let (_, pin) = selected(role).unwrap();
+        assert_eq!(run(role, data, pin).0, Ok(71));
+        let mut changed = data.to_vec();
+        changed[0] ^= 1;
+        let (result, kernel) = run(role, &changed, pin);
+        assert_eq!(result, Err(-8));
+        assert!(kernel.revoked && !kernel.sealed);
+    }
+}
+
 #[test]
 fn wrong_role_and_changed_tail_never_seal() {
     let (_, pin) = selected(Role::Module).unwrap();
@@ -123,6 +156,46 @@ fn selected_entry_matches_kernel_query_argument_layout() {
         if cfg!(native_desktop_manager_probe) {
             assert_eq!(record[0], 2);
             assert_eq!(&record[149..152], b"-V\0");
+        } else if cfg!(native_desktop_services) {
+            // Check every offset and the complete record, including zero padding.
+            #[cfg(native_desktop_visible)]
+            let visible: Vec<_> = include_bytes!(env!("AETHER_VISIBLE_ARGV"))
+                .split_inclusive(|c| *c == b'\n')
+                .map(|line| line.strip_suffix(b"\n").unwrap())
+                .collect();
+            #[cfg(native_desktop_visible)]
+            let argv = visible.as_slice();
+            #[cfg(not(native_desktop_visible))]
+            let argv: &[&[u8]] = &[
+                b"/usr/local/bin/fvwm3",
+                b"-d",
+                b":0",
+                b"-c",
+                b"ModulePath /usr/local/libexec/fvwm3/1.1.6",
+            ];
+            let env: &[&[u8]] = &[
+                b"DISPLAY=:0",
+                b"FVWM_USERDIR=/tmp/f",
+                b"FVWMMFL_SOCKET_PATH=/tmp/f",
+            ];
+            let mut expected = [0u8; 512];
+            expected[0] = if cfg!(native_desktop_visible) { 7 } else { 5 };
+            expected[2] = 3;
+            expected[6] = 1;
+            let mut used = 0u16;
+            for (base, strings) in [(16, argv), (56, env)] {
+                for (i, string) in strings.iter().enumerate() {
+                    let at = base + 2 * i;
+                    expected[at..at + 2].copy_from_slice(&used.to_le_bytes());
+                    let pos = 128 + usize::from(used);
+                    expected[pos..pos + string.len()].copy_from_slice(string);
+                    used += string.len() as u16 + 1;
+                }
+            }
+            expected[4..6].copy_from_slice(&used.to_le_bytes());
+            assert_eq!(record, expected);
+            #[cfg(native_desktop_visible)]
+            std::fs::write(env!("AETHER_VISIBLE_RECORD"), record).unwrap();
         } else {
             assert_eq!(record[0], 7);
             assert_eq!(&record[149..152], b"-d\0");
@@ -143,4 +216,56 @@ fn trusted_owner_can_stage_after_admission_without_reopening_bootstrap() {
         Err::<(), _>(ProcessError::Busy)
     );
     assert_eq!(files.desktop_client(|_| 17), Ok(17));
+}
+
+#[cfg(native_desktop_visible)]
+#[test]
+fn visible_role_pages_seal_only_complete_matching_images() {
+    struct Upload<'a>(&'a mut Kernel);
+    impl Staging for Upload<'_> {
+        fn begin(&mut self, size: u64) -> i64 { self.0.begin(size) }
+        fn append(&mut self, g: u64, at: u64, data: &[u8]) -> i64 { self.0.append(g, at, data) }
+        fn seal(&mut self, g: u64) -> i64 { self.0.seal(g) }
+        fn revoke(&mut self, g: u64) -> i64 { self.0.revoke(g) }
+    }
+    let terminal = &include_bytes!(env!("AETHER_TEST_TERMINAL"))[..];
+    let images: [(Role, &[u8]); 7] = [
+        (Role::Manager, MANAGER),
+        (Role::Module, MODULE),
+        (Role::XServer, include_bytes!(env!("AETHER_TEST_XSERVER"))),
+        (Role::GoClient, include_bytes!(env!("AETHER_TEST_GOCLIENT"))),
+        (Role::Display, include_bytes!(env!("AETHER_TEST_DISPLAY"))),
+        (Role::Terminal, terminal),
+        (Role::Terminal, terminal),
+    ];
+    for (i, (role, bytes)) in images.into_iter().enumerate() {
+        let mut kernel = Kernel::default();
+        let mut next = 0;
+        let result = stage_pages(Upload(&mut kernel), role, |number, offset, page| {
+            assert_eq!(number, (i + 1).min(6) as u64);
+            assert_eq!(offset as usize, next);
+            let n = (bytes.len() - next).min(page.len());
+            page[..n].copy_from_slice(&bytes[next..next + n]);
+            next += n;
+            n as i64
+        });
+        assert_eq!(result, Ok(71));
+        assert_eq!(kernel.bytes, bytes.len());
+        assert!(kernel.sealed && !kernel.revoked);
+    }
+    for bad in [-32, 0, 1, 4097, 4096] {
+        let mut kernel = Kernel::default();
+        let result = stage_pages(Upload(&mut kernel), Role::Terminal, |_, offset, page| {
+            let at = offset as usize;
+            let n = (terminal.len() - at).min(page.len());
+            page[..n].copy_from_slice(&terminal[at..at + n]);
+            if at == 4096 {
+                page[0] ^= 1;
+                return bad;
+            }
+            n as i64
+        });
+        assert_eq!(result, Err(match bad { -32 => -32, 4096 => -8, _ => -5 }));
+        assert!(kernel.revoked && !kernel.sealed);
+    }
 }

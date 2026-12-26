@@ -3,6 +3,8 @@ const std = @import("std");
 
 pub const page: u64 = 4096;
 pub const bytes: u64 = 64 * 1024 * 1024;
+// Visible serial: 64 MiB AF09 plus 24 MiB for the nine slots and owner.
+pub const visible_bytes: u64 = 88 * 1024 * 1024;
 pub const base: u64 = 0xffff900000000000;
 pub const pages: usize = bytes / page;
 pub const leaves: usize = pages / 512;
@@ -12,18 +14,26 @@ pub const Error = error{Invalid};
 // usable-RAM reservation. A physical address or this plan conveys no authority.
 pub const Plan = struct {
     physical: u64,
+    page_count: usize = pages,
     pub fn init(physical: u64, size: u64, boot_alias: u64) Error!Plan {
-        if (physical < 1024 * 1024 or physical % page != 0 or size != bytes or
+        if (size != bytes) return error.Invalid;
+        return checked(physical, size, boot_alias);
+    }
+    pub fn visible(physical: u64, boot_alias: u64) Error!Plan {
+        return checked(physical, visible_bytes, boot_alias);
+    }
+    fn checked(physical: u64, size: u64, boot_alias: u64) Error!Plan {
+        if (physical < 1024 * 1024 or physical % page != 0 or
             physical >= 1 << 32 or size > (1 << 32) - physical or
             boot_alias < 0xffff800000000000 or boot_alias % page != 0)
             return error.Invalid;
         const stop = std.math.add(u64, boot_alias, size) catch return error.Invalid;
-        if (stop > 0xffffffff80000000 or (boot_alias < base + bytes and base < stop))
+        if (stop > 0xffffffff80000000 or (boot_alias < base + size and base < stop))
             return error.Invalid;
-        return .{ .physical = physical };
+        return .{ .physical = physical, .page_count = size / page };
     }
     pub fn frame(self: Plan, index: usize) Error!u64 {
-        if (index >= pages) return error.Invalid;
+        if (index >= self.page_count) return error.Invalid;
         return self.physical + index * page;
     }
     pub fn slot(address: u64) Error!usize {

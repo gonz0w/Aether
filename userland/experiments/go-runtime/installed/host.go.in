@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package runtime
+
+var Input, Output []byte
+var Idle, Closed bool
+
+func RawRead(p *byte, n int32) int32 {
+	if Idle {
+		Idle = false
+		return -11
+	}
+	if len(Input) == 0 {
+		return 0
+	}
+	*p = Input[0]
+	Input = Input[1:]
+	return 1
+}
+func RawWrite(p *byte, n int32) int32 {
+	if Closed {
+		return -32
+	}
+	Output = append(Output, *p)
+	return 1
+}
+func Call(op, a, b, c, d uintptr) int64 {
+	if a|b|c|d != 0 {
+		panic("unexpected argument")
+	}
+	switch op {
+	case 0x10027:
+		return 12
+	case 0x1006e:
+		return 9
+	case 0x20004:
+		return 0
+	}
+	panic("unexpected trap")
+}
+func Channels(r, w uintptr) {
+	if r != 123 || w != 124 {
+		panic("wrong channels")
+	}
+}
+func Yield()       {}
+func Exit(n int32) { panic(n) }

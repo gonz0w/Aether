@@ -35,6 +35,14 @@ const State=struct{
 };
 var states:[7]State=@splat(.{});var active:usize=1;
 const connections_profile=true;const sustained=false;
+const visible_host=false;
+const handoff=enum{terminal}.terminal;
+const Console=struct{fn modeProbe(_:[2]u64,_:usize,_:u64,_:bool)bool{return false;}};
+const graphical_roots=[2]u64{0,0};
+var graphical_probed=[2]bool{false,false};
+const serial=struct{fn write(_:[]const u8)void{}};
+fn hashParentSlot(_:usize)?usize{return null;}
+fn hashProcessValid(_:usize,_:bool)bool{return false;}
 fn terminalForegroundChild(_:usize)bool{return false;}
 fn finishForegroundChild(_:usize)void{@panic("unexpected foreground termination");}
 var threaded=false;
@@ -275,7 +283,7 @@ test "actual unselected SIGINT entry never touches absent action or relationship
         self.compile(source,False)
 
     def test_compiling_owner_generation_omission_fails_actual_oracle(self):
-        native=self.native();before='(!foreground_child and target.tty_signal_owner_generation != caller.generation) or'
+        native=self.native();before='target.tty_signal_owner_generation != caller.generation or'
         self.assertEqual(native.count(before),1)
         self.compile(self.operation_source(native.replace(before,'false or',1)),expected=1)
 

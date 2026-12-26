@@ -89,7 +89,7 @@ int aether_seed_desktop(spa_t *spa)
     if (!buffer)
         return ENOMEM;
     int error = 0;
-    for (size_t i = 0; !error && i < 2; ++i)
+    for (size_t i = 0; !error && i < sizeof(desktop_files) / sizeof(desktop_files[0]); ++i)
         error = write_desktop_file(spa, &desktop_files[i], buffer, &now);
     kmem_free(buffer, DESKTOP_CHUNK);
     return error;

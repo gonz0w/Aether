@@ -25,6 +25,7 @@ SECTIONS{ . = 0x400000; .text : { KEEP(*(.text.entry)) *(.text .text.*) *(.rodat
         *(['--cfg', 'owner_stack'] if guarded_stack else []),
         '--target=x86_64-unknown-none', '-Cpanic=abort', '-Copt-level=z', '-Clto=fat',
         '-Cjump-tables=no',
+        *(['-Cllvm-args=-enable-machine-outliner=always'] if 'native_desktop_services' in extra_cfg else []),
         '-Ccodegen-units=1', '-Crelocation-model=static', '-Clinker=' + str(lld),
         '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static', '-Clink-arg=-T' + str(linker),
         '-Clink-arg=--gc-sections', '-Clink-arg=-u_start', *extra_link, *dependencies,

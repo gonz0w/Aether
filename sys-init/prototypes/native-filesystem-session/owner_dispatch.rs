@@ -259,6 +259,11 @@ fn dispatch_inner<T: Channel, I: Io, S>(
             return Err(if first < 0 { first } else { -5 });
         }
         receive(peer, &mut header[first as usize..16], budget)?;
+        // Independently launched services have no FILE, fork, pipe or exec rights.
+        #[cfg(native_desktop_services)]
+        if expected.0.slot >= 3 && word(&header, 0) != 0x534b {
+            return Err(-13);
+        }
         if &header[..8] == fd_dispatch::MAGIC {
             receive(peer, &mut header[16..], budget)?;
             #[cfg(fs_file_write_wire)]

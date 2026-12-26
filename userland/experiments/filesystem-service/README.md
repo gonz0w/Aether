@@ -1577,3 +1577,47 @@ A partial record is incomplete evidence. Earlier profiles emit none of these
 observations. Run the existing `import-engine-controls.py --tools-lock
 .deps/source-tools.json --evidence OUTPUT` from the system root for actual-loop,
 encoding and bounded-output controls plus all eight import compilation profiles.
+
+## Independent graphical shell views
+
+The desktop profile may admit fresh Zsh views in process slots 2 and 3 through
+`Files::admit_graphical_shell`. Each starts at `/home` with an empty file table,
+its own command sequence and cwd. The views share the filesystem owner and
+installed package namespace. Settlement clears only the departing view. Fresh
+shell roots do not count toward the two foreground tool slots. Their children
+inherit the selected shell's file view through the existing fork transaction.
+
+The startup codec accepts MODE only for a Shell in slot 2 or 3 whose actual
+parent is the original serial Zsh and whose trusted greeting explicitly supplies
+the grant. Ordinary forked shells continue to accept a zero MODE field. The
+private `/dev/desktop-dual` alias uses the existing desktop request, allowing
+builders to identify the matching provider. A fresh `TERM=dumb` Zsh disables
+ZLE in the packaged startup file. Only the two MODE-authorized graphical
+roots start with `+o PROMPT_SP`. This skips Zsh’s end-of-line marker and
+padding before each prompt on the seven-byte PTY. A prompt can overwrite
+output that lacks a trailing newline. Serial Zsh keeps its default behavior.
+Terminal binding and lifetime policy stay with the supervisor.
+
+From the system root, add `--with-terminal --with-desktop` to the
+`sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests`
+command with the pinned terminfo, probe digest, rustc and fresh work path.
+This tests the runtime. For the separate provider checks, compile the
+filesystem_readonly crate with the same desktop flags and dependencies
+using `--test` in place of `--crate-type=rlib`, then run the resulting
+binary with the filter `graphical_files_tests`. For the actual startup/snapshot decoder run this
+focused host check from the system root.
+
+```sh
+W=userland/experiments/filesystem-service
+clang -std=c11 -Wall -Wextra -Werror -ffunction-sections -Wl,-dead_strip \
+  -DAEFD_PACKAGE_HASH -DAEFD_PACKAGE_QUERY -DAEFD_PACKAGE_IMPORT \
+  -DAEFD_DEVELOPMENT -DAEFD_DEVELOPMENT_DESKTOP -DAEFD_ZSH_PROCESS_BINDINGS \
+  -DAEFD_ZSH_FILESYSTEM_BINDINGS "$W/fd-graphical-startup-tests.c" \
+  "$W/fd-zsh-process.c" "$W/fd-native.c" "$W/fd-table.c" \
+  -o /private/tmp/aether-graphical-startup
+/private/tmp/aether-graphical-startup
+```
+
+The `-dead_strip` option serves the current macOS development host. The native
+shell build uses the pinned musl toolchain. Neither result qualifies guest
+interaction.

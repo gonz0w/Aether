@@ -34,6 +34,14 @@ def check(ok, reason):
         raise ValueError(reason)
 
 
+def unix_client(text):
+    # _xcb_open_unix passes sizeof(addr). The desktop adapter checks every
+    # byte after the pathname terminator before sending an Owner request.
+    anchor = "static int _xcb_open_unix(char *protocol, const char *file)\n{\n    int fd;\n    struct sockaddr_un addr;"
+    check(text.count(anchor) == 1, "unexpected XCB Unix address declaration")
+    return text.replace(anchor, anchor[:-1] + " = {0};")
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -158,6 +166,8 @@ def build(inputs, sdk):
             print(path.name, path.stat().st_size, digest(path))
         # Generate protocol bindings with the pinned Python source and XML inputs.
         source = work / XCB / "src"
+        util = source / "xcb_util.c"
+        util.write_text(unix_client(util.read_text()))
         (stage / "include/xcb").mkdir()
         for name in ("xcb.h", "xcbext.h"):
             (stage / "include/xcb" / name).write_bytes((source / name).read_bytes())

@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Link the installed XCB terminal against the desktop descriptor runtime."""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+import server
+
+HERE = Path(__file__).resolve().parent
+recipe = server.recipe
+
+
+def build(sdk, descriptor, output):
+    tools = recipe.sdk_tools(sdk)
+    lib = sdk / 'stage/usr/lib'
+    x11 = recipe.BUILD / 'x11'
+    xcb = x11 / 'lib/libxcb.a'
+    xau = x11 / 'lib/libXau.a'
+    recipe.verify(xcb, 'c37fa4d0c27f3298dbb2c3639c70a319c4d834da266253260b16c0e0dd145057')
+    recipe.verify(xau, 'ab2656c3ff397cee7ed169f832baa611f074be4ee236de7c9d34ab8f268d9674')
+    recipe.verify(descriptor, 'f6f5e3ac9dcf11cbaaca3aaba4474fb68e0ae2de31f5f5ed576addeedb4a804e')
+    with tempfile.TemporaryDirectory(dir=recipe.BUILD) as directory:
+        root = Path(directory)
+        runtime = runpy.run_path(str(HERE.parent / 'native-service-runtime/build.py'))
+        runtime['build'](sdk, root / 'runtime', desktop=True)
+        obj = root / 'terminal.o'
+        subprocess.run([tools['clang'], '--no-default-config', '--target=x86_64-linux-musl',
+                        '-std=gnu11', '-D_GNU_SOURCE', '-Oz', '-ffunction-sections', '-fdata-sections',
+                        '-fstack-protector-strong', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
+                        '-nostdinc', '-isystem', sdk / 'stage/usr/include', '-I', x11 / 'include',
+                        '-c', HERE / 'xcb-terminal.c', '-o', obj], check=True, timeout=30)
+        image = root / 'client'
+        link_map = root / 'client.map'
+        subprocess.run([tools['lld'], '-static', '-s', '--gc-sections', '-z', 'noexecstack',
+                        '--no-undefined', '-Map=' + str(link_map), lib / 'crt1.o', lib / 'crti.o',
+                        '--start-group', obj, xcb, xau, descriptor, '--whole-archive',
+                        root / 'runtime/libaether_runtime.a', '--no-whole-archive',
+                        lib / 'libc.a', '--end-group', lib / 'crtn.o', '-o', image,
+                        *('--wrap=' + n for n in server.INSTALLED_WRAPS if n != 'sysconf')],
+                       check=True, timeout=30)
+        symbols = {line.split()[-1] for line in link_map.read_text().splitlines() if line.strip()}
+        for name in ('xcb_connect_to_fd', 'xcb_create_window', 'aefd_startup_native', '__wrap_main',
+                     '__wrap_connect', '__wrap_writev', '__wrap_recv', '__wrap_poll'):
+            recipe.check(name in symbols, 'missing installed terminal symbol ' + name)
+        with output.open('xb') as target:
+            target.write(image.read_bytes())
+    print(output.name, output.stat().st_size, recipe.digest(output))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('sdk', 'descriptor', 'output'):
+        parser.add_argument('--' + name, type=Path, required=True)
+    args = parser.parse_args()
+    build(args.sdk.resolve(strict=True), args.descriptor, args.output)
