@@ -143,6 +143,9 @@ Native work still needs the observation points above, including independent
 device completion tracking, whole-boot totals and linked resource fits.
 Do not use fixture values to size a reservation.
 
+See the [native counter assessment](OPENZFS-MAKE-COUNTERS.md) for the
+selected hooks, resource limits and gaps in both profiles.
+
 ## Decision gates
 
 - **Before scheduling**, bind source and observer revisions, OpenZFS pin,
