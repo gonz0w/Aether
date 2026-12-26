@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: BSD-2-Clause
+#include "textflag.h"
+
+// Safe host substitute for the privileged interrupt boundary.
+TEXT ·testTrap(SB),NOSPLIT|NOFRAME,$0-0
+	INCQ ·calls(SB)
+	MOVQ AX, ·operation(SB)
+	MOVQ DI, ·arg0(SB)
+	MOVQ SI, ·arg1(SB)
+	MOVQ DX, ·arg2(SB)
+	MOVQ ·response(SB), AX
+	RET

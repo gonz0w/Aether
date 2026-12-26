@@ -44,6 +44,13 @@ pub fn firstPage(slot: usize) Error!usize {
 // One selected composition, not a global ordinary-process quota change.
 pub const application_pages = 640;
 pub const application_backing_pages = 8192 + process_count * application_pages + 128;
+// Desktop Owner grows downward from the ABI31 entry top inside its pool.
+// The desktop Owner also streams and authenticates persistent images.
+// Both code and stack fit the existing 128-page supervisor partition.
+pub const desktop_owner_code_limit = 65536;
+pub const desktop_owner_stack_pages = 16;
+pub const desktop_owner_stack_top = 0x802000;
+pub const desktop_owner_stack_base = desktop_owner_stack_top - desktop_owner_stack_pages * 4096;
 pub const mawk_owner_pages = 192;
 pub const mawk_application_backing_pages = application_backing_pages + mawk_owner_pages - 128;
 pub fn applicationPages(slot: usize) Error!usize {

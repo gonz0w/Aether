@@ -59,7 +59,7 @@ int64_t aefd_libc_fcntl(struct aefd_context *c, int fd, int command,
                         int argument)
 {
     switch (command) {
-#ifdef AEFD_TERMINAL_BINDINGS
+#if defined(AEFD_TERMINAL_BINDINGS) || defined(AEFD_DESKTOP)
     case F_GETFL:
     case F_SETFL: {
         struct aefd_binding binding;
@@ -77,6 +77,20 @@ int64_t aefd_libc_fcntl(struct aefd_context *c, int fd, int command,
         }
 #endif
         int access = rights == 1 ? O_RDONLY : O_WRONLY;
+#ifdef AEFD_DESKTOP
+        if (binding.kind == AEFD_BIND_PIPE) {
+            /* This closed image's Owner completes Pending pipe requests with
+             * EAGAIN. Status is immutable and shared by inherited aliases. */
+            if (command == F_GETFL)
+                return access | O_NONBLOCK;
+            return (argument & O_NONBLOCK) &&
+                           !(argument & ~(O_ACCMODE | O_NONBLOCK)) &&
+                           ((argument & O_ACCMODE) == 0 ||
+                            (argument & O_ACCMODE) == access)
+                       ? 0
+                       : -EOPNOTSUPP;
+        }
+#endif
 #ifdef AEFD_TERMINAL_DUPLEX_BINDINGS
         if (rights == 3)
             access = O_RDWR;

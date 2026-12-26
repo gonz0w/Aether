@@ -2,6 +2,11 @@
 /* Private native service trap; x86-64 only. */
 #include <stddef.h>
 #include <stdint.h>
+#ifdef AETHER_DESKTOP_RUNTIME
+#define AETHER_THREAD_AUX 0xa006
+#else
+#define AETHER_THREAD_AUX 0xa001
+#endif
 static inline long memtrap(unsigned long op, unsigned long cap, unsigned long a,
                            unsigned long b, unsigned long c)
 {

@@ -1,23 +1,20 @@
 # Provisional TTY package inventory
 
-Reviewed 2026-09-05. Shell/utility providers remain provisional. Clang/musl
-experiment pins and bounded native results are recorded separately in STATE.
-The [initial command/provider matrix](BASE-PROGRAMS.md) now records evaluation order,
-builtin/external distinctions and native prerequisites (UL-064). Toybox awk, stty
-and tr are excluded from the first candidate selection pending separate provider
-review. No utility package has been admitted by this research.
+The [command matrix](BASE-PROGRAMS.md) selects vanilla providers for
+development, including the rescue subset. Keep build experiments, native
+acceptance and release admission separate.
 
-The user accepted Clang-first development and musl evaluation; the remaining
-providers below are recommendations requiring UL-009/011 research and tests.
+Keep Clang first for development and evaluate musl. The selected shell
+and utility providers still require UL-009/011 review and tests.
 
 | Role | Candidate | Gate before adoption |
 | --- | --- | --- |
 | C compiler/linker | Clang/LLD | Pinned SDK, inspected ELF output, target runtime tests |
 | libc | musl | UL-002/003 native interface decision and UL-006 evidence |
-| System/recovery shell | dash | Script, process, FD and recovery tests; build/config/dependency review |
+| System/recovery shell | Zsh invoked as sh | Script, process, FD and recovery tests; build/config/dependency review |
 | Interactive shell | Zsh | Job control, editing/completion, controlled startup paths |
 | Terminal support | ncurses/terminfo | Correct serial terminal description; package data/compiler separation |
-| Basic utilities | Selected Toybox applets; GNU and BusyBox alternatives | Per-command behavior, portability, dependency and maintenance review |
+| Basic utilities | Selected Toybox and GNU commands plus mawk | Per-command behavior, portability, dependency and maintenance review |
 | Modern utility alternative | uutils | Aether Rust std/platform port feasibility and command compatibility |
 | Editor/pager | Open | Evaluate a small maintained editor and pager after terminal behavior works |
 | Init and packaging | sys-init and pkg-mgr | Their own contracts and integration evidence |
@@ -35,13 +32,11 @@ without dynamic module loading. Retain needed line editing/completion, review
 startup files and avoid a default third-party plugin framework.
 [Upstream build instructions](https://raw.githubusercontent.com/zsh-users/zsh/master/INSTALL)
 
-Dash is a focused system-shell candidate, but smaller size is not proof of
-security. [Dash manual](https://manpages.debian.org/trixie/dash/dash.1.en.html)
+Retain dash only for historical comparisons. [Dash manual](https://manpages.debian.org/trixie/dash/dash.1.en.html)
 
 Toybox documents partial portability beyond Linux; validate only the selected
 commands. [Toybox FAQ](https://landley.net/toybox/faq.html)
-GNU utilities and BusyBox remain comparison candidates, not rejected on age or
-license. [GNU coreutils](https://www.gnu.org/software/coreutils/),
+BusyBox remains a comparison provider. [GNU coreutils](https://www.gnu.org/software/coreutils/),
 [BusyBox overview](https://www.busybox.net/about.html)
 Uutils reports platform-dependent functionality; native Rust fixtures do not
 establish a Rust standard-library target. [Uutils platforms](https://uutils.org/coreutils/docs/platforms.html)

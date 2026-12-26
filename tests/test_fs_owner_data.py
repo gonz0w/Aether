@@ -52,7 +52,7 @@ const std=@import("std");
 const FsRoles=@import("roles");
 const combined_profile=true;
 const combined_init=true;
-const combined_owner_data=@import("options").selected;
+const combined_owner_data=@import("build_options").selected;
 const combined_owner_stack=false;
 const nx:u64=1<<63;
 const Page=struct{address:usize=0,flags:u64=0};
@@ -145,9 +145,9 @@ class OwnerData(unittest.TestCase):
                     (out/'probe.zig').write_text(SCAFFOLD+source+CASES)
                     log = run(['zig', 'test', '--cache-dir', out/'cache',
                                '--global-cache-dir', out/'global', '--dep', 'roles',
-                               '--dep', 'options', '-Mroot='+str(out/'probe.zig'),
+                               '--dep', 'build_options', '-Mroot='+str(out/'probe.zig'),
                                '-Mroles='+str(ROOT/'kernel/arch/x86_64/native_fs_roles.zig'),
-                               '-Moptions='+str(out/'options.zig')], out,
+                               '-Mbuild_options='+str(out/'options.zig')], out,
                               0 if label in ('selected', 'old-profile') else 1)
                     self.assertNotRegex(log, r':\d+:\d+: error:')
                     if label not in ('selected', 'old-profile'):

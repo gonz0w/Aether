@@ -23,6 +23,7 @@ require = boot.require
 ROOT = boot.ROOT
 sys.path.insert(0, str(ROOT / 'pkg-mgr'))
 import development_bundle
+import recovery_workload
 PROMPT = b'AETHER-ZSH> '
 RESTART_INPUT = b'print FS-SESSION; exit 0\r'
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
@@ -362,6 +363,9 @@ ZPIPE_COPIES = tuple(f'/bin/run copy {size} < /src/{name} > {name}; print "SRC {
                      for i, (name, size) in enumerate(development_bundle.ZPIPE_MEMBERS))
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
+RECOVERY_COPIES = ('recovery-damage', 'recovery-cut', 'recovery-install')
+RECOVERY = ('recovery-seed', *RECOVERY_COPIES, 'recovery-cold')
+RECOVERY_ISO = '4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da'
 RUNNER_STAGES = ('runner-seed', 'runner-cold')
 RUNNER_TEXT = b'runner arguments and input'
 RUNNER_SOURCE = (b'#include <stdio.h>\n#include <string.h>\n'
@@ -1736,6 +1740,15 @@ def selection(args, mode):
     compiler = getattr(args, 'with_cc', False)
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
+    checkpoint = getattr(args, 'checkpoint', None)
+    if mode in RECOVERY or checkpoint is not None:
+        require(mode in RECOVERY and terminal_profile and compiler
+                and not any((disk_profile, args.with_make, choices_profile, package, choice,
+                             getattr(args, 'zlib_archive', None)))
+                and (mode == 'recovery-seed') == bool(args.fixture)
+                and (mode in RECOVERY_COPIES) == (checkpoint is not None),
+                'recovery requires the combined image and matching seed or checkpoint')
+        return 'development-cc-terminal'
     if mode in TRUNCATE_INPUTS:
         require(not any((terminal_profile, disk_profile, args.with_make, compiler, choices_profile,
                          package, choice, getattr(args, 'zlib_archive', None)))
@@ -1789,6 +1802,84 @@ def selection(args, mode):
     return 'development-disk' if disk_profile else 'development-make' if args.with_make else 'development'
 
 
+def label_loss_digest(stream, expected):
+    """Predict the digest after losing only the four vdev configurations.
+
+    Read a stopped export from its first byte. This is an independent check
+    on a fault fixture, never authorization to attach or repair a disk.
+    Geometry follows user/storage/openzfs-volume/pool-label.c.
+    """
+    original = hashlib.sha256()
+    projected = hashlib.sha256()
+
+    def read(size):
+        data = stream.read(size)
+        require(len(data) == size, 'truncated storage checkpoint')
+        original.update(data)
+        return data
+
+    def guard():
+        data = read(4096)
+        require(data == b'\xa5' * 4096, 'storage checkpoint guard differs')
+        projected.update(data)
+
+    guard()
+    label = 262144
+    count = boot.FIXTURE_BYTES // label
+    for index in range(count):
+        data = read(label)
+        if index in (0, 1, count - 2, count - 1):
+            require(b'testpool_zstd' in data[16384:131072],
+                    'missing original pool configuration')
+            data = data[:16384] + bytes(114688) + data[131072:]
+        projected.update(data)
+    guard()
+    require(not stream.read(1) and original.hexdigest() == expected,
+            'storage checkpoint differs from the clean export')
+    return projected.hexdigest()
+
+
+def recovery_copy(handles, checkpoint, disk, report, damage):
+    """Fork a verified stopped seed. Only the exclusively new file is writable."""
+    source = Path(checkpoint[0]).absolute()
+    pin = checkpoint[1]
+    require(source.parent == disk.parent.parent and source != disk.parent
+            and source == source.resolve(strict=True) and source.is_dir()
+            and source.stat().st_uid == os.getuid() and not source.stat().st_mode & 0o077,
+            'expected a private sibling seed session')
+    lock = handles.enter_context(boot.regular(source / '.lock').open('rb'))
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    export = boot.checked(source / 'export.json', pin)
+    previous = boot.read_json(export)
+    original = source / disk.name
+    require(previous.get('mode') == 'recovery-seed'
+            and previous.get('observed', {}).get('reader_status') == 0
+            and previous.get('observed', {}).get('make') == 'absent'
+            and type(previous.get('guest_utc')) is int
+            and type(previous.get('after')) is str
+            and list(source.glob('boot-*')) == [source / 'boot-1'],
+            'expected a single checked recovery seed')
+    combined_continuity(previous, report, original)
+    expected = previous['after']
+    with original.open('rb') as src, disk.open('xb') as dest:
+        if damage:
+            expected = label_loss_digest(src, expected)
+            src.seek(0)
+        shutil.copyfileobj(src, dest, 1024 * 1024)
+        if damage:
+            for offset in (0, 262144, boot.FIXTURE_BYTES - 524288, boot.FIXTURE_BYTES - 262144):
+                dest.seek(4096 + offset + 16384)
+                dest.write(bytes(114688))
+        dest.flush()
+        os.fsync(dest.fileno())
+        created = os.fstat(dest.fileno())
+    require(boot.identity(disk) == [created.st_dev, created.st_ino] != previous['disk']
+            and boot.identity(original) == previous['disk']
+            and boot.digest(original) == previous['after'] and boot.digest(export) == pin,
+            'recovery seed or new disk changed')
+    return previous, boot.written_native_media_snapshot(disk, expected)
+
+
 def combined_continuity(previous, report, disk):
     """Only a clean stopped combined session can publish reusable media."""
     stages = list(disk.parent.glob('boot-*'))
@@ -1811,9 +1902,12 @@ def combined_continuity(previous, report, disk):
     return boot.written_native_media_snapshot(disk, previous['after'])
 
 
-def check_combined(raw, mode, transport):
+def check_combined(raw, mode, transport, inputs=()):
     """Check full settlement before publishing a combined image's export."""
-    observed = check(raw, mode, transport)
+    if mode in RECOVERY:
+        observed = recovery_workload.check(raw, mode, transport, inputs, check_serial_children)
+    else:
+        observed = check(raw, mode, transport)
     require(not transport.get('hangup_sent'), 'hangup session cannot publish reusable media')
     require(raw.count(b'AETHER TTY SESSION v=1\n') == 1
             and b'AETHER PANIC:' not in raw and transport.get('terminal') == 'halt',
@@ -2008,6 +2102,9 @@ def verified_selection(args, mode):
     require(mode not in TRUNCATE_INPUTS or configured is None,
             'truncate checks require an unconfigured base development image')
     role = selection(args, mode)
+    if mode in RECOVERY:
+        require(configured is None and report['iso_sha256'] == RECOVERY_ISO,
+                'expected the frozen combined recovery image')
     if configured is not None:
         require(mode != 'failure' or args.fixture is None,
                 'configured startup refusal requires blank media')
@@ -2029,7 +2126,7 @@ def verified_selection(args, mode):
 def configured_summary(mode, result):
     if mode == 'manual':
         return
-    if mode == 'failure':
+    if mode in ('failure', 'recovery-damage'):
         print('Filesystem startup failed. Zsh withheld. Cleanup confirmed. Export unknown.',
               file=sys.stderr)
     elif mode == 'engine-restart':
@@ -2048,8 +2145,10 @@ def run(args):
             print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
                   file=sys.stderr)
         raise
-    if configured is not None or (role == 'development-cc-terminal' and mode == 'failure'):
+    if configured is not None or (role == 'development-cc-terminal' and mode in ('failure', 'recovery-damage')):
         configured_summary(mode, result)
+    elif mode == 'recovery-cut':
+        print('Import interrupted. Cleanup confirmed. Keep this copy isolated.', file=sys.stderr)
     elif role in ('development-terminal', 'development-cc-terminal'):
         print('Terminal session ended. Cleanup and export confirmed.', file=sys.stderr)
 
@@ -2060,6 +2159,9 @@ def run_selected(args, image, report, configured, role):
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, **TRUNCATE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
               'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
+    if mode in RECOVERY and mode != 'recovery-damage':
+        inputs = recovery_workload.inputs(mode, quoted_source, READ_CLOCK)
+        require(sum(map(len, inputs)) < 1900, 'recovery script exceeds input limit')
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
@@ -2075,7 +2177,7 @@ def run_selected(args, image, report, configured, role):
             transfer = example_inputs(mode)
         inputs = inputs[:1] + transfer + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
-    if args.fixture or mode == 'failure':
+    if args.fixture or mode == 'failure' or mode in RECOVERY_COPIES:
         session.mkdir(mode=0o700)
     require(session == session.resolve(strict=True), 'use a private session directory')
     require(session.is_dir() and session.stat().st_uid == os.getuid()
@@ -2116,11 +2218,21 @@ def run_selected(args, image, report, configured, role):
             package_before = hold_package(handles, package, disk, iso, choice_pin=choice_pin)
         if args.fixture:
             before = boot.prepare_native_fixture(session, archive=boot.regular(args.fixture))
+        elif mode in RECOVERY_COPIES:
+            previous, before = recovery_copy(handles, args.checkpoint, disk, report,
+                                             mode == 'recovery-damage')
         elif mode == 'failure':
             boot.failure_disk(disk)
             before = {'sha256': boot.digest(disk)}
         else:
             previous = boot.read_json(state)
+            if mode == 'recovery-cold':
+                require(previous.get('mode') == 'recovery-install'
+                        and previous.get('observed', {}).get('make') == 'installed'
+                        and previous.get('observed', {}).get('reader_status') == 0
+                        and type(previous.get('after')) is str
+                        and type(previous.get('guest_utc')) is int,
+                        'cold recovery requires the checked installation')
             require(previous['iso'] == report['iso_sha256'] and previous['disk'] == boot.identity(disk)
                     and (mode != 'install' or previous['mode'] == 'first')
                     and (mode != 'make-install' or previous['mode'] == 'install')
@@ -2181,6 +2293,9 @@ def run_selected(args, image, report, configured, role):
             result.update(role=role, package_disk=package_before)
         if role == 'development-cc-terminal':
             result['role'] = role
+        if mode in RECOVERY_COPIES:
+            result['checkpoint'] = dict(export_sha256=args.checkpoint[1], disk=previous['disk'],
+                                        sha256=previous['after'])
         if make_pins is not None:
             result['make_choice'] = choice
         boot.write_json(stage / 'attempt.json', result)
@@ -2189,16 +2304,17 @@ def run_selected(args, image, report, configured, role):
         start = int(time.time())
         raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192, manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
-                                 failure=mode in ('failure', 'engine-loss'), ready_marker=PROMPT,
+                                 recovery_install=mode == 'recovery-install',
+                                 failure=mode in ('failure', 'engine-loss', 'recovery-damage'), ready_marker=PROMPT,
                                  inputs=inputs, framed=role in ('development-terminal', 'development-cc-terminal'),
                                  terminal_check=mode if mode in ('terminal', 'hangup', 'pipeline') else None)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
-        if mode in RECIPE_INPUTS or mode in CC_INPUTS:
+        if mode in RECIPE_INPUTS or mode in CC_INPUTS or (mode in RECOVERY and mode != 'recovery-damage'):
             result['utc_window'] = [start, int(time.time())]
-        if role == 'development-cc-terminal' and mode == 'failure':
-            record_negative(stage, raw, transport, mode, result, disk, identity, role=role)
+        if role == 'development-cc-terminal' and mode in ('failure', 'recovery-damage'):
+            record_negative(stage, raw, transport, 'failure', result, disk, identity, role=role)
             variables.unlink()
             return result
         if role == 'development-terminal' or (role == 'development-cc-terminal'
@@ -2209,9 +2325,9 @@ def run_selected(args, image, report, configured, role):
         if role == 'development-cc-terminal':
             result['status'] = 'failed'
             try:
-                result['observed'] = check_combined(raw, mode, transport)
-                if mode in CC_INPUTS:
-                    prior = None if mode in CC_SEEDS else previous['guest_utc']
+                result['observed'] = check_combined(raw, mode, transport, inputs)
+                if mode in CC_INPUTS or mode in RECOVERY:
+                    prior = None if mode in (*CC_SEEDS, 'recovery-seed') else previous['guest_utc']
                     result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
                 require(boot.identity(disk) == identity, 'disk replaced')
                 result['after'] = boot.written_native_media_snapshot(disk)['sha256']
@@ -2221,7 +2337,8 @@ def run_selected(args, image, report, configured, role):
                 raise
             finally:
                 boot.write_json(stage / 'result.json', result)
-            boot.write_json(state, result)
+            if mode != 'recovery-cut':
+                boot.write_json(state, result)
             variables.unlink()
             return result
         if mode not in ('failure', 'engine-loss', 'engine-restart'):
@@ -2255,6 +2372,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('session', type=Path)
+    parser.add_argument('--checkpoint', nargs=2, metavar=('SEED', 'SHA256'),
+                        help='private sibling seed and independently retained export digest')
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
     selected = parser.add_mutually_exclusive_group()
@@ -2267,12 +2386,12 @@ if __name__ == '__main__':
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
     parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', *TRUNCATE_INPUTS, 'make-install',
-                                            'make-cold', *RECIPE_INPUTS, *CC_INPUTS))
+                                            'make-cold', *RECIPE_INPUTS, *CC_INPUTS, *RECOVERY))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
     combined_terminal = options.with_terminal and options.with_cc and options.check in ('terminal', 'hangup', 'pipeline')
-    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', *CC_SEEDS)) != bool(options.fixture):
+    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', 'recovery-seed', *CC_SEEDS)) != bool(options.fixture):
         parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)

@@ -5,13 +5,13 @@
 check-system: check-kernel check-userland check-init check-packages
 
 check-kernel:
-	zig build test --cache-dir .zig-cache --global-cache-dir .zig-cache/global
+	python3 -B tools/temper/run_retained.py kernel -- zig build test --cache-dir .zig-cache --global-cache-dir .zig-cache/global
 
 check-userland:
-	cd userland && python3 -B docs/quality/check.py
+	cd userland && python3 -B ../tools/temper/run_retained.py userland -- python3 -B docs/quality/check.py
 
 check-init:
-	cd sys-init && python3 scripts/check-all.py --current
+	cd sys-init && python3 -B ../tools/temper/run_retained.py init -- python3 scripts/check-all.py --current
 
 check-packages:
-	cd pkg-mgr && sh tests/check.sh
+	cd pkg-mgr && python3 -B ../tools/temper/run_retained.py packages -- sh tests/check.sh

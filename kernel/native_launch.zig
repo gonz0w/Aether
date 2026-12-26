@@ -114,12 +114,17 @@ pub fn importArguments(raw: *const [import_record_size]u8) Error!ImportArguments
     if (next != used) return error.InvalidLaunch;
     return result;
 }
+// The desktop retains the startup mapping and its packed entry ABI. Only
+// the lower part of this private 8 MiB reservation faults in on demand.
+pub const desktop_stack_start = 0x08000000;
+pub const desktop_stack_low = desktop_stack_start + 16 * 4096 - 8 * 1024 * 1024;
 pub const launch_stack_pointer = 0x0800c000;
 pub const launch_data_address = 0x0800e000;
 pub const launch_strings_address = launch_data_address + 256;
 // The existing 64-byte application startup record starts at data+512.
 pub const package_launch_strings_address = launch_data_address + 576;
 pub const StackAuxiliary = struct {
+    thread: ?u64 = null,
     memory: ?u64 = null,
     reader: ?u64 = null,
     writer: ?u64 = null,
@@ -171,6 +176,7 @@ fn appendAuxiliary(result: *StackWords, image: *const elf.Image, auxiliary: Stac
     if (auxiliary.memory) |cap| result.pair(0xa000, cap);
     if (auxiliary.reader) |cap| result.pair(0xa001, cap);
     if (auxiliary.writer) |cap| result.pair(0xa002, cap);
+    if (auxiliary.thread) |cap| result.pair(0xa006, cap);
     if (auxiliary.startup) |startup| result.pair(startup.tag, startup.address);
     result.pair(0, 0);
 }
@@ -240,6 +246,12 @@ pub fn ownerStackBundle(raw: []const u8) Error!Bundle {
 pub fn applicationBundle(raw: []const u8) Error!Bundle {
     if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX011")) return error.InvalidLaunch;
     return threeImageBundleLimit(raw, 112, @import("arch/x86_64/native_fs_roles.zig").owner_stack_code_limit, elf.application_limits.file_bytes);
+}
+/// Three fixed desktop caches: WM, module and reserved future helper.
+/// The input cannot opt an ordinary launch into the desktop allowance.
+pub fn desktopBundle(raw: []const u8) Error!Bundle {
+    if (raw.len < 8 or !std.mem.eql(u8, raw[0..8], "AENMX013")) return error.InvalidLaunch;
+    return threeImageBundleLimit(raw, 112, @import("arch/x86_64/native_fs_roles.zig").desktop_owner_code_limit, elf.desktop_limits.file_bytes);
 }
 /// Same application wire, only under the validated external-Zsh selection.
 pub fn externalApplicationBundle(raw: []const u8) Error!Bundle {
@@ -859,7 +871,6 @@ test "firewall restart envelope rejects reused or absent identity seeds" {
     try std.testing.expectError(error.InvalidLaunch, firewallRestartBundle(&raw));
 }
 
-
 test "compiler Owner code ceiling preserves the import ceiling" {
     const limit = @import("arch/x86_64/native_import_roles.zig").cc_owner_code_limit;
     const raw = try std.testing.allocator.alloc(u8, 192 + 3 + limit + 1);
@@ -875,4 +886,52 @@ test "compiler Owner code ceiling preserves the import ceiling" {
     try std.testing.expectError(error.InvalidLaunch, ccApplicationBundle(raw));
     @memcpy(raw[0..8], "AENMX011");
     try std.testing.expectError(error.InvalidLaunch, ccApplicationBundle(raw));
+}
+
+test "desktop nested wire bounds each cache and preserves ordinary admission" {
+    const cap = elf.desktop_limits.file_bytes;
+    const owner_cap = @import("arch/x86_64/native_fs_roles.zig").desktop_owner_code_limit;
+    const raw = try std.testing.allocator.alloc(u8, 112 + cap + 2 + owner_cap + 1);
+    defer std.testing.allocator.free(raw);
+    for (0..3) |selected| {
+        @memset(raw, 0);
+        @memcpy(raw[0..8], "AENMX013");
+        for (0..3) |i| std.mem.writeInt(u32, raw[8 + i * 4 ..][0..4], @intCast(if (i == selected) cap else 1), .little);
+        std.mem.writeInt(u32, raw[20..24], owner_cap, .little);
+        const exact = raw[0 .. raw.len - 1];
+        const parsed = try desktopBundle(exact);
+        try std.testing.expectEqual(cap, parsed.images[selected].len);
+        try std.testing.expectEqual(owner_cap, parsed.supervisor.len);
+        try std.testing.expectEqual(@as(usize, 80), parsed.entropy.len);
+        try std.testing.expectError(error.InvalidLaunch, applicationBundle(exact));
+        try std.testing.expectError(error.InvalidLaunch, pipelineBundle(exact));
+        try std.testing.expectError(error.InvalidLaunch, bundle(exact));
+        try std.testing.expectError(error.InvalidLaunch, importApplicationBundle(exact));
+        try std.testing.expectError(error.InvalidLaunch, desktopBundle(exact[0 .. exact.len - 1]));
+        try std.testing.expectError(error.InvalidLaunch, desktopBundle(raw));
+        std.mem.writeInt(u32, raw[8 + selected * 4 ..][0..4], @intCast(cap + 1), .little);
+        try std.testing.expectError(error.InvalidLaunch, desktopBundle(raw));
+        std.mem.writeInt(u32, raw[8 + selected * 4 ..][0..4], @intCast(cap), .little);
+        std.mem.writeInt(u32, raw[20..24], owner_cap + 1, .little);
+        try std.testing.expectError(error.InvalidLaunch, desktopBundle(raw));
+        std.mem.writeInt(u32, raw[20..24], owner_cap, .little);
+        for (24..32) |at| {
+            raw[at] = 1;
+            try std.testing.expectError(error.InvalidLaunch, desktopBundle(exact));
+            raw[at] = 0;
+        }
+        for ([_]usize{ 8, 12, 16, 20 }) |at| {
+            const saved = std.mem.readInt(u32, raw[at..][0..4], .little);
+            for ([_]u32{ 0, std.math.maxInt(u32) }) |length| {
+                std.mem.writeInt(u32, raw[at..][0..4], length, .little);
+                try std.testing.expectError(error.InvalidLaunch, desktopBundle(exact));
+            }
+            std.mem.writeInt(u32, raw[at..][0..4], saved, .little);
+        }
+    }
+    for ([_][]const u8{ "AENMX010", "AENMX011", "AENMX012" }) |tag| {
+        @memcpy(raw[0..8], tag);
+        try std.testing.expectError(error.InvalidLaunch, desktopBundle(raw));
+    }
+    for (0..112) |length| try std.testing.expectError(error.InvalidLaunch, desktopBundle(raw[0..length]));
 }

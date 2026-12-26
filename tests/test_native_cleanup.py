@@ -33,6 +33,17 @@ def compiler_file_limit(cls):
     return selected
 
 
+def ordinary_worker_prelude(native):
+    """Keep production defaults when extracting worker stop and exit paths."""
+    selectors = ('x11_probe', 'go_clock', 'socket_clock', 'development_clock')
+    return '\n'.join(
+        next(line for line in native.splitlines() if line.startswith(f'const {name} = '))
+        for name in selectors
+    ) + """
+comptime { if (x11_probe or development_clock) @compileError("OFFLINE_DEVELOPMENT_WORKER"); }
+"""
+
+
 def restart_prelude(native):
     """Reclaim-only harnesses keep the production default and have no disk grant."""
     selector = next(line for line in native.splitlines() if line.startswith('const fs_restart = '))
@@ -41,6 +52,17 @@ comptime { if (fs_restart) @compileError("OFFLINE_FS_RESTART"); }
 const block_retirement = @compileError("OFFLINE_FS_RETIREMENT");
 const restartChannelsClosed = @compileError("OFFLINE_FS_CHANNELS");
 const restartClientsGone = @compileError("OFFLINE_FS_CLIENTS");
+"""
+
+
+def non_desktop_halt_prelude(native):
+    """Host roots extracting sustainedOperation have no desktop frame pool."""
+    selector = next(line for line in native.splitlines() if line.startswith('const desktop_profile = '))
+    return selector + """
+comptime { if (desktop_profile) @compileError("OFFLINE_DESKTOP"); }
+const staged = @compileError("OFFLINE_DESKTOP_IMAGE");
+const frames = @compileError("OFFLINE_DESKTOP_FRAMES");
+const deferred_pages = @compileError("OFFLINE_DESKTOP_DEFERRED");
 """
 
 

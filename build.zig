@@ -101,6 +101,18 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_zsh_operator_note", native_zsh_operator_note);
     const native_zsh_terminfo = b.option(bool, "native-zsh-terminfo", "Private large-Zsh MODE/SIGINT composition with retained Owner namespace custody") orelse false;
     options.addOption(bool, "native_zsh_terminfo", native_zsh_terminfo);
+    const native_desktop = b.option(bool, "native-desktop", "Private desktop manager and module loader") orelse false;
+    if (native_desktop and (!native_fs_application_profile or native_zsh_terminfo or native_zsh_external or
+        native_zsh_operator or native_zsh_home_redirection or native_package_hash or native_package_bytecount or
+        native_package_query or native_package_mawk or installed != null or live or release_artifact))
+        @panic("desktop requires the isolated filesystem application profile");
+    options.addOption(bool, "native_desktop", native_desktop);
+    const vm_probe = b.option(bool, "native-desktop-vm-probe", "Diskless desktop memory probe") orelse false;
+    if (vm_probe and !native_desktop) @panic("desktop VM probe requires the private desktop profile");
+    options.addOption(bool, "native_desktop_vm_probe", vm_probe);
+    const runtime_probe = b.option(bool, "native-desktop-runtime-probe", "Diskless desktop filesystem and pthread probe") orelse false;
+    if (runtime_probe and !vm_probe) @panic("desktop runtime probe requires the desktop VM probe");
+    options.addOption(bool, "native_desktop_runtime_probe", runtime_probe);
     const block_test = b.option([]const u8, "block-test", "Disposable disk bring-up: write or verify");
     if (block_test) |mode| {
         if (smp or native_c_image != null or (!std.mem.eql(u8, mode, "write") and !std.mem.eql(u8, mode, "verify"))) @panic("block test requires write/verify, -Dsmp=false and no native image");
@@ -206,14 +218,28 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_wake_unlimited", negativeOption(b, release_artifact, af09_diagnostic, "native-wake-unlimited", "Break bounded wake for semantic rejection testing"));
     const native_thread_pair = b.option(bool, "native-thread-pair", "Enable bounded two-child native experiment") orelse false;
     options.addOption(bool, "native_thread_pair", native_thread_pair);
+    const native_x11_probe = b.option(bool, "native-x11-probe", "Diskless Xvfb and private drawing client") orelse false;
+    options.addOption(bool, "native_x11_probe", native_x11_probe);
+    const native_go_clock = b.option(bool, "native-go-clock", "Diskless Go worker monotonic grant without kernel threads") orelse false;
+    const native_socket_clock = b.option(bool, "native-socket-clock", "Monotonic reads for two private ABI17 stream workers") orelse false;
+    if (native_go_clock and native_socket_clock) @panic("select one development clock profile");
+    options.addOption(bool, "native_socket_clock", native_socket_clock);
+    const development_clock = native_go_clock or native_socket_clock;
+    if (development_clock and (release_artifact or smp or native_c_image == null or native_memory or native_threads or native_thread_pair))
+        @panic("development clock requires a separate BSP native image without memory or thread grants");
+    options.addOption(bool, "native_go_clock", native_go_clock);
     const native_clock = b.option(bool, "native-clock", "Opt-in BSP q35 elapsed clock and absolute wait") orelse false;
     if (native_clock and (!native_threads or !native_thread_pair)) @panic("native clock requires memory, threads and pair");
+    if (development_clock and native_clock) @panic("development clock cannot combine with the threaded clock");
     options.addOption(bool, "native_clock", native_clock);
     const native_rtc = b.option(bool, "native-rtc", "Opt-in BSP q35 TCG raw RTC observation") orelse false;
-    if (native_rtc and !native_clock) @panic("native RTC requires native clock");
+    if (native_rtc and (!native_clock or native_go_clock)) @panic("native RTC requires native clock");
     options.addOption(bool, "native_rtc", native_rtc);
-    options.addOption(bool, "native_clock_ticks", negativeOption(b, release_artifact, af09_diagnostic, "native-clock-ticks", "Substitute delivered interrupts for elapsed time rejection"));
-    options.addOption(bool, "native_clock_skip_wait", negativeOption(b, release_artifact, af09_diagnostic, "native-clock-skip-wait", "Complete a future wait immediately for rejection"));
+    const native_clock_ticks = negativeOption(b, release_artifact, af09_diagnostic, "native-clock-ticks", "Substitute delivered interrupts for elapsed time rejection");
+    options.addOption(bool, "native_clock_ticks", native_clock_ticks);
+    const native_clock_skip_wait = negativeOption(b, release_artifact, af09_diagnostic, "native-clock-skip-wait", "Complete a future wait immediately for rejection");
+    options.addOption(bool, "native_clock_skip_wait", native_clock_skip_wait);
+    if (development_clock and (native_clock_ticks or native_clock_skip_wait)) @panic("development clock requires the real monotonic source and wait");
 
     const native_thread_reuse = b.option(bool, "native-thread-reuse", "Allow 512 owner-local lifetime admissions; live slots unchanged") orelse false;
     if (native_thread_reuse and (!native_memory or !native_threads or !native_thread_pair)) @panic("native thread reuse requires memory, threads and pair");
@@ -270,6 +296,10 @@ pub fn build(b: *std.Build) void {
     const service_zpl_budget = b.option(bool, "native-service-zpl-budget", "Approved private ZPL writer6000-tick diagnostic") orelse false;
     if (service_zpl_budget and (release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or (native_session_lifecycle and !native_fs_session))) @panic("ZPL tick budget requires the private BSP service writer diagnostic");
     options.addOption(bool, "native_service_zpl_budget", service_zpl_budget);
+    const desktop_installed_probe = b.option(bool, "native-desktop-installed-probe", "Private OpenZFS installed desktop entry checks") orelse false;
+    if (desktop_installed_probe and (!native_desktop or vm_probe or !service_zpl_budget or !native_session_lifecycle))
+        @panic("installed desktop probe requires the private desktop ZPL session");
+    options.addOption(bool, "native_desktop_installed_probe", desktop_installed_probe);
     const service_lifetime = b.option(bool, "native-service-lifetime", "Separate private storage idle lifetime; AENBD005 owner ABI27") orelse false;
     if (service_lifetime and (!native_service_activation or !service_zpl_budget or release_artifact or native_c_image == null or smp or !service_cleanup_trace or !native_service_workers or !native_service_block or !native_clock or !native_rtc or !native_entropy or native_init_sustained or native_session_lifecycle)) @panic("storage lifetime requires the separate private activation writer closure");
     options.addOption(bool, "native_service_lifetime", service_lifetime);
@@ -355,9 +385,9 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_memory_deny_protect_once", negativeOption(b, release_artifact, af09_diagnostic, "native-memory-deny-protect-once", "Deny first native protect for metadata retry witness"));
     options.addOption(bool, "native_memory_skip_zero", negativeOption(b, release_artifact, af09_diagnostic, "native-memory-skip-zero", "Skip runtime unmap zeroing for negative test"));
     options.addOption(bool, "native_no_output", negativeOption(b, release_artifact, af09_diagnostic, "native-no-output", "Withhold native output grant"));
-    options.addOption(bool, "native_skip_fp", negativeOption(b, release_artifact, af09_diagnostic, "native-skip-fp", "Omit native context FP restoration"));
-    options.addOption(bool, "native_skip_zero", negativeOption(b, release_artifact, af09_diagnostic, "native-skip-zero", "Omit native backing zeroing"));
-    options.addOption(bool, "native_coexist_small_pool", negativeOption(b, release_artifact, af09_diagnostic, "native-coexist-small-pool", "Restrict coexist channels for capacity negative test"));
+    options.addOption(bool, "native_skip_fp", negativeOption(b, release_artifact or native_desktop or native_x11_probe, af09_diagnostic, "native-skip-fp", "Omit native context FP restoration"));
+    options.addOption(bool, "native_skip_zero", negativeOption(b, release_artifact or native_desktop or native_x11_probe, af09_diagnostic, "native-skip-zero", "Omit native backing zeroing"));
+    options.addOption(bool, "native_coexist_small_pool", negativeOption(b, release_artifact or native_desktop or native_x11_probe, af09_diagnostic, "native-coexist-small-pool", "Restrict coexist channels for capacity negative test"));
     options.addOption(bool, "native_init_skip_deadline", negativeOption(b, release_artifact, af09_diagnostic, "native-init-skip-deadline", "Ignore init wait deadline for semantic negative test"));
     const native_loopback = b.option(bool, "native-loopback", "Isolated native init TCP loopback experiment") orelse false;
     const native_ipv4 = b.option(bool, "native-ipv4", "Isolated native ARP and IPv4 echo") orelse false;
@@ -381,6 +411,9 @@ pub fn build(b: *std.Build) void {
     const native_virtio_net = driver_only or native_ipv4 or socket_link;
     options.addOption(bool, "native_socket_link", socket_link);
     options.addOption(bool, "native_ipv4", native_ipv4 or socket_link);
+    if (native_x11_probe and (native_desktop or !native_socket_clock or native_init_sustained or native_loopback or native_virtio_net or native_process_freeze or
+        native_process_exec or native_runner_local or native_exec_denial or native_pipeline_capacity or native_image_large))
+        @panic("X11 probe requires the isolated socket clock profile");
     if (native_loopback and native_virtio_net) @panic("loopback excludes device access");
     if ((native_loopback or native_virtio_net) and (release_artifact or smp or native_c_image == null or native_memory or
         native_init_sustained or native_process_freeze or native_runner_local or native_threads or native_fs_session))
@@ -415,7 +448,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = .Debug,
             // Keep this diagnostic ISO within the existing build-file bound.
-            .strip = native_zsh_terminfo,
+            .strip = native_zsh_terminfo or native_desktop or native_x11_probe,
             .code_model = .kernel,
             .red_zone = false,
             .stack_check = false,
@@ -574,12 +607,12 @@ pub fn build(b: *std.Build) void {
         .optimize = .Debug,
     }) });
     test_step.dependOn(&b.addRunArtifact(lifecycle_image_tests).step);
-    const boot_backing_tests = b.addTest(.{ .root_module = b.createModule(.{
-        .root_source_file = b.path("kernel/boot_backing.zig"),
+    const desktop_vm_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("kernel/desktop_vm_tests.zig"),
         .target = b.graph.host,
         .optimize = .Debug,
     }) });
-    test_step.dependOn(&b.addRunArtifact(boot_backing_tests).step);
+    test_step.dependOn(&b.addRunArtifact(desktop_vm_tests).step);
     const backing_geometry_tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("kernel/arch/x86_64/backing_geometry.zig"),
         .target = b.graph.host,

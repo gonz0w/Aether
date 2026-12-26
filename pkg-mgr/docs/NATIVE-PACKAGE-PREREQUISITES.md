@@ -1,7 +1,8 @@
 # Native bytecount package prerequisites
 
-For pkg-mgr and the Aether/userland/storage owners. Cold Aether Zsh has run the
-hash and record checks and the full list and files queries. Full local-bundle import remains open. This is the dependency inventory for the
+For pkg-mgr and the Aether/userland/storage owners. The [original import trial](https://github.com/gonz0w/Aether/pull/193)
+passed with the earlier scripts. Requalify changed script bytes before
+claiming native results. This is the dependency inventory for the
 existing local-bundle workload in [AETHER-RELEASE](AETHER-RELEASE.md), not a new
 shared API, base-package selection or permission to modify sibling implementations.
 Aether is the sole release target. No Apple work is required.
@@ -51,7 +52,7 @@ selected source, recipe, helper or tool change; this is not a universal syscall 
 | sort, sed, tr, wc | C-locale byte sorting including `-t`/`-k`, selected-line/substitution sed operations, whitespace deletion and exact `wc -c` file size; preserve failure status rather than plausible partial output |
 | dirname, basename, cat, cmp | Literal pathname manipulation, complete byte delivery and `cmp -s` equality/difference/error distinction; errors cannot become equality or completed publication |
 | find | `-type`, `-links +1`, `-name`, `-path`, `-print`, boolean grouping/negation and batched `-exec sh ... {} +`; enumerate dot entries and distinguish failed traversal from an empty tree |
-| id, ls, stat | `id -u` and `ls -nd` must agree on root owner; ls exposes mode 0700 and unsupported ACL suffix. File mode helper tries `stat -f '%Lp'`, then `stat -c '%a'`; one form must report exact ordinary bits. These are concrete current compatibility seams |
+| id, ls, stat | `id -u` and `ls -nd` must agree on root owner; ls exposes mode 0700 and unsupported ACL suffix. Require Toybox `stat -c '%a'` on the file. Its `-f` selects filesystem information. See [mode checks](PACKAGE-STATE.md). |
 | mkdir, mktemp, cp, chmod, mv, rm | `mkdir -m 700/-p`; exclusive mktemp file/directory templates including `-d`; ordinary and recursive copy; exact numeric chmod; rename/move and `rm -f/-rf` cleanup with observable errors |
 | SHA-256 provider | Select a pinned working provider: sha256sum, shasum `-a 256`, sha256 (`-q` then named output), or openssl `dgst -sha256`. Detection order matters; failure of a selected provider must reject, not silently fall through. One provider suffices; transitive runtime dependencies belong to its selected build |
 
@@ -99,7 +100,7 @@ Cold Aether Zsh ran the package hash script with persisted dirname and
 sha256sum. It also ran the package record validator and list view with
 persisted mawk. For the bytecount fixture, the schema accepted the
 registered record and the list view returned bytecount 0.1 as a dependency.
-Full bundle import and installed-payload verification still need native qualification.
+These checks alone did not cover import or installed files.
 [Hash trial](../../sys-init/docs/HASH-LEAF-TRIAL.md).
 [Record and list trial](../../sys-init/docs/MAWK-LEAF-TRIAL.md).
 
@@ -109,8 +110,7 @@ Each script checked the private root, enumerated package state, reconstructed
 and hashed the manifest and build record, and removed its temporary files.
 List printed the 25-byte row for bytecount 0.1 as a dependency. Files printed
 the complete 218-byte executable and license rows with their digests, sizes
-and modes. The records were prepared by two fixture writers. Native import of
-the bundle and execution of the imported payload remain in issue 18.
+and modes. The records were prepared by two fixture writers. The later import trial covered a separate fixture.
 [Cold query commands and results](../../sys-init/docs/PACKAGE-QUERY-TRIAL.md).
 
 For each query Zsh launched three child shells, thirteen mawk commands and
@@ -122,10 +122,11 @@ builds of mawk and Toybox were 272,232 and 211,520 bytes respectively.
 
 ### Selected local-bundle tool closure
 
-The closed import profile selects the following providers. This accounts for
-the operations above; it does not qualify the complete import workload. The
-owning [issue 18](https://github.com/gonz0w/Aether/issues/18) records actual native
-results and the remaining same-disk acceptance.
+The closed import profile retains its own bindings. See
+[issue 18](https://github.com/gonz0w/Aether/issues/18) for its original
+same-disk results. Keep the [general userland selection](../../userland/docs/research/BASE-PROGRAMS.md)
+separate. Updating the mode helper requires a fresh matched seed and
+readback even when its length still fits the existing envelope.
 
 | Operations | Selected provider and boundary |
 | --- | --- |

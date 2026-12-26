@@ -6,6 +6,9 @@ It does not approve a release, change trusted signers, select new versions,
 or authorize guest execution. Keep [#29](https://github.com/gonz0w/Aether/issues/29)
 open for qualification of the complete system.
 
+Check the [compatibility and recovery matrix](R1-COMPATIBILITY.md)
+before choosing a machine, reusing a pool or installing a package.
+
 ## Identify the candidate
 
 Use the [frozen system commit](https://github.com/gonz0w/Aether/tree/970cf280f694574f345a4163ec152c7a6f00346c)

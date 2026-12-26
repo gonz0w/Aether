@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 import unittest
-from test_native_cleanup import block
+from test_native_cleanup import block, restart_prelude
 from test_fs_launch_intake import runtime_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +81,7 @@ class FilesystemSession(unittest.TestCase):
         for old,new,marker in (
             ('if (bundle.supervisor.len > limit)', 'if (false)', 'oversized_owner'),
             ('elf.parse(process_bytes)', 'elf.parseWithLimits(process_bytes, elf.large_limits)', 'oversized_process'),
-            ('if (!std.mem.eql(u8, nested[0..8], if (profile == .application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009"))', 'if (false)', 'wrong_nested'),
+            ('if (!std.mem.eql(u8, nested[0..8], if (profile == .desktop) "AENMX013" else if (application) "AENMX011" else if (profile == .owner_stack) "AENMX010" else "AENMX009"))', 'if (false)', 'wrong_nested'),
         ):
             with self.subTest(omission=old):
                 self.assertEqual(original.count(old),1)
@@ -102,17 +102,22 @@ class FilesystemRoleOperations(unittest.TestCase):
     def test_actual_admission_exec_copy_and_both_block_delegation_bodies(self):
         native=(ROOT/'kernel/arch/x86_64/native_c.zig').read_text()
         prefixes={}
-        for name,anchor in [('exec','    if (f.rax == 0x23008)'),('copy','    const reader = ownedChannel'),('launch','    var raw: [launch.record_size]u8')]:
+        for name,anchor in [('exec','    if (f.rax == 0x23008)'),('copy','    const reader = ownedChannel'),('launch','    const desktop = ')]:
             text=block(native,'fn '+name+'Operation(')
             prefixes[name]=text[:text.index(anchor)]+(block(text,'if (failure != 0)') if name=='launch' else '')+'    effects+=1; result(caller,77); return select();\n}'
         # Both actual delegations: the older whole-device path must not bypass
         # the new region path's role restriction. Execute their complete bodies.
         for op in ('27003','27005'):
-            branch=block(native,'if (f.rax == 0x'+op+')')
+            branch=block(native,'if (f.rax == 0x'+op+') {')
             prefixes[op]='fn block'+op+'(f:*const Frame)*const Frame{const s=&states[active];'+branch+'return select();}'
-        source='\n'.join(prefixes.values())
+        source=restart_prelude(native) + '\n'.join(prefixes.values())
         scaffold=r"""
 const std=@import("std");const FsRoles=@import("roles");const combined_profile=true;
+const redelegating=false;var block_closed=false;
+const loopback=false;const virtio_net=false;const networkLaunch=@compileError("NO_NETWORK");
+const appBindingValid=@compileError("NO_EXTERNAL");
+fn queryEnabled()bool{return false;}fn importEnabled()bool{return false;}
+fn hashLastSlot()usize{return 4;}
 fn hashProcessValid(_:usize,_:bool)bool{unreachable;}
 const Frame=struct{rax:u64=0,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u64=0,r9:u64=0};
 const State=struct{app_binding:struct{clock:u64=0,fn bound(b:*const @This())bool{return b.clock!=0;}}=.{},terminal:bool=false,frozen:bool=true,admitted:bool=false,generation:u64=1,freeze_sequence:u64=1,image_commit:struct{pending:bool=false}=.{},frame:Frame=.{}};
@@ -164,7 +169,7 @@ test "both block delegation operations deny process roles before changing author
  }
 }
 """
-        variants=[('positive',source),('exec-role',source.replace('!processSlot(slot)','false',1)),('launch-role',source.replace('!processSlot(@intCast(f.rdx))','false',1)),('copy-role',source.replace('!processSlot(slot)','false',1)),('block-role',source.replace('combined_profile and slot != FsRoles.engine_slot','false'))]
+        variants=[('positive',source),('exec-role',source.replace('!processSlot(slot)','false',1)),('launch-role',source.replace('!processSlot(@intCast(destination))','false',1)),('copy-role',source.replace('!processSlot(slot)','false',1)),('block-role',source.replace('combined_profile and slot != FsRoles.engine_slot','false'))]
         # Select each exact operation when making omissions (the combined source
         # also contains the copy slot guard before launch's separate guard).
         variants[3]=('copy-role',source.replace('threadedSlot(from) or !processSlot(from) or !processSlot(slot)','threadedSlot(from) or !processSlot(from) or false',1))
@@ -216,6 +221,9 @@ const Frame=struct{rax:u64=0x24000,rdi:u64=0,rsi:u64=0,rdx:u64=0,r10:u64=0,r8:u6
 const State=struct{frame:Frame=.{},fn context(s:*@This())*@This(){return s;}};
 var states:[7]State=@splat(.{});var channels:[12]C.Channel=@splat(.{});var active:usize=6;
 const combined_profile=true;const sustained=false;const pipeline_session=true;
+const firewall_restart=false;const Firewall=@compileError("unexpected firewall");
+const Net=@compileError("unexpected network");const reclaimed=@compileError("unexpected restart");
+const cc_development=false;fn importEnabled()bool{return false;}
 fn supervisorSlot()usize{return 6;}fn channelCount()usize{return 12;}fn lifetimeLimit()u64{return 15;}
 fn result(s:*State,v:i64)void{s.frame.rax=@bitCast(v);}fn select()*const Frame{return &states[active].frame;}fn publishSustained()void{}
 fn create(f:*const Frame)*const Frame{const s=&states[active];'''+branch+'''return select();}
