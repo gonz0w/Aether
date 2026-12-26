@@ -15,7 +15,7 @@ import tomllib
 import retention as rt
 from storage_guard import allocated_bytes
 
-PROJECT = 'aether'
+PROJECT = 'aether-public'
 CANCEL = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 TRUNCATED = b"\n[log truncated]\n"
 

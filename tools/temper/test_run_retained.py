@@ -48,6 +48,7 @@ class RunnerTests(unittest.TestCase):
         ledger, = [p for p in self.home.rglob("cycles.json")
                    if any(r["suite"] == group for r in json.loads(p.read_bytes())["state"]["reports"])]
         self.store = ledger.parent
+        self.assertEqual(self.store.parent.name, "aether-public")
         self.assertEqual(self.store.stat().st_mode & 0o077, 0)
         self.assertNotIn("private-argument", ledger.read_text())
         return json.loads(ledger.read_bytes())["state"]["reports"]
