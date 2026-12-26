@@ -260,6 +260,7 @@
         "tests/origins-source-records.py",
         "tests/origins_closure.py",
         "tests/origins_recovery.py",
+        "development_space.rs",
         "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
@@ -278,6 +279,7 @@
         "tests/trust-metadata-corpus.py",
         "tests/origins-source-handoff.py",
         "tests/origins-source-records.py",
+        "development_space.rs",
         "tests/origins_recovery_test.py",
         "tests/origins-closure-cases.py"
       ],
@@ -381,6 +383,38 @@
       "oracle": "Require capacity on each volume and retain exact pre-dispatch charges across a process boundary.",
       "forbidden": "Pool unrelated free space, reset allowances, overwrite uncertain charges or trust a stale record.",
       "limits": "Disposable charge files, supplied checkpoint and modeled capacity. No native enforcement or power-loss qualification."
+    },
+    {
+      "id": "ORIGINS-SETTLEMENT",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_recovery_test.py",
+      "anchor": "def test_release_restart(",
+      "clauses": [
+        "#473 interrupted release"
+      ],
+      "oracle": "Keep spend across a confirmed release and restart.",
+      "forbidden": "Release on uncertain evidence or refund spent credit.",
+      "limits": "Disposable charge files, supplied checkpoint and modeled capacity. No native enforcement or power-loss qualification."
+    },
+    {
+      "id": "MAKE-SPACE",
+      "surface": "trust",
+      "owner": "pkg-mgr maintainer",
+      "family": "resource accounting",
+      "stage": "before-merge",
+      "layer": "model",
+      "test": "development_space.rs",
+      "anchor": "fn both_disk_profiles(",
+      "clauses": [
+        "#473 Make staging"
+      ],
+      "oracle": "Require both stage space and maximum mutation headroom.",
+      "forbidden": "Accept shortage, overflow or unknown capacity.",
+      "limits": "Standalone arithmetic only. No provider grant or guest execution."
     },
     {
       "id": "ORIGINS-DISCONNECTED",

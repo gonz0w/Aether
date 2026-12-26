@@ -155,7 +155,7 @@ class Operation:
     def begin(self, capacity):
         charged, request = self._plan()
         state = self.state()
-        require(not state.reserved, 'volume accounting required')
+        require(state.attempt is None, 'volume accounting required')
         used = state.retained + sum(map(len, state.verified))
         require(type(capacity) is int and used + 2 * request[1] + 2 <= capacity, 'disk')
         self._commit(charged)
@@ -294,25 +294,67 @@ def reserve(op, space, path, attempt):
             and charged.attempt in (None, attempt), 'operation')
     reserved = space.check(request[1], charged.reserved)
     charged = replace(charged, attempt=attempt, reserved=reserved)
-    data = record(replace(charged, generation=charged.generation + 1))
+    persist(path, replace(charged, generation=charged.generation + 1))
+    op._commit(charged)
+    op.inflight = request
+
+
+def persist(path, state):
+    data = record(state)
     # Stable private directory, exclusive writer, one file per transition.
     with path.open('xb') as stream:
         require(stream.write(data) == len(data), 'short charge')
         stream.flush()
         os.fsync(stream.fileno())
+    sync_parent(path)
+
+
+def sync_parent(path):
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(directory)
     finally:
         os.close(directory)
-    op._commit(charged)
-    op.inflight = request
+
+
+def verify(path, expected, *, flush=False):
+    data = record(expected)
+    with path.open('r+b' if flush else 'rb') as stream:
+        require(stream.read(len(data) + 1) == data, 'charge mismatch')
+        if flush:
+            os.fsync(stream.fileno())
+    if flush:
+        sync_parent(path)
 
 
 def reopen(path, attempt, expected):
     # The test supplies a confirmed checkpoint independently of this file.
-    with path.open('rb') as stream:
-        require(expected.attempt == attempt and expected.reserved, 'operation')
-        data = record(expected)
-        require(stream.read(len(data) + 1) == data, 'charge mismatch')
+    verify(path, expected)
+    require(type(attempt) is str and expected.attempt == attempt, 'operation')
     return Operation(Disk(expected), Checkpoint(expected), expected.selection)
+
+
+@dataclass(frozen=True)
+class Settlement:
+    # Independent confirmation covering every volume of one fenced operation.
+    prior: State
+    successor: State
+    drained: bool
+    accounted: bool
+
+
+def recover(prior_path, path, proof):
+    require(type(proof) is Settlement and proof.drained is True
+            and proof.accounted is True, 'unresolved reservation')
+    prior = proof.prior
+    require(type(prior) is State and prior.attempt and prior.reserved
+            and type(proof.successor) is State, 'missing charge')
+    successor = replace(prior, generation=prior.generation + 1, reserved=())
+    require(record(proof.successor) == record(successor), 'wrong successor')
+    verify(prior_path, prior)
+    try:
+        persist(path, successor)
+    except FileExistsError:
+        # The previous call may have failed during either flush.
+        verify(path, successor, flush=True)
+    return successor

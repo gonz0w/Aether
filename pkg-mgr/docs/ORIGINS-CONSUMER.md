@@ -272,7 +272,7 @@ Reject unknown capacity. Spare space on another volume cannot help.
 For a four-byte request the three needs are 8, 4 and 3 units. On a shared
 volume with a floor of one and one promised elsewhere, 17 fits and 16
 fails. On split volumes each must fit separately. A retry after interruption
-requires another full reservation. No release or cleanup is modeled.
+requires another full reservation. Keep earlier promises until confirmed settlement.
 
 Write the operation identity, next generation, selection, counters and
 per-volume charges to an exclusive new file. Flush the file and directory
@@ -286,9 +286,58 @@ The test loses the request handle after charging four bytes. The reader
 retains the four bytes and two requests including metadata. After one retry
 it observes eight charged payload bytes and three requests. A further retry
 fails. This exercise assumes a stable private directory, an exclusive
-writer and an independent test checkpoint. It covers the pre-dispatch
-reservation only. It provides no filesystem quota, trusted witness,
+writer and an independent test checkpoint. It provides no filesystem quota, trusted witness,
 power-loss guarantee, native installation or fresh eligibility.
+
+### Settling interrupted reservations
+
+[Issue #473](https://github.com/gonz0w/Aether/issues/473) exercises one
+operation at a time. Fence writers and drain all pending I/O first. The
+independent recorder must confirm the exact prior charge and its sole next
+generation. Require a fresh accounting for every affected volume, with
+retained candidate, published data, evidence and history already deducted
+from free space. Every promise must be consumed and accounted for or
+confirmed unused. These observations are supplied by the test.
+
+Only then clear this operation's promises together. Preserve its identity,
+selection, spent counters and retry limit. Never credit free bytes by adding
+back a reservation. A retry still needs a new volume check. A crash before
+confirmation leaves the charge in place. After confirmation, verify the
+prior record and publish the exact successor exclusively. On replay, compare
+existing bytes and repeat both flushes before reporting completion. This
+finishes the same transition once. Reject another release from a settled
+state. Preserve partial or conflicting evidence and stop for reconciliation.
+No automatic deletion, retry or repair follows.
+
+### Native development disk limits
+
+The [standalone preflight](../development_space.rs) mirrors the two Make
+disk profiles in [development capacity](DEVELOPMENT-CAPACITY.md).
+[Staging](../development.rs) writes the bytes following the read-only disk
+header in chunks of up to 4096 bytes, then renames the verified candidate
+without replacement and reads it back.
+
+| Profile | Staged bytes | Writes | With create and rename |
+| --- | ---: | ---: | ---: |
+| Fixed | 333141 | 82 | 84 |
+| Configurable | 352192 | 86 | 88 |
+
+The [engine](../../userland/experiments/filesystem-service/development-engine-policy.rs)
+requires room for its maximum stage, 88 writes plus two mutations out of
+96. Six prior attempts fit and seven fail for either profile. Mutation
+headroom cannot establish physical capacity. Deduct the floor and other
+promises from net free bytes. Require space for the logical stage plus a
+provider upper bound on extra allocation, rounding, copy-on-write, journal,
+history and diagnostic costs. Unknown bounds or arithmetic overflow stop
+the plan. The read-only source and rename require no second logical copy.
+
+The [client](../../userland/experiments/filesystem-service/client.rs)
+cannot atomically reserve pool space. Live use needs provider agreement on
+stable volume identity, a fenced durable hold before creation, and a query
+by operation and generation to reconcile retained allocations after a
+restart. Settlement must be atomic with the provider's accounting and
+idempotent across lost replies. Neither this calculation nor a free-space
+sample grants a hold. No change to the native path or its limits.
 
 ### Disconnected recovery rehearsal
 

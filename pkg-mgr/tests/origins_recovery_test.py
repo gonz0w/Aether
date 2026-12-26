@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
 
+from origins_recovery import Settlement, recover
 from origins_recovery import Space, Volume, reserve, reopen
 from origins_recovery import Platform, Witness, reconcile, restore
 from origins_recovery import Checkpoint, Disk, Operation, Refused, Selection
@@ -491,6 +492,76 @@ class Accounting(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, '2 4 4 0\n3 8 8 1\nretry limit\n')
 
+    def interrupted(self):
+        reserve(self.op, self.split, self.path, 'attempt')
+        state = self.op.state()
+        self.op.stop()
+        return state
+
+    def test_release_restart(self):
+        prior = self.interrupted()
+        successor = replace(prior, generation=prior.generation + 1, reserved=())
+        proof = Settlement(prior, successor, True, True)
+        path = self.path.with_name('settled')
+        for phase in ('before', 'after'):
+            result = subprocess.run([sys.executable, '-B', __file__, '--settle-' + phase,
+                                     str(self.path)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = prior if phase == 'before' else successor
+            self.assertEqual(result.stdout, f'2 4 4 0 {expected.reserved}\n')
+            if phase == 'before':
+                self.assertEqual(recover(self.path, path, proof), successor)
+        with self.assertRaises(Refused):
+            recover(path, self.path.with_name('duplicate'),
+                    Settlement(successor, replace(successor, generation=successor.generation + 1),
+                               True, True))
+        original = path.read_bytes()
+        self.assertEqual(recover(self.path, path, proof), successor)
+        self.assertEqual(path.read_bytes(), original)
+        with self.assertRaises(Refused):
+            reopen(self.path, 'attempt', successor)
+        op = reopen(path, 'attempt', successor)
+        with self.assertRaises(Refused):
+            op.begin(100)
+        reserve(op, self.split, self.path.with_name('retry'), 'attempt')
+        self.assertEqual((op.state().payload, op.state().retries), (8, 1))
+
+    def test_release_flush_failure(self):
+        prior = self.interrupted()
+        successor = replace(prior, generation=prior.generation + 1, reserved=())
+        path = self.path.with_name('settled')
+        proof = Settlement(prior, successor, True, True)
+        with mock.patch('origins_recovery.os.fsync', side_effect=[None, OSError]):
+            with self.assertRaises(OSError):
+                recover(self.path, path, proof)
+        with mock.patch('origins_recovery.os.fsync', side_effect=OSError):
+            with self.assertRaises(OSError):
+                recover(self.path, path, proof)
+        original = path.read_bytes()
+        result = subprocess.run([sys.executable, '-B', __file__, '--replay', str(self.path)],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, '2 4 4 0 ()\n3 8 8 1\nretry limit\n')
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_refuse_uncertain_release(self):
+        prior = self.interrupted()
+        successor = replace(prior, generation=prior.generation + 1, reserved=())
+        path = self.path.with_name('settled')
+        for proof in [None, Settlement(prior, successor, False, True),
+                      Settlement(prior, successor, True, False),
+                      Settlement(replace(prior, attempt='other'), successor, True, True),
+                      Settlement(prior, replace(successor, requests=1), True, True),
+                      Settlement(prior, replace(successor, generation=0), True, True),
+                      Settlement(prior, prior, True, True)]:
+            with self.assertRaises(Refused):
+                recover(self.path, path, proof)
+            self.assertFalse(path.exists())
+        path.write_bytes(b'partial')
+        with self.assertRaises(Refused):
+            recover(self.path, path, Settlement(prior, successor, True, True))
+        self.assertEqual(path.read_bytes(), b'partial')
+
     def test_wrong_history(self):
         with self.assertRaises(FileNotFoundError):
             reopen(self.path, 'attempt', self.prior)
@@ -520,16 +591,29 @@ def charged_operation():
     return op
 
 
-def restart_reader(path, scratch):
+def expected_charge():
     # Independently reconstruct the expected charge, never from the backup.
     oracle = charged_operation()
     oracle.begin(10)
     expected = replace(oracle.state(), attempt='attempt',
                        reserved=(('cache', 8), ('history', 3), ('store', 4)))
     oracle.stop()
+    return expected
+
+
+def restart_reader(path, scratch, replay):
+    expected = expected_charge()
+    if replay:
+        successor = replace(expected, generation=expected.generation + 1, reserved=())
+        settled = path.with_name('settled')
+        if not settled.is_file():
+            raise Refused('missing replay fixture')
+        expected = recover(path, settled, Settlement(expected, successor, True, True))
+        path = settled
     op = reopen(path, 'attempt', expected)
     state = op.state()
-    print(state.requests, state.payload, state.retained, state.retries)
+    print(state.requests, state.payload, state.retained, state.retries,
+          *([state.reserved] if replay else []))
     space = Space('cache', 'store', 'history', {
         'cache': Volume(20, 2, 2), 'store': Volume(10, 1, 1),
         'history': Volume(9, 2, 1)})
@@ -547,8 +631,16 @@ def restart_reader(path, scratch):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--reopen':
+    if len(sys.argv) == 3 and sys.argv[1] in ('--reopen', '--replay'):
         with tempfile.TemporaryDirectory() as scratch:
-            restart_reader(Path(sys.argv[2]), Path(scratch))
+            restart_reader(Path(sys.argv[2]), Path(scratch), sys.argv[1] == '--replay')
+    elif len(sys.argv) == 3 and sys.argv[1] in ('--settle-before', '--settle-after'):
+        path = Path(sys.argv[2])
+        expected = expected_charge()
+        if sys.argv[1] == '--settle-after':
+            path = path.with_name('settled')
+            expected = replace(expected, generation=expected.generation + 1, reserved=())
+        state = reopen(path, 'attempt', expected).state()
+        print(state.requests, state.payload, state.retained, state.retries, state.reserved)
     else:
         unittest.main()
