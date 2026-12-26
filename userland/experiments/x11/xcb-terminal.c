@@ -157,13 +157,28 @@ int main(int argc, char **argv)
                                     XCB_CURRENT_TIME);
             } else if (type == XCB_KEY_PRESS && ready) {
                 xcb_key_press_event_t *e = (void *)event;
-                if (!terminal_enqueue(
-                        &terminal,
-                        terminal_key(&terminal, e->detail, e->state))) {
-                    /* Never let an overflow silently alter a shell command. */
+                unsigned geometry[2];
+                switch (window_action(&terminal, e->detail, e->state, geometry)) {
+                case CLOSE_WINDOW:
                     free(event);
-                    status = 122;
                     goto done;
+                case REQUEST_SIZE:
+                    /* Only ConfigureNotify commits the new PTY dimensions. */
+                    xcb_configure_window(c, w, XCB_CONFIG_WINDOW_WIDTH |
+                                         XCB_CONFIG_WINDOW_HEIGHT, geometry);
+                    break;
+                case AT_LIMIT:
+                    break;
+                case SEND_KEY:
+                    if (!terminal_enqueue(
+                            &terminal,
+                            terminal_key(&terminal, e->detail, e->state))) {
+                        /* Never let an overflow silently alter a shell command. */
+                        free(event);
+                        status = 122;
+                        goto done;
+                    }
+                    break;
                 }
             } else if (type == XCB_CLIENT_MESSAGE) {
                 xcb_client_message_event_t *e = (void *)event;

@@ -706,3 +706,30 @@ only its assigned first-generation startup identity and matching argv[0]
 (`aether-terminal` or `aether-terminal-2`). Neither terminal inherits
 descriptors. At 320 by 240 the windows overlap. Verify focus and raise on
 each, then close one and verify the survivor before checking serial recovery.
+
+### Graphical resize and hangup (#246)
+
+On the installed US keymap, focus the terminal and use Ctrl+Shift+minus
+to shrink its client by four columns and two rows, or Ctrl+Shift+equals
+to grow it by the same step. FVWM decides the actual geometry. Only an
+X ConfigureNotify updates the grid and the dimensions reported to the
+PTY. Ctrl+Shift+W closes that frontend, including a live shell session.
+These shortcuts consume their keypress locally.
+
+From the system root, use a fresh work directory for `D` and run
+
+```sh
+X=userland/experiments/x11
+clang -std=c11 -Wall -Wextra -Werror "$X/terminal-state-test.c" -o "$D/terminal-state-test"
+"$D/terminal-state-test"
+```
+
+For the installed check, run `print $COLUMNS $LINES` before and after
+shrinking the focused window. Verify both changed frame edges as well as
+the shell output. Close that window while its shell is at the prompt.
+Require frontend exit before the supervisor stops and reaps the matching
+shell. Match the PTY by its first accepted input, since stacking alone
+does not identify a process. Run the same command in the survivor and
+check its original dimensions before exiting to serial and exporting.
+This exercises supervisor handling of master loss. It does not establish
+POSIX SIGHUP delivery to a foreground process group.

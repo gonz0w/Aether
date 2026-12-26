@@ -323,8 +323,7 @@ int ioctl(int fd, int operation, ...)
     if (status) return result(status, saved);
     struct aefd_binding binding;
     status = aefd_session_binding(&boot->context.session, fd, &binding);
-    if (!status && (binding.kind != AEFD_BIND_TERMINAL || binding.selector > 2 ||
-                    boot->context.mode_control != AEFD_MODE_CONTROL)) status = -ENOTTY;
+    if (!status && !aefd_size_tty(boot, binding)) status = -ENOTTY;
     unsigned char request[32] = {0}, reply[32];
     uint32_t op = 0x19, control = AEFD_MODE_CONTROL, dimensions = 0;
     memcpy(request, &op, 4);

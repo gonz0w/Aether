@@ -327,6 +327,18 @@ def build_zsh_profile(label, profile, roots, musl, nc, work, probe_object, sdk_l
     if jobs_derived is not None:
         jobs_override = ("  elif [ \"$arg\" = " + str(roots["zsh"] / "Src/jobs.c") +
                          " ]; then\n    selected+=(" + str(jobs_derived) + ")\n")
+    if profile.get("development_desktop"):
+        original = roots["zsh"] / "Src/init.c"
+        patch = F / "zsh-graphical-size.patch"
+        derived = provider / "init.c"
+        if (digest(original) != "e3e80519c550c3695541a5025ff5df69e954678e64b9dbd14373f5b17d559438"
+                or digest(patch) != "ef4ec5201e3a5415262bad4e878ebbf62a8adbd292c834ef84f5c196b0728f9e"):
+            raise SystemExit("selected graphical Zsh size inputs changed")
+        run([PATCH, "--batch", "--fuzz=0", "-o", derived, original, patch], work,
+            {"PATH": "/usr/bin:/bin", "LC_ALL": "C"})
+        if digest(derived) != "dbb1901e6d1732abc4cdc6042f621971ea0ffec128f9487c09539d9ce0dba982":
+            raise SystemExit("selected graphical Zsh size patch result changed")
+        jobs_override += f'  elif [ "$arg" = {original} ]; then\n    selected+=({derived})\n'
     if public_runner:
         original = roots["zsh"] / "Src/builtin.c"
         patch = F / "zsh-public-runner.patch"

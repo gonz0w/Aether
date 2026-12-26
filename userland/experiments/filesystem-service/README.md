@@ -1605,6 +1605,13 @@ line is checked for the literal `workdir`. The file is never sourced.
 Use `rm /home/desktop-prompt` to restore the default on the next launch.
 Serial Zsh keeps its original prompt.
 
+The desktop Zsh build refreshes the graphical shell's dimensions after
+reading a top-level interactive command and before expanding it. The
+pinned init.c patch calls Zsh's own `adjustwinsize`. The read-only
+`TIOCGWINSZ` operation accepts the shell's moved duplex `/dev/tty`
+descriptor under its existing MODE grant. There is no asynchronous
+SIGWINCH delivery. See the [resize and hangup checks](../x11/README.md#graphical-resize-and-hangup-246).
+
 From the system root, add `--with-terminal --with-desktop` to the
 `sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests`
 command with the pinned terminfo, probe digest, rustc and fresh work path.

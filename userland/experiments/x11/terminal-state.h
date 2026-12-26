@@ -87,6 +87,25 @@ static void terminal_byte(struct terminal *t, unsigned char b)
 }
 /* X.Org's development keymap maps set-1 scan codes to scan+8.
  * Fixed US layout, ASCII only, no terminal escape-key claims. */
+enum window_action { SEND_KEY, REQUEST_SIZE, AT_LIMIT, CLOSE_WINDOW };
+static enum window_action window_action(const struct terminal *t, unsigned key,
+                                        unsigned state, unsigned geometry[2])
+{
+    /* Ctrl+Shift with W, minus or equals on the installed US keymap. */
+    if (state != (4 | 1))
+        return SEND_KEY;
+    if (key == 8 + 17)
+        return CLOSE_WINDOW;
+    if (key != 8 + 12 && key != 8 + 13)
+        return SEND_KEY;
+    int step = key == 8 + 12 ? -1 : 1;
+    int cols = (int)t->cols + 4 * step, rows = (int)t->rows + 2 * step;
+    if (cols < 1 || rows < 1 || cols > TERM_COLS || rows > TERM_ROWS)
+        return AT_LIMIT;
+    geometry[0] = 4 + cols * 6;
+    geometry[1] = 4 + rows * 9;
+    return REQUEST_SIZE;
+}
 static unsigned terminal_key(struct terminal *t, unsigned key, unsigned state)
 {
     static const char plain[] = "\0\0331234567890-=\177\tqwertyuiop[]"
