@@ -385,3 +385,5 @@ fn home_can_exhaust_creation_headroom() {
         assert!(!restart.reserve(profile, 2));
     }
 }
+
+mod make_measurement;
