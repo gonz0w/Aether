@@ -15,6 +15,31 @@ uses embedded imports.
 For installer media, [first-boot settings](FIRST-BOOT.md) describe the
 offline target handoff. This interactive live image keeps its own defaults.
 
+## Inspect installed package identities
+
+Cam approved [issue 558](https://github.com/gonz0w/Aether/issues/558)
+for opt-in development builds and host checks. Pass
+`--installed-identity` to the base development builder or the standalone
+`development` Owner builder. The `development-cc` Owner host fixture
+also supports this switch with `--runtime-host-tests`. Check that the
+instrumented build records `installed_identity` as true in
+`owner/owner.json`. Leave it off for normal workloads and
+existing capture readers. Their exact verification lines stay unchanged.
+
+In this build, `pkg verify` and `pkg verify wc` append
+` bytes=N sha256=H` to the usual verification line before its LF.
+N is the decimal installed record length. H is the 64-character
+lowercase SHA-256 of the bytes reread from storage, including metadata
+and notices. Require successful comparison and handle close before
+reporting either value. Reject a failed command even if an earlier
+verification printed an identity.
+
+For a separately approved campaign, verify bytecount before importing
+wc. Verify both packages after import and after a clean export and
+cold reopen without reimport. Compare each result with its own
+independently recorded package identity. The switch grants no new
+access or execution permission. Host tests cannot qualify guest storage.
+
 ## Build
 
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)
