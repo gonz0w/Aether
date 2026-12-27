@@ -18,6 +18,7 @@ import sys
 import tarfile
 import time
 
+import paired_counts
 from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP, PIPELINE_INPUTS
 
 boot = importlib.import_module('run-persistent-zsh')
@@ -120,6 +121,8 @@ INSTALL = (
     *TOOLS,
 )
 COLD = (b'cat saved; print " SAVED $?"\r', *TOOLS)
+PAIRED_FIRST = paired_counts.schedule(IDENTITY_FIRST, True)
+PAIRED_COLD = paired_counts.schedule(COLD, False)
 
 
 MAKE_VERSION = (
@@ -1693,10 +1696,14 @@ def identity_lines(image, report, pins):
 VERIFY_NAMES = {b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14'}
 
 
-def package_timing(raw, inputs, stages, times, elapsed, *, identities=None):
+def package_timing(raw, inputs, stages, times, elapsed, *, identities=None, paired=False):
     """Measure successful base-package commands and the final stop interval."""
     first = IDENTITY_FIRST if identities is not None else FIRST
-    require(inputs in (first, INSTALL, COLD) and len(inputs) == len(stages) == len(times),
+    cold = COLD
+    if paired:
+        require(identities is not None, 'paired counts require installed identities')
+        first, cold = PAIRED_FIRST, PAIRED_COLD
+    require(inputs in (first, INSTALL, cold) and len(inputs) == len(stages) == len(times),
             'incomplete package timing')
     prompts = [m.start() for m in re.finditer(re.escape(PROMPT), raw)]
     require(prompts == [stage['prompt_offset'] for stage in stages], 'ambiguous package prompts')
@@ -1719,6 +1726,12 @@ def package_timing(raw, inputs, stages, times, elapsed, *, identities=None):
                 and statuses == [label + b' 0' for label in labels], 'unexpected installed identity')
     if inputs == first:
         expected.update({b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14'})
+    seen = set()
+    check_pairs = paired and inputs != INSTALL
+    if check_pairs:
+        for cmd in paired_counts.CASES:
+            if cmd in inputs:
+                expected[cmd.split(b'"')[-2].split()[0]] = None
     durations = {}
     for index, (command, stage) in enumerate(zip(inputs, stages)):
         start = stage['uart_offset']
@@ -1731,6 +1744,10 @@ def package_timing(raw, inputs, stages, times, elapsed, *, identities=None):
             continue
         label = marker[1]
         output = raw[start:end].replace(b'\r', b'')
+        if check_pairs and command in paired_counts.CASES:
+            paired_counts.check(output, command, label, raw.count(b'NATIVE terminal ', 0, start), seen)
+            durations[label.decode()] = times[index + 1] - times[index]
+            continue
         pattern = (rb'(?m)^' + re.escape(expected[label]) +
                    rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n')
         require(len(re.findall(pattern, output)) == 1 and label.decode() not in durations,
@@ -2266,13 +2283,19 @@ def run_selected(args, image, report, configured, role):
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
               'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
     pins = getattr(args, 'installed_identity', None)
+    paired = getattr(args, 'paired_counts', False)
+    require(not paired or pins is not None, 'paired counts require installed identities')
     identities = None
     if pins is not None:
         require(role == 'development' and configured is None and mode in ('first', 'install', 'cold'),
                 'installed identities require unconfigured base package checks')
         identities = identity_lines(image, report, pins)
         if mode == 'first':
-            inputs = IDENTITY_FIRST
+            inputs = PAIRED_FIRST if paired else IDENTITY_FIRST
+        elif paired and mode == 'cold':
+            inputs = PAIRED_COLD
+        if paired:
+            require(sum(map(len, inputs)) < 1900, 'paired script exceeds serial input bound')
     if mode in RECOVERY and mode != 'recovery-damage':
         inputs = recovery_workload.inputs(mode, quoted_source, READ_CLOCK)
         require(sum(map(len, inputs)) < 1900, 'recovery script exceeds input limit')
@@ -2340,6 +2363,7 @@ def run_selected(args, image, report, configured, role):
             before = {'sha256': boot.digest(disk)}
         else:
             previous = boot.read_json(state)
+            require(previous.get('paired_counts', False) is paired, 'paired counts selection changed')
             require(previous.get('installed_identity') == pins, 'installed identity selection changed')
             if mode == 'recovery-cold':
                 require(previous.get('mode') == 'recovery-install'
@@ -2415,6 +2439,8 @@ def run_selected(args, image, report, configured, role):
             result['make_choice'] = choice
         if pins is not None:
             result['installed_identity'] = pins
+        if paired:
+            result['paired_counts'] = True
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
@@ -2478,7 +2504,7 @@ def run_selected(args, image, report, configured, role):
         if prompt_times is not None:
             result['package_prompt_seconds'] = package_timing(
                 raw, inputs, transport['input_stages'], prompt_times, transport['elapsed_seconds'],
-                identities=identities)
+                identities=identities, paired=paired)
             result['bytecount_prompt_seconds'] = bytecount_seconds(
                 raw, inputs, transport['input_stages'], prompt_times)
         if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES, *LOCAL_STAGES):
@@ -2501,6 +2527,8 @@ if __name__ == '__main__':
                         help='private sibling seed and independently retained export digest')
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
+    parser.add_argument('--paired-counts', action='store_true',
+                        help='add paired counts and wc refusals to pinned package sessions')
     parser.add_argument('--installed-identity', nargs=4, metavar=('ISO', 'ENVELOPE', 'OWNER', 'REFERENCE'),
                         help='independent SHA-256 pins for instrumented base package checks')
     selected = parser.add_mutually_exclusive_group()
