@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Installed OpenZFS desktop tree and cold evidence, without running a guest."""
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -8,6 +9,19 @@ import unittest
 from compression import zstd
 
 from desktop_vm import installed, package_tree
+
+
+class PersonalSlate(unittest.TestCase):
+    def test_only_reviewed_offline_pairs_select_personal_rules(self):
+        root = Path(__file__).resolve().parents[1]
+        owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+        fixtures = root / 'pkg-mgr/fixtures/desktop-development'
+        pairs = set()
+        for suffix in ('personal', 'personal-r1'):
+            data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
+            pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
+        self.assertEqual(len(pairs), 2)
+        self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 
 class PackageTree(unittest.TestCase):
@@ -58,6 +72,10 @@ class PackageTree(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'incomplete visible desktop'):
             package_tree.encode(self.work, self.files, True)
         self.files[extra['display']] = (0o755, b'display')
+        with self.assertRaisesRegex(ValueError, 'obsolete command probe'):
+            package_tree.encode(self.work, self.files, True)
+        del self.files[package_tree.PROGRAMS['goclient']]
+        self.files['usr/local/bin/FvwmCommand'] = (0o755, b'command')
         package_tree.encode(self.work, self.files, True)
         header = (self.work / 'desktop_tree.h').read_text()
         indices = header.split('launch_indices[] = {')[1].split('}')[0]
