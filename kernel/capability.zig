@@ -199,3 +199,137 @@ test "acknowledgment right is confined to factory bootstrap and attenuates" {
     try std.testing.expectError(error.Denied, owner.require(10, observer, .factory, 32));
     try std.testing.expectError(error.Invalid, owner.require(11, factory, .factory, 32));
 }
+
+test "equal handle values resolve only the caller's rights and object" {
+    var owner = Owner{};
+    const tx = try owner.grant(0, send_right);
+    const rx = try owner.grant(1, receive_right);
+    const memory = try owner.grantObject(2, 3, .memory);
+    try std.testing.expectEqual(tx, rx);
+    try std.testing.expectEqual(tx, memory);
+    try owner.send(0, tx, 42);
+    const before = owner;
+    try std.testing.expectError(error.Denied, owner.send(1, tx, 99));
+    try std.testing.expectError(error.Denied, owner.receive(0, rx));
+    try std.testing.expectError(error.Invalid, owner.receive(2, rx));
+    try std.testing.expectError(error.Invalid, owner.require(0, memory, .memory, 1));
+    try std.testing.expectError(error.Denied, owner.destroy(0, tx));
+    try std.testing.expectError(error.Denied, owner.revoke(1, rx));
+    try std.testing.expectError(error.Denied, owner.derive(0, tx, send_right));
+    try std.testing.expectEqualDeep(before, owner);
+    try owner.close(0, tx);
+    try owner.require(2, memory, .memory, 3);
+    try std.testing.expectEqual(@as(u64, 42), try owner.receive(1, rx));
+}
+
+test "derivation enforces nonempty subsets without truncating the requested mask" {
+    const rights = derive_right | revoke_right | send_right;
+    var owner = Owner{};
+    const parent = try owner.grant(0, rights);
+    for (0..64) |mask| {
+        const before = owner;
+        if (mask == 0 or mask & ~@as(usize, rights) != 0) {
+            try std.testing.expectError(error.Denied, owner.derive(0, parent, mask));
+            try std.testing.expectEqualDeep(before, owner);
+        } else {
+            const child = try owner.derive(0, parent, mask);
+            try owner.require(0, child, .endpoint, @intCast(mask));
+            for ([_]u8{ send_right, receive_right, derive_right, revoke_right, destroy_right }) |bit| {
+                if (mask & bit == 0) try std.testing.expectError(error.Denied, owner.require(0, child, .endpoint, bit));
+            }
+            try owner.close(0, child);
+        }
+    }
+    const before = owner;
+    try std.testing.expectError(error.Denied, owner.derive(0, parent, (@as(u64, 1) << 63) | send_right));
+    try std.testing.expectEqualDeep(before, owner);
+}
+
+test "revocation preserves siblings and queued data across descendant slot reuse" {
+    var owner = Owner{};
+    const root = try owner.grant(0, 31);
+    const branch = try owner.derive(0, root, send_right | derive_right | revoke_right);
+    const child = try owner.derive(0, branch, send_right | derive_right);
+    const leaf = try owner.derive(0, child, send_right);
+    const sibling = try owner.derive(0, root, send_right);
+    try owner.send(0, leaf, 17);
+    try owner.revoke(0, branch);
+    const fresh = try owner.derive(0, root, send_right);
+    try std.testing.expectEqual(@as(u32, @truncate(child)), @as(u32, @truncate(fresh)));
+    const before = owner;
+    try std.testing.expectError(error.Invalid, owner.close(0, child));
+    try std.testing.expectError(error.Invalid, owner.send(0, leaf, 99));
+    try std.testing.expectEqualDeep(before, owner);
+    try owner.revoke(0, branch);
+    try owner.send(0, fresh, 18);
+    try owner.send(0, sibling, 19);
+    try owner.send(0, branch, 20);
+    for (17..21) |word| try std.testing.expectEqual(word, try owner.receive(0, root));
+}
+
+test "memory invalidation retires all aliases before regrant and leaves tasks alone" {
+    var owner = Owner{};
+    const task = try owner.grantObject(1, 3, .task);
+    const first = try owner.grantObject(0, 3 | derive_right, .memory);
+    const alias = try owner.derive(0, first, 1);
+    const second = try owner.grantObject(1, 3, .memory);
+    owner.invalidate(.memory);
+    const fresh = try owner.grantObject(0, 1, .memory);
+    try std.testing.expectError(error.Invalid, owner.require(0, first, .memory, 1));
+    try std.testing.expectError(error.Invalid, owner.require(0, alias, .memory, 1));
+    try std.testing.expectError(error.Invalid, owner.require(1, second, .memory, 2));
+    try std.testing.expectError(error.Denied, owner.require(0, fresh, .memory, 2));
+    try owner.require(0, fresh, .memory, 1);
+    try owner.require(1, task, .task, 3);
+}
+
+test "endpoint authorization precedes empty and full status without queue effects" {
+    var owner = Owner{};
+    const tx = try owner.grant(0, send_right);
+    const rx = try owner.grant(1, receive_right);
+    const stale = try owner.grant(0, send_right | receive_right);
+    try owner.close(0, stale);
+    const empty = owner;
+    try std.testing.expectError(error.Denied, owner.receive(0, tx));
+    try std.testing.expectError(error.Invalid, owner.receive(0, stale));
+    try std.testing.expectError(error.Empty, owner.receive(1, rx));
+    try std.testing.expectEqualDeep(empty, owner);
+
+    for (0..owner.queue.len) |i| try owner.send(0, tx, i + 1);
+    const full = owner;
+    try std.testing.expectError(error.Denied, owner.send(1, rx, 99));
+    try std.testing.expectError(error.Invalid, owner.send(0, stale, 99));
+    try std.testing.expectError(error.Full, owner.send(0, tx, 99));
+    try std.testing.expectEqualDeep(full, owner);
+    for (0..owner.queue.len) |i| try std.testing.expectEqual(i + 1, try owner.receive(1, rx));
+}
+
+test "slot and node exhaustion preserve authority and recover independently" {
+    var owner = Owner{};
+    const root = try owner.grant(0, derive_right | send_right);
+    const leaf = try owner.derive(0, root, send_right);
+    for (2..owner.slots[0].len) |_| _ = try owner.derive(0, root, send_right);
+    const slots_full = owner;
+    try std.testing.expectError(error.Exhausted, owner.derive(0, root, send_right));
+    try std.testing.expectEqualDeep(slots_full, owner);
+
+    // Other holders can still allocate until the shared node pool fills.
+    for (1..4) |holder| {
+        for (0..owner.slots[holder].len) |_| _ = try owner.grant(holder, send_right);
+    }
+    try owner.close(0, leaf);
+    const other = try owner.grant(4, receive_right);
+    const nodes_full = owner;
+    try std.testing.expectError(error.Exhausted, owner.derive(0, root, send_right));
+    try std.testing.expectError(error.Exhausted, owner.grant(5, receive_right));
+    try std.testing.expectEqualDeep(nodes_full, owner);
+
+    try owner.close(4, other);
+    const replacement = try owner.derive(0, root, send_right);
+    try std.testing.expectError(error.Invalid, owner.send(0, leaf, 1));
+    try owner.send(0, replacement, 42);
+    try owner.close(0, replacement);
+    const rx = try owner.grant(4, receive_right);
+    try std.testing.expectError(error.Invalid, owner.receive(4, other));
+    try std.testing.expectEqual(@as(u64, 42), try owner.receive(4, rx));
+}

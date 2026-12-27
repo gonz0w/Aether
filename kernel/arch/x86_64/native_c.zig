@@ -393,7 +393,8 @@ fn af09CloseFailed(value: u64, status: i64) void {
     af09Fail(6, -1);
 }
 const elf = @import("../../native_elf.zig");
-const serial = @import("serial.zig");
+const router_test = @import("builtin").is_test and @hasDecl(@import("build_options"), "native_router_test") and @import("build_options").native_router_test;
+const serial = if (router_test) RouterHost else @import("serial.zig");
 const Frame = @import("context.zig").Frame;
 const Table = [512]u64;
 const nx = @as(u64, 1) << 63;
@@ -893,6 +894,24 @@ const external_backing = @import("build_options").native_backing;
 const Payload = [arena.page_count][4096]u8;
 const user_tables = if (visible_host) arena.max_tables else memory.table_capacity;
 const State = struct {
+    // Standalone tests also compile individual function bodies against smaller
+    // State definitions. Only the native router harness owns these host views.
+    const host_router = router_test;
+
+    fn bindHostPayload(state: *State, address: usize) bool {
+        if (!router_test or service_memory or address < @import("backing_geometry.zig").base) return false;
+        const offset = address - @import("backing_geometry.zig").base;
+        require(offset + @sizeOf(Payload) <= RouterHost.ram.len);
+        state.backing = @ptrFromInt(@intFromPtr(&RouterHost.ram) + offset);
+        return true;
+    }
+
+    fn resetHostViews(state: *State) bool {
+        if (!router_test or !desktop_profile) return false;
+        FaultHost.bind(state, backingOwner(state) - 1);
+        return true;
+    }
+
     root: Table align(4096) = @splat(0),
     pdpt: Table align(4096) = @splat(0),
     pd: Table align(4096) = @splat(0),
@@ -954,7 +973,7 @@ const State = struct {
     fn randomize(s: *State, address: usize) void {
         // Runtime admission is independent of the boot bundle's seed count.
         var seed: [16]u8 = undefined;
-        drawEntropy(&seed);
+        if (router_test) @memset(&seed, 0x5a) else drawEntropy(&seed);
         defer @import("entropy.zig").clear(&seed);
         copy(s, address, &seed);
     }
@@ -1067,6 +1086,10 @@ const State = struct {
         @memset(&s.backing[slot], 0);
     }
     fn invalidate(page: *[4096]u8) void {
+        if (router_test) {
+            FaultHost.invalidations += 1;
+            return;
+        }
         asm volatile ("invlpg (%[page])"
             :
             : [page] "r" (page),
@@ -1098,10 +1121,12 @@ const State = struct {
     }
     fn anonLeaf(s: *State, address: usize) *u64 {
         if (!desktop_profile) unreachable;
+        if (router_test) return &FaultHost.anon[backingOwner(s) - 1][(address - memory.base) / 4096];
         return DesktopMetadata.leaf(frames.total, backingOwner(s), address);
     }
     fn attachAnon(s: *State, address: usize) void {
         if (!desktop_profile) unreachable;
+        if (router_test) return; // FaultHost supplies already-bound leaf storage.
         DesktopMetadata.attach(&storage, backingOwner(s), address, &s.pdpt, &s.pd);
     }
     fn userLeaf(s: *State, page: memory.Page) *u64 {
@@ -1357,6 +1382,7 @@ fn bindRecords(state: *State) void {
 }
 fn bindPayload(state: *State, address: usize) void {
     if (!external_backing) return;
+    if (@hasDecl(State, "bindHostPayload") and state.bindHostPayload(address)) return;
     if (service_memory) {
         if (@hasDecl(State, "shared") and state.shared()) {
             state.bindWindow();
@@ -1426,10 +1452,16 @@ fn prepareBacking(hhdm: u64, map: *const @import("../../limine.zig").MemoryRespo
     if (visible_host) serial_region = region.physical;
     backing_boot_alias = planner.bootAlias(hhdm, region) catch @panic("native backing boot alias rejected");
     const plan = (if (visible_host) geometry.Plan.visible(region.physical, backing_boot_alias) else geometry.Plan.init(region.physical, region.bytes, backing_boot_alias)) catch @panic("native backing alias geometry rejected");
-    const image_bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
-    require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and
-        physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
-        (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
+    if (router_test) {
+        // The checked HHDM and pool window are not mapped on the host.
+        require(region.bytes == RouterHost.ram.len);
+        backing_boot_alias = @intFromPtr(&RouterHost.ram);
+    } else {
+        const image_bytes = @intFromPtr(&kernel_end) - @intFromPtr(&kernel_start);
+        require(virtual == @intFromPtr(&kernel_start) and virtual == 0xffffffff80000000 and physical % 4096 == 0 and
+            physical < 1 << 32 and image_bytes <= (1 << 32) - physical and
+            (region.physical + region.bytes <= physical or physical + image_bytes <= region.physical));
+    }
     for (&states, 0..) |*state, owner| {
         backing_partitions[owner] = (if (visible_host) @import("backing_pool.zig").Partition.visibleSerial(owner, states.len) else if (cc_development) @import("backing_pool.zig").Partition.filesystemDevelopmentCc(owner, states.len) else if (make_development) @import("backing_pool.zig").Partition.filesystemDevelopmentMake(owner, states.len) else if (importEnabled()) @import("backing_pool.zig").Partition.filesystemPackageImport(owner, states.len) else if (mawkEnabled() or queryEnabled()) @import("backing_pool.zig").Partition.filesystemPackageMawk(owner, states.len) else if (combined_application_profile) @import("backing_pool.zig").Partition.filesystemApplication(owner, states.len) else if (combined_profile) @import("backing_pool.zig").Partition.filesystemSession(owner, states.len) else if (service_memory) @import("backing_pool.zig").Partition.service(owner, states.len) else @import("backing_pool.zig").Partition.init(owner, states.len, arena.page_count)) catch @panic("native backing owner geometry rejected");
         bindRecords(state);
@@ -1465,6 +1497,7 @@ fn resetState(state: *State) void {
     @memset(std.mem.asBytes(state), 0);
     if (external_backing) {
         require(!backing_boot_views);
+        if (@hasDecl(State, "resetHostViews") and state.resetHostViews()) return;
         bindPayload(state, backing_partitions[backingOwner(state)].alias());
         if (service_memory) {
             bindRecords(state);
@@ -1488,7 +1521,17 @@ fn backingFrame(state: *const State, index: usize) u64 {
     if (!external_backing) return phys(&state.backing[index]);
     return backing_partitions[backingOwner(state)].frame(backing_pool.plan, index) catch @panic("native backing frame outside owner");
 }
+// Inline backing lives in the kernel image. Host tests have no linker
+// kernel_start symbol, so index the same alias tables from the state array.
+fn inlineAliasIndex(owner: *const State, index: usize) usize {
+    const base = if (router_test) @intFromPtr(&states) else @intFromPtr(&kernel_start);
+    return (@intFromPtr(&owner.backing[index]) - base) / 4096;
+}
 fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool) void {
+    if (router_test and writable and owner.terminal and index == 0 and mapping == &states[0]) {
+        std.debug.assert(owner.root[0] == 0);
+        if (RouterHost.observeDetach) |observe| observe(owner, writable);
+    }
     if (external_backing) {
         if (!writable and @import("build_options").native_backing_skip_alias_ro) return;
         if (desktop_profile and owner.shared()) {
@@ -1506,7 +1549,7 @@ fn setBackingAlias(mapping: *State, owner: *State, index: usize, writable: bool)
         }
         backing_pool.writable(partition.first + index, writable);
     } else {
-        const n = (@intFromPtr(&owner.backing[index]) - @intFromPtr(&kernel_start)) / 4096;
+        const n = inlineAliasIndex(owner, index);
         mapping.kpt[n / 512][n % 512] = backingFrame(owner, index) | (if (writable) @as(u64, 3) else 1) | nx;
     }
 }
@@ -1519,7 +1562,7 @@ fn backingAliasEntry(mapping: *const State, owner: *const State, index: usize) u
             return storage.layout.engineLeaf(index).*;
         return backing_pool.entry(partition.first + index);
     }
-    const n = (@intFromPtr(&owner.backing[index]) - @intFromPtr(&kernel_start)) / 4096;
+    const n = inlineAliasIndex(owner, index);
     return mapping.kpt[n / 512][n % 512];
 }
 var active: usize = 0;
@@ -1528,6 +1571,7 @@ var idle_ticks: usize = 0;
 var idle_stack: [16384]u8 align(16) = undefined;
 var idle_frame: Frame = .{};
 fn idleEntry() callconv(.c) noreturn {
+    if (router_test) unreachable;
     while (true) asm volatile ("hlt");
 }
 // BSP-owned numeric diagnostics only; no authority or context pointer is retained.
@@ -1751,6 +1795,10 @@ fn require(ok: bool) void {
     if (!ok) @panic("native C profile rejected");
 }
 fn mapKernel(s: *State) void {
+    if (router_test) {
+        if (external_backing and !desktop_profile) backing_pool.attach(&s.root, physical);
+        return; // No higher-half kernel image in a host test.
+    }
     const kstart = @intFromPtr(&kernel_start);
     const end = @intFromPtr(&kernel_end);
     const tables = if (desktop_profile) &desktop_kernel_tables else &s.kpt;
@@ -1923,20 +1971,24 @@ fn resumeFrame(same_root: bool) *const Frame {
         }
     }
     const s = &states[active];
-    if (!visible_peer or !same_root or idle) asm volatile ("mov %[p], %%cr3"
+    if (router_test) {
+        RouterHost.root = &s.root;
+    } else if (!visible_peer or !same_root or idle) asm volatile ("mov %[p], %%cr3"
         :
         : [p] "r" (phys(&s.root)),
         : .{ .memory = true });
     if (idle) {
-        msr(0xc0000100, 0);
+        if (router_test) RouterHost.fs = 0 else msr(0xc0000100, 0);
         idle_frame = .{ .rip = @intFromPtr(&idleEntry), .rsp = @intFromPtr(&idle_stack) + idle_stack.len - 8, .cs = 8, .ss = 16, .flags = 0x202 };
         return &idle_frame;
     }
-    msr(0xc0000100, s.context().fs);
-    if (!@import("build_options").native_skip_fp) asm volatile ("fxrstor64 (%[p])"
-        :
-        : [p] "r" (&s.context().fp),
-        : .{ .memory = true });
+    if (router_test) RouterHost.fs = s.context().fs else msr(0xc0000100, s.context().fs);
+    if (!@import("build_options").native_skip_fp) {
+        if (router_test) RouterHost.fp = s.context().fp else asm volatile ("fxrstor64 (%[p])"
+            :
+            : [p] "r" (&s.context().fp),
+            : .{ .memory = true });
+    }
     return &s.context().frame;
 }
 pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *const @import("../../limine.zig").MemoryResponse) noreturn {
@@ -2101,7 +2153,7 @@ pub fn exception(frame: *const Frame) *const Frame {
     }
     const s = &states[active];
     s.context().frame = frame.*;
-    asm volatile ("fxsave64 (%[p])"
+    if (router_test) s.context().fp = RouterHost.fp else asm volatile ("fxsave64 (%[p])"
         :
         : [p] "r" (&s.context().fp),
         : .{ .memory = true });
@@ -2113,7 +2165,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     if (desktop_profile and frame.vector == 14) {
-        const fault = asm volatile ("mov %%cr2, %[address]"
+        const fault = if (router_test) FaultHost.address else asm volatile ("mov %%cr2, %[address]"
             : [address] "=r" (-> usize),
         );
         // select reloads CR3 and resumes at the saved faulting instruction.
@@ -2754,6 +2806,7 @@ fn stopContexts(s: *State) void {
 
 // The independently selected clock has no thread/memory factory or user pointer.
 fn developmentClockOperation(f: *const Frame) *const Frame {
+    if (@hasDecl(State, "host_router") and State.host_router) @panic("unsupported host fixture operation: developmentClockOperation");
     const s = &states[active];
     if (socket_clock and f.rax != GoClock.read_operation) {
         result(s, -38);
@@ -3193,6 +3246,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         rotate();
         return select();
     }
+    if (router_test) @panic("host fixture exhausted runnable tasks");
     var success = true;
     for (states[0..2], 0..) |*state, idx| {
         var b: [128]u8 = undefined;
@@ -3418,6 +3472,7 @@ fn aliases(owner: *State, writable: bool) void {
             setBackingAlias(mapping, owner, i, writable or page.flags & 2 != 0);
         }
     }
+    if (@hasDecl(State, "host_router") and State.host_router) return; // Inspect the entries without loading CR3.
     asm volatile ("mov %[v], %%cr3"
         :
         : [v] "r" (phys(&states[active].root)),
@@ -3624,7 +3679,7 @@ fn mapHashOwner(s: *State, reference: []const u8) void {
         for (bases) |base| require(byte(peer, base, false) == null);
     }
 }
-fn startSupervised(envelope: []const u8) noreturn {
+fn startSupervised(envelope: []const u8) if (router_test) void else noreturn {
     require(envelope.len >= 48);
     var supervisor_code: []const u8 = undefined;
     var hash_reference: []const u8 = &.{};
@@ -3674,6 +3729,7 @@ fn startSupervised(envelope: []const u8) noreturn {
         supervisor_code = envelope[48 + @as(usize, len) ..];
     }
     mapSupervisor(supervisor_code, hash_reference);
+    if (router_test) return;
     const s = &states[supervisorSlot()];
     serial.write("NATIVE SUPERVISION: sys-init owns launch/retry policy; bounded local grants\n");
     @import("protection.zig").timerStart();
@@ -3791,6 +3847,7 @@ fn control(frame: *const Frame) *const Frame {
         return select();
     }
     if (frame.rax == 0x20006) {
+        if (router_test) @panic("host fixture cannot halt the system");
         if (runtime_probe) {
             require(frame.rdi == 101 and reclaimed == 2 and staged.size == 0 and frames.free == frames.total and deferred_pages == 0 and frames.duplicates == 0);
             const file = &states[1];
@@ -4132,6 +4189,7 @@ fn partitionOperation(f: *const Frame) i64 {
     return partition_owner.call(storageCaller(active), if (recipient) |slot| storageCaller(slot) else null, f.rax, f.rdi, f.rsi, f.rdx, f.r10, MetadataMemory{ .state = &states[active] }, partitionDriver());
 }
 fn blockOperation(f: *const Frame) *const Frame {
+    if (@hasDecl(State, "host_router") and State.host_router) @panic("unsupported host fixture operation: blockOperation");
     const s = &states[active];
     if (partition_profile) {
         result(s, partitionOperation(f));
@@ -4365,6 +4423,7 @@ fn inventoryOperation(f: *const Frame) i64 {
 }
 
 fn consoleOperation(f: *const Frame) *const Frame {
+    if (@hasDecl(State, "host_router") and State.host_router) @panic("unsupported host fixture operation: consoleOperation");
     const s = &states[active];
     const owns = if (console_recipient) |owner|
         active == owner.slot and s.admitted and !s.terminal and s.generation == owner.generation
@@ -4549,6 +4608,10 @@ fn memoryAlias(s: *State, index: usize, writable: bool) void {
     for (states[0..if (desktop_profile) 1 else states.len]) |*mapping| setBackingAlias(mapping, s, index, writable);
 }
 fn flushMemory() void {
+    if (router_test) {
+        RouterHost.flushes += 1;
+        return;
+    }
     asm volatile ("mov %[p], %%cr3"
         :
         : [p] "r" (phys(&states[active].root)),
@@ -5403,6 +5466,7 @@ fn ordinaryAppEnabled() bool {
 // Separate ordinary ABI31 operation. IF=0 spans the full snapshot, all resource
 // plans and fixed-pool commit. No channel/user pointer survives this call.
 fn appLaunchOperation(f: *const Frame) *const Frame {
+    if (@hasDecl(State, "host_router") and State.host_router) @panic("unsupported host fixture operation: appLaunchOperation");
     const caller = &states[active];
     const graphical = visible_host and handoff == .terminal and
         (f.rdx == 2 or f.rdx == 3) and graphical_roots[f.rdx - 2] == 0 and
@@ -6148,6 +6212,7 @@ fn waitOperation(f: *const Frame) *const Frame {
 }
 // This profile shuts down the entire BSP domain; it does not select a successor.
 fn closeInit() noreturn {
+    if (router_test) @panic("host fixture cannot close init");
     var live: usize = 0;
     var terminal: usize = 0;
     for (states[0..2]) |*s| if (s.admitted) {
@@ -6373,4 +6438,1842 @@ fn sustainedOperation(f: *const Frame) *const Frame {
     refreshSustained();
     if (sustained_events.parked()) rotate();
     return select();
+}
+
+test "native teardown clear-TID wakes a matching parent once and preserves an unrelated wait" {
+    if (!@import("build_options").native_thread_pair) return error.SkipZigTest;
+    const s = try std.testing.allocator.create(State);
+    defer std.testing.allocator.destroy(s);
+    s.* = .{};
+    s.count = 1;
+    s.pages[0] = .{ .address = 0x4000, .flags = 7 };
+    @memset(&s.backing[0], 0xa5);
+    const saved_ticks = total_ticks;
+    defer total_ticks = saved_ticks;
+    total_ticks = 10;
+    s.children[0] = .{ .used = true, .running = true, .id = 11 };
+    s.children[1] = .{ .used = true, .running = true, .id = 19 };
+    s.on_child = true;
+    s.selected_child = 1;
+    s.child().execution.clear_tid = 0x4ffc;
+    s.backing[0][4092..].* = .{ 19, 0, 0, 0 };
+    const peer = &s.children[0].execution;
+    try std.testing.expectEqual(0, peer.wait.parkIndefinite(0x4ff8, 0xa5a5a5a5, 0xa5a5a5a5, 2));
+    const pending = peer.wait;
+    try std.testing.expectEqual(0, s.execution.wait.park(0x4ffc, 19, 19, 3, 8));
+
+    clearTid(s, &s.child().execution);
+    try std.testing.expectEqual(0, s.child().execution.clear_tid);
+    try std.testing.expectEqual(0xa5, s.backing[0][4091]);
+    try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, s.backing[0][4092..]);
+    try std.testing.expectEqualDeep((Execution{}).wait, s.execution.wait);
+    try std.testing.expectEqual(0, s.execution.frame.rax);
+    try std.testing.expectEqual(7, s.execution.frame.rdx);
+    try std.testing.expectEqualDeep(pending, peer.wait);
+
+    // Reusing the word must not let repeated cleanup wake a new registration.
+    s.backing[0][4092] = 27;
+    try std.testing.expectEqual(0, s.execution.wait.parkIndefinite(0x4ffc, 27, 27, 10));
+    clearTid(s, &s.child().execution);
+    try std.testing.expectEqual(27, s.backing[0][4092]);
+    try std.testing.expectEqual(0x4ffc, s.execution.wait.address);
+}
+
+test "native teardown clear-TID wakes all matching contexts subject to deadline precedence" {
+    if (!@import("build_options").native_thread_pair) return error.SkipZigTest;
+    const s = try std.testing.allocator.create(State);
+    defer std.testing.allocator.destroy(s);
+    s.* = .{};
+    s.count = 1;
+    s.pages[0] = .{ .address = 0x4000, .flags = 7 };
+    const saved_ticks = total_ticks;
+    defer total_ticks = saved_ticks;
+    total_ticks = 10;
+    for ([_]u64{ 10, 11 }) |deadline| {
+        s.execution = .{ .frame = .{ .rax = 99 } };
+        s.children[0] = .{ .used = true, .running = true, .id = 11 };
+        s.children[1] = .{ .used = true, .running = true, .id = 19 };
+        const exiting = &s.children[0].execution;
+        const peer = &s.children[1].execution;
+        peer.frame.rax = 99;
+        exiting.clear_tid = 0x4010;
+        s.backing[0][16] = 11;
+        try std.testing.expectEqual(0, s.execution.wait.park(0x4010, 11, 11, 2, deadline - 2));
+        try std.testing.expectEqual(0, peer.wait.parkIndefinite(0x4010, 11, 11, 4));
+        clearTid(s, exiting);
+        try std.testing.expectEqual(0, s.backing[0][16]);
+        try std.testing.expectEqual(0, exiting.clear_tid);
+        try std.testing.expectEqual(0, s.execution.wait.address);
+        try std.testing.expectEqual(0, peer.wait.address);
+        const status: i64 = if (deadline == 10) -110 else 0;
+        try std.testing.expectEqual(status, @as(i64, @bitCast(s.execution.frame.rax)));
+        try std.testing.expectEqual(8, s.execution.frame.rdx);
+        try std.testing.expectEqual(0, peer.frame.rax);
+        try std.testing.expectEqual(6, peer.frame.rdx);
+    }
+}
+
+test "native teardown domain stop cancels waits and drops pins before retirement" {
+    if (!@import("build_options").native_thread_pair) return error.SkipZigTest;
+    const s = try std.testing.allocator.create(State);
+    defer std.testing.allocator.destroy(s);
+    s.* = .{};
+    s.terminal = true;
+    s.status = 143;
+    s.generation = 3;
+    s.thread_cap = 55;
+    s.frozen = true;
+    s.app_binding = .{ .clock = 1, .reader = 2, .writer = 3, .epoch = 4 };
+    s.channel_wait.endpoint = 77;
+    s.on_child = true;
+    s.selected_child = 1;
+    s.child_admissions = 2;
+    s.children[0] = .{ .used = true, .running = true, .id = 11 };
+    s.children[1] = .{ .used = true, .running = true, .id = 19 };
+
+    // Parent registration straddles adjacent virtual pages in reversed backing slots.
+    s.count = 2;
+    s.pages[0] = .{ .address = 0x5000, .flags = 7 };
+    s.pages[1] = .{ .address = 0x4000, .flags = 7 };
+    @memset(&s.backing[0], 0xa5);
+    @memset(&s.backing[1], 0x5a);
+    s.execution.clear_tid = 0x4ffe;
+    s.children[0].execution.clear_tid = 0x4010;
+    s.children[1].execution.clear_tid = 0x5020;
+    try std.testing.expectEqual(0, s.execution.wait.parkIndefinite(0x4010, 11, 11, 0));
+    try std.testing.expectEqual(0, s.children[0].execution.wait.park(0x5040, 1, 1, 0, 5));
+    try std.testing.expectEqual(0, s.children[1].execution.wait.parkIndefinite(0x4010, 11, 11, 0));
+    const saved_ticks = total_ticks;
+    defer total_ticks = saved_ticks;
+    total_ticks = 3;
+
+    // The parent cancels before child 0 clears its word. Child 1 is still
+    // waiting at that point and must receive the wake before its own stop.
+    s.execution.frame.rax = 91;
+    s.children[0].execution.frame.rax = 92;
+    s.children[1].execution.frame.rax = 93;
+    stopContexts(s);
+    try std.testing.expectEqual(91, s.execution.frame.rax);
+    try std.testing.expectEqual(92, s.children[0].execution.frame.rax);
+    try std.testing.expectEqual(0, s.children[1].execution.frame.rax);
+    try std.testing.expectEqual(3, s.children[1].execution.frame.rdx);
+    try std.testing.expect(!s.on_child and !s.frozen);
+    try std.testing.expectEqual(0, s.thread_cap);
+    try std.testing.expectEqualDeep(App.Binding{}, s.app_binding);
+    try std.testing.expectEqual(0, s.channel_wait.endpoint);
+    try std.testing.expect(s.terminal);
+    try std.testing.expectEqual(143, s.status);
+    try std.testing.expectEqual(3, s.generation);
+    try std.testing.expectEqual(2, s.child_admissions);
+    const contexts = s.contexts();
+    for (contextView(&contexts)) |ctx| {
+        try std.testing.expectEqual(0, ctx.clear_tid);
+        try std.testing.expectEqualDeep((Execution{}).wait, ctx.wait);
+    }
+    for (s.backing[0], s.backing[1], 0..) |upper, lower, i| {
+        try std.testing.expectEqual(@as(u8, if (i < 2 or (i >= 32 and i < 36)) 0 else 0xa5), upper);
+        try std.testing.expectEqual(@as(u8, if (i >= 4094 or (i >= 16 and i < 20)) 0 else 0x5a), lower);
+    }
+    total_ticks = 6;
+    try std.testing.expectEqual(0, wakeAddress(s, 0x5040));
+    try std.testing.expectEqual(0, wakeAddress(s, 0x4010));
+    try std.testing.expectEqual(92, s.children[0].execution.frame.rax);
+    for (s.childRecords(), [_]u32{ 11, 19 }) |*child, id| {
+        try std.testing.expect(child.used and !child.running);
+        try std.testing.expectEqual(0, child.retire(id));
+    }
+}
+
+test "native lifecycle exit and supervisor stop retain one outcome until reclaim" {
+    if (!@import("build_options").native_signal_suspend) return error.SkipZigTest;
+    const Fixture = struct {
+        var restores: usize = 0;
+
+        fn restore(s: *State, writable: bool) void {
+            // No hardware translations in the fixture. Observe the detach point.
+            std.debug.assert(s == &states[1] and s.admitted and s.terminal and writable);
+            std.debug.assert(s.root[0] == 0 and s.count == 1 and s.backing[0][0] == 0xa5);
+            restores += 1;
+        }
+
+        fn request(op: u64, target: u64, expected: i64) !void {
+            _ = control(&.{ .rax = op, .rdi = target });
+            try std.testing.expectEqual(expected, @as(i64, @bitCast(states[active].context().frame.rax)));
+        }
+    };
+    const parent = &states[0];
+    const child = &states[1];
+    const owner = &states[supervisorSlot()];
+    supervised = true;
+    RouterHost.observeDetach = Fixture.restore;
+    defer {
+        RouterHost.observeDetach = null;
+        RouterHost.reset();
+    }
+    launch_profile = true;
+    channel_profile = true;
+    io_profile = true;
+    for ([_]u64{ 0x1003c, 0x100e7, 0x20007 }) |op| {
+        for (&states) |*state| resetState(state);
+        channels = initChannels();
+        reclaimed = 0;
+        Fixture.restores = 0;
+        parent.admitted = true;
+        parent.generation = 2;
+        parent.backing[0][0] = 0x77;
+        _ = try parent.signal_actions.install(17, .{ .handler = .{ .entry = 0x201000, .restorer = 0x202000, .mask = 0 } });
+        owner.admitted = true;
+        child.admitted = true;
+        child.generation = 1;
+        child.parent_pid = parent.pid(0);
+        child.revision = 8;
+        child.memory_cap = 17;
+        child.entropy_grant.selector = 18;
+        child.count = 1;
+        child.root[0] = 7;
+        child.pages[0] = .{ .address = 0x4000, .flags = 7 };
+        for (child.payload()) |*page| @memset(page, 0xa5);
+        child.execution.clear_tid = 0x4010;
+        child.execution.fs = 0x4100;
+        try child.signal_actions.post(2);
+        try std.testing.expect(channels[0].create(0) > 0);
+        try std.testing.expect(channels[0].transfer(0, channels[0].cap(1), 1));
+        const target = handle(1);
+        active = 0;
+        try Fixture.request(0x20007, target, -13);
+        try Fixture.request(0x20002, target, -13);
+        active = supervisorSlot();
+        try Fixture.request(0x20002, target, -16);
+        try std.testing.expectEqual(0, parent.signal_actions.pending);
+        try std.testing.expectEqual(0x4010, child.execution.clear_tid);
+        try std.testing.expectEqual(1, channels[0].owners[1].?);
+        try std.testing.expect(!child.terminal and child.root[0] == 7 and child.memory_cap == 17);
+        try std.testing.expectEqual(0, Fixture.restores);
+
+        const forced = op == 0x20007;
+        if (forced) {
+            try std.testing.expectEqual(0, child.execution.wait.parkIndefinite(0x4020, 1, 1, 0));
+            try Fixture.request(op, target, 0);
+        } else {
+            active = 1;
+            _ = RouterHost.call(.{ .rax = op, .rdi = 0x123 });
+            active = supervisorSlot();
+        }
+        try std.testing.expect(child.admitted and child.terminal);
+        try std.testing.expectEqual(0, child.memory_cap);
+        try std.testing.expectEqual(0, child.entropy_grant.selector);
+        try std.testing.expectEqual(0, child.execution.wait.address);
+        try std.testing.expectEqual(0, child.execution.clear_tid);
+        try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0 }, child.backing[0][16..20]);
+        try std.testing.expect(child.input.reader_closed and std.mem.allEqual(bool, &child.stream_closed, true));
+        try std.testing.expect(channels[0].owners[1] == null and channels[0].owners[0] == 0 and channels[0].stream.sealed);
+        try std.testing.expectEqual(1 << 16, parent.signal_actions.pending);
+        try parent.signal_actions.commit(17);
+
+        try Fixture.request(0x20007, target, 0);
+        try Fixture.request(0x20001, target, if (forced) 144 else 0x24);
+        try std.testing.expectEqual(@as(u64, if (forced) 3 else 1), owner.execution.frame.r8);
+        try std.testing.expectEqual(9, child.revision);
+        try std.testing.expectEqual(0, parent.signal_actions.pending);
+        try std.testing.expectEqual(7, child.root[0]);
+        try Fixture.request(0x20002, target, 0);
+        try std.testing.expect(!child.admitted and child.count == 0);
+        for (child.payload()) |*page| try std.testing.expect(std.mem.allEqual(u8, page, 0));
+        for (child.records()) |page| try std.testing.expectEqualDeep(Page{}, page);
+        try std.testing.expectEqualDeep(Execution{}, child.execution);
+        try std.testing.expectEqual(0, child.signal_actions.pending);
+        try std.testing.expectEqual(0, parent.signal_actions.pending);
+        try std.testing.expectEqual(0x77, parent.backing[0][0]);
+        try Fixture.request(0x20002, target, -9);
+        resetState(child);
+        child.generation = 2;
+        child.admitted = true;
+        try Fixture.request(0x20007, target, -9);
+        try Fixture.request(0x20002, target, -9);
+        try std.testing.expect(!child.terminal and child.admitted);
+        try std.testing.expectEqual(1, reclaimed);
+        try std.testing.expectEqual(1, Fixture.restores);
+    }
+}
+
+test "native lifecycle exit skips absent stale stopped and ignoring parents" {
+    if (!@import("build_options").native_signal_suspend) return error.SkipZigTest;
+    const parent = &states[0];
+    const child = &states[1];
+    supervised = true;
+    defer RouterHost.reset();
+    const Case = enum { absent, stale, stopped, reclaimed_parent, ignored, default };
+    for (std.enums.values(Case)) |scenario| {
+        resetState(parent);
+        resetState(child);
+        parent.admitted = true;
+        parent.generation = 1;
+        child.admitted = true;
+        child.parent_pid = parent.pid(0);
+        _ = try parent.signal_actions.install(17, .{ .handler = .{ .entry = 0x201000, .restorer = 0x202000, .mask = 0 } });
+        switch (scenario) {
+            .absent => child.parent_pid = 0,
+            .stale => parent.generation += 1,
+            .stopped => parent.terminal = true,
+            .reclaimed_parent => parent.admitted = false,
+            .ignored => _ = try parent.signal_actions.install(17, .ignore),
+            .default => _ = try parent.signal_actions.install(17, .default),
+        }
+        try parent.signal_actions.post(2);
+        const before = parent.signal_actions;
+        active = 1;
+        states[supervisorSlot()].admitted = true;
+        _ = RouterHost.call(.{ .rax = 0x1003c, .rdi = 0x123 });
+        try std.testing.expectEqual(0x123, child.status);
+        try std.testing.expect(child.terminal);
+        try std.testing.expectEqualDeep(before, parent.signal_actions);
+    }
+}
+
+// Only the host test profile supplies these register images and PIC observations.
+const RouterHost = struct {
+    var ram: [@import("backing_geometry.zig").bytes]u8 align(4096) = undefined;
+    var flushes: usize = 0;
+    var fp: [512]u8 = @splat(0);
+    var fs: u64 = 0;
+    var root: ?*Table = null;
+    var acknowledgements: usize = 0;
+
+    var observeDetach: ?*const fn (*State, bool) void = null;
+
+    fn out(port: u16, value: u8) void {
+        std.debug.assert(port == 0x20 and value == 0x20);
+        acknowledgements += 1;
+    }
+    fn halt() noreturn {
+        @panic("host fixture cannot halt the system");
+    }
+    // After a switch the result belongs to the resumed context.
+    fn call(args: Frame) i64 {
+        var f = args;
+        f.vector = 129;
+        f.cs = 0x23;
+        f.ss = 0x1b;
+        f.flags = 0x202;
+        return @bitCast(exception(&f).rax);
+    }
+    fn write(_: []const u8) void {}
+    fn inputReady() bool {
+        return false;
+    }
+    fn reset() void {
+        for (&states) |*s| resetState(s);
+        active = 0;
+        idle = false;
+        idle_ticks = 0;
+        idle_frame = .{};
+        supervised = false;
+        launch_profile = false;
+        file_profile = false;
+        service_len = 0;
+        second_len = 0;
+        channel_profile = false;
+        connections_profile = false;
+        init_profile = false;
+        io_profile = false;
+        session_lifecycle = false;
+        channels = initChannels();
+        observation = .{};
+        sustained_events = .{};
+        reclaimed = 0;
+        total_ticks = 0;
+        fp = @splat(0);
+        fs = 0;
+        root = null;
+        acknowledgements = 0;
+    }
+};
+
+test "native router saves a user frame and returns the selected context on yield" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const a = &states[0];
+    const b = &states[1];
+    a.admitted = true;
+    b.admitted = true;
+    b.execution.fs = 0x5000;
+    b.execution.fp = @splat(0xbb);
+    b.execution.frame = .{ .cs = 0x23, .rip = 0x5500, .rsp = 0x7000 };
+    RouterHost.fp = @splat(0xaa);
+    const frame = Frame{ .cs = 0x23, .vector = 129, .rax = 0x1fffe, .rip = 0x4400, .rsp = 0x6000, .r15 = 99 };
+    const next = exception(&frame);
+    try std.testing.expect(next == &b.execution.frame);
+    try std.testing.expectEqual(1, a.yields);
+    try std.testing.expectEqual(0, RouterHost.acknowledgements);
+    try std.testing.expectEqual(0x5000, RouterHost.fs);
+    try std.testing.expect(RouterHost.root == &b.root);
+    try std.testing.expect(std.mem.allEqual(u8, &RouterHost.fp, 0xbb));
+    try std.testing.expect(std.mem.allEqual(u8, &a.execution.fp, 0xaa));
+    var saved = frame;
+    saved.rax = 0;
+    try std.testing.expectEqualDeep(saved, a.execution.frame);
+}
+
+test "native router denies worker stop then routes supervisor stop query and reclaim" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    const worker = &states[0];
+    worker.generation = 1;
+    worker.admitted = true;
+    worker.root[0] = 7;
+    worker.backing[0][4] = 42;
+    const owner = &states[supervisorSlot()];
+    owner.admitted = true;
+    owner.execution.frame = .{ .cs = 0x23, .rip = 0x7777 };
+    var call = Frame{ .cs = 0x23, .vector = 129, .rax = 0x20007, .rdi = handle(0) };
+    const denied = exception(&call);
+    try std.testing.expectEqual(-13, @as(i64, @bitCast(denied.rax)));
+    try std.testing.expect(!worker.terminal);
+    try std.testing.expect(exception(&.{ .cs = 0x23, .vector = 32 }) == &owner.execution.frame);
+    try std.testing.expectEqual(0, exception(&call).rax);
+    try std.testing.expect(worker.terminal and worker.admitted);
+    call.rax = 0x20001;
+    const report = exception(&call);
+    try std.testing.expectEqual(144, report.rax);
+    try std.testing.expectEqual(3, report.r8);
+    call.rax = 0x20002;
+    try std.testing.expectEqual(0, exception(&call).rax);
+    try std.testing.expect(!worker.admitted and worker.backing[0][4] == 0);
+    try std.testing.expectEqual(-9, @as(i64, @bitCast(exception(&call).rax)));
+    try std.testing.expectEqual(1, reclaimed);
+    try std.testing.expectEqual(1, RouterHost.acknowledgements);
+}
+
+test "native router preempts a child and restores the parent then the saved child" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const s = &states[0];
+    s.admitted = true;
+    s.on_child = true;
+    s.selected_child = 1;
+    s.children[1] = .{ .used = true, .running = true, .id = 19 };
+    const child = &s.children[1].execution;
+    child.fs = 0x5100;
+    s.execution.fs = 0x6200;
+    s.execution.fp = @splat(0x62);
+    s.execution.frame = .{ .cs = 0x23, .rip = 0x9000, .rsp = 0xa000 };
+    RouterHost.fp = @splat(0x51);
+    const interrupt = Frame{ .cs = 0x23, .ss = 0x1b, .vector = 32, .rip = 0x3210, .rsp = 0x7100, .flags = 0x202, .rax = 0x1003c, .rdi = 7, .r11 = 0xdead };
+    try std.testing.expect(exception(&interrupt) == &s.execution.frame);
+    try std.testing.expect(!s.terminal and !s.on_child);
+    try std.testing.expectEqualDeep(interrupt, child.frame);
+    try std.testing.expectEqual(0x6200, RouterHost.fs);
+    try std.testing.expect(std.mem.allEqual(u8, &RouterHost.fp, 0x62));
+    var second = s.execution.frame;
+    second.vector = 32;
+    RouterHost.fp = @splat(0x63);
+    const restored = exception(&second);
+    try std.testing.expect(restored == &child.frame);
+    try std.testing.expectEqualDeep(interrupt, restored.*);
+    try std.testing.expectEqual(0x5100, RouterHost.fs);
+    try std.testing.expect(std.mem.allEqual(u8, &RouterHost.fp, 0x51));
+    try std.testing.expect(std.mem.allEqual(u8, &s.execution.fp, 0x63));
+    try std.testing.expectEqual(2, RouterHost.acknowledgements);
+    try std.testing.expectEqual(2, s.ticks);
+    try std.testing.expectEqual(2, total_ticks);
+}
+
+test "native router idle timer preserves blocked user frame until its deadline" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const s = &states[0];
+    s.admitted = true;
+    s.execution.fs = 0x5550;
+    s.execution.fp = @splat(0x55);
+    s.execution.frame = .{ .cs = 0x23, .rip = 0x3456, .rsp = 0x5000, .rax = 123, .rdi = 99 };
+    try std.testing.expectEqual(0, s.execution.wait.park(0x4000, 1, 1, 0, 2));
+    const blocked = s.execution;
+    RouterHost.fs = 0x5550;
+    rotate();
+    const parked = select();
+    try std.testing.expect(parked == &idle_frame and parked.cs == 8 and parked.ss == 16);
+    try std.testing.expectEqual(@intFromPtr(&idleEntry), parked.rip);
+    try std.testing.expectEqual(0x202, parked.flags);
+    try std.testing.expectEqual(0, RouterHost.fs);
+    var tick = parked.*;
+    tick.vector = 32;
+    tick.rax = 0x9999;
+    try std.testing.expect(exception(&tick) == &idle_frame);
+    try std.testing.expectEqualDeep(blocked, s.execution);
+    const resumed = exception(&tick);
+    try std.testing.expect(resumed == &s.execution.frame and !idle);
+    var expected = blocked.frame;
+    expected.rax = @bitCast(@as(i64, -110));
+    expected.rdx = 2;
+    try std.testing.expectEqualDeep(expected, resumed.*);
+    try std.testing.expectEqual(0, s.execution.wait.address);
+    try std.testing.expectEqual(0x5550, RouterHost.fs);
+    try std.testing.expectEqualDeep(blocked.fp, RouterHost.fp);
+    try std.testing.expectEqual(2, idle_ticks);
+    try std.testing.expectEqual(2, total_ticks);
+    try std.testing.expectEqual(0, s.ticks);
+    try std.testing.expectEqual(2, RouterHost.acknowledgements);
+}
+
+test "native router checks set-FS and preserves the caller on unknown syscall" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const s = &states[0];
+    s.admitted = true;
+    s.count = 1;
+    s.pages[0] = .{ .address = 0x4000, .flags = 7 };
+    var call = Frame{ .cs = 0x23, .vector = 129, .rax = 0x1009e, .rdi = 0x1002, .rsi = 0x4080, .rip = 0x3030, .r12 = 123 };
+    try std.testing.expectEqual(0, exception(&call).rax);
+    try std.testing.expectEqual(0x4080, RouterHost.fs);
+    call.rsi = 0x5000;
+    try std.testing.expectEqual(-22, @as(i64, @bitCast(exception(&call).rax)));
+    try std.testing.expectEqual(0x4080, s.execution.fs);
+    call.rax = 0xffff;
+    const returned = exception(&call);
+    var expected = call;
+    expected.rax = @bitCast(@as(i64, -38));
+    try std.testing.expectEqualDeep(expected, returned.*);
+    try std.testing.expectEqual(0x4080, RouterHost.fs);
+    try std.testing.expectEqual(0, RouterHost.acknowledgements);
+}
+
+test "native router separates user faults from exit syscalls and never returns a stopped frame" {
+    if (!router_test) return error.SkipZigTest;
+    defer RouterHost.reset();
+    for ([_]u64{ 6, 129 }) |vector| {
+        RouterHost.reset();
+        const task = &states[0];
+        const peer = &states[1];
+        task.admitted = true;
+        peer.admitted = true;
+        peer.execution.fs = 0x8000;
+        task.count = 1;
+        task.pages[0] = .{ .address = 0x4000, .flags = 7 };
+        task.backing[0][8] = 1;
+        try std.testing.expectEqual(1, exception(&.{ .cs = 0x23, .vector = 129, .rax = 0x100da, .rdi = 0x4008 }).rax);
+        const next = exception(&.{ .cs = 0x23, .vector = vector, .rax = 0x1003c, .rdi = 42, .rip = 0x2000 });
+        try std.testing.expect(next == &peer.execution.frame);
+        try std.testing.expect(task.terminal and task.execution.clear_tid == 0);
+        try std.testing.expectEqual(0, task.backing[0][8]);
+        try std.testing.expectEqual(@as(u64, if (vector == 6) 134 else 42), task.status);
+        try std.testing.expectEqual(@as(u64, if (vector == 6) 2 else 1), task.terminal_kind);
+        try std.testing.expectEqual(0x8000, RouterHost.fs);
+        try std.testing.expectEqual(0, RouterHost.acknowledgements);
+    }
+}
+
+test "native router thread grant creation compare-and-park child exit and retirement" {
+    if (!router_test or !@import("build_options").native_threads) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const s = &states[0];
+    s.admitted = true;
+    s.thread_cap = 0x33;
+    s.execution.signal_mask = 4;
+    s.count = 3;
+    s.pages[0] = .{ .address = 0x200000, .flags = 5 };
+    s.pages[1] = .{ .address = memory.base, .flags = 7 | nx, .anonymous = true };
+    s.pages[2] = .{ .address = 0x4000, .flags = 7 | nx };
+    var create = Frame{ .rax = 0x28000, .rdi = 0x34, .rsi = 0x200010, .rdx = memory.base, .r10 = 0x4100, .r8 = 77, .r9 = 0x4020 };
+    try std.testing.expectEqual(-13, RouterHost.call(create));
+    create.rdi = s.thread_cap;
+    create.rsi = 0x4000;
+    try std.testing.expectEqual(-14, RouterHost.call(create));
+    try std.testing.expectEqual(0, s.child_admissions);
+    try std.testing.expectEqual(0, s.backing[2][32]);
+    create.rsi = 0x200010;
+    try std.testing.expectEqual(1, RouterHost.call(create));
+    try std.testing.expectEqual(1, std.mem.readInt(u32, s.backing[2][32..36], .little));
+    try std.testing.expectEqual(4, s.children[0].execution.signal_mask);
+    const retire = Frame{ .rax = 0x2800a, .rdi = s.thread_cap, .rsi = 1 };
+    try std.testing.expectEqual(-16, RouterHost.call(retire));
+    var wait = Frame{ .rax = 0x28003, .rdi = s.thread_cap, .rsi = 0x4020, .rdx = 2, .r10 = 4 };
+    try std.testing.expectEqual(-11, RouterHost.call(wait));
+    try std.testing.expect(!s.on_child and s.execution.wait.address == 0);
+    wait.rdx = 1;
+    _ = RouterHost.call(wait);
+    try std.testing.expect(s.on_child and s.execution.wait.address == 0x4020);
+    try std.testing.expectEqual(create.rsi, s.context().frame.rip);
+    try std.testing.expectEqual(create.r8, s.context().frame.rdi);
+    try std.testing.expectEqual(create.r10, RouterHost.fs);
+    try std.testing.expectEqual(-13, RouterHost.call(retire));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x28001, .rdi = s.thread_cap, .rsi = 37 }));
+    try std.testing.expect(!s.on_child and !s.children[0].running and s.execution.wait.address == 0);
+    try std.testing.expectEqual(0, std.mem.readInt(u32, s.backing[2][32..36], .little));
+    try std.testing.expectEqual(38, RouterHost.call(.{ .rax = 0x2800b, .rdi = s.thread_cap, .rsi = 1 }));
+    try std.testing.expectEqual(0, RouterHost.call(retire));
+    try std.testing.expectEqual(-2, RouterHost.call(retire));
+}
+
+test "native lifecycle masked signal enters on suspend and sigreturn restores interrupted state" {
+    if (!router_test or !@import("build_options").native_signal_suspend) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    const s = &states[0];
+    s.admitted = true;
+    s.count = 2;
+    s.pages[0] = .{ .address = 0x200000, .flags = 5 };
+    s.pages[1] = .{ .address = 0x08000000, .flags = 7 | nx };
+    const actions = @import("native_pending.zig");
+    const action = actions.Record{ .entry = 0x200080, .restorer = 0x200100, .flags = actions.restorer_flag, .mask = 8 };
+    @memcpy(s.backing[1][0..32], std.mem.asBytes(&action));
+    const install = Frame{ .rax = 0x1000d, .rdi = 10, .rsi = 0x08000000, .r10 = 8 };
+    try std.testing.expectEqual(-38, RouterHost.call(install));
+    connections_profile = true;
+    try std.testing.expectEqual(0, RouterHost.call(install));
+    const blocked = 1 << 9;
+    std.mem.writeInt(u64, s.backing[1][32..40], blocked, .little);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x1000e, .rdi = 2, .rsi = 0x08000020, .r10 = 8 }));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x29002, .rdi = 10 }));
+    try std.testing.expectEqual(blocked, s.signal_actions.pending);
+    const suspend_call = Frame{ .rax = 0x10082, .rdi = 0x08000028, .rsi = 8, .rip = 0x200200, .rsp = 0x08001000, .r12 = 73 };
+    // An unmapped signal stack cannot consume the pending occurrence.
+    var missing_stack = suspend_call;
+    missing_stack.rsp += 4096;
+    try std.testing.expectEqual(-22, RouterHost.call(missing_stack));
+    try std.testing.expectEqual(blocked, s.signal_actions.pending);
+    try std.testing.expectEqual(blocked, s.execution.signal_mask);
+    try std.testing.expect(s.suspend_mask == null);
+    _ = RouterHost.call(suspend_call);
+    const entry = s.execution.frame;
+    try std.testing.expectEqual(action.entry, entry.rip);
+    try std.testing.expectEqual(10, entry.rdi);
+    try std.testing.expectEqual(0, s.signal_actions.pending);
+    try std.testing.expectEqual(blocked | action.mask, s.execution.signal_mask);
+    const payload = entry.rsp + 8;
+    try std.testing.expectEqual(-22, RouterHost.call(.{ .rax = 0x1000f, .rsp = payload + 1 }));
+    try std.testing.expectEqual(blocked | action.mask, s.execution.signal_mask);
+    try std.testing.expectEqual(-4, RouterHost.call(.{ .rax = 0x1000f, .rsp = payload }));
+    try std.testing.expectEqual(suspend_call.rip, s.execution.frame.rip);
+    try std.testing.expectEqual(suspend_call.rsp, s.execution.frame.rsp);
+    try std.testing.expectEqual(suspend_call.r12, s.execution.frame.r12);
+    try std.testing.expectEqual(blocked, s.execution.signal_mask);
+}
+
+test "native lifecycle channel wait resumes for data and for writer exit" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    channel_profile = true;
+    session_lifecycle = true;
+    const owner = &states[supervisorSlot()];
+    const worker = &states[0];
+    for ([_]*State{ owner, worker }) |s| {
+        s.admitted = true;
+        s.count = 1;
+        s.pages[0] = .{ .address = 0x4000, .flags = 7 | nx };
+    }
+    const create = Frame{ .rax = 0x24000, .rdi = 0xd001 };
+    try std.testing.expectEqual(-13, RouterHost.call(create));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(supervisorSlot(), active);
+    const reader: u64 = @intCast(RouterHost.call(create));
+    const writer = owner.execution.frame.rdx;
+    // Supply the endpoint transfer normally performed by image admission.
+    try std.testing.expect(channels[0].transfer(active, writer, 0));
+    const wait = Frame{ .rax = 0x24004, .rdi = reader };
+    _ = RouterHost.call(wait);
+    try std.testing.expectEqual(0, active);
+    try std.testing.expectEqual(reader, owner.channel_wait.endpoint);
+    try std.testing.expectEqual(-13, RouterHost.call(.{ .rax = 0x24003, .rdi = reader }));
+    worker.backing[0][0..3].* = "abc".*;
+    try std.testing.expectEqual(3, RouterHost.call(.{ .rax = 0x24002, .rdi = writer, .rsi = 0x4000, .rdx = 3 }));
+    try std.testing.expectEqual(0, owner.channel_wait.endpoint);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x1fffe }));
+    try std.testing.expectEqual(supervisorSlot(), active);
+    var read = Frame{ .rax = 0x24001, .rdi = reader, .rsi = 0x4fff, .rdx = 3 };
+    try std.testing.expectEqual(-14, RouterHost.call(read));
+    try std.testing.expectEqual(3, channels[0].stream.count);
+    read.rsi = 0x4000;
+    try std.testing.expectEqual(3, RouterHost.call(read));
+    try std.testing.expectEqualStrings("abc", owner.backing[0][0..3]);
+    _ = RouterHost.call(wait);
+    try std.testing.expectEqual(0, active);
+    try std.testing.expectEqual(reader, owner.channel_wait.endpoint);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x1003c }));
+    try std.testing.expectEqual(supervisorSlot(), active);
+    try std.testing.expect(worker.terminal and channels[0].stream.sealed);
+    try std.testing.expectEqual(0, owner.channel_wait.endpoint);
+    try std.testing.expectEqual(0, RouterHost.call(read));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x24003, .rdi = reader }));
+    try std.testing.expectEqual(-13, RouterHost.call(read));
+}
+
+test "native router supervisor observation retains stop before cancel and rejects a released token" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    init_profile = true;
+    const worker = &states[0];
+    worker.admitted = true;
+    worker.generation = 1;
+    const owner = &states[supervisorSlot()];
+    owner.admitted = true;
+    const observe = Frame{ .rax = 0x25002, .rdi = 0xe001, .rsi = handle(0), .r10 = 10 };
+    try std.testing.expectEqual(-13, RouterHost.call(observe));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    const token: u64 = @intCast(RouterHost.call(observe));
+    try std.testing.expectEqual(-16, RouterHost.call(observe));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = handle(0) }));
+    try std.testing.expectEqual(1, RouterHost.call(.{ .rax = 0x25004, .rdi = 0xe001, .rsi = token }));
+    try std.testing.expectEqual(1, owner.execution.frame.rdx);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x25005, .rdi = 0xe001, .rsi = token }));
+    try std.testing.expectEqual(-9, RouterHost.call(.{ .rax = 0x25003, .rdi = 0xe001, .rsi = token }));
+}
+
+test "native lifecycle child exit interrupts channel wait without consuming SIGCHLD or EOF" {
+    if (!router_test or !@import("build_options").native_signal_suspend) return error.SkipZigTest;
+    defer RouterHost.reset();
+    for ([_]bool{ false, true }) |masked| {
+        RouterHost.reset();
+        supervised = true;
+        session_lifecycle = true;
+        channel_profile = true;
+        connections_profile = true;
+        const parent = &states[0];
+        const child = &states[1];
+        parent.admitted = true;
+        parent.generation = 1;
+        parent.count = 1;
+        parent.pages[0] = .{ .address = 0x4000, .flags = 7 | nx };
+        const bit = 1 << 16;
+        parent.execution.signal_mask = if (masked) bit else 0;
+        _ = try parent.signal_actions.install(17, .{ .handler = .{ .entry = 0x201000, .restorer = 0x202000, .mask = 0 } });
+        child.admitted = true;
+        child.parent_pid = parent.pid(0);
+        const reader: u64 = @intCast(channels[0].create(0));
+        try std.testing.expect(channels[0].transfer(0, channels[0].cap(1), 1));
+        _ = RouterHost.call(.{ .rax = 0x24004, .rdi = reader });
+        try std.testing.expectEqual(1, active);
+        try std.testing.expectEqual(reader, parent.channel_wait.endpoint);
+        const resumed = RouterHost.call(.{ .rax = 0x100e7, .rdi = 7 });
+        try std.testing.expectEqual(0, active);
+        try std.testing.expectEqual(@as(i64, if (masked) 0 else -4), resumed);
+        try std.testing.expectEqual(0, parent.channel_wait.endpoint);
+        try std.testing.expectEqual(bit, parent.signal_actions.pending);
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x24001, .rdi = reader, .rsi = 0x4000, .rdx = 1 }));
+        try std.testing.expectEqual(bit, parent.signal_actions.pending);
+    }
+}
+
+test "native lifecycle supervisor park resumes on worker readiness and idle deadline" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    session_lifecycle = true;
+    const owner = &states[supervisorSlot()];
+    owner.admitted = true;
+    states[0].admitted = true;
+    const sample = Frame{ .rax = 0x2a000, .rdi = 0xe002 };
+    try std.testing.expectEqual(-13, RouterHost.call(sample));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, RouterHost.call(sample));
+    try std.testing.expectEqual(0, owner.execution.frame.rdx);
+    _ = RouterHost.call(.{ .rax = 0x2a001, .rdi = 0xe002, .rdx = 3 });
+    try std.testing.expect(active == 0 and sustained_events.parked());
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20004 }));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x1fffe }));
+    try std.testing.expectEqual(supervisorSlot(), active);
+    try std.testing.expectEqual(1, owner.execution.frame.rdx);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = handle(0) }));
+    try std.testing.expectEqual(0, RouterHost.call(sample));
+    const seq = owner.execution.frame.rdx;
+    try std.testing.expectEqual(2, seq);
+    _ = RouterHost.call(.{ .rax = 0x2a001, .rdi = 0xe002, .rsi = seq, .rdx = 1 });
+    try std.testing.expect(idle and sustained_events.parked());
+    const resumed = exception(&.{ .cs = 8, .vector = 32 });
+    try std.testing.expect(!idle and resumed == &owner.execution.frame);
+    try std.testing.expectEqual(-110, @as(i64, @bitCast(resumed.rax)));
+    try std.testing.expectEqual(seq, resumed.rdx);
+    try std.testing.expectEqual(1, resumed.r8);
+}
+
+test "native router stream input stays queued on failed copy and closes at the worker" {
+    if (!router_test) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    io_profile = true;
+    const worker = &states[0];
+    worker.admitted = true;
+    worker.generation = 1;
+    worker.count = 1;
+    worker.pages[0] = .{ .address = 0x4000, .flags = 7 | nx };
+    states[supervisorSlot()].admitted = true;
+    const push = Frame{ .rax = 0x20008, .rdi = handle(0), .rsi = 'x' };
+    try std.testing.expectEqual(-13, RouterHost.call(push));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, RouterHost.call(push));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(-14, RouterHost.call(.{ .rax = 0x21000, .rsi = 0x5000, .rdx = 1 }));
+    try std.testing.expectEqual(1, RouterHost.call(.{ .rax = 0x21000, .rsi = 0x4000, .rdx = 1 }));
+    try std.testing.expectEqual('x', worker.backing[0][0]);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x21002 }));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(-32, RouterHost.call(push));
+}
+
+// Boot-supplied, inert ELF bytes. Use a distinct data marker for each grant.
+fn prepareLaunchFixture() void {
+    RouterHost.reset();
+    supervised = true;
+    launch_profile = true;
+    channel_profile = true;
+    file_profile = true;
+    const image = elf.testImage(0x202000, 8, false);
+    var envelope: [56 + image.len * 2 + 1]u8 = @splat(0);
+    @memcpy(envelope[0..8], "AENFS001");
+    std.mem.writeInt(u32, envelope[8..12], image.len, .little);
+    std.mem.writeInt(u32, envelope[12..16], image.len, .little);
+    std.mem.writeInt(u32, envelope[16..20], 1, .little);
+    @memset(envelope[24..56], 0x77);
+    const first = envelope[56..][0..image.len];
+    const second = envelope[56 + image.len ..][0..image.len];
+    @memcpy(first, &image);
+    second.* = elf.testImage(0x202000, 8, true);
+    first[8192] = 0x11;
+    second[8192] = 0x22;
+    envelope[envelope.len - 1] = 0xc3;
+    startSupervised(&envelope);
+    const supervisor = &states[active];
+    word(supervisor, 0x800000, 1);
+    word(supervisor, 0x800008, 1);
+    copy(supervisor, 0x800010, "probe\x00");
+    copy(supervisor, 0x800090, "MODE=test\x00");
+}
+
+test "native lifecycle launch maps cached ELF and copied process stack" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    prepareLaunchFixture();
+    defer RouterHost.reset();
+    const owner = &states[supervisorSlot()];
+    try std.testing.expectEqual(5, owner.execution.frame.rdi);
+    const child = &states[0];
+    const call = Frame{ .rax = 0x23000, .rdi = 0xa001, .rsi = 0xc001, .r10 = 0x800000 };
+    const id = RouterHost.call(call);
+    try std.testing.expect(id > 0 and child.admitted);
+    try std.testing.expectEqual(handle(0), @as(u64, @intCast(id)));
+    try std.testing.expectEqual(19, child.count);
+    try std.testing.expectEqual(0x201000, child.execution.frame.rip);
+    try std.testing.expectEqual(launch.launch_stack_pointer, child.execution.frame.rsp);
+    try std.testing.expectEqual(0x11, child.backing[2][0]);
+    try std.testing.expectEqual(0, child.backing[2][7]);
+    try std.testing.expectEqual(0xc3, child.backing[1][0]);
+    try std.testing.expectEqual(phys(&child.pdpt) | 7, child.root[0]);
+    try std.testing.expectEqual(phys(&child.pd) | 7, child.pdpt[0]);
+    try std.testing.expectEqual(2, child.pt_count);
+    for (child.pages[0..child.count], 0..) |page, i| {
+        const address = if (i < 3) 0x200000 + i * 4096 else 0x08000000 + (i - 3) * 4096;
+        const flags: u64 = switch (i) {
+            0 => 5 | nx,
+            1 => 5,
+            else => 7 | nx,
+        };
+        try std.testing.expectEqual(address, page.address);
+        try std.testing.expectEqual(flags, page.flags);
+        const table: usize = if (i < 3) 0 else 1;
+        try std.testing.expectEqual(phys(&child.pts[table]) | 7, child.pd[address / memory.leaf_span]);
+        try std.testing.expectEqual(phys(&child.backing[i]) | flags, child.pts[table][address / 4096 % 512]);
+        for (&states) |*mapping| {
+            const alias = phys(&child.backing[i]) | nx | 1 | (flags & 2);
+            try std.testing.expectEqual(alias, backingAliasEntry(mapping, child, i));
+        }
+    }
+    try std.testing.expect(byte(child, 0x201000, true) == null);
+    try std.testing.expect(byte(child, 0x202000, true) != null);
+    try std.testing.expectEqual(0, child.pd[63]);
+    try std.testing.expectEqual(0, child.pts[1][16]);
+    try std.testing.expect(byte(child, 0x07ffffff, false) == null);
+    try std.testing.expect(byte(child, 0x08010000, false) == null);
+
+    // The supervisor may overwrite its launch record immediately after return.
+    @memset(owner.backing[1][0..launch.record_size], 0);
+    const stack = &child.backing[3 + 12];
+    const data = &child.backing[3 + 14];
+    try std.testing.expectEqual(1, std.mem.readInt(u64, stack[0..8], .little));
+    try std.testing.expectEqual(launch.launch_strings_address, std.mem.readInt(u64, stack[8..16], .little));
+    try std.testing.expectEqual(launch.launch_strings_address + 128, std.mem.readInt(u64, stack[24..32], .little));
+    try std.testing.expectEqualStrings("probe\x00", data[256..262]);
+    try std.testing.expectEqualStrings("MODE=test\x00", data[384..394]);
+    try std.testing.expect(std.mem.allEqual(u8, data[128..144], 0x77));
+    try std.testing.expectEqual(0x23, child.execution.frame.cs);
+    try std.testing.expectEqual(0x1b, child.execution.frame.ss);
+    try std.testing.expectEqual(0x202, child.execution.frame.flags);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, active);
+    try std.testing.expectEqual(-13, RouterHost.call(call));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x1003c, .rdi = 0x123 }));
+    try std.testing.expectEqual(supervisorSlot(), active);
+    try std.testing.expectEqual(0x24, RouterHost.call(.{ .rax = 0x20001, .rdi = handle(0) }));
+}
+
+test "native lifecycle failed paired launches preserve both slots and endpoint ownership" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    prepareLaunchFixture();
+    defer RouterHost.reset();
+    const owner = &states[active];
+    const child = &states[0];
+    const peer = &states[1];
+    const plain = Frame{ .rax = 0x23000, .rdi = 0xa001, .rsi = 0xc001, .rdx = 1, .r10 = 0x800000 };
+    try std.testing.expect(RouterHost.call(plain) > 0);
+    const create = Frame{ .rax = 0x24000, .rdi = 0xd001 };
+    const reader: u64 = @intCast(RouterHost.call(create));
+    try std.testing.expect(RouterHost.call(create) > 0);
+    const writer = owner.execution.frame.rdx;
+    const request = Frame{ .rax = 0x23002, .rdi = 0xa001, .rsi = 0xc001, .r10 = 0x800000, .r8 = reader, .r9 = writer };
+    const before_channels = channels;
+    const before_child = try std.testing.allocator.dupe(u8, std.mem.asBytes(child));
+    defer std.testing.allocator.free(before_child);
+    const before_peer = try std.testing.allocator.dupe(u8, std.mem.asBytes(peer));
+    defer std.testing.allocator.free(before_peer);
+    const Case = enum { factory, image, slot, busy, duplicate, missing, partial, count, unterminated, stack, capacity };
+    const cached = service_image;
+    for (std.enums.values(Case)) |scenario| {
+        var call = request;
+        const expected: i64 = switch (scenario) {
+            .factory, .image, .duplicate, .missing => -13,
+            .slot, .count, .unterminated => -22,
+            .busy => -16,
+            .partial => -14,
+            .stack, .capacity => -12,
+        };
+        switch (scenario) {
+            .factory => call.rdi = 0,
+            .image => call.rsi = 0xc003,
+            .slot => call.rdx = workerCount(),
+            .busy => call.rdx = 1,
+            .duplicate => call.r9 = reader,
+            .missing => call.r9 = 0,
+            .partial => call.r10 = 0x801000 - launch.record_size + 1,
+            .count => word(owner, request.r10, 5),
+            .unterminated => @memset(owner.backing[1][16..48], 'X'),
+            // Inject parsed metadata at the preflight boundary. Startup
+            // normally excludes these images before the supervisor runs.
+            .stack => service_image = try elf.parse(&elf.testImage(0x08000000, 8, false)),
+            .capacity => service_image = try elf.parseWithLimits(&elf.testImage(0x202000, 111 * 4096, false), elf.large_limits),
+        }
+        try std.testing.expectEqual(expected, RouterHost.call(call));
+        try std.testing.expect(std.mem.eql(u8, before_child, std.mem.asBytes(child)));
+        try std.testing.expect(std.mem.eql(u8, before_peer, std.mem.asBytes(peer)));
+        try std.testing.expectEqualDeep(before_channels, channels);
+        try std.testing.expectEqual(0, reclaimed);
+        service_image = cached;
+        word(owner, request.r10, 1);
+        @memset(owner.backing[1][16..48], 0);
+        copy(owner, request.r10 + 16, "probe\x00");
+    }
+
+    try std.testing.expect(RouterHost.call(request) > 0);
+    try std.testing.expectEqual(1, child.generation);
+    try std.testing.expect(ownedChannel(0, reader) != null and ownedChannel(0, writer) != null);
+    try std.testing.expect(ownedChannel(active, reader) == null and ownedChannel(active, writer) == null);
+    const stack = &child.backing[3 + 12];
+    for ([_]u64{ 0xa001, reader, 0xa002, writer, 0, 0 }, 29..) |value, i| {
+        try std.testing.expectEqual(value, std.mem.readInt(u64, stack[i * 8 ..][0..8], .little));
+    }
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = handle(0) }));
+    try std.testing.expect(ownedChannel(0, reader) == null and ownedChannel(0, writer) == null);
+}
+
+test "native lifecycle reclaim scrubs prior data and relaunch replaces writable mappings with RELRO" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    prepareLaunchFixture();
+    defer RouterHost.reset();
+    const child = &states[0];
+    var call = Frame{ .rax = 0x23000, .rdi = 0xa001, .rsi = 0xc001, .r10 = 0x800000 };
+    var previous: u64 = 0;
+    for (1..4) |generation| {
+        call.rsi = if (generation == 2) 0xc002 else 0xc001;
+        const id: u64 = @intCast(RouterHost.call(call));
+        try std.testing.expect(id != previous);
+        try std.testing.expectEqual(generation, child.generation);
+        if (previous != 0) try std.testing.expectEqual(-9, RouterHost.call(.{ .rax = 0x20007, .rdi = previous }));
+        const relro = generation == 2;
+        const flags: u64 = if (relro) 5 | nx else 7 | nx;
+        try std.testing.expectEqual(flags, child.pages[2].flags);
+        try std.testing.expectEqual(phys(&child.backing[2]) | flags, child.pts[0][2]);
+        try std.testing.expectEqual(!relro, byte(child, 0x202000, true) != null);
+        for (&states) |*mapping| try std.testing.expectEqual(!relro, backingAliasEntry(mapping, child, 2) & 2 != 0);
+        try std.testing.expectEqual(@as(u8, if (relro) 0x22 else 0x11), child.backing[2][0]);
+        try std.testing.expectEqual(0, child.backing[2][7]);
+        if (!relro) child.backing[2][7] = 0xff;
+        try std.testing.expectEqual(-16, RouterHost.call(.{ .rax = 0x20002, .rdi = id }));
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = id }));
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20002, .rdi = id }));
+        try std.testing.expect(!child.admitted and child.root[0] == 0 and child.count == 0);
+        for (&states) |*mapping| try std.testing.expect(backingAliasEntry(mapping, child, 2) & 2 != 0);
+        for (child.payload()) |*page| try std.testing.expect(std.mem.allEqual(u8, page, 0));
+        previous = id;
+    }
+    try std.testing.expectEqual(-28, RouterHost.call(call));
+    try std.testing.expectEqual(3, child.generation);
+    try std.testing.expectEqual(3, reclaimed);
+    try std.testing.expect(!child.admitted and child.root[0] == 0);
+}
+
+test "native lifecycle fixed image admits exactly 128 pages and isolates sibling backing" {
+    if (!router_test or @import("build_options").native_threads) return error.SkipZigTest;
+    RouterHost.reset();
+    defer RouterHost.reset();
+    supervised = true;
+    // Two header/code pages and sixteen stack pages leave 110 data pages.
+    const image = elf.testImage(0x202000, 110 * 4096, false);
+    try std.testing.expectError(error.InvalidImage, parseStartup(&elf.testImage(0x202000, 111 * 4096, false)));
+    var envelope: [48 + image.len + 1]u8 = @splat(0);
+    @memcpy(envelope[0..8], "AENSUP01");
+    std.mem.writeInt(u32, envelope[8..12], image.len, .little);
+    std.mem.writeInt(u32, envelope[12..16], 1, .little);
+    @memset(envelope[16..32], 0x11);
+    @memset(envelope[32..48], 0x22);
+    @memcpy(envelope[48..][0..image.len], &image);
+    envelope[envelope.len - 1] = 0xc3;
+    try std.testing.expect(!supervisedEnvelopeValid(envelope[0 .. envelope.len - 1]));
+    startSupervised(&envelope);
+    @memset(&envelope, 0); // Later admissions must use the kernel-owned copy.
+    try std.testing.expectEqual(1, states[active].execution.frame.rdi);
+    var create = Frame{ .rax = 0x20000, .rdi = 0xa001 };
+    for (0..2) |slot| {
+        create.rsi = slot;
+        try std.testing.expect(RouterHost.call(create) > 0);
+        const child = &states[slot];
+        try std.testing.expectEqual(128, child.count);
+        try std.testing.expectEqual(0xc3, child.backing[1][0]);
+        try std.testing.expectEqual(0, child.backing[111][4095]);
+        try std.testing.expectEqual(@as(u8, if (slot == 0) 0x11 else 0x22), child.backing[126][128]);
+        try std.testing.expectEqual(-16, RouterHost.call(create));
+    }
+    try std.testing.expect(states[0].root[0] != states[1].root[0]);
+    try std.testing.expect(states[0].pts[0][2] != states[1].pts[0][2]);
+    states[0].backing[2][0] = 0xaa;
+    try std.testing.expectEqual(0, states[1].backing[2][0]);
+}
+
+fn prepareHostPool() void {
+    backing_pool = .{};
+    @memset(std.mem.asBytes(&states), 0);
+    RouterHost.flushes = 0;
+    const geometry = @import("backing_geometry.zig");
+    const Entry = @import("../../limine.zig").MemoryEntry;
+    const entries = [_]*const Entry{
+        &.{ .base = 0, .length = 0x200000, .kind = 1 },
+        &.{ .base = 0x200000, .length = geometry.bytes - 4096, .kind = 0 },
+        &.{ .base = 0x8000000, .length = geometry.bytes, .kind = 0 },
+    };
+    prepareBacking(0xffff800000000000, &.{ .revision = 0, .count = entries.len, .entries = &entries });
+}
+
+test "native pool boot reservation maps supervisor aliases and binds disjoint worker partitions" {
+    if (!router_test or !external_backing) return error.SkipZigTest;
+    const geometry = @import("backing_geometry.zig");
+    prepareHostPool();
+    defer {
+        // resetState requires native views even if a boot assertion fails.
+        if (backing_boot_views) nativeBackingViews();
+        RouterHost.reset();
+    }
+    try std.testing.expect(backing_boot_views and backing_pool.ready);
+    try std.testing.expectEqual(0x8000000, backing_pool.plan.physical);
+    try std.testing.expectEqual(@intFromPtr(&backing_pool.pd) | 3, backing_pool.pdpt[0]);
+    for (&backing_pool.pts, 0..) |*pt, i| {
+        try std.testing.expectEqual(@intFromPtr(pt) | 3, backing_pool.pd[i]);
+    }
+    for (0..geometry.pages) |i| {
+        try std.testing.expectEqual(0x8000000 + i * 4096 | 3 | nx, backing_pool.entry(i));
+    }
+    for (&states, 0..) |*state, i| {
+        mapKernel(state);
+        try std.testing.expectEqual(@intFromPtr(&backing_pool.pdpt) | 3, state.root[geometry.base >> 39 & 511]);
+        try std.testing.expectEqual(i * 128, backing_partitions[i].first);
+        try std.testing.expectEqual(128, backing_partitions[i].count);
+        try std.testing.expectError(error.Invalid, backing_partitions[i].frame(backing_pool.plan, 128));
+        state.backing[127][4095] = @intCast(10 + i);
+    }
+    nativeBackingViews();
+    try std.testing.expect(!backing_boot_views);
+    for (&states, 0..) |*state, i| {
+        try std.testing.expectEqual(@intFromPtr(&RouterHost.ram) + i * @sizeOf(Payload), @intFromPtr(state.backing));
+        try std.testing.expectEqual(10 + i, state.backing[127][4095]);
+    }
+}
+
+fn preparePoolWorkers() !void {
+    prepareHostPool();
+    supervised = true;
+    const image = elf.testImage(0x202000, 8, false);
+    var envelope: [48 + image.len + 1]u8 = @splat(0);
+    @memcpy(envelope[0..8], "AENSUP01");
+    std.mem.writeInt(u32, envelope[8..12], image.len, .little);
+    std.mem.writeInt(u32, envelope[12..16], 1, .little);
+    @memcpy(envelope[48..][0..image.len], &image);
+    envelope[envelope.len - 1] = 0xc3;
+    startSupervised(&envelope);
+    for (0..2) |slot| {
+        try std.testing.expect(RouterHost.call(.{ .rax = 0x20000, .rdi = 0xa001, .rsi = slot }) > 0);
+    }
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, active);
+}
+
+test "native pool exhaustion stays local and unmap returns scrubbed pages to the same owner" {
+    if (!router_test or !external_backing) return error.SkipZigTest;
+    try preparePoolWorkers();
+    defer RouterHost.reset();
+    const worker = &states[0];
+    const peer = &states[1];
+    const grant = worker.memory_cap;
+    const query = Frame{ .rax = 0x22000, .rdi = grant };
+    try std.testing.expectEqual(109, RouterHost.call(query));
+    try std.testing.expectEqual(128, worker.execution.frame.r8);
+    try std.testing.expectEqual(memory.base, worker.execution.frame.rdx);
+    try std.testing.expectEqual(memory.base + 128 * 4096, worker.execution.frame.rcx);
+    const map = Frame{ .rax = 0x22001, .rdi = grant, .rsi = 109 * 4096, .rdx = 3 };
+    try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(map));
+    try std.testing.expectEqual(0, RouterHost.call(query));
+    for (19..128) |slot| {
+        const frame = try backing_partitions[0].frame(backing_pool.plan, slot);
+        try std.testing.expectEqual(frame | 7 | nx, worker.pts[2][slot - 19]);
+        try std.testing.expectEqual(frame | 3 | nx, backing_pool.entry(slot));
+        @memset(&worker.backing[slot], 0xa5);
+    }
+    const ledger = worker.pages;
+    const leaf = worker.pts[2];
+    const aliases_before = backing_pool.pts[0];
+    const single = Frame{ .rax = 0x22001, .rdi = grant, .rsi = 1, .rdx = 3 };
+    try std.testing.expectEqual(-12, RouterHost.call(single));
+    try std.testing.expectEqualDeep(ledger, worker.pages);
+    try std.testing.expectEqualDeep(leaf, worker.pts[2]);
+    try std.testing.expectEqualDeep(aliases_before, backing_pool.pts[0]);
+    for (19..128) |slot| {
+        try std.testing.expect(std.mem.allEqual(u8, &worker.backing[slot], 0xa5));
+    }
+
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(1, active);
+    try std.testing.expectEqual(-13, RouterHost.call(single));
+    try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(.{ .rax = 0x22001, .rdi = peer.memory_cap, .rsi = 4096, .rdx = 3 }));
+    try std.testing.expectEqual(try backing_partitions[1].frame(backing_pool.plan, 19) | 7 | nx, peer.pts[2][0]);
+    peer.backing[19][0] = 0x44;
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, active);
+
+    const unmap = Frame{ .rax = 0x22003, .rdi = grant, .rsi = memory.base, .rdx = 109 * 4096 };
+    try std.testing.expectEqual(0, RouterHost.call(unmap));
+    try std.testing.expectEqual(1, RouterHost.flushes);
+    try std.testing.expectEqual(109, RouterHost.call(query));
+    try std.testing.expectEqual(memory.vacant_table, worker.pt_index[2]);
+    try std.testing.expectEqual(0, worker.pd[memory.base / memory.leaf_span]);
+    try std.testing.expect(std.mem.allEqual(u64, &worker.pts[2], 0));
+    for (19..128) |slot| {
+        try std.testing.expectEqualDeep(Page{}, worker.pages[slot]);
+        try std.testing.expect(std.mem.allEqual(u8, &worker.backing[slot], 0));
+    }
+    try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(map));
+    try std.testing.expectEqualDeep(leaf, worker.pts[2]);
+    try std.testing.expectEqual(3, worker.pt_count);
+    try std.testing.expectEqual(0x44, peer.backing[19][0]);
+}
+
+test "native pool protection and partial unmap preserve neighbors and reuse a scrubbed hole" {
+    if (!router_test or !external_backing) return error.SkipZigTest;
+    try preparePoolWorkers();
+    defer RouterHost.reset();
+    const s = &states[0];
+    const cap = s.memory_cap;
+    const base: i64 = memory.base;
+    const middle = memory.base + 4096;
+    try std.testing.expectEqual(-13, RouterHost.call(.{ .rax = 0x22001, .rdi = cap, .rsi = 4096, .rdx = 7 }));
+    try std.testing.expectEqual(base, RouterHost.call(.{ .rax = 0x22001, .rdi = cap, .rsi = 8193, .rdx = 3 }));
+    for (19..22) |slot| @memset(&s.backing[slot], @intCast(slot));
+    const before = s.pts[2];
+    const frame = try backing_pool.plan.frame(20);
+    for ([_]u64{ 1, 0 }) |prot| {
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22002, .rdi = cap, .rsi = middle, .rdx = 4096, .r10 = prot }));
+        try std.testing.expectEqual(if (prot == 0) 0 else frame | 5 | nx, s.pts[2][1]);
+        try std.testing.expectEqual(frame | 1 | nx, backing_pool.entry(20));
+        try std.testing.expectEqual(prot != 0, byte(s, middle, false) != null);
+        try std.testing.expect(byte(s, middle, true) == null);
+        try std.testing.expectEqual(20, s.backing[20][0]);
+    }
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22003, .rdi = cap, .rsi = middle, .rdx = 1 }));
+    try std.testing.expectEqual(frame | 3 | nx, backing_pool.entry(20));
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[20], 0));
+    try std.testing.expectEqual(107, RouterHost.call(.{ .rax = 0x22000, .rdi = cap }));
+    // A range spanning the hole must fail before altering the first page.
+    try std.testing.expectEqual(-12, RouterHost.call(.{ .rax = 0x22003, .rdi = cap, .rsi = memory.base, .rdx = 12288 }));
+    try std.testing.expectEqual(1, RouterHost.flushes);
+    try std.testing.expectEqual(before[0], s.pts[2][0]);
+    try std.testing.expectEqual(before[2], s.pts[2][2]);
+    try std.testing.expectEqual(base + 4096, RouterHost.call(.{ .rax = 0x22001, .rdi = cap, .rsi = 4096, .rdx = 3 }));
+    try std.testing.expectEqualDeep(before, s.pts[2]);
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[19], 19));
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[20], 0));
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[21], 21));
+}
+
+test "native pool forced stop releases pins and reclaim rebinds the same partition with fresh authority" {
+    if (!router_test or !external_backing) return error.SkipZigTest;
+    try preparePoolWorkers();
+    defer RouterHost.reset();
+    const worker = &states[0];
+    const peer = &states[1];
+    const old = worker.memory_cap;
+    const id = handle(0);
+    const backing = @intFromPtr(worker.backing);
+    const tail = states.len * @sizeOf(Payload);
+    RouterHost.ram[tail] = 0x77;
+    peer.backing[2][0] = 0x88;
+    const query = Frame{ .rax = 0x22000, .rdi = old };
+    try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(.{ .rax = 0x22001, .rdi = old, .rsi = 8192, .rdx = 3 }));
+    @memset(&worker.backing[19], 0x91);
+    @memset(&worker.backing[20], 0x92);
+    try std.testing.expectEqual(1, RouterHost.call(.{ .rax = 0x100da, .rdi = memory.base + 4096 }));
+    try std.testing.expectEqual(-13, RouterHost.call(.{ .rax = 0x22003, .rdi = old, .rsi = memory.base, .rdx = 8192 }));
+    try std.testing.expectEqual(-13, RouterHost.call(.{ .rax = 0x22002, .rdi = old, .rsi = memory.base, .rdx = 8192, .r10 = 0 }));
+    try std.testing.expectEqual(0, RouterHost.flushes);
+    try std.testing.expectEqual(107, RouterHost.call(query));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22002, .rdi = old, .rsi = memory.base, .rdx = 4096, .r10 = 1 }));
+    try std.testing.expectEqual(0, backing_pool.entry(19) & 2);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(supervisorSlot(), active);
+    const reclaim = Frame{ .rax = 0x20002, .rdi = id };
+    try std.testing.expectEqual(-16, RouterHost.call(reclaim));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = id }));
+    try std.testing.expectEqual(0, worker.memory_cap);
+    try std.testing.expectEqual(0, worker.execution.clear_tid);
+    try std.testing.expectEqual(0, std.mem.readInt(u32, worker.backing[20][0..4], .little));
+    try std.testing.expectEqual(0x92, worker.backing[20][4]);
+    try std.testing.expectEqual(0, RouterHost.call(reclaim));
+    try std.testing.expectEqual(-9, RouterHost.call(reclaim));
+    try std.testing.expect(!worker.admitted and worker.root[0] == 0);
+    for (worker.payload(), 0..) |*page, i| {
+        try std.testing.expect(std.mem.allEqual(u8, page, 0));
+        try std.testing.expectEqual(try backing_pool.plan.frame(i) | 3 | nx, backing_pool.entry(i));
+    }
+    try std.testing.expect(RouterHost.call(.{ .rax = 0x20000, .rdi = 0xa001, .rsi = 0 }) > 0);
+    try std.testing.expectEqual(backing, @intFromPtr(worker.backing));
+    try std.testing.expect(worker.memory_cap != old and handle(0) != id);
+    try std.testing.expectEqual(0, backing_pool.entry(1) & 2);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(0, active);
+    try std.testing.expectEqual(-13, RouterHost.call(query));
+    try std.testing.expectEqual(109, RouterHost.call(.{ .rax = 0x22000, .rdi = worker.memory_cap }));
+    try std.testing.expectEqual(0x88, peer.backing[2][0]);
+    try std.testing.expectEqual(0x77, RouterHost.ram[tail]);
+}
+
+// Two application windows and a deliberately small shared frame budget.
+// Host memory models the aliases, not the MMU that would connect them.
+const FaultHost = struct {
+    const n = 38; // Two complete 19-page ELF images.
+    var ram: [2][n][4096]u8 align(4096) = undefined;
+    var records: [2][n]Page = undefined;
+    var anon: [2]Table align(4096) = undefined;
+    var tables: [2][2]Table align(4096) = undefined;
+    var leaves: [1024]u64 align(4096) = undefined;
+    var refs: [n]u16 = undefined;
+    var unused: [n]u32 = undefined;
+    var address: usize = 0;
+    var invalidations: usize = 0;
+
+    fn bind(s: *State, i: usize) void {
+        @memset(&records[i], .{});
+        @memset(&anon[i], 0);
+        @memset(&tables[i], @splat(0));
+        s.children = &.{};
+        s.pts = &tables[i];
+        s.pages = records[i][0..frames.total];
+        s.backing = ram[i][0..frames.total];
+    }
+
+    fn init() !*State {
+        return initBudget(4);
+    }
+
+    fn initBudget(total: usize) !*State {
+        connections_profile = false;
+        channel_profile = false;
+        channels = initChannels();
+        active = 1;
+        supervised = true;
+        RouterHost.root = null;
+        RouterHost.flushes = 0;
+        reclaimed = 0;
+        const supervisor = &states[supervisorSlot()];
+        supervisor.* = .{};
+        supervisor.admitted = true;
+        supervisor.children = &.{};
+        deferred_pages = 0;
+        invalidations = 0;
+        storage.layout = try Storage.planDesktop(&.{.{ .base = 1 << 20, .length = 255 << 20, .kind = 0 }});
+        @memset(&refs, 0);
+        @memset(&leaves, 0);
+        frames.init(total, unused[0..total], refs[0..total], &leaves);
+        for (states[1..3], 0..) |*s, i| {
+            s.* = .{};
+            bind(s, i);
+            @memset(std.mem.asBytes(&ram[i]), 0xa5);
+            s.admitted = true;
+            s.generation = 1;
+            s.memory_cap = 0x40000100 | (i + 2);
+        }
+        return &states[1];
+    }
+};
+
+test "native fault stack first touch zeroes one frame and reuses the table" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const s = try FaultHost.init();
+    const low = launch.desktop_stack_low;
+    FaultHost.address = low + 123;
+    const input = Frame{ .cs = 0x23, .vector = 14, .error_code = 6, .rip = 0x202123, .rax = 0x1234 };
+    const resumed = exception(&input);
+    try std.testing.expectEqualDeep(input, resumed.*);
+    try std.testing.expect(RouterHost.root == &s.root);
+    try std.testing.expectEqual(low, s.pages[0].address);
+    try std.testing.expectEqual(storage.frame(0) | 7 | nx, s.userLeaf(s.pages[0]).*);
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[0], 0));
+    try std.testing.expectEqual(0xa5, s.backing[1][0]);
+    s.backing[0][0] = 0x42;
+    try std.testing.expect(!desktopPageFault(4, low));
+    try std.testing.expect(desktopPageFault(4, low + 4096));
+    try std.testing.expectEqual(1, s.pt_count);
+    try std.testing.expectEqual(2, frames.free);
+    try std.testing.expectEqual(2, FaultHost.invalidations);
+    try std.testing.expectEqual(0x42, s.backing[0][0]);
+}
+
+test "native fault reserved first touch survives exhaustion and unmap recovers credits" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const s = try FaultHost.init();
+    const cap = s.memory_cap;
+    const base: i64 = memory.base;
+    const map = Frame{ .rax = 0x22001, .rdi = cap, .rsi = 4 * 4096, .rdx = 3 };
+    try std.testing.expectEqual(base, RouterHost.call(map));
+    try std.testing.expectEqual(4, deferred_pages);
+    try std.testing.expectEqual(4, frames.free);
+    try std.testing.expectEqual(0, s.available());
+    try std.testing.expectEqual(-12, RouterHost.call(map));
+    try std.testing.expect(!desktopPageFault(6, launch.desktop_stack_low));
+    const middle = memory.base + 4096;
+    try std.testing.expectEqual(2 << 12, s.anonLeaf(middle).*);
+    try std.testing.expect(byte(s, middle, false) == null);
+    FaultHost.address = middle + 4095;
+    const input = Frame{ .cs = 0x23, .vector = 14, .error_code = 6, .rip = 0x202345 };
+    try std.testing.expectEqualDeep(input, exception(&input).*);
+    try std.testing.expectEqual(3, deferred_pages);
+    try std.testing.expectEqual(3, frames.free);
+    try std.testing.expectEqual(0, s.available());
+    try std.testing.expectEqual(storage.frame(0) | 7 | nx, s.anonLeaf(middle).*);
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[1], 0));
+    try std.testing.expectEqual(0xa5, s.backing[0][0]);
+    byte(s, middle, true).?.* = 0x55;
+    try std.testing.expect(!desktopPageFault(6, middle));
+    try std.testing.expectEqual(0x55, s.backing[1][0]);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22003, .rdi = cap, .rsi = memory.base, .rdx = 4 * 4096 }));
+    try std.testing.expectEqual(1, RouterHost.flushes);
+    try std.testing.expectEqual(0, deferred_pages);
+    try std.testing.expectEqual(4, s.available());
+    try std.testing.expect(std.mem.allEqual(u64, &FaultHost.anon[0], 0));
+    try std.testing.expect(std.mem.allEqual(u8, &s.backing[1], 0));
+    try std.testing.expect(!desktopPageFault(4, middle));
+    try std.testing.expect(desktopPageFault(6, launch.desktop_stack_start - 1));
+    try std.testing.expectEqual(storage.frame(0), frames.frame(1, 0));
+    try std.testing.expectEqual(1, frames.next);
+}
+
+test "native fault denied write terminates only its owner and retains credits until release" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const s = try FaultHost.init();
+    const peer = &states[2];
+    peer.execution.frame.rip = 0x205678;
+    const id = handle(1);
+    s.root[0] = phys(&s.pdpt) | 7;
+    try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(.{ .rax = 0x22001, .rdi = s.memory_cap, .rsi = 8192, .rdx = 1 }));
+    try std.testing.expect(desktopPageFault(4, memory.base));
+    try std.testing.expectEqual(storage.frame(0) | 5 | nx, s.anonLeaf(memory.base).*);
+    try std.testing.expectEqual(storage.frame(0) | 1 | nx, frames.entry(1, 0).*);
+    FaultHost.address = memory.base + 4096;
+    const resumed = exception(&.{ .cs = 0x23, .vector = 14, .error_code = 6, .rip = 0x202456 });
+    try std.testing.expect(s.terminal and !peer.terminal);
+    try std.testing.expectEqual(142, s.status);
+    try std.testing.expectEqual(2, s.terminal_kind);
+    try std.testing.expectEqual(0, s.memory_cap);
+    try std.testing.expectEqual(2, active);
+    try std.testing.expectEqual(0x205678, resumed.rip);
+    try std.testing.expect(RouterHost.root == &peer.root);
+    try std.testing.expectEqual(1, deferred_pages);
+    try std.testing.expectEqual(3, frames.free);
+    try std.testing.expectEqual(0xa5, s.backing[1][0]);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(DesktopRoles.owner_slot, active);
+    const reclaim = Frame{ .rax = 0x20002, .rdi = id };
+    try std.testing.expectEqual(0, RouterHost.call(reclaim));
+    try std.testing.expectEqual(-9, RouterHost.call(reclaim));
+    try std.testing.expectEqual(0, s.root[0]);
+    try std.testing.expect(!s.admitted and s.count == 0);
+    try std.testing.expectEqual(0, deferred_pages);
+    try std.testing.expectEqual(4, frames.free);
+    try std.testing.expect(std.mem.allEqual(u64, &FaultHost.leaves, 0));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(2, active);
+    try std.testing.expect(desktopPageFault(4, launch.desktop_stack_low));
+}
+
+test "native fault stale authority, invalid hints and denied data access preserve reservations" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const s = try FaultHost.init();
+    const cap = s.memory_cap;
+    const base = memory.base;
+    try std.testing.expectEqual(@as(i64, base), RouterHost.call(.{ .rax = 0x22001, .rdi = cap, .rsi = 8192, .rdx = 3 }));
+    const before = FaultHost.records[0];
+    const leaf = s.anonLeaf(base);
+    const hint = leaf.*;
+    for ([_]u64{ 0, 1, 2, 3, 5, 7, 12, 14, 20, 22, 36 }) |code| {
+        try std.testing.expect(!desktopPageFault(code, base));
+    }
+    for ([_]u64{ 0, hint | 1, 2 << 12, 3 << 12, nx }) |bad| {
+        leaf.* = bad;
+        try std.testing.expect(!desktopPageFault(4, base));
+        try std.testing.expectEqual(bad, leaf.*);
+    }
+    leaf.* = hint;
+    s.generation += 1;
+    try std.testing.expect(!desktopPageFault(4, base));
+    s.generation -= 1;
+    s.memory_cap = states[2].memory_cap;
+    try std.testing.expect(!desktopPageFault(4, base));
+    s.memory_cap = cap;
+    for ([_]*bool{ &s.frozen, &s.terminal, &s.image_commit.pending, &s.admitted }) |flag| {
+        flag.* = !flag.*;
+        try std.testing.expect(!desktopPageFault(4, base));
+        flag.* = !flag.*;
+    }
+    try std.testing.expectEqualDeep(before, FaultHost.records[0]);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22002, .rdi = cap, .rsi = base, .rdx = 4096, .r10 = 0 }));
+    try std.testing.expect(!desktopPageFault(4, base));
+    try std.testing.expect(!desktopPageFault(6, base));
+    try std.testing.expectEqual(hint, leaf.*);
+    try std.testing.expectEqual(2, deferred_pages);
+    try std.testing.expectEqual(4, frames.free);
+    try std.testing.expectEqual(0, FaultHost.invalidations);
+    try std.testing.expect(std.mem.allEqual(u8, std.mem.asBytes(&FaultHost.ram), 0xa5));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x22002, .rdi = cap, .rsi = base, .rdx = 4096, .r10 = 1 }));
+    try std.testing.expect(desktopPageFault(4, base));
+    try std.testing.expectEqual(storage.frame(0) | 5 | nx, leaf.*);
+}
+
+test "native fault stack guard and table exhaustion refuse before frame claim" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const s = try FaultHost.init();
+    const low = launch.desktop_stack_low;
+    for ([_]usize{ low - 1, launch.desktop_stack_start, arenaEnd(s), std.math.maxInt(usize) }) |address| {
+        try std.testing.expect(!desktopPageFault(6, address));
+    }
+    const dir = low / memory.leaf_span;
+    s.pd[dir] = 7;
+    try std.testing.expect(!desktopPageFault(4, low));
+    try std.testing.expectEqual(7, s.pd[dir]);
+    s.pd[dir] = 0;
+    try std.testing.expectEqual(4, frames.free);
+    try std.testing.expect(desktopPageFault(4, low));
+    try std.testing.expect(desktopPageFault(6, low + memory.leaf_span));
+    const pd = s.pd;
+    const records = FaultHost.records[0];
+    try std.testing.expect(!desktopPageFault(6, low + 2 * memory.leaf_span));
+    try std.testing.expectEqualDeep(pd, s.pd);
+    try std.testing.expectEqualDeep(records, FaultHost.records[0]);
+    try std.testing.expectEqual(2, frames.free);
+    try std.testing.expectEqual(2, s.pt_count);
+    try std.testing.expectEqual(2, FaultHost.invalidations);
+}
+
+test "native fault copy on write spends one split credit and upgrades the final reference in place" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const parent = try FaultHost.init();
+    const child = &states[2];
+    const base = memory.base;
+    try std.testing.expectEqual(@as(i64, base), RouterHost.call(.{ .rax = 0x22001, .rdi = parent.memory_cap, .rsi = 8192, .rdx = 3 }));
+    try std.testing.expect(desktopPageFault(6, base));
+    @memset(&parent.backing[0], 0x57);
+    parent.frozen = true;
+    child.copyDesktop(parent);
+    parent.frozen = false;
+    // Host arrays cannot alias the same frame. Seed the child's view once.
+    @memcpy(&child.backing[0], &parent.backing[0]);
+    const original = storage.frame(0);
+    for ([_]*State{ parent, child }) |s| {
+        try std.testing.expectEqual(original | 5 | nx, s.anonLeaf(base).*);
+        try std.testing.expectEqual(original | 1 | nx, frames.entry(backingOwner(s), 0).*);
+        try std.testing.expect(s.pages[0].cow and s.pages[1].deferred);
+    }
+    try std.testing.expectEqual(0, parent.available());
+    try std.testing.expectEqual(2, deferred_pages);
+    try std.testing.expectEqual(1, frames.duplicates);
+    try std.testing.expect(!desktopPageFault(7, base + 4096));
+    FaultHost.address = base + 15;
+    const write = Frame{ .cs = 0x23, .vector = 14, .error_code = 7, .rip = 0x202abc };
+    try std.testing.expectEqualDeep(write, exception(&write).*);
+    try std.testing.expectEqual(0, frames.duplicates);
+    try std.testing.expectEqual(2, frames.free);
+    try std.testing.expectEqual(0, parent.available());
+    try std.testing.expectEqual(storage.frame(1) | 7 | nx, parent.anonLeaf(base).*);
+    try std.testing.expectEqual(storage.frame(1) | 3 | nx, frames.entry(1, 0).*);
+    try std.testing.expect(std.mem.allEqual(u8, &parent.backing[0], 0x57));
+    try std.testing.expect(!desktopPageFault(7, base));
+    active = 2;
+    try std.testing.expectEqual(original | 5 | nx, child.anonLeaf(base).*);
+    try std.testing.expect(desktopPageFault(7, base));
+    try std.testing.expectEqual(original | 7 | nx, child.anonLeaf(base).*);
+    try std.testing.expectEqual(original | 3 | nx, frames.entry(2, 0).*);
+    try std.testing.expectEqual(2, frames.free);
+    try std.testing.expectEqual(2, frames.next);
+    for ([_]*State{ parent, child }) |s| {
+        s.releaseImage();
+        try std.testing.expect(std.mem.allEqual(u8, &s.backing[0], 0));
+    }
+    try std.testing.expectEqual(4, frames.free);
+    try std.testing.expectEqual(0, deferred_pages);
+    try std.testing.expect(std.mem.allEqual(u16, &FaultHost.refs, 0));
+}
+
+const ForkHost = struct {
+    fn setup(total: usize) !*State {
+        const parent = try FaultHost.initBudget(total);
+        connections_profile = true;
+        channel_profile = true;
+        const child = &states[2];
+        child.admitted = false;
+        child.generation = 0;
+        child.memory_cap = 0;
+        return parent;
+    }
+
+    fn park(total: usize) !Frame {
+        const parent = try setup(total);
+        try std.testing.expectEqual(@as(i64, memory.base), RouterHost.call(.{
+            .rax = 0x22001,
+            .rdi = parent.memory_cap,
+            .rsi = 8192,
+            .rdx = 3,
+        }));
+        try std.testing.expect(desktopPageFault(6, memory.base));
+        @memset(&parent.backing[0], 0x63);
+        parent.execution.clear_tid = memory.base + 64;
+        parent.execution.fs = memory.base + 128;
+        parent.execution.signal_mask = 4;
+        RouterHost.fp[40] = 0x42;
+        return freeze(parent, 0x203456);
+    }
+
+    fn freeze(parent: *State, rip: usize) !Frame {
+        _ = RouterHost.call(.{ .rax = 0x23003, .rip = rip, .rsp = 0x800c000, .r12 = 123 });
+        try std.testing.expect(parent.frozen and active == supervisorSlot());
+        const token = RouterHost.call(.{ .rax = 0x23004, .rdi = handle(1) });
+        try std.testing.expectEqual(1, token);
+        for (channels[0..2]) |*channel| {
+            const reader = RouterHost.call(.{ .rax = 0x24000, .rdi = 0xd001 });
+            try std.testing.expectEqual(@as(i64, @intCast(channel.cap(0))), reader);
+        }
+        return .{
+            .rax = 0x23006,
+            .rdi = 0xa001,
+            .rsi = handle(1),
+            .rdx = 2,
+            .r10 = @intCast(token),
+            .r8 = channels[0].cap(0),
+            .r9 = channels[1].cap(1),
+        };
+    }
+
+    fn clone(request: Frame) !void {
+        try std.testing.expectEqual(@as(i64, 0xb0000103), RouterHost.call(request));
+        // Separate host buffers model the initial contents of each shared frame.
+        const child = &states[2];
+        for (child.pages[0..child.count], 0..) |page, i| {
+            if (page.cow) @memcpy(&child.backing[i], &states[1].backing[i]);
+        }
+    }
+};
+
+test "native fork frozen source publishes child context and splits only the written frame" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const request = try ForkHost.park(4);
+    const parent = &states[1];
+    const child = &states[2];
+    try ForkHost.clone(request);
+    try std.testing.expect(child.admitted and !child.frozen and !parent.frozen);
+    try std.testing.expectEqual(child.pid(2), parent.execution.frame.rax);
+    try std.testing.expectEqual(parent.pid(1), child.parent_pid);
+    try std.testing.expectEqual(0, child.execution.frame.rax);
+    try std.testing.expectEqual(0x203456, child.execution.frame.rip);
+    try std.testing.expectEqual(123, child.execution.frame.r12);
+    try std.testing.expectEqual(0x42, child.execution.fp[40]);
+    try std.testing.expectEqual(parent.execution.fs, child.execution.fs);
+    try std.testing.expectEqual(4, child.execution.signal_mask);
+    try std.testing.expectEqual(0, child.execution.clear_tid);
+    try std.testing.expectEqual(memory.base + 64, parent.execution.clear_tid);
+    try std.testing.expectEqual(0x40000103, child.execution.frame.rdi);
+    try std.testing.expectEqual(0x50000103, child.execution.frame.r8);
+    try std.testing.expectEqual(request.r8, child.execution.frame.rsi);
+    try std.testing.expectEqual(request.r9, child.execution.frame.rdx);
+    try std.testing.expect(ownedChannel(2, request.r8) == &channels[0] and ownedChannel(2, request.r9) == &channels[1]);
+    try std.testing.expect(ownedChannel(active, request.r8) == null and ownedChannel(active, request.r9) == null);
+    try std.testing.expectEqual(1, frames.duplicates);
+    try std.testing.expectEqual(2, deferred_pages);
+    try std.testing.expectEqual(0, child.available());
+    const original = storage.frame(0) | 5 | nx;
+    try std.testing.expectEqual(original, child.anonLeaf(memory.base).*);
+    try std.testing.expectEqual(original, parent.anonLeaf(memory.base).*);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(1, active);
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(2, active);
+    FaultHost.address = memory.base;
+    const write = Frame{ .cs = 0x23, .vector = 14, .error_code = 7, .rip = 0x203457 };
+    try std.testing.expectEqualDeep(write, exception(&write).*);
+    try std.testing.expectEqual(storage.frame(1) | 7 | nx, child.anonLeaf(memory.base).*);
+    try std.testing.expectEqual(original, parent.anonLeaf(memory.base).*);
+    try std.testing.expect(std.mem.allEqual(u8, &child.backing[0], 0x63));
+    try std.testing.expectEqual(0, frames.duplicates);
+    try std.testing.expect(desktopPageFault(4, memory.base + 4096));
+    try std.testing.expect(parent.pages[1].deferred and !child.pages[1].deferred);
+    try std.testing.expectEqual(1, deferred_pages);
+}
+
+test "native fork refusal preserves source and endpoint ownership until cancellation" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const request = try ForkHost.park(3);
+    const before = FaultHost.records[0];
+    const leaf = FaultHost.anon[0];
+    var bad = request;
+    bad.rdi = 0;
+    try std.testing.expectEqual(-13, RouterHost.call(bad));
+    bad = request;
+    bad.r10 += 1;
+    try std.testing.expectEqual(-9, RouterHost.call(bad));
+    bad = request;
+    bad.r9 = channels[0].cap(1);
+    try std.testing.expectEqual(-13, RouterHost.call(bad));
+    try std.testing.expectEqual(-12, RouterHost.call(request));
+    try std.testing.expect(states[1].frozen and !states[2].admitted);
+    try std.testing.expectEqual(0, states[2].generation);
+    try std.testing.expectEqual(0, states[2].root[0]);
+    try std.testing.expectEqualDeep(before, FaultHost.records[0]);
+    try std.testing.expectEqualDeep(leaf, FaultHost.anon[0]);
+    try std.testing.expectEqual(0, frames.duplicates);
+    try std.testing.expectEqual(1, deferred_pages);
+    for (channels[0..2]) |channel| {
+        for (channel.owners) |owner| try std.testing.expectEqual(supervisorSlot(), owner.?);
+    }
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x23005, .rdi = request.rsi, .rsi = request.r10 }));
+    try std.testing.expectEqual(-16, RouterHost.call(request));
+    try std.testing.expectEqual(-11, RouterHost.call(.{ .rax = 0x1fffe }));
+    try std.testing.expectEqual(1, active);
+}
+
+const ExecHost = struct {
+    const base = 0x900000;
+    const args = base + 3 * 4096;
+    var ram: [4][4096]u8 align(4096) = undefined;
+    var records: [4]Page = undefined;
+
+    fn prepare(total: usize) !Frame {
+        try ForkHost.clone(try ForkHost.park(total));
+        _ = RouterHost.call(.{ .rax = 0x1fffe });
+        _ = RouterHost.call(.{ .rax = 0x1fffe });
+        try std.testing.expectEqual(2, active);
+        _ = RouterHost.call(.{ .rax = 0x23003, .rip = 0x203abc, .r12 = 0x99 });
+        try std.testing.expect(active == supervisorSlot() and states[2].frozen);
+
+        // The supervisor supplies three pages of ELF input and one argument page.
+        const geometry = @import("backing_geometry.zig");
+        backing_pool = .{};
+        backing_pool.initialize(try geometry.Plan.init(0x20000000, geometry.bytes, 0xffff800020000000), physical);
+        backing_partitions[active] = try @import("backing_pool.zig").Partition.filesystemDesktop(active, FsRoles.domain_count);
+        const owner = &states[active];
+        owner.backing = &ram;
+        owner.pages = &records;
+        owner.count = records.len;
+        for (&records, 0..) |*page, i| page.* = .{ .address = base + i * 4096, .flags = 7 | nx };
+        const image = elf.testImage(0x202000, 8, false);
+        @memset(std.mem.asBytes(&ram), 0);
+        @memcpy(std.mem.asBytes(&ram)[0..image.len], &image);
+        ram[3][0] = 1;
+        ram[3][4] = 5;
+        ram[3][6] = 1;
+        @memcpy(ram[3][128..133], "demo\x00");
+        staged = .{};
+        const grant = RouterHost.call(.{ .rax = 0x2300c, .rdi = 0xa001, .rsi = image.len });
+        try std.testing.expect(grant > 0);
+        const id: u64 = @intCast(grant);
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x2300d, .rdi = 0xa001, .rsi = id, .rdx = base, .r10 = image.len }));
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x2300e, .rdi = 0xa001, .rsi = id }));
+        return .{ .rax = 0x23007, .rdi = 0xa001, .rsi = handle(2), .rdx = id, .r10 = states[2].freeze_sequence, .r8 = args };
+    }
+};
+
+test "native fork exec replaces the child at exact capacity and waits for publication after revocation" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const request = try ExecHost.prepare(21);
+    const child = &states[2];
+    const parent = &states[1];
+    const endpoint = child.channel_cap;
+    try std.testing.expectEqual(17, child.available());
+    try std.testing.expectEqual(0, RouterHost.call(request));
+    try std.testing.expect(child.frozen and child.image_commit.pending);
+    try std.testing.expectEqual(19, child.count);
+    try std.testing.expectEqual(0, child.available());
+    try std.testing.expectEqual(0, frames.duplicates);
+    try std.testing.expectEqual(1, deferred_pages);
+    try std.testing.expectEqual(0, child.anonLeaf(memory.base).*);
+    try std.testing.expect(byte(child, memory.base, false) == null);
+    try std.testing.expectEqual(storage.frame(0) | 5 | nx, parent.anonLeaf(memory.base).*);
+    try std.testing.expect(std.mem.allEqual(u8, &parent.backing[0], 0x63));
+    try std.testing.expectEqual(0x201000, child.execution.frame.rip);
+    try std.testing.expectEqual(launch.launch_stack_pointer, child.execution.frame.rsp);
+    try std.testing.expectEqual(0, child.execution.frame.r12);
+    try std.testing.expectEqual(0, child.execution.fs);
+    try std.testing.expectEqual(4, child.execution.signal_mask);
+    try std.testing.expectEqual(0, child.execution.fp[40]);
+    try std.testing.expectEqual(0x40000103, child.memory_cap);
+    try std.testing.expectEqual(parent.pid(1), child.parent_pid);
+    try std.testing.expect(ownedChannel(2, endpoint) == &channels[0]);
+    try std.testing.expectEqual(5, child.pages[1].flags);
+    try std.testing.expectEqual(7 | nx, child.pages[2].flags);
+    var arg: [5]u8 = undefined;
+    try std.testing.expect(readUserBytes(child, launch.package_launch_strings_address, &arg));
+    try std.testing.expectEqualStrings("demo\x00", &arg);
+    const query = Frame{ .rax = 0x23008, .rdi = 0xa001, .rsi = request.rsi };
+    try std.testing.expectEqual(1, RouterHost.call(query));
+    try std.testing.expectEqual(request.rdx, states[active].execution.frame.rdx);
+    try std.testing.expectEqual(1, states[active].execution.frame.r8);
+    try std.testing.expectEqual(-16, RouterHost.call(.{ .rax = 0x23005, .rdi = request.rsi, .rsi = request.r10 }));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x2300f, .rdi = 0xa001, .rsi = request.rdx }));
+    try std.testing.expectEqual(-13, RouterHost.call(request));
+    var publish = Frame{ .rax = 0x23009, .rdi = 0xa001, .rsi = request.rsi, .rdx = request.r10 + 1 };
+    try std.testing.expectEqual(-9, RouterHost.call(publish));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expect(active == supervisorSlot() and child.frozen);
+    publish.rdx = request.r10;
+    try std.testing.expectEqual(0, RouterHost.call(publish));
+    try std.testing.expect(!child.frozen and !child.image_commit.pending);
+    try std.testing.expectEqual(-13, RouterHost.call(publish));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expect(active == 2 and RouterHost.root == &child.root);
+    try std.testing.expectEqual(0x201000, child.execution.frame.rip);
+    _ = RouterHost.call(.{ .rax = 0x100e7, .rdi = 7 });
+    try std.testing.expect(active == supervisorSlot() and child.terminal);
+    try std.testing.expect(ownedChannel(2, endpoint) == null);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20002, .rdi = request.rsi }));
+    try std.testing.expectEqual(19, parent.available());
+    try std.testing.expectEqual(1, deferred_pages);
+    try std.testing.expect(std.mem.allEqual(u8, std.mem.sliceAsBytes(child.backing[0..19]), 0));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = handle(1) }));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20002, .rdi = handle(1) }));
+    try std.testing.expectEqual(21, frames.free);
+    try std.testing.expectEqual(0, deferred_pages);
+    try std.testing.expect(std.mem.allEqual(u64, &FaultHost.leaves, 0));
+}
+
+test "native fork exec refusal keeps the old address space resumable one frame below capacity" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const request = try ExecHost.prepare(20);
+    const child = &states[2];
+    const before = child.execution;
+    const root = child.root;
+    const records = FaultHost.records[1];
+    const leaves = FaultHost.leaves;
+    const user = FaultHost.anon[1];
+    const reader = child.channel_cap;
+    const writer = child.channel_reply_cap;
+    var bad = request;
+    bad.r10 += 1;
+    try std.testing.expectEqual(-9, RouterHost.call(bad));
+    bad = request;
+    bad.r8 = ExecHost.args + 4096 - 1;
+    try std.testing.expectEqual(-14, RouterHost.call(bad));
+    ExecHost.ram[3][6] = 0;
+    try std.testing.expectEqual(-22, RouterHost.call(request));
+    ExecHost.ram[3][6] = 1;
+    try std.testing.expectEqual(18, child.available() + child.committed());
+    try std.testing.expectEqual(-12, RouterHost.call(request));
+    try std.testing.expect(child.frozen and !child.image_commit.pending);
+    try std.testing.expectEqual(0, child.image_commit.sequence);
+    try std.testing.expectEqualDeep(before, child.execution);
+    try std.testing.expectEqualDeep(root, child.root);
+    try std.testing.expectEqualDeep(records, FaultHost.records[1]);
+    try std.testing.expectEqualDeep(leaves, FaultHost.leaves);
+    try std.testing.expectEqualDeep(user, FaultHost.anon[1]);
+    try std.testing.expectEqual(1, frames.duplicates);
+    try std.testing.expectEqual(2, deferred_pages);
+    try std.testing.expect(ownedChannel(2, reader) == &channels[0] and ownedChannel(2, writer) == &channels[1]);
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x2300f, .rdi = 0xa001, .rsi = request.rdx }));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x23005, .rdi = request.rsi, .rsi = request.r10 }));
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(-11, RouterHost.call(.{ .rax = 0x1fffe }));
+    try std.testing.expect(active == 2 and RouterHost.root == &child.root);
+    try std.testing.expectEqual(0x203abc, child.execution.frame.rip);
+    try std.testing.expect(desktopPageFault(7, memory.base));
+    try std.testing.expect(std.mem.allEqual(u8, &child.backing[0], 0x63));
+    try std.testing.expectEqual(0, frames.duplicates);
+}
+
+test "native fork freeze waits for worker retirement" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const parent = try FaultHost.init();
+    connections_profile = true;
+    var workers = [_]Child{.{ .used = true }};
+    parent.children = &workers;
+    defer parent.children = &.{};
+    try std.testing.expectEqual(-16, RouterHost.call(.{ .rax = 0x23003 }));
+    try std.testing.expect(!parent.frozen and parent.freeze_sequence == 0);
+    workers[0].used = false;
+    _ = RouterHost.call(.{ .rax = 0x23003 });
+    try std.testing.expect(parent.frozen and parent.freeze_sequence == 1 and active == 2);
+}
+
+test "native fork loaded ELF shares immutable text and splits the writable startup stack" {
+    if (!router_test or !desktop_profile) return error.SkipZigTest;
+    const parent = try ForkHost.setup(38);
+    const bytes = elf.testImage(0x202000, 8, true);
+    const image = try elf.parseDesktop(&bytes);
+    load(parent, &bytes, &image, &bootstrap, 1);
+    try ForkHost.clone(try ForkHost.freeze(parent, image.entry));
+    const child = &states[2];
+    try std.testing.expectEqual(19, frames.duplicates);
+    try std.testing.expectEqual(0, child.available());
+    try std.testing.expect(child.root[0] != parent.root[0]);
+    for (parent.pages[0..parent.count], 0..) |page, i| {
+        try std.testing.expectEqualDeep(page, child.pages[i]);
+        try std.testing.expectEqual(storage.frame(i) | (page.flags & ~@as(u64, 2)), child.userLeaf(page).*);
+        try std.testing.expectEqual(parent.userLeaf(page).*, child.userLeaf(page).*);
+        try std.testing.expectEqual(2, frames.count(&storage, 2, i));
+    }
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    _ = RouterHost.call(.{ .rax = 0x1fffe });
+    try std.testing.expectEqual(2, active);
+    try std.testing.expect(!desktopPageFault(7, image.entry));
+    try std.testing.expect(!desktopPageFault(7, 0x202000)); // RELRO
+    try std.testing.expectEqual(19, frames.duplicates);
+    const stack = launch.launch_stack_pointer;
+    const slot = 3 + (stack - launch.desktop_stack_start) / 4096;
+    try std.testing.expect(desktopPageFault(7, stack));
+    try std.testing.expectEqual(18, frames.duplicates);
+    try std.testing.expectEqual(storage.frame(19) | 7 | nx, child.userLeaf(child.pages[slot]).*);
+    try std.testing.expectEqual(storage.frame(slot) | 5 | nx, parent.userLeaf(parent.pages[slot]).*);
+    try std.testing.expectEqualSlices(u8, &parent.backing[slot], &child.backing[slot]);
+    try std.testing.expectEqual(2, std.mem.readInt(u64, child.backing[slot][0..8], .little));
 }

@@ -122,6 +122,8 @@ pub fn PoolFor(comptime visible_serial: bool) type {
 
 fn imageFrame(pointer: anytype, pbase: u64) u64 {
     const address = @intFromPtr(pointer);
+    // Host table pages have aligned addresses but no kernel linker symbols.
+    if (@import("builtin").is_test) return address;
     std.debug.assert(address >= kernel_base and address < @intFromPtr(&kernel_end));
     return pbase + (address - kernel_base);
 }

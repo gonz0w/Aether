@@ -25,3 +25,25 @@ test "round robin wraps, skips stopped tasks, and reports an empty set" {
     queue.runnable[6] = false;
     try std.testing.expectEqual(null, queue.next(6));
 }
+
+test "every runnable set selects the next member in cyclic slot order from every cursor" {
+    var queue = RunQueue{};
+    const slots = queue.runnable.len;
+    for (0..1 << slots) |mask| {
+        var ordered: [slots]usize = undefined;
+        var count: usize = 0;
+        for (&queue.runnable, 0..) |*ready, slot| {
+            ready.* = mask & (@as(usize, 1) << @intCast(slot)) != 0;
+            if (ready.*) {
+                ordered[count] = slot;
+                count += 1;
+            }
+        }
+        for (0..slots) |cursor| {
+            const expected: ?usize = for (ordered[0..count]) |slot| {
+                if (slot > cursor) break slot;
+            } else if (count == 0) null else ordered[0];
+            try std.testing.expectEqual(expected, queue.next(cursor));
+        }
+    }
+}

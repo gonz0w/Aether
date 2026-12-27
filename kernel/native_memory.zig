@@ -706,3 +706,72 @@ test "visible serial AF09 admits the denied worker map and enforces its own limi
     try std.testing.expectEqual(2, (try Engine.planTables(&.{}, Engine.max_tables, plan.address, plan.count, true)).count);
     try std.testing.expectError(error.Exhausted, Engine.map(records, (visible_engine_pages - 8167 + 1) * page_size, 3, .{}));
 }
+
+test "deferred fault admission follows current permissions and never grants execution" {
+    var page = Page.reserve(base, try flags(3));
+    // Downgrade and restore access before first touch. Only non-present
+    // user data faults may materialize the reservation.
+    for ([_]u64{ 1, 0, 3, 1 }) |prot| {
+        try std.testing.expect(page.deferred);
+        page.protect(try flags(prot));
+        const before = page;
+        for (0..64) |code| {
+            const expected: ?u64 = switch (prot) {
+                1 => if (code == 4) nx | 5 else null,
+                3 => if (code == 4 or code == 6) nx | 7 else null,
+                else => null,
+            };
+            try std.testing.expectEqual(expected, page.faultFlags(code));
+        }
+        try std.testing.expectEqualDeep(before, page);
+        try std.testing.expectEqual(@as(u64, 0), page.flags & 1);
+    }
+    page.anonymous = false;
+    try std.testing.expect(page.faultFlags(4) == null);
+}
+
+test "nonpresent records block demand zero even after a free slot" {
+    const high = base + 3 * page_size;
+    const pages = [_]Page{
+        .{},
+        .{ .address = base, .flags = nx, .anonymous = true },
+        Page.reserve(base + page_size, try flags(1)),
+    };
+    const before = pages;
+    for ([_]usize{ base, base + page_size - 1, base + page_size, high - page_size - 1 }) |fault|
+        try std.testing.expectError(error.Denied, demandZero(&pages, base, high, fault));
+    const available = try demandZero(&pages, base, high, high - 1);
+    try std.testing.expectEqual(@as(usize, 0), available.slot);
+    try std.testing.expectEqual(high - page_size, available.address);
+    try std.testing.expectEqualDeep(before, pages);
+}
+
+test "range and mapping plans stay within the caller ledger at equal virtual addresses" {
+    const Service = Arena(8192);
+    const first = Page.reserve(base, try flags(3));
+    const next = Page.reserve(base + page_size, try flags(1));
+    // Adjacent owners use the same virtual addresses. One has an immutable
+    // page where the other has an anonymous page. Neither may borrow a slot.
+    const records = [_]Page{
+        first, .{ .address = next.address, .flags = nx | 5 }, .{},
+        next,  first,                                         .{},
+    };
+    const before = records;
+    inline for (.{ Arena(3), Service }) |A| {
+        const left = records[0..3];
+        const right = records[3..6];
+        const bytes = page_size + 1;
+        try std.testing.expectError(error.Exhausted, A.range(left, base, bytes, 0, 0));
+        try std.testing.expectError(error.Denied, A.range(left, base + 2 * page_size, bytes, 0, 0));
+        const plan = try A.range(right, base, bytes, 0, 0);
+        try std.testing.expectEqual(@as(usize, 1), plan.slot(right, 0));
+        try std.testing.expectEqual(@as(usize, 0), plan.slot(right, 1));
+        try std.testing.expectError(error.Exhausted, A.map(left, bytes, 3, .{}));
+        const free = try A.map(left, page_size, 3, .{});
+        try std.testing.expectEqual(base + 2 * page_size, free.address);
+        var slots = free.freeSlots(left);
+        try std.testing.expectEqual(@as(usize, 2), slots.next().?);
+        try std.testing.expectEqual(null, slots.next());
+    }
+    try std.testing.expectEqualDeep(before, records);
+}

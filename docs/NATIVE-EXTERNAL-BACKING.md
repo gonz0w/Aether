@@ -54,3 +54,26 @@ external profile. The first replacement failure and fixed reset sources are
 retained. Three partition/geometry tests, full host/pin checks and 18 build guards
 pass. These remain bounded producer results. Next qualify one larger service's
 metadata and resource geometry before live-worker admission and full engine use.
+
+## Host pool regression
+
+From the repository root, select the external pool tests with their dedicated
+options and filter. Other fixtures in this root use inline backing.
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_pool_options.zig --test-filter 'native pool'
+```
+
+The fixture supplies a synthetic Limine map and 64 MiB of aligned host memory.
+It runs reservation selection, table construction, the boot-to-native view
+transition and routed worker memory operations with four 128-page partitions.
+Exhaustion must preserve existing mappings and data and leave peer allocation
+available. Unmap and supervisor reclaim return scrubbed pages to the same
+owner. The boot reservation stays in place.
+
+Host pointers stand in for table frames and both views of the backing bytes.
+The tests count flush requests. They cannot verify live kernel-image exclusion,
+physical RAM ownership, hardware permissions, CR3 or TLB effects. Larger
+profiles and guest execution require separate evidence.

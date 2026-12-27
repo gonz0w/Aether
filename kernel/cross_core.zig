@@ -66,3 +66,29 @@ test "display grants cannot reuse M3 handles or access unused readiness route" {
     try std.testing.expectError(error.Invalid, table.require(table.namespace | 2, .receive));
     try std.testing.expectError(error.Denied, table.require(table.handle(1), .send));
 }
+
+test "stopping either worker invalidates all its IPC routes and preserves peer grants" {
+    for ([_]bool{ true, false }) |boot| {
+        var stopped = Table.bootstrap(boot);
+        const peer = Table.bootstrap(!boot);
+        const routes = [_]Route{ .request, .reply, .readiness };
+        for (routes, 0..) |route, slot| {
+            const right: Right = if (boot == (slot == 0)) .send else .receive;
+            const opposite: Right = if (right == .send) .receive else .send;
+            const local = stopped.handle(slot);
+            const remote = peer.handle(slot);
+            try std.testing.expectEqual(route, try stopped.require(local, right));
+            try std.testing.expectError(error.Denied, stopped.require(local, opposite));
+            try std.testing.expectError(error.Invalid, stopped.require(remote, opposite));
+        }
+        stopped.live = false;
+        for (routes, 0..) |route, slot| {
+            const peer_right: Right = if (boot == (slot == 0)) .receive else .send;
+            const old = stopped.handle(slot);
+            try std.testing.expectError(error.Invalid, stopped.require(old, .send));
+            try std.testing.expectError(error.Invalid, stopped.require(old, .receive));
+            try std.testing.expectError(error.Invalid, peer.require(old, peer_right));
+            try std.testing.expectEqual(route, try peer.require(peer.handle(slot), peer_right));
+        }
+    }
+}

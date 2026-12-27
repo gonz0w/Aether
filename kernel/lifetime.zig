@@ -135,3 +135,36 @@ test "terminal result survives destruction and release until matching acknowledg
     try std.testing.expectEqual(@as(u64, 3), pool.terminal.?.reason);
     try std.testing.expectEqual(@as(u32, 2), pool.terminal.?.generation);
 }
+
+test "exit fault and forced stop retain the correct result until cleanup and acknowledgment" {
+    var pool = Pool{};
+    for ([_]Terminal{
+        .{ .generation = 1, .reason = 1, .detail = 110 },
+        .{ .generation = 2, .reason = 2, .detail = 14 },
+        .{ .generation = 3, .reason = 3, .detail = 0 },
+    }) |expected| {
+        try pool.allocate();
+        try pool.create();
+        try pool.start();
+        if (expected.reason != 3) pool.finish(expected.reason, expected.detail);
+        try pool.beginStop();
+        const stopping = pool;
+        try std.testing.expectError(error.Busy, pool.beginStop());
+        try std.testing.expectError(error.Busy, pool.beginRelease());
+        try std.testing.expectError(error.Busy, pool.acknowledge(expected.generation));
+        try std.testing.expectEqualDeep(stopping, pool);
+        pool.completeStop();
+        try std.testing.expectEqual(@as(u64, 0), pool.result);
+        try pool.beginRelease();
+        const clearing = pool;
+        try std.testing.expectError(error.Busy, pool.acknowledge(expected.generation));
+        try std.testing.expectError(error.Exhausted, pool.allocate());
+        try std.testing.expectEqualDeep(clearing, pool);
+        pool.completeRelease();
+        try std.testing.expectError(error.Invalid, pool.acknowledge(expected.generation - 1));
+        try std.testing.expectError(error.Busy, pool.allocate());
+        try std.testing.expectEqualDeep(expected, pool.terminal.?);
+        try pool.acknowledge(expected.generation);
+        try std.testing.expectEqual(null, pool.terminal);
+    }
+}

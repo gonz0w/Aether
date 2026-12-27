@@ -72,3 +72,46 @@ test "bounded slots retire without token aliasing" {
     }
     try std.testing.expectEqual(-28, w.register(1, 0, 9, 0, 0));
 }
+
+test "terminal revision or reclaim competes with deadline before supervisor cancellation" {
+    for ([_]?u64{ 8, null }) |revision| {
+        for (9..12) |tick| {
+            var w: Wait = .{};
+            try std.testing.expect(w.register(1, 7, 10, 5, 7) > 0);
+            // waitOperation refreshes the target before dispatching cancellation.
+            w.refresh(tick, revision);
+            w.cancel(tick);
+            const expected: u64 = if (tick >= 10) 2 else if (revision == null) 4 else 1;
+            try std.testing.expectEqual(expected, w.status);
+            try std.testing.expectEqual(tick, w.completed);
+            try std.testing.expectEqual(revision orelse 7, w.revision);
+            const retained = w;
+            w.refresh(12, null);
+            w.cancel(13);
+            try std.testing.expectEqualDeep(retained, w);
+        }
+    }
+}
+
+test "cancellation survives target loss and expiry until release, then a fresh target can wait" {
+    var w: Wait = .{};
+    const token = w.register(1, 7, 10, 5, 7);
+    try std.testing.expect(token > 0);
+    w.cancel(6);
+    w.refresh(7, null);
+    w.cancel(8);
+    w.refresh(10, 8);
+    try std.testing.expectEqual(-16, w.register(2, 1, 20, 11, 1));
+    try std.testing.expectEqual(3, w.status);
+    try std.testing.expectEqual(6, w.completed);
+    try std.testing.expect(w.valid(@intCast(token)));
+    w.occupied = false;
+    try std.testing.expect(w.register(2, 1, 20, 11, 1) > 0);
+    try std.testing.expect(!w.valid(@intCast(token)));
+    try std.testing.expectEqual(2, w.target);
+    try std.testing.expectEqual(0, w.status);
+    try std.testing.expectEqual(0, w.completed);
+    w.refresh(12, 2);
+    try std.testing.expectEqual(1, w.status);
+    try std.testing.expectEqual(12, w.completed);
+}
