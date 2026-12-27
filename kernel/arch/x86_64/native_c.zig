@@ -444,6 +444,10 @@ const combined_owner_stack = @hasDecl(@import("build_options"), "native_fs_owner
 const combined_operator_note = @hasDecl(@import("build_options"), "native_zsh_operator_note") and @import("build_options").native_zsh_operator_note;
 const visible_peer = @hasDecl(@import("build_options"), "native_visible_peer") and @import("build_options").native_visible_peer;
 const visible_host = @hasDecl(@import("build_options"), "native_visible_host") and @import("build_options").native_visible_host;
+const interactive = @hasDecl(@import("build_options"), "native_interactive") and @import("build_options").native_interactive;
+const rescue_probe = visible_peer and @import("build_options").native_interactive_rescue_probe;
+var recovery: Console.Recovery = .{};
+var withdrawal_ns: u64 = 0;
 const VisibleBoot = @import("../../limine.zig");
 const Console = @import("../../native_desktop_console.zig");
 const role_page = 0x2801c;
@@ -490,17 +494,27 @@ extern fn visible_prepare(u64, u64, [*]const u8, usize, *const VisibleBoot.Frame
 extern fn visible_interrupt(*const Frame) *const Frame;
 extern fn visible_resume(u64, u64, *[4096]u8) *const Frame;
 extern fn visible_exchange(u64, u64, u64) *const Frame;
+extern fn visible_rescue_byte() i64;
 extern fn visible_clock(*u64) bool;
 extern fn visible_attach(*Table) void;
 extern fn visible_entropy([*]u8, usize) void;
 
 comptime {
     if (visible_host) {
+        if (interactive) @export(&rescueByte, .{ .name = "visible_rescue_byte" });
         @export(&exchangeVisible, .{ .name = "visible_exchange" });
         @export(&readVisibleClock, .{ .name = "visible_clock" });
         @export(&attachVisibleClock, .{ .name = "visible_attach" });
         @export(&drawVisibleEntropy, .{ .name = "visible_entropy" });
     }
+}
+// The serial owner is suspended in a synchronous handoff. Its read loan
+// is valid only until the peer returns, with no concurrent reader.
+fn rescueByte() callconv(.c) i64 {
+    if (handoff != .peer or idle or active != supervisorSlot() or console_closed or
+        console_recipient != null or !visibleOwner(&states[active].context().frame)) return -13;
+    const value = serial.readByte() catch return -5;
+    return if (value) |b| b else -11;
 }
 fn readVisibleClock(out: *u64) callconv(.c) bool {
     out.* = @import("clock.zig").read() catch return false;
@@ -605,7 +619,10 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
             handoff = .terminal;
         },
         1 => {
-            require(f.rax == role_page and graphical_roots[0] == 0 and graphical_roots[1] == 0);
+            if (interactive and f.rax == Console.slave) {
+                require(graphical_roots[0] != 0 and graphical_roots[1] != 0);
+            } else require((f.rax == role_page or (interactive and f.rax == Console.operation)) and
+                graphical_roots[0] == 0 and graphical_roots[1] == 0);
             handoff = .retired;
         },
         0 => {
@@ -623,11 +640,70 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
     return select();
 }
 
+// No caller-supplied handle identifies the sender. Only the live seat can
+// publish, and only its supervisor can withdraw input or borrow serial RX.
+fn recoveryOperation(f: *const Frame) *const Frame {
+    const s = &states[active];
+    if (f.rdx | f.r10 | f.r8 | f.r9 != 0) return denyVisible(-22);
+    if (f.rax == 0x2801e and active == 8) {
+        if (f.rdi | f.rsi != 0 or !s.admitted or s.terminal or s.on_child or seat_lifetime.retired)
+            return denyVisible(-13);
+        if (recovery.withdrawn) {
+            result(s, 0);
+            return select();
+        }
+        if (!recovery.notify(visible_epoch, s.generation, handoff)) return denyVisible(-13);
+        serial.write("NATIVE rescue seat pending\n");
+        publishSustained();
+        result(s, 0);
+        rotate();
+        return select();
+    }
+    if (!visibleOwner(f)) return denyVisible(-13);
+    if (f.rax == 0x2801e) {
+        if (f.rsi == 4) {
+            result(s, @min(startup_traces[0].bytes, startup_traces[1].bytes));
+            return resumeFrame(true);
+        }
+        // Latch a chord during image transfer. Complete the first master
+        // exchange before allowing a successful handback to the host.
+        const rc = recovery.control(handoff, f.rsi);
+        if (f.rsi != 0 and rc == 0) {
+            withdrawal_ns = monotonicRead() catch return denyVisible(-5);
+            var note: [96]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE recovery epoch={d} reason={d} ticks={d}\n", .{ visible_epoch, f.rsi, total_ticks }) catch unreachable);
+        }
+        result(s, rc);
+    } else if (f.rax == 0x2801d and f.rsi == 0) {
+        result(s, if (handoff == .terminal and !recovery.withdrawn) visible_rescue_byte() else -11);
+    } else if (rescue_probe and f.rax == 0x2801f and f.rsi == 0 and recovery.allowProbe(visible_epoch, handoff)) {
+        // No PTY master and no seat can cooperate after this point. Only
+        // confirmed forced retirement may release the frozen contexts.
+        for ([_]usize{ 5, 7, 8 }) |slot| {
+            const target = &states[slot];
+            if (!target.admitted or target.terminal or target.frozen or target.generation != visible_epoch)
+                return denyVisible(-16);
+        }
+        recovery.injected = true;
+        for ([_]usize{ 5, 7, 8 }) |slot| states[slot].frozen = true;
+        serial.write("NATIVE rescue probe epoch=2 frozen=5,7,8\n");
+        result(s, 0);
+    } else return denyVisible(-13);
+    return resumeFrame(true);
+}
+
 fn peerOperation(f: *const Frame) *const Frame {
     if (f.rax == Console.master) {
         const caller = &states[active];
         if ((active != 5 and active != 7) or !caller.admitted or caller.terminal or caller.on_child or
             caller.generation != visible_epoch) return denyVisible(-13);
+        if (interactive and recovery.withdrawn) {
+            // No new PTY exchange may outlive input withdrawal. Leave
+            // the caller parked until the owner confirms its stop.
+            caller.frozen = true;
+            rotate();
+            return select();
+        }
         if (handoff == .file and states[5].admitted and states[7].admitted and staged.size == 0) {
             if (visible_epoch == 2) {
                 for ([_]usize{ 1, 2, 3, 4, 5, 7, 8 }) |slot| {
@@ -658,6 +734,8 @@ fn peerOperation(f: *const Frame) *const Frame {
         // All seven image uploads finish before either terminal startup.
         return visible_exchange(4, f.rsi, f.rdx);
     }
+    if (interactive and f.rsi == 1 and !seat_lifetime.admitted[0] and !seat_lifetime.admitted[1])
+        seat_lifetime.revoke();
     if (!seatClean() or !restartChannelsClosed() or f.rdx | f.r10 | f.r8 | f.r9 != 0 or staged.size != 0 or
         frames.free != frames.total or frames.duplicates != 0 or deferred_pages != 0) return denyVisible(-16);
     for (states[0..workerCount()], 0..) |*s, slot| {
@@ -666,9 +744,14 @@ fn peerOperation(f: *const Frame) *const Frame {
     const roles = [_]usize{ 1, 2, 3, 4, 5, 7, 8 };
     var generations: [roles.len]u64 = undefined;
     for (roles, 0..) |slot, i| generations[i] = states[slot].generation;
-    if (!Console.canRetire(f.rsi, handoff, reclaimed, generations)) return denyVisible(-16);
+    if (interactive and !recovery.withdrawn) return denyVisible(-16);
+    if (interactive and f.rsi == 1) {
+        if (!Console.failedSession(visible_epoch, handoff, reclaimed, generations)) return denyVisible(-16);
+    } else if (!Console.canRetire(f.rsi, handoff, reclaimed, generations)) return denyVisible(-16);
+    // The serial owner must finish reaping under the same stop bound.
+    const stamp = if (interactive and handoff == .terminal) withdrawal_ns else 0;
     handoff = if (f.rsi == 0 and visible_epoch == 1) .restartable else .retired;
-    return visible_exchange(f.rsi, 0, 0);
+    return visible_exchange(f.rsi, stamp, 0);
 }
 
 pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
@@ -684,6 +767,8 @@ pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
                     f.rsi == 0 and seatClean() and restartChannelsClosed());
                 visible_epoch = 2;
                 seat_lifetime = .{};
+                recovery = .{};
+                withdrawal_ns = 0;
                 masters = @splat(.{});
                 startup_traces = @splat(.{});
                 first_input = .{ false, false };
@@ -827,6 +912,7 @@ fn seatInput(f: *const Frame) *const Frame {
     } else if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {
         result(s, -22);
     } else {
+        if (interactive and recovery.withdrawn) return denyVisible(-11);
         var io = SeatIO{};
         result(s, SeatDevices.read(&io) catch -5);
     }
@@ -1593,7 +1679,7 @@ const package_seed = @hasDecl(@import("build_options"), "native_desktop_package_
 const native_tick_limit: usize = if (visible_host or visible_peer) 18000 else if (installed_probe and package_seed) 150000 else if (installed_probe) 18000 else if (cc_development) 93000 else if (installing_base or @hasDecl(@import("build_options"), "native_zsh_operator") and @import("build_options").native_zsh_operator) 30000 else if (@import("build_options").native_service_zpl_budget) 6000 else 3000;
 fn nativeTick() void {
     total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
-    if (combined_profile or (!lifecycleEnabled() and !storageLifetime())) {
+    if (!interactive and (combined_profile or (!lifecycleEnabled() and !storageLifetime()))) {
         if (total_ticks >= native_tick_limit) {
             if (virtio_net) _ = Net.stop();
             var note: [96]u8 = undefined;
@@ -2132,8 +2218,8 @@ fn result(s: *State, value: i64) void {
 pub fn exception(frame: *const Frame) *const Frame {
     if (visible_host and handoff == .peer) {
         if (frame.vector == 32) {
-            total_ticks += 1;
-            require(total_ticks < native_tick_limit);
+            total_ticks = std.math.add(usize, total_ticks, 1) catch @panic("native clock exhausted");
+            if (!interactive) require(total_ticks < native_tick_limit);
         }
         return visible_interrupt(frame);
     }
@@ -2188,6 +2274,15 @@ pub fn exception(frame: *const Frame) *const Frame {
         serial.write(std.fmt.bufPrint(&b, "NATIVE fault vector={d} rip={x} error={x}\n", .{ frame.vector, frame.rip, frame.error_code }) catch "native fault\n");
         return finish(128 + frame.vector, 2);
     }
+    if (interactive and frame.rax == 0x2800f and active == supervisorSlot()) {
+        if (s.on_child or frame.rdi | frame.rsi | frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0)
+            return denyVisible(-13);
+        const ns = monotonicRead() catch return denyVisible(-5);
+        result(s, std.math.cast(i64, ns) orelse return denyVisible(-75));
+        return resumeFrame(visible_peer);
+    }
+    if (interactive and visible_peer and frame.rax >= 0x2801d and frame.rax <= 0x2801f)
+        return recoveryOperation(frame);
     if (visible_host and (frame.rax == Console.operation or frame.rax == role_page or frame.rax == Console.slave))
         return hostOperation(frame);
     if (visible_peer) {

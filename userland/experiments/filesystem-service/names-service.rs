@@ -249,7 +249,10 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             }
         }
         ready = true;
-        for _ in 0..REQUESTS {
+        let mut remaining = REQUESTS;
+        loop {
+            if remaining == 0 { break; }
+            remaining -= 1;
             let mut raw = [0; FRAME];
             if let Err(code) = channel.receive(&mut raw) {
                 return Stop::Receive(code);
@@ -462,6 +465,12 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             }
             if binding.disconnected {
                 return Stop::Disconnected;
+            }
+            #[cfg(fs_interactive)]
+            if word(&reply, 1) == 0 {
+                if owner.settle_interactive().is_err() { return Stop::Retired; }
+                // A complete validated transaction owns no partial frame/body.
+                remaining = REQUESTS;
             }
         }
         Stop::Limit
@@ -779,6 +788,30 @@ mod import_wire_tests {
         assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Ok(()));
         assert_eq!(import_request(&binding,&mut owner,&raw,&body),Err(Error::Stale));
         frame[14]=1;assert_eq!(receive_body(&mut Frames{first:frame},&mut body,14),Err(-22));assert!(body.iter().all(|v|*v==0));
+    }
+    #[cfg(fs_interactive)]
+    #[test]
+    fn interactive_server_accepts_more_than_trial_requests_and_closes_on_loss() {
+        struct Repeated { left: usize, first: Message }
+        impl Channel for Repeated {
+            fn receive(&mut self, raw: &mut Message) -> Result<(), i64> {
+                if self.left == 0 { return Err(-32); }
+                self.left -= 1;
+                *raw = self.first;
+                Ok(())
+            }
+            fn send(&mut self, _: &Message) -> Result<(), i64> { Ok(()) }
+            fn close(&mut self) -> [i64; 2] { [0; 2] }
+        }
+        let mut owner = Owner::new(Storage, Time, 1).unwrap();
+        let mut request = message(9, 6);
+        put(&mut request, 3, 1);
+        let report = run_bound(&mut owner, Repeated { left: REQUESTS + 1, first: request }, 9, |owner| {
+            Binding::new(owner, 7, Rights::ALL, 9).map(|binding| (binding, None))
+        });
+        assert_eq!(report.requests, REQUESTS + 1);
+        assert_eq!(report.stop, Stop::Receive(-32));
+        assert_eq!(report.cleanup, [0; 2]);
     }
     #[test]
     fn import_wire_actual_server_enforces_selected_complete_request_fence(){

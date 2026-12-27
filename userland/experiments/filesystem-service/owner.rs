@@ -255,6 +255,9 @@ impl Node {
 /// Trusted synchronous provider; borrows may not escape a call. Its Drop owns
 /// context cleanup. A future C bridge must preserve the SPA borrow through Drop.
 pub trait Backend {
+    /// Called by the trusted owner after a fully delivered stable transaction.
+    #[cfg(fs_interactive)]
+    fn settle_interactive(&mut self) -> Result<(), Error> { Ok(()) }
     /// Hash a generation already resolved by the private visible bootstrap.
     #[cfg(fs_visible_roles)]
     fn visible_digest(&mut self, _file: Node, _size: u64) -> Result<[u8; 32], Error> {
@@ -388,6 +391,8 @@ pub struct Owner<B: Backend, C: Clock> {
     write_used: bool,
     #[cfg(fs_lifetimes)]
     writes: MutationCount,
+    #[cfg(fs_interactive)]
+    settled_mutations: MutationCount,
     #[cfg(fs_namespace)]
     identity: Option<Identity>,
     backend: Option<B>,
@@ -432,6 +437,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             write_used: false,
             #[cfg(fs_lifetimes)]
             writes: 0,
+            #[cfg(fs_interactive)]
+            settled_mutations: 0,
             #[cfg(fs_namespace)]
             identity: None,
             backend: Some(backend),
@@ -747,6 +754,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         self.write_used = true;
         #[cfg(fs_lifetimes)]
         {
+            #[cfg(fs_interactive)]
+            self.interactive_mutation()?;
             self.writes += 1;
         }
         let completion = match self

@@ -8,6 +8,8 @@ const ENGINE: u64 = 0xb0000101;
 #[derive(Default)]
 struct Trace {
     calls: Vec<u64>,
+    #[cfg(native_interactive)]
+    elapsed_ns: i64,
     output: Vec<u8>,
     #[cfg(native_development_desktop)]
     desktop_result: Option<Status>,
@@ -122,6 +124,11 @@ impl Control for Native {
     }
     fn ctl(&mut self, op: u64, handle: u64, arg: u64) -> Status {
         let mut trace = self.0.borrow_mut();
+        #[cfg(native_interactive)]
+        if op == 0x2800f {
+            assert_eq!((handle, arg), (0, 0));
+            return (trace.elapsed_ns, 0, 0);
+        }
         #[cfg(native_development_desktop)]
         if op == 0x2801b {
             assert_eq!(handle, 0xa001);
@@ -557,7 +564,9 @@ fn dual_partial_start_returns_failure_only_after_the_first_shell_is_settled() {
     }
     assert_eq!(r.finish_dual((3, 0, 0)), Err(-5));
     assert!(trace.borrow().desktop_bytes.is_empty());
-    assert_eq!(r.finish_dual((1, 0, 0)), Ok(true));
+    #[cfg(native_interactive)]
+    { trace.borrow_mut().elapsed_ns = 1; }
+    assert_eq!(r.finish_dual((1, if cfg!(native_interactive) { 1 } else { 0 }, 0)), Ok(true));
     assert_eq!(word(&trace.borrow().desktop_bytes, 8), 1);
     assert!(!r.dual.active);
     assert_eq!(r.id(0).unwrap(), root);
@@ -679,4 +688,33 @@ fn dual_master_dispatch_routes_bytes_only_to_the_selected_tty() {
     r.swap_graphical(0);
     assert!(!r.console.pty.attached);
     assert!(!r.dual.swapped);
+}
+
+#[cfg(native_interactive)]
+#[test]
+fn interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    r.budget.observe(&mut r.kernel).unwrap();
+    let reserve = r.budget.reserve;
+    trace.borrow_mut().elapsed_ns = 180_000_000_000;
+    assert_eq!(r.budget.observe(&mut r.kernel), Err(-110));
+    r.budget.lifetime.active();
+    r.budget.observe(&mut r.kernel).unwrap();
+    let saved = r.budget.lifetime.operation().unwrap();
+    trace.borrow_mut().elapsed_ns = 240_000_000_000;
+    assert_eq!(r.budget.observe(&mut r.kernel), Err(-110));
+    r.budget.lifetime.restore(saved);
+    trace.borrow_mut().elapsed_ns = 300_000_000_000;
+    r.budget.observe(&mut r.kernel).unwrap();
+    r.budget.failed = -32;
+    assert_eq!(r.budget.lifetime.replenish(r.budget.failed), Err(-32));
+    assert_eq!(r.budget.reserve, reserve);
+}
+
+#[cfg(all(native_interactive, native_development_desktop))]
+#[test]
+fn interactive_partial_start_requires_settlement_and_preserves_serial_identity() {
+    dual_partial_start_returns_failure_only_after_the_first_shell_is_settled();
 }

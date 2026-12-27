@@ -10,6 +10,8 @@ use owner_control::{Control, Deadline, Observation};
 #[cfg(test)]
 extern crate std;
 mod desktop_socket;
+#[cfg(any(test, native_interactive))]
+mod interactive_lifecycle;
 #[cfg(any(test, native_command_faults))]
 mod command_fault;
 use desktop_socket::{GO_CLIENT, Socket, TERMINAL_A, TERMINAL_B, X_SERVER};
@@ -252,6 +254,8 @@ pub struct Runtime<K> {
     module_eof: bool,
     module_unlinked: bool,
     output_at: usize,
+    #[cfg(native_interactive)]
+    lifecycle: interactive_lifecycle::Lifecycle,
     #[cfg(native_command_faults)]
     fault: (usize, command_fault::Fault),
 }
@@ -308,6 +312,8 @@ impl<K: Control> Runtime<K> {
             module_eof: false,
             module_unlinked: false,
             output_at: 0,
+            #[cfg(native_interactive)]
+            lifecycle: interactive_lifecycle::Lifecycle::new(),
             #[cfg(native_command_faults)]
             fault: (0, command_fault::Fault::new(0)),
         })
@@ -316,31 +322,120 @@ impl<K: Control> Runtime<K> {
     pub fn fault_context(&self) -> (u32, u32) {
         (self.left, self.polling)
     }
+    #[cfg(native_interactive)]
+    fn now(&mut self) -> Result<u64> {
+        let raw = self.kernel.ctl(0x2800f, 0, 0);
+        check(raw.0 >= 0 && raw.1 == 0 && raw.2 == 0)?;
+        Ok(raw.0 as u64)
+    }
+    #[cfg(native_interactive)]
+    fn checkpoint(&mut self) -> Result<()> {
+        let now = self.now()?;
+        self.lifecycle.check(now)?;
+        if self.lifecycle.phase != interactive_lifecycle::Phase::Stopping {
+            let escaped = self.kernel.ctl(0x2801e, 0xa001, 0);
+            check(escaped.1 == 0 && escaped.2 == 0 && (0..=1).contains(&escaped.0))?;
+            if escaped.0 == 1 { return Err(-125); }
+            let serial = self.kernel.ctl(0x2801d, 0xa001, 0);
+            check(serial.1 == 0 && serial.2 == 0
+                && (serial.0 == -11 || (0..=255).contains(&serial.0)))?;
+            if serial.0 == 0x1d { return Err(-125); }
+            #[cfg(native_interactive_rescue_probe)]
+            if serial.0 == 0x14 {
+                check(self.epoch == 2 && self.lifecycle.phase == interactive_lifecycle::Phase::Active)?;
+                check(self.kernel.ctl(0x2801f, 0xa001, 0) == (0, 0, 0))?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(native_interactive)]
+    fn begin_request(&mut self) -> Result<()> {
+        let now = self.now()?;
+        if self.lifecycle.request(now)? { self.left = 65_536; }
+        self.checkpoint()
+    }
+    #[cfg(native_interactive)]
+    fn complete_request(&mut self) -> Result<()> {
+        let now = self.now()?;
+        self.lifecycle.complete(now)
+    }
     fn spend(&mut self) -> Result<()> {
+        #[cfg(native_interactive)]
+        {
+            if !self.lifecycle.charged() { return Ok(()); }
+            if self.left & 255 == 0 { self.checkpoint()?; }
+        }
         self.left = self.left.checked_sub(1).ok_or(-110)?;
         Ok(())
     }
     fn observe(&mut self) -> Result<Observation> {
+        #[cfg(native_interactive)]
+        self.checkpoint()?;
         self.spend()?;
         Observation::checked(self.kernel.observe_events())
     }
     fn park(&mut self, sequence: u64, deadline: Option<Deadline>) -> Result<()> {
         self.spend()?;
-        check(self.kernel.park_events(sequence, deadline).0 == 0)
+        #[cfg(native_interactive)]
+        let deadline = {
+            let seen = Observation::checked(self.kernel.observe_events())?;
+            let next = Deadline::after(seen.tick, 1)?;
+            Some(deadline.map_or(next, |old| if old.get() < next.get() { old } else { next }))
+        };
+        let result = self.kernel.park_events(sequence, deadline).0;
+        #[cfg(not(native_interactive))]
+        return check(result == 0);
+        #[cfg(native_interactive)]
+        {
+            check(result == 0 || result == -110)?;
+            self.checkpoint()
+        }
+    }
+    fn close_unlaunched(&mut self, ends: [u64; 4]) -> Result<()> {
+        let mut result = Ok(());
+        for (index, end) in ends.into_iter().enumerate() {
+            if end != 0 && !ends[..index].contains(&end) && self.kernel.close(end) != 0 {
+                result = Err(-5);
+            }
+        }
+        result
     }
     fn pair(&mut self) -> Result<[u64; 4]> {
         let (a, b, _) = self.kernel.ctl(0x24000, 0xd001, 0);
         check(a > 0)?;
         let (c, d, _) = self.kernel.ctl(0x24000, 0xd001, 0);
-        check(c > 0)?;
+        if c <= 0 {
+            self.close_unlaunched([a as u64, b, 0, 0])?;
+            return Err(if c < 0 { c } else { -5 });
+        }
         let ends = [a as u64, b, c as u64, d];
         for (i, e) in ends.iter().enumerate() {
-            check(*e != 0 && !ends[..i].contains(e))?;
+            if *e == 0 || ends[..i].contains(e) {
+                self.close_unlaunched(ends)?;
+                return Err(-5);
+            }
         }
         Ok(ends)
     }
     fn io(&mut self, i: usize, data: &mut [u8], writing: bool) -> Result<()> {
         let p = self.peers[i];
+        #[cfg(native_interactive)]
+        {
+            self.begin_request()?;
+            let mut offset = 0;
+            while offset < data.len() {
+                self.spend()?;
+                let seen = Observation::checked(self.kernel.observe_events())?;
+                let count = (data.len() - offset).min(16);
+                let n = self.kernel.transfer(if writing { p.write } else { p.read },
+                    &mut data[offset..offset + count], writing);
+                if n == -11 { self.park(seen.sequence, None)?; }
+                else if n <= 0 || n as usize > count { return Err(if n < 0 { n } else { -5 }); }
+                else { offset += n as usize; }
+            }
+            return self.checkpoint();
+        }
+        #[cfg(not(native_interactive))]
         fork_transport::transfer(
             &mut self.kernel,
             if writing { p.write } else { p.read },
@@ -409,21 +504,27 @@ impl<K: Control> Runtime<K> {
             _ => return Err(-13),
         };
         let pair = if i == SEAT { [0; 4] } else { self.pair()? };
-        let grant = desktop_program::stage_visible(&mut self.kernel, role)?;
+        let grant = match desktop_program::stage_visible(&mut self.kernel, role) {
+            Ok(grant) => grant,
+            Err(error) => { self.close_unlaunched(pair)?; return Err(error); }
+        };
         let dest = if i == MANAGER { 0 } else { SLOTS[i] as u64 };
         let result = self
             .kernel
             .launch_desktop_image(dest, grant, &args, pair[0], pair[3]);
-        check(self.kernel.desktop_image(0x2300f, grant, &[], 0) == 0)?;
-        check(result.0 == self.handle(i) as i64)?;
-        if i == SEAT {
-            self.peers[i].generation = u64::from(self.epoch);
+        // Record an admitted child before a later revoke/admission can fail.
+        let closed = if result.0 > 0 {
+            if i == SEAT { self.peers[i].generation = u64::from(self.epoch); }
+            else { self.install(i, pair); }
+            Ok(())
         } else {
-            self.install(i, pair);
-            if i >= X_SERVER {
-                self.socket.admit(i, pair[0])?;
-            }
-        }
+            self.close_unlaunched(pair)
+        };
+        let revoked = self.kernel.desktop_image(0x2300f, grant, &[], 0);
+        check(revoked == 0)?;
+        closed?;
+        check(result.0 == self.handle(i) as i64)?;
+        if i >= X_SERVER && i != SEAT { self.socket.admit(i, pair[0])?; }
         Ok(())
     }
     #[inline(never)]
@@ -455,7 +556,10 @@ impl<K: Control> Runtime<K> {
             fd_startup::encode(&plan, &mut frame)?;
         }
         self.io(i, &mut frame, true)?;
-        self.ready(i)
+        self.ready(i)?;
+        #[cfg(native_interactive)]
+        self.complete_request()?;
+        Ok(())
     }
     // No polling or second admission between capturing the manager and
     // delivering the child's confirmed PID. A failed copy ends this session.
@@ -677,6 +781,8 @@ impl<K: Control> Runtime<K> {
         } else {
             accepted
         };
+        #[cfg(native_interactive)]
+        let accepted = accepted || ((stopping || i == SEAT) && code > 0 && (1..=3).contains(&kind));
         check(accepted)?;
         if i != SEAT {
             self.socket.retire(i);
@@ -685,6 +791,8 @@ impl<K: Control> Runtime<K> {
             self.streams.confirmed_terminal(caller_at(i, self.epoch))?;
         }
         self.peers[i].done = true;
+        #[cfg(native_interactive)]
+        if i == SEAT && !stopping { return Err(-32); }
         Ok(true)
     }
     #[inline(never)]
@@ -711,6 +819,8 @@ impl<K: Control> Runtime<K> {
             return Ok(true);
         }
         check((1..=16).contains(&n))?;
+        #[cfg(native_interactive)]
+        self.begin_request()?;
         self.io(i, &mut work[n as usize..16], false)?;
         if i == MANAGER && fork_frames::header(&work[..16]) {
             self.io(i, &mut work[16..304], false)?;
@@ -730,21 +840,33 @@ impl<K: Control> Runtime<K> {
             }
         }
         work.fill(0);
+        #[cfg(native_interactive)]
+        self.complete_request()?;
         Ok(true)
     }
     fn settle(&mut self, roles: &[usize]) -> Result<()> {
+        #[cfg(not(native_interactive))]
         let deadline = Deadline::after(self.observe()?.tick, 1500)?;
         for &i in roles {
+            #[cfg(not(native_interactive))]
             deadline.check(self.kernel.observe_events())?;
-            if !self.exited(i, false)? {
+            #[cfg(native_interactive)]
+            if self.peers[i].generation == 0 { continue; }
+            #[cfg(native_interactive)]
+            self.checkpoint()?;
+            if !self.exited(i, cfg!(native_interactive))? {
                 check(self.kernel.ctl(0x20007, handle_at(i, self.epoch), 0).0 == 0)?;
                 loop {
                     let seen = self.observe()?;
+                    #[cfg(not(native_interactive))]
                     check(seen.tick < deadline.get())?;
                     if self.exited(i, true)? {
                         break;
                     }
+                    #[cfg(not(native_interactive))]
                     self.park(seen.sequence, Some(deadline))?;
+                    #[cfg(native_interactive)]
+                    self.park(seen.sequence, None)?;
                 }
             }
             if i != SEAT {
@@ -755,10 +877,29 @@ impl<K: Control> Runtime<K> {
             check(self.kernel.ctl(0x20002, handle_at(i, self.epoch), 0).0 == 0)?;
             check(self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0).0 == -9)?;
         }
+        #[cfg(not(native_interactive))]
         deadline.check(self.kernel.observe_events())?;
+        #[cfg(native_interactive)]
+        self.checkpoint()?;
+        Ok(())
+    }
+    #[cfg(native_interactive)]
+    fn activate_if_ready(&mut self) -> Result<()> {
+        if self.lifecycle.phase != interactive_lifecycle::Phase::Starting
+            || self.lifecycle.pending()
+            || self.peers[TERMINAL_A].generation == 0
+            || self.peers[TERMINAL_B].generation == 0 { return Ok(()); }
+        let ready = self.kernel.ctl(0x2801e, 0xa001, 4);
+        check(ready.1 == 0 && ready.2 == 0 && (0..=70).contains(&ready.0))?;
+        if ready.0 >= 12 {
+            let now = self.now()?;
+            self.lifecycle.active(now)?;
+        }
         Ok(())
     }
     fn dispatch(&mut self, work: &mut [u8; 4096]) -> Result<bool> {
+        #[cfg(native_interactive)]
+        self.checkpoint()?;
         // The visible dispatch selector returns a slot mask instead of
         // ticks. Only the sequence may be passed to the ordinary park.
         self.spend()?;
@@ -801,6 +942,8 @@ impl<K: Control> Runtime<K> {
             }
             progress = true;
         }
+        #[cfg(native_interactive)]
+        self.activate_if_ready()?;
         if self.peers[GO_CLIENT].done && self.peers[TERMINAL_A].done && self.peers[TERMINAL_B].done
         {
             return Ok(true);
@@ -816,6 +959,7 @@ impl<K: Control> Runtime<K> {
         }
         Ok(false)
     }
+    #[cfg(not(native_interactive))]
     fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
         self.launch(MANAGER)?;
         self.launch(SEAT)?;
@@ -851,6 +995,40 @@ impl<K: Control> Runtime<K> {
             Err(code) => return Err(code),
         }
     }
+    #[cfg(native_interactive)]
+    fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
+        let now = self.now()?;
+        self.lifecycle.start(now)?;
+        self.left = 1_000_000;
+        let result: Result<()> = (|| {
+            self.launch(MANAGER)?;
+            self.launch(SEAT)?;
+            self.launch(X_SERVER)?;
+            self.greet(X_SERVER)?;
+            while !self.socket.listening(X_SERVER) {
+                let seen = self.observe()?;
+                if !self.poll(X_SERVER, 0, work)? { self.park(seen.sequence, None)?; }
+            }
+            self.greet(MANAGER)?;
+            while !self.dispatch(work)? {}
+            Ok(())
+        })();
+        // No interrupted frame is retried. Child exit closes it before reuse.
+        let now = self.now()?;
+        self.lifecycle.stop(now)?;
+        self.left = 1_000_000;
+        work.fill(0);
+        let reason = match result { Ok(()) => 1, Err(-125) => 2, Err(_) => 3 };
+        check(self.kernel.ctl(0x2801e, 0xa001, reason) == (0, 0, 0))?;
+        // Give pending producers a turn after withdrawing input. Reaping below
+        // accepts completed exits before enforcing stop on remaining workers.
+        check(self.kernel.ctl(0x1fffe, 0x5831, u64::from(self.left) << 32).0 == 0)?;
+        self.settle(&[GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER])?;
+        self.checkpoint()?;
+        // The kernel checks the matching complete or partial generation set.
+        let status = if result.is_err() && reason != 2 { 1 } else { 0 };
+        Ok(self.kernel.ctl(0x28018, 0xa001, status))
+    }
     pub fn run(&mut self, work: &mut [u8; 4096]) -> Result<()> {
         loop {
             let response = self.session(work)?;
@@ -875,6 +1053,26 @@ mod scheduling {
         parks: usize,
         manager: Status,
         command: Status,
+        #[cfg(native_interactive)]
+        now: u64,
+        #[cfg(native_interactive)]
+        escape: i64,
+        #[cfg(native_interactive)]
+        serial: i64,
+        #[cfg(native_interactive)]
+        escape_on_park: bool,
+        #[cfg(native_interactive)]
+        park_result: i64,
+        #[cfg(native_interactive)]
+        prompt: i64,
+        #[cfg(native_interactive)]
+        seat: Status,
+        #[cfg(native_interactive)]
+        created: usize,
+        #[cfg(native_interactive)]
+        fail_pair: bool,
+        #[cfg(native_interactive)]
+        closed: std::vec::Vec<u64>,
     }
     impl af07_transport::Kernel for Client {
         fn transfer(&mut self, _: u64, bytes: &mut [u8], writing: bool) -> i64 {
@@ -895,13 +1093,34 @@ mod scheduling {
         fn wait(&mut self, _: u64) -> i64 {
             unreachable!()
         }
-        fn close(&mut self, _: u64) -> i64 {
-            unreachable!()
+        fn close(&mut self, endpoint: u64) -> i64 {
+            #[cfg(native_interactive)]
+            { self.closed.push(endpoint); return 0; }
+            #[cfg(not(native_interactive))]
+            { let _ = endpoint; unreachable!() }
         }
     }
     impl Control for Client {
         fn ctl(&mut self, op: u64, target: u64, arg: u64) -> Status {
             match op {
+                #[cfg(native_interactive)]
+                0x2800f => (self.now as i64, 0, 0),
+                #[cfg(native_interactive)]
+                0x2801e if arg == 4 => (self.prompt, 0, 0),
+                #[cfg(native_interactive)]
+                0x2801e => (self.escape, 0, 0),
+                #[cfg(native_interactive)]
+                0x2801d => { let byte = self.serial; self.serial = -11; (byte, 0, 0) },
+                #[cfg(all(native_interactive, native_interactive_rescue_probe))]
+                0x2801f => (0, 0, 0),
+                #[cfg(native_interactive)]
+                0x20001 if target == handle(SEAT) => self.seat,
+                #[cfg(native_interactive)]
+                0x24000 => {
+                    self.created += 1;
+                    if self.fail_pair && self.created == 2 { (-28, 0, 0) }
+                    else { (self.created as i64 * 2 + 1, self.created as u64 * 2 + 2, 0) }
+                },
                 0x20001 if target == handle(MANAGER) => self.manager,
                 0x20001 if target == handle(GO_CLIENT) => self.command,
                 0x20001 => (0, 1, 0),
@@ -918,9 +1137,19 @@ mod scheduling {
         }
         fn park_events(&mut self, seq: u64, deadline: Option<Deadline>) -> Status {
             assert_eq!(seq, 17);
+            #[cfg(not(native_interactive))]
             assert!(deadline.is_none());
+            #[cfg(native_interactive)]
+            {
+                assert_eq!(deadline.unwrap().get(), 3);
+                self.now += 10_000_000;
+                if self.escape_on_park { self.escape = 1; }
+            }
             self.parks += 1;
             self.ready = 32;
+            #[cfg(native_interactive)]
+            return (self.park_result, 0, 0);
+            #[cfg(not(native_interactive))]
             (0, 0, 0)
         }
         fn engine(&mut self, _: u64, _: u64) -> i64 {
@@ -957,11 +1186,172 @@ mod scheduling {
             parks: 0,
             manager: (0, 1, 0),
             command: (0, 1, 0),
+            #[cfg(native_interactive)]
+            now: 0,
+            #[cfg(native_interactive)]
+            escape: 0,
+            #[cfg(native_interactive)]
+            serial: -11,
+            #[cfg(native_interactive)]
+            escape_on_park: false,
+            #[cfg(native_interactive)]
+            park_result: 0,
+            #[cfg(native_interactive)]
+            prompt: 0,
+            #[cfg(native_interactive)]
+            seat: (0, 1, 0),
+            #[cfg(native_interactive)]
+            created: 0,
+            #[cfg(native_interactive)]
+            fail_pair: false,
+            #[cfg(native_interactive)]
+            closed: std::vec::Vec::new(),
         })
         .unwrap();
         owner.install(X_SERVER, [1, 2, 3, 4]);
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_failed_staging_and_second_pair_refusal_close_unlaunched_ends() {
+        let mut owner = session();
+        assert_eq!(owner.launch(GO_CLIENT), Err(-38));
+        assert_eq!(owner.kernel.closed, [3, 4, 5, 6]);
+        assert_eq!(owner.peers[GO_CLIENT].generation, 0);
+        let mut refused = session();
+        refused.kernel.fail_pair = true;
+        assert_eq!(refused.pair(), Err(-28));
+        assert_eq!(refused.kernel.closed, [3, 4]);
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_seat_death_records_terminal_then_stops_active_dispatch() {
+        for terminal in [(1, 1, 1), (135, 1, 2), (144, 1, 3)] {
+            let mut owner = session();
+            owner.lifecycle.start(0).unwrap();
+            owner.lifecycle.active(0).unwrap();
+            owner.peers[SEAT].generation = 1;
+            owner.kernel.empty = u64::MAX;
+            owner.kernel.seat = terminal;
+            assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-32));
+            assert!(owner.peers[SEAT].done);
+            assert_eq!(owner.exited(SEAT, true), Ok(true));
+            assert_eq!(owner.kernel.yields, 0);
+            assert_eq!(owner.kernel.parks, 0);
+        }
+        let mut stopped = session();
+        stopped.peers[SEAT].generation = 1;
+        stopped.kernel.seat = (144, 1, 3);
+        assert_eq!(stopped.exited(SEAT, true), Ok(true));
+        assert!(stopped.peers[SEAT].done);
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_startup_covers_both_prompts_and_preserves_partial_deadline() {
+        let mut owner = session();
+        owner.lifecycle.start(0).unwrap();
+        owner.kernel.prompt = 12;
+        owner.activate_if_ready().unwrap();
+        assert!(owner.lifecycle.phase == interactive_lifecycle::Phase::Starting);
+        owner.peers[TERMINAL_A].generation = 1;
+        owner.peers[TERMINAL_B].generation = 1;
+        owner.kernel.prompt = 11;
+        owner.activate_if_ready().unwrap();
+        assert!(owner.lifecycle.phase == interactive_lifecycle::Phase::Starting);
+        owner.begin_request().unwrap();
+        owner.kernel.prompt = 12;
+        owner.activate_if_ready().unwrap();
+        assert!(owner.lifecycle.pending());
+        assert!(owner.lifecycle.phase == interactive_lifecycle::Phase::Starting);
+        owner.complete_request().unwrap();
+        owner.activate_if_ready().unwrap();
+        assert!(owner.lifecycle.phase == interactive_lifecycle::Phase::Active);
+        let mut late = session();
+        late.lifecycle.start(0).unwrap();
+        late.peers[TERMINAL_A].generation = 1;
+        late.peers[TERMINAL_B].generation = 1;
+        late.kernel.now = 120_000_000_000;
+        late.kernel.prompt = 12;
+        assert_eq!(late.activate_if_ready(), Err(-110));
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_idle_outlives_180s_and_preserves_operation_fuel() {
+        let mut owner = session();
+        owner.lifecycle.start(0).unwrap();
+        owner.lifecycle.active(0).unwrap();
+        owner.kernel.empty = u64::MAX;
+        owner.kernel.ready = 0;
+        owner.left = 23;
+        for _ in 0..18_001 { assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false)); }
+        assert!(owner.kernel.now > 180_000_000_000);
+        assert_eq!(owner.left, 23);
+        owner.begin_request().unwrap();
+        assert_eq!(owner.left, 65_536);
+        owner.left = 1;
+        owner.spend().unwrap();
+        assert_eq!(owner.spend(), Err(-110));
+        assert_eq!(owner.left, 0);
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_escape_and_serial_rescue_interrupt_partial_request() {
+        let mut owner = session();
+        owner.lifecycle.start(0).unwrap();
+        owner.lifecycle.active(0).unwrap();
+        owner.begin_request().unwrap();
+        owner.kernel.escape = 1;
+        assert_eq!(owner.io(X_SERVER, &mut [0; 32], false), Err(-125));
+        owner.kernel.escape = 0;
+        owner.kernel.serial = 0x1d;
+        assert_eq!(owner.io(X_SERVER, &mut [0; 32], false), Err(-125));
+        assert_eq!(owner.kernel.serial, -11);
+        owner.kernel.serial = b'x' as i64;
+        owner.checkpoint().unwrap();
+        assert_eq!(owner.kernel.serial, -11);
+        owner.kernel.now = 60_000_000_000;
+        assert_eq!(owner.checkpoint(), Err(-110));
+        owner.lifecycle.stop(owner.kernel.now).unwrap();
+        owner.kernel.escape = 1;
+        owner.checkpoint().unwrap();
+        owner.kernel.now += 30_000_000_000;
+        assert_eq!(owner.checkpoint(), Err(-110));
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_half_frame_escape_wakes_at_tick_timeout_without_a_reply() {
+        let mut owner = session();
+        owner.lifecycle.start(0).unwrap();
+        owner.lifecycle.active(0).unwrap();
+        owner.kernel.ready = 16;
+        owner.kernel.escape_on_park = true;
+        owner.kernel.park_result = -110;
+        assert_eq!(owner.io(X_SERVER, &mut [0; 32], false), Err(-125));
+        assert_eq!(owner.kernel.parks, 1);
+        assert_eq!(owner.kernel.replies, 0);
+        owner.kernel.escape = 0;
+        owner.kernel.escape_on_park = false;
+        assert_eq!(owner.park(17, None), Ok(()));
+    }
+    #[cfg(native_interactive)]
+    #[test]
+    fn interactive_dripping_request_does_not_rearm_and_completed_one_does() {
+        let mut owner = session();
+        owner.lifecycle.start(0).unwrap();
+        owner.lifecycle.active(0).unwrap();
+        owner.begin_request().unwrap();
+        owner.left = 5;
+        owner.kernel.now = 59_000_000_000;
+        owner.begin_request().unwrap();
+        assert_eq!(owner.left, 5);
+        owner.complete_request().unwrap();
+        owner.begin_request().unwrap();
+        assert_eq!(owner.left, 65_536);
+        owner.kernel.now = 118_000_000_000;
+        owner.checkpoint().unwrap();
+        owner.kernel.now = 119_000_000_000;
+        assert_eq!(owner.checkpoint(), Err(-110));
     }
     #[cfg(native_command_faults)]
     #[test]

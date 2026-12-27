@@ -232,6 +232,14 @@ mod visible_digest;
 pub use visible_digest::hash_visible_file;
 
 impl Backend for Zpl<'_> {
+    #[cfg(fs_interactive)]
+    fn settle_interactive(&mut self) -> Result<(), Error> {
+        if self.consumed { return Err(Error::Poisoned); }
+        // This synchronous backend has no outstanding request at this call.
+        // The owner validated completion and delivered the complete reply/body.
+        self.writes = 0;
+        Ok(())
+    }
     #[cfg(fs_visible_roles)]
     fn visible_digest(&mut self, file: Node, size: u64) -> Result<[u8; 32], Error> {
         hash_visible_file(self, file, size)

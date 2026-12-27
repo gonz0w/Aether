@@ -95,7 +95,37 @@ impl<B: Backend, C: Clock> Owner<B, C> {
 
     #[cfg(fs_mixed)]
     pub fn mutation_attempts(&self) -> MutationCount {
-        self.writes
+        #[cfg(fs_interactive)]
+        { self.settled_mutations.saturating_add(self.writes) }
+        #[cfg(not(fs_interactive))]
+        { self.writes }
+    }
+
+    #[cfg(fs_interactive)]
+    pub(super) fn interactive_mutation(&mut self) -> Result<(), Error> {
+        if self.settled_mutations.checked_add(self.writes).and_then(|n| n.checked_add(1)).is_none() {
+            self.retire();
+            return Err(Error::WriteLimit);
+        }
+        Ok(())
+    }
+
+    /// Invoked only after the complete successful reply and body are delivered.
+    /// This renews transaction fuel while preserving poison and all identities.
+    #[cfg(fs_interactive)]
+    pub fn settle_interactive(&mut self) -> Result<(), Error> {
+        if self.poisoned || self.backend.is_none() || self.write_used { return Err(Error::Poisoned); }
+        let Some(total) = self.settled_mutations.checked_add(self.writes) else {
+            self.retire();
+            return Err(Error::WriteLimit);
+        };
+        if let Err(error) = self.backend.as_mut().ok_or(Error::Closed)?.settle_interactive() {
+            self.retire();
+            return Err(error);
+        }
+        self.settled_mutations = total;
+        self.writes = 0;
+        Ok(())
     }
 
     pub fn namespace_finished(&self) -> bool {
@@ -254,6 +284,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         self.write_used = true;
         #[cfg(fs_mixed)]
         {
+            #[cfg(fs_interactive)]
+            self.interactive_mutation()?;
             self.writes += 1;
         }
         let result =
@@ -467,6 +499,8 @@ impl<B: CreatingBackend, C: Clock> Owner<B, C> {
             return Err(Error::Clock);
         }
         let serial = self.issue(1)?;
+        #[cfg(fs_interactive)]
+        self.interactive_mutation()?;
         self.writes = self.writes.checked_add(1).ok_or(Error::WriteLimit)?;
         self.write_used = true;
         let result = self.backend.as_mut().ok_or(Error::Closed)?.create_identity(
