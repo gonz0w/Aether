@@ -236,11 +236,23 @@ def interrupted(signum, frame):
     raise KeyboardInterrupt
 
 
+def workstation_budget():
+    """Run only the host model, without opening media or starting QEMU."""
+    if not shutil.which('zig'):
+        raise ValueError(f"install Zig {vm.LOCK['zig']} to check the workstation budget")
+    version = subprocess.check_output(['zig', 'version'], text=True, timeout=10).strip()
+    check(version == vm.LOCK['zig'], f"workstation budget requires Zig {vm.LOCK['zig']}")
+    subprocess.run(['zig', 'run', 'kernel/workstation.zig'], cwd=vm.ROOT,
+                   check=True, timeout=180)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
         epilog='Example: personal_vm.py open ./my-vm. See docs/PERSONAL-VM.md for setup and recovery.')
     parser.add_argument('--version', action='version', version='personal_vm 1')
     actions = parser.add_subparsers(required=True)
+    actions.add_parser('budget', help='check workstation sizing on the host and print JSON').set_defaults(
+        handler=workstation_budget)
     for name, handler, help_text in [('prepare', prepare, 'build a pinned offline kit'),
                                      ('create', create, 'install into a new private directory'),
                                      ('open', reopen, 'start the installed VM')]:
@@ -255,6 +267,12 @@ def main():
         if name != 'open':
             sub.add_argument('--sha256', required=True)
     args = parser.parse_args()
+    if args.handler == workstation_budget:
+        try:
+            workstation_budget()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.exit(1, f'[FAIL] {error!a}\nSee docs/PERSONAL-VM.md for workstation prerequisites.\n')
+        return
     os.umask(0o077)
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupted)

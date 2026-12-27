@@ -1766,7 +1766,7 @@ var third_bytes: [application_image_bytes]u8 = undefined;
 var third_len: usize = 0;
 var third_image: elf.Image = undefined;
 var observation: @import("../../native_wait.zig").Wait = .{};
-const Channels = [if (desktop_profile) DesktopRoles.max_processes * 2 + 2 else if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
+const Channels = [if (desktop_profile) DesktopRoles.channel_count else if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (pipeline_capacity) 10 else 6]@import("../../native_channel.zig").Channel;
 var channels: Channels = initChannels();
 fn initChannels() Channels {
     var result_channels: Channels = @splat(.{});
@@ -1774,7 +1774,7 @@ fn initChannels() Channels {
     return result_channels;
 }
 fn channelCount() usize {
-    if (desktop_profile) return storage.layout.processes * 2 + 2;
+    if (desktop_profile) return DesktopRoles.limits(storage.layout.processes).channels;
     return if (combined_profile) FsRoles.channel_count else if (firewall) Firewall.channel_count else if (@import("build_options").native_service_channel) 2 else if (pipeline_capacity) 10 else if (connections_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 4) else 6) else if (coexist_profile) (if (@import("build_options").native_coexist_small_pool) @as(usize, 2) else 4) else if (file_profile) 2 else 1;
 }
 var second_bytes: [if (visible_peer) 0 else application_image_bytes]u8 = undefined;
@@ -3112,13 +3112,15 @@ fn threadOperation(f: *const Frame) *const Frame {
             result(s, -13);
             return select();
         }
-        var available: ?usize = null;
-        for (s.children, 0..) |c, i| if (!c.used) {
-            available = i;
-            break;
-        };
         const app_thread = @hasDecl(State, "desktopThread") and s.desktopThread();
-        if (available == null or s.child_admissions >= (if (app_thread) @as(u32, 65536) else @import("native_execution.zig").admissionLimit(@import("build_options").native_thread_reuse))) {
+        const available = if (app_thread)
+            @import("desktop_threads.zig").available(s.children[0..], s.child_admissions)
+        else legacy: {
+            if (s.child_admissions >= @import("native_execution.zig").admissionLimit(@import("build_options").native_thread_reuse)) break :legacy null;
+            for (s.children, 0..) |c, i| if (!c.used) break :legacy i;
+            break :legacy null;
+        };
+        if (available == null) {
             result(s, -28);
             return select();
         }

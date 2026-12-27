@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 test {
+    _ = @import("workstation.zig");
     _ = @import("arch/x86_64/desktop_metadata.zig");
     _ = @import("arch/x86_64/desktop_storage.zig");
     _ = @import("arch/x86_64/desktop_frames.zig");

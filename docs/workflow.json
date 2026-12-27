@@ -649,6 +649,16 @@
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
     {
+      "id": "AT-WORKSTATION-BUDGET",
+      "reference": "docs/PERSONAL-VM.md",
+      "owner": "kernel and sys-init integration",
+      "budget_seconds": 180,
+      "command": "Run python3 -B scripts/personal_vm.py budget, zig test kernel/desktop_vm_tests.zig and the personal and desktop VM host controls in the guide.",
+      "invariants": "Use the runtime scatter planner, protect serial recovery and preserve worker capacity as RAM grows. No guest or disk access.",
+      "oracle": "Admit sixteen terminals, an editor and two builds. Reject another terminal and a full worker table without changing live allocations.",
+      "gaps": "Guest SMP, display, session scaling, storage and measured workload peaks remain open."
+    },
+    {
       "id": "AT-PERSONAL-VM",
       "reference": "docs/PERSONAL-VM.md",
       "owner": "kernel and sys-init integration",

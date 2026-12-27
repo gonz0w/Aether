@@ -166,3 +166,7 @@ share the same serial stream with existing kernel lifecycle records.
 The host checks the exact experiment transcript and keeps separate QEMU
 diagnostics. This exception ends when a general terminal client replaces
 the fixed menu. No theme or full renderer conformance is claimed.
+
+The internal personal VM `budget` command emits a host sizing report as
+JSON on stdout. It uses the existing plain launcher diagnostics on stderr
+and does not open media or change the guest console.
