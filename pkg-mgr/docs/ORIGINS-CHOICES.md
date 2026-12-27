@@ -222,6 +222,42 @@ The size projection uses the existing reference builder's record lengths
 only. Never publish that record for this build. No package is staged or
 registered. Stop and retain partial evidence on failure.
 
+## Register standalone wc in a disposable root
+
+Use `python3 -B tests/origins_wc_stage_test.py` for synthetic controls.
+For an approved rehearsal, supply the retained link trial and the digest
+of link.json recorded independently at review. Use an absent child of a
+separate owned 0700 directory. Keep paths physical and stable, use only
+letters, digits, dots, hyphens and underscores in path components, and
+allow one writer. Reserve 16 MiB. Each host command has 60 seconds.
+
+```sh
+python3 -E -B -S tests/origins_wc_stage.py "$trial" "$parent/root" --pin "$link_sha256"
+```
+
+The pin identifies an already reviewed link, including its header receipt,
+ordered inputs and command log hashes. Never take it from untrusted media.
+This step checks the builder and provider against this checkout and reads
+only link/wc.stripped.elf from the fixed payload location. It does not
+repeat the compiler or loader checks. The v2 record names the actual link
+fixture and binds the link and header receipt digests. Evidence stays
+advisory. The draft phase still stops before linking.
+
+The recipe declares /usr. This development selection explicitly maps
+it to /usr/local under ROOT/stage/wc to match the existing development
+bundle. The only files are usr/local/bin/wc (0755) and
+usr/local/share/licenses/wc/LICENSE (0644). No alias under usr/bin is
+allowed. The [development reader](../development.rs) requires a 666-byte
+notice and at most 102400 bytes including the 64-byte header and all six
+members. The fixture calculates this size with its own record without
+emitting media.
+
+Require exit 0 and inspect the reported record digest, frame size and
+sorted owners. The fixture checks registration, compares state/packages/wc.tsv
+byte for byte, verifies the stage and requires exactly the two wc ownership
+rows. On failure retain the private root as incomplete and never reuse it.
+No real prefix, existing package database or guest is changed.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate

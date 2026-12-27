@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-wc-stage",
+      "sources": ["tests/origins_wc_stage.py", "tests/origins_wc_stage_test.py"],
+      "references": ["docs/ORIGINS-CHOICES.md"],
+      "tests": ["tests/origins_wc_stage_test.py"],
+      "oracle": "Require exact v2 registration, modes and sole wc ownership in a new private root.",
+      "gap": "Retained link review required. No guest execution or prefix installation."
+    },
+    {
       "id": "origins-wc-link",
       "sources": ["tests/origins_wc_link.py", "tests/origins_wc_link_test.py"],
       "references": ["docs/ORIGINS-CHOICES.md"],
@@ -402,6 +410,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-WC-STAGE",
+      "surface": "origins-wc-stage",
+      "owner": "pkg-mgr maintainer",
+      "family": "private registration",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_wc_stage_test.py",
+      "anchor": "def test_second_wc_path(",
+      "clauses": ["#591 standalone wc ownership"],
+      "oracle": "Reject a second wc command even under another prefix.",
+      "forbidden": "Accept additional command owners in the dedicated root.",
+      "limits": "Synthetic inputs and private state only."
+    },
     {
       "id": "ORIGINS-WC-LINK",
       "surface": "origins-wc-link",
