@@ -410,6 +410,9 @@ const Page = memory.Page;
 const service_memory = @import("build_options").native_service_memory;
 const virtio_net = @hasDecl(@import("build_options"), "native_virtio_net") and @import("build_options").native_virtio_net;
 const Net = @import("virtio_net.zig");
+const DesktopNet = @import("../../native_desktop_network.zig");
+const desktop_network = @hasDecl(@import("build_options"), "native_desktop_network") and @import("build_options").native_desktop_network;
+const desktop_network_peer = desktop_network and visible_peer;
 const Firewall = @import("../../native_firewall.zig");
 const firewall = @hasDecl(@import("build_options"), "native_firewall") and @import("build_options").native_firewall;
 const firewall_restart = @hasDecl(@import("build_options"), "native_firewall_restart") and @import("build_options").native_firewall_restart;
@@ -728,18 +731,19 @@ fn peerOperation(f: *const Frame) *const Frame {
     }
     if (!visibleOwner(f)) return denyVisible(-13);
     if (f.rax == role_page) {
-        // Selector 7 is a single data loan before the manager starts.
+        // Only the six-image profile uses selector 7 for a data loan.
         // It cannot supply any part of an executable grant.
-        const config = f.rsi == 7 and f.rdx == 0 and staged.size == 0 and
+        const config = !desktop_network and f.rsi == 7 and f.rdx == 0 and staged.size == 0 and
             config_epoch != visible_epoch and !states[1].admitted;
         const image = staged.size != 0 and !staged.sealed and f.rdx == staged.used and
-            f.rsi >= 1 and f.rsi <= 6 and f.rdx < 5 * 1024 * 1024 and f.rdx % 4096 == 0;
+            f.rsi >= 1 and f.rsi <= (if (desktop_network) @as(u64, 9) else 6) and
+            f.rdx < 5 * 1024 * 1024 and f.rdx % 4096 == 0;
         if (handoff != .file or (!config and !image) or
             f.r8 != 4096 or f.r9 != 0 or f.r10 > std.math.maxInt(usize) - 4095) return denyVisible(-22);
         const owner = &states[active];
         if (byte(owner, f.r10, true) == null or byte(owner, f.r10 + 4095, true) == null) return denyVisible(-14);
         if (config) config_epoch = visible_epoch;
-        // All seven image uploads finish before either terminal startup.
+        // All image uploads finish before either terminal startup.
         return visible_exchange(4, f.rsi, f.rdx);
     }
     if (interactive and f.rsi == 1 and !seat_lifetime.admitted[0] and !seat_lifetime.admitted[1])
@@ -753,9 +757,22 @@ fn peerOperation(f: *const Frame) *const Frame {
     var generations: [roles.len]u64 = undefined;
     for (roles, 0..) |slot, i| generations[i] = states[slot].generation;
     if (interactive and !recovery.withdrawn) return denyVisible(-16);
+    var desktop_reclaimed = reclaimed;
+    if (desktop_network_peer) {
+        const extra = DesktopNet.retired(states[0..workerCount()]) orelse return denyVisible(-16);
+        if (extra > reclaimed or !Net.quiescent() or (f.rsi == 0 and extra != 3)) return denyVisible(-16);
+        if (f.rsi == 0) {
+            const expected = [_]u64{ 45, 42, 41 };
+            for (states[9..12], expected) |worker, status| {
+                if (worker.generation != 1 or worker.terminal_kind != 1 or worker.status != status) return denyVisible(-16);
+            }
+            if (!Net.cleaned()) return denyVisible(-16);
+        }
+        desktop_reclaimed -= extra;
+    }
     if (interactive and f.rsi == 1) {
-        if (!Console.failedSession(visible_epoch, handoff, reclaimed, generations)) return denyVisible(-16);
-    } else if (!Console.canRetire(f.rsi, handoff, reclaimed, generations)) return denyVisible(-16);
+        if (!Console.failedSession(visible_epoch, handoff, desktop_reclaimed, generations)) return denyVisible(-16);
+    } else if (!Console.canRetire(f.rsi, handoff, desktop_reclaimed, generations)) return denyVisible(-16);
     // The serial owner must finish reaping under the same stop bound.
     const stamp = if (interactive and handoff == .terminal) withdrawal_ns else 0;
     handoff = if (f.rsi == 0 and visible_epoch == 1) .restartable else .retired;
@@ -1270,6 +1287,7 @@ const State = struct {
             const slot: usize = switch (f.rdx) {
                 0 => 1,
                 3, 4, 5, 7, 8 => @intCast(f.rdx),
+                9, 10, 11 => if (desktop_network_peer and visible_epoch == 1) @intCast(f.rdx) else return null,
                 else => return null,
             };
             if (slot >= workerCount() or states[slot].generation != visible_epoch - 1 or states[slot].admitted) return null;
@@ -2312,7 +2330,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         if (frame.rax == 0x24000 and frame.rdi != 0xd001)
             return denyVisible(-13);
     }
-    if (virtio_net and frame.rax >= 0x2c000 and frame.rax <= 0x2c005) {
+    if ((virtio_net or desktop_network_peer) and frame.rax >= 0x2c000 and frame.rax <= 0x2c005) {
         result(s, networkOperation(frame));
         return select();
     }
@@ -3300,6 +3318,7 @@ fn finish(raw_status: u64, kind: u64) *const Frame {
         rotate();
         return select();
     }
+    if (desktop_network_peer and (active == DesktopNet.driver or active == DesktopNet.protocol or active == supervisorSlot())) _ = Net.stop();
     // Loss of the demo's policy owner must quiesce the device before
     // endpoint closure wakes the driver or client. This includes faults.
     if (virtio_net and (active == 0 or active == supervisorSlot() or
@@ -4166,6 +4185,7 @@ fn control(frame: *const Frame) *const Frame {
                 if (virtio_net and (slot == 0 or (@import("build_options").native_network_demo and slot == 1))) _ = Net.stop();
                 if (channel_profile) closeChannels(slot);
                 s.terminal = true;
+                if (desktop_network_peer and (slot == DesktopNet.driver or slot == DesktopNet.protocol)) _ = Net.stop();
                 if (visible_peer) retireSeat(slot);
                 s.revision += 1;
                 publishSustained();
@@ -4200,7 +4220,11 @@ fn control(frame: *const Frame) *const Frame {
 // stable for this call. No caller pointer or physical address crosses the ABI.
 fn networkOperation(f: *const Frame) i64 {
     const s = &states[active];
-    if (active != 0 or f.rdi != s.channel_cap or !networkOwner(0)) return -13;
+    if (desktop_network_peer) {
+        if (active != DesktopNet.driver or s.generation != 1 or visible_epoch != 1 or
+            !s.admitted or s.terminal or s.on_child or f.rdi != s.channel_cap or
+            !DesktopNet.owns(channels[0..channelCount()], active, s.channel_cap, s.channel_reply_cap)) return -13;
+    } else if (active != 0 or f.rdi != s.channel_cap or !networkOwner(0)) return -13;
     if (Net.cleaned()) return -9;
     if (f.r10 | f.r8 | f.r9 != 0) return -22;
     if (f.rax != 0x2c002 and f.rax != 0x2c004) {
@@ -5916,6 +5940,8 @@ fn desktopOperationAllowed(f: *const Frame) bool {
                 const from = lookup(f.rsi) orelse return false;
                 if (!processSlot(from) or states[from].terminal or (f.rdx != 0 and (from != 1 or f.rdx != 2))) return false;
             }
+            if (desktop_network_peer and f.rax == 0x23002 and DesktopNet.role(@intCast(f.rdx)))
+                return DesktopNet.launch(channels[0..channelCount()], states[0..workerCount()], active, visible_epoch, @intCast(f.rdx), f.r8, f.r9);
             if (visible_peer and f.rax == 0x23002 and f.rdx == 8)
                 return f.r8 == 0 and f.r9 == 0;
             const pair = @import("../../native_channel.zig").connectionPair(channels[0 .. channelCount() - 2], active, f.r8, f.r9) orelse return false;
@@ -6021,6 +6047,10 @@ fn launchOperation(f: *const Frame) *const Frame {
         require(ownedChannel(active, f.r9).?.transfer(active, f.r9, slot));
         s.channel_reply_cap = f.r9;
     }
+    if (desktop_network_peer and slot == DesktopNet.protocol) {
+        require(channels[14].transfer(active, DesktopNet.endpoint(14, 0), slot));
+        require(channels[15].transfer(active, DesktopNet.endpoint(15, 1), slot));
+    }
     // Commit the preflighted socket client pair in the same trap as the
     // service's driver endpoints. No device selector reaches the client.
     if (virtio_net and @import("build_options").native_socket_link and slot == 1) {
@@ -6073,6 +6103,16 @@ fn channelOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x24000) {
+        if (desktop_network_peer and f.rsi == 1) {
+            if (active != supervisorSlot() or !s.admitted or s.terminal or s.on_child or f.rdi != 0xd001 or visible_epoch != 1 or
+                f.rdx | f.r10 | f.r8 | f.r9 != 0 or channels.len < DesktopNet.channel_end) {
+                result(s, -13); return select();
+            }
+            const created = DesktopNet.create(channels[0..channelCount()], active);
+            result(s, created.status);
+            if (created.status >= 0) s.context().frame.rdx = created.writer;
+            return select();
+        }
         const factory_range = if (!combined_profile) null else if (@hasDecl(State, "runtimeChannelRange")) State.runtimeChannelRange(f.rdi) else FsRoles.channelRange(f.rdi);
         if (active != supervisorSlot() or (if (combined_profile) factory_range == null else f.rdi != 0xd001)) {
             result(s, -13);
@@ -6089,7 +6129,8 @@ fn channelOperation(f: *const Frame) *const Frame {
         var free: ?*@import("../../native_channel.zig").Channel = null;
         var busy = false;
         const range = if (combined_profile) factory_range.? else FsRoles.ChannelRange{ .first = 0, .end = channelCount() };
-        for (channels[range.first..range.end]) |*c| {
+        for (channels[range.first..range.end], range.first..) |*c, index| {
+            if (desktop_network_peer and DesktopNet.reserved(index)) continue;
             if (c.owners[0] != null or c.owners[1] != null) {
                 busy = true;
                 continue;
@@ -6150,6 +6191,9 @@ fn channelOperation(f: *const Frame) *const Frame {
     }
     if (f.rax == 0x24003) {
         // The demo also depends on the protocol service retaining its grants.
+        if (desktop_network_peer and ((active == DesktopNet.protocol and
+            (f.rdi == DesktopNet.endpoint(12, 1) or f.rdi == DesktopNet.endpoint(13, 0))) or
+            (active == DesktopNet.driver and (f.rdi == DesktopNet.endpoint(12, 0) or f.rdi == DesktopNet.endpoint(13, 1))))) _ = Net.stop();
         if (virtio_net and (active == 0 or (@import("build_options").native_network_demo and active == 1 and
             (!firewall or Firewall.serviceDriverEndpointAt(f.rdi, states[active].generation))))) _ = Net.stop();
         const queued_before_close = selected.stream.count;
@@ -6273,7 +6317,8 @@ fn waitOperation(f: *const Frame) *const Frame {
     // A live service channel permits a tick sample only. No observation,
     // registration or control over other domains follows from this grant.
     if (f.rax == 0x25000 and f.rdi == caller.channel_cap and
-        ((loopback and active == 0 and networkOwner(0)) or
+        ((desktop_network_peer and active == DesktopNet.protocol and caller.generation == 1 and visible_epoch == 1 and DesktopNet.owns(channels[0..channelCount()], active, caller.channel_cap, caller.channel_reply_cap)) or
+            (loopback and active == 0 and networkOwner(0)) or
             (ipv4_link and active == 1 and networkOwner(1))))
     {
         if (f.rsi | f.rdx | f.r10 | f.r8 | f.r9 != 0) {

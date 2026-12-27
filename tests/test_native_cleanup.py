@@ -35,11 +35,14 @@ def compiler_file_limit(cls):
 
 def ordinary_worker_prelude(native):
     """Keep production defaults when extracting worker stop and exit paths."""
-    selectors = ('x11_probe', 'go_clock', 'socket_clock', 'development_clock')
+    selectors = ('x11_probe', 'go_clock', 'socket_clock', 'development_clock',
+                 'desktop_network', 'desktop_network_peer')
     return '\n'.join(
         next(line for line in native.splitlines() if line.startswith(f'const {name} = '))
         for name in selectors
     ) + """
+const DesktopNet = @compileError("OFFLINE_DESKTOP_NETWORK_ACCESS");
+comptime { if (desktop_network or desktop_network_peer) @compileError("OFFLINE_DESKTOP_NETWORK"); }
 comptime { if (x11_probe or development_clock) @compileError("OFFLINE_DEVELOPMENT_WORKER"); }
 """
 

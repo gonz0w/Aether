@@ -15,6 +15,33 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_desktop_network_roles_require_its_manifest_and_closed_profile(self):
+        tags = [b'manager\0', b'module\0\0', b'xserver\0', b'goclient', b'display\0', b'terminal']
+        def manifest(desktop_network):
+            selected = tags + ([b'netdrv\0\0', b'netstack', b'netcheck'] if desktop_network else [])
+            return (b'AEDSK005' if desktop_network else b'AEDSK003') + bytes(8) + b''.join(
+                tag + (1).to_bytes(8, 'little') + bytes(32) + bytes(8) for tag in selected)
+        with tempfile.TemporaryDirectory() as directory:
+            pin = Path(directory) / 'roles'
+            for desktop_network in (False, True):
+                data = manifest(desktop_network)
+                pin.write_bytes(data)
+                self.assertEqual(builder['validate_visible_manifest'](pin, desktop_network=desktop_network), data)
+                with self.assertRaises(ValueError):
+                    builder['validate_visible_manifest'](pin, desktop_network=not desktop_network)
+                for at in (0, 8, len(data) - 56, len(data) - 1):
+                    changed = bytearray(data); changed[at] ^= 1; pin.write_bytes(changed)
+                    with self.assertRaises(ValueError):
+                        builder['validate_visible_manifest'](pin, desktop_network=desktop_network)
+            pin.write_bytes(manifest(True))
+            for options in ({}, dict(development=True), dict(development=True, development_make=True,
+                            development_cc=True), dict(development=True, development_make=True,
+                            development_cc=True, interactive=True, installed=True)):
+                with self.assertRaisesRegex(ValueError, 'desktop network|installed root excludes'):
+                    builder['build'](Path(directory), mock.Mock(), {}, 0, {},
+                                     desktop_network=True, visible_manifest=pin, **options)
+
+
     def test_visible_compiler_requires_interactive_and_rejects_other_make_profiles(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / 'visible-roles.bin'

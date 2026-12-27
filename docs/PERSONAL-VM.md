@@ -3,10 +3,62 @@
 Create one private development disk, use graphical Zsh, and reopen the
 same disk. This preview boots an x86_64 UEFI guest from a retained
 read-only system ISO with a writable OpenZFS data disk. The installer
-runs only during creation. No physical disk, network adapter, host
+runs only during creation. By default no physical disk, network adapter, host
 clipboard service or TCP listener is attached. The tested profile is one
 CPU, 512 MiB RAM, an 800×600 framebuffer and two graphical terminals.
 For larger systems, [check workstation sizing](#check-workstation-sizing-on-the-host).
+
+## Frozen ISO baseline
+
+Use the #574 two-terminal compiler profile with Desktop
+`0a9c3b5e4b9fc9533424162dc2d556c6428a0093`. Its original tested kit was
+`67a25a8afc81c96e0bf5b073626181b15c00fe58f094d27f3b49ed42aa24e2ac`
+and cold ISO was
+`b5f27e5a0ff2fecd0f79de5af62afd0c68e2cd32f62f02ceee6e986c4b7d79c6`.
+Keep the same 130 payloads and offline flags. The refreshed supervisor
+and recipe records change the image. The frozen offline input set from
+the #583 integration on da64b077 has SHA-256
+`32c37593b38fdcb6bcd0c7be4c997ac617e55ae4bdfd4355f8ff8a47275c3aff`.
+Its seed, system and graphical owner hashes are respectively
+
+```text
+331180de5fd060d2211e7ca3b5e8502a7e1a6415bf788a98f0f4c4e5871f8960
+a2432e274cc68cce8ca51c7ac8704081b3f4907a71ef7974a0d86b54025ce610
+5981414b98c9cc88988fe1731f749032eb7a56a200f74749ed641a45400d95e2
+```
+
+Preparation binds the current source tree. Compare the resulting kit
+and ISO against [the integration record](https://github.com/gonz0w/Aether/issues/583)
+before use. Each changed image needs its own guest evidence.
+
+## Optional private network check
+
+Use the [private worker selection](NETWORKING.md#installed-desktop-check)
+and a separate new kit and disk. Add `--private-peer-sha256 "$peer_pin"`
+to both `prepare` and `open`. Use the reviewed host tcp_peer executable
+digest. The ordinary `create` still installs offline. A different or
+missing selection on open fails before the VM claims the disk.
+
+The private launcher selects strict optical boot to prevent network boot
+fallback. Until the first `AETHER M1 PASS` marker, the launcher records
+up to 16 IPv6 multicast frames from the configured NIC, each at most
+1514 bytes. It sends no replies. The 180-second serial startup deadline
+still applies. Malformed envelopes, excess traffic or a partial record
+at handoff fail the check. The firmware phase cannot reopen.
+
+Only the guest’s complete 128-byte frames reach the private TCP and UDP
+peer. The launcher logs firmware frames and the first guest frame in hex
+on standard error and escapes up to 4096 bytes of peer diagnostics.
+Keep these diagnostics private. An unexpected length ends the network
+check without skipping ahead to another frame.
+
+Run `desktop` once. The first session runs a single private TCP and UDP
+exchange. Look for `Private network dialogue verified` on the launcher’s
+diagnostic stream. Check the three normal worker exits and clean export
+separately. Leaving early can cancel the exchange and retire the desktop
+for this boot. Use serial Zsh and `exit 0` to export. A clean disk alone
+does not establish network success. This check provides no general socket
+access to Zsh, external route, DNS or online package source.
 
 ## Reopen an existing VM
 

@@ -96,6 +96,10 @@ pub fn build(b: *std.Build) void {
     if (rescue_probe and !interactive) @panic("rescue probe requires the interactive profile");
     const personal = b.option(bool, "native-personal-vm", "Report a settled interactive halt to the private QEMU launcher") orelse false;
     if (personal and (!interactive or rescue_probe)) @panic("personal VM requires the production interactive profile");
+    const desktop_network = b.option(bool, "native-desktop-network", "Explicit private networking in the installed two-terminal desktop") orelse false;
+    if (desktop_network and (!personal or !development_cc or !interactive or rescue_probe or visible_owner == null))
+        @panic("desktop networking requires the production interactive compiler personal VM");
+    options.addOption(bool, "native_desktop_network", desktop_network);
     options.addOption(bool, "native_personal_vm", personal);
     options.addOption(bool, "native_interactive", interactive);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
@@ -429,6 +433,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_network_demo", network_demo);
     if ((driver_only and native_ipv4) or (socket_link and (driver_only or native_ipv4)) or (native_udp and native_tcp))
         @panic("select only one VirtIO network image");
+    if (desktop_network and (driver_only or native_ipv4 or socket_link or native_loopback))
+        @panic("desktop networking excludes standalone network images");
     const native_virtio_net = driver_only or native_ipv4 or socket_link;
     options.addOption(bool, "native_socket_link", socket_link);
     options.addOption(bool, "native_ipv4", native_ipv4 or socket_link);
@@ -503,6 +509,7 @@ pub fn build(b: *std.Build) void {
         const profile = b.addOptions();
         profile.addOption(bool, "interactive", interactive);
         profile.addOption(bool, "rescue_probe", rescue_probe);
+        profile.addOption(bool, "network", desktop_network);
         const peer_options = b.createModule(.{ .root_source_file = b.path("kernel/visible_options.zig") });
         peer_options.addOptions("profile", profile);
         peer.root_module.addImport("build_options", peer_options);

@@ -22,9 +22,13 @@ track current progress.
 
 ### Boot and use one system
 
-[R1](https://github.com/gonz0w/Aether/issues/5) requires **both** persistent
+[R1](https://github.com/gonz0w/Aether/issues/5) requires persistent
 serial Zsh and [interactive Aether Desktop](https://github.com/gonz0w/Aether/issues/244)
-in x86_64 QEMU. Keep the runner, native package lifecycle and OpenZFS on the
+in x86_64 QEMU with [opt-in networking](https://github.com/gonz0w/Aether/issues/583).
+Freeze the one-CPU, 512 MiB, two-terminal compiler desktop for ISO integration.
+Keep the default offline. Require private traffic, serial recovery and clean
+export on the installed image. Larger workstation sizing is deferred.
+Keep the runner, native package lifecycle and OpenZFS on the
 same image. Develop the [application runtime](#production-application-runtime)
 alongside Cam’s [Go](https://github.com/gonz0w/Aether/issues/411) and
 [X.Org](https://github.com/gonz0w/Aether/issues/247) ports.
@@ -97,7 +101,7 @@ offline. Ask for fresh permission on each run.
 
 Evaluate [optional providers](https://github.com/gonz0w/Aether/issues/404)
 and [isolated builds](https://github.com/gonz0w/Aether/issues/405) separately.
-These design priorities add no provider, network, snapshot or AI requirement to R1.
+These design priorities add no provider, snapshot or AI requirement to R1.
 
 ## Filesystem service lifetime acceptance — 2026-10-20
 
@@ -1339,7 +1343,7 @@ Maintainer direction, 2026-09-06: boot into an interactive serial console is
 acceptable; shell, runner, filesystem and package management are mandatory.
 The [R1 desktop decision](https://github.com/gonz0w/Aether/issues/5#issuecomment-7850067389)
 adds the [interactive framebuffer session](https://github.com/gonz0w/Aether/issues/244)
-to those requirements. Native NVIDIA and network package fetching remain separate.
+and the owner added opt-in networking to those requirements. Native NVIDIA and network package fetching remain separate.
 
 | Workstream | Required outcome and owner boundary |
 | --- | --- |

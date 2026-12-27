@@ -39,7 +39,7 @@ const TX_SUBMIT: u64 = 0x2c002;
 const TX_POLL: u64 = 0x2c003;
 const RX_POLL: u64 = 0x2c004;
 const STOP: u64 = 0x2c005;
-const SERVICE_READER: u64 = 0xd1000101;
+const SERVICE_READER: u64 = super::channel(0, 1);
 
 // The startup pair is supplied by the kernel. Only the restart image
 // accepts generation two, and every actual operation checks the full cap.
@@ -205,10 +205,15 @@ pub(super) fn run(start: Startup) -> ! {
         check(start.reader == 0 && start.writer == 0, 178);
         denied(SERVICE_READER);
         #[cfg(ipv4_link)]
-        for cap in [0xe001, SERVICE_READER, 0xd1010101] {
+        for cap in [0xe001, SERVICE_READER, super::channel(1, 1)] {
             check(call(0x25000, cap, 0, 0) == -13, 178);
         }
-        for stale in [0xd1000101, 0xd1000102, 0xd1010101, 0xd1010102] {
+        for stale in [
+            super::channel(0, 1),
+            super::channel(0, 2),
+            super::channel(1, 1),
+            super::channel(1, 2),
+        ] {
             check(call(0x24003, stale, 0, 0) == -13, 178);
         }
         exit(33);

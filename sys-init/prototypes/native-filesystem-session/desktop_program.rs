@@ -31,6 +31,12 @@ pub enum Role {
     Display,
     #[cfg(native_desktop_visible)]
     Terminal,
+    #[cfg(native_desktop_network)]
+    Driver,
+    #[cfg(native_desktop_network)]
+    Protocol,
+    #[cfg(native_desktop_network)]
+    NetworkClient,
 }
 #[cfg(native_desktop_installed)]
 fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
@@ -47,10 +53,18 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
         *b"display\0",
         #[cfg(native_desktop_visible)]
         *b"terminal",
+        #[cfg(native_desktop_network)]
+        *b"netdrv\0\0",
+        #[cfg(native_desktop_network)]
+        *b"netstack",
+        #[cfg(native_desktop_network)]
+        *b"netcheck",
     ];
     const PINS: [[u8; 40]; TAGS.len()] = {
         let mut pins = [[0; 40]; TAGS.len()];
-        let magic = if cfg!(native_desktop_visible) {
+        let magic = if cfg!(native_desktop_network) {
+            b"AEDSK005"
+        } else if cfg!(native_desktop_visible) {
             b"AEDSK003"
         } else if cfg!(native_desktop_services) {
             b"AEDSK002"
@@ -96,6 +110,12 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
         Role::Display => b"aether-display",
         #[cfg(native_desktop_visible)]
         Role::Terminal => b"aether-terminal",
+        #[cfg(native_desktop_network)]
+        Role::Driver => b"netdrv",
+        #[cfg(native_desktop_network)]
+        Role::Protocol => b"netstack",
+        #[cfg(native_desktop_network)]
+        Role::NetworkClient => b"netcheck",
     };
     Ok((name, &PINS[role as usize]))
 }
