@@ -130,6 +130,12 @@ pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
         pack(&[b"/usr/local/bin/fvwm3", b"-V"], raw);
     }
 }
+/// Only the separately checked personal Slate build requests a home loan.
+#[cfg(native_desktop_visible)]
+pub const fn personal_config() -> bool {
+    cfg!(native_desktop_personal)
+}
+
 /// The verified Desktop package supplies literal arguments. Parse once at
 /// compile time, with no shell expansion or file access in the supervisor.
 #[cfg(native_desktop_visible)]
