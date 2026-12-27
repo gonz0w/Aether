@@ -1,0 +1,208 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Personal VM contract checks. These tests do not boot QEMU."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import personal_vm as app
+
+CLEAN = (b'\nNATIVE CLEANUP v=1 slot=0 generation=1 phase=7 selected=10 pages=16384 reclaimed=4\n'
+         b'AETHER DEVELOPMENT OWNER v=1 requests=1 descendants=2 root_status=0 pipe_cleanup=0 mode_cleanup=0\n'
+         b'NATIVE init halted ticks=21000 idle=100 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
+
+
+class PersonalVM(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.home = self.root / 'my VM'
+        self.home.mkdir(mode=0o700)
+        (self.home / 'install').mkdir()
+        self.disk = self.home / app.DISK
+        for name in (*app.BOOT, app.DISK):
+            (self.home / name).write_bytes(name.encode())
+        self.state = self.home / 'state.json'
+        self.record = dict(version=1, generation=0, kit='1' * 64,
+                           boot={p: app.vm.digest(self.home / p) for p in app.BOOT},
+                           disk=app.vm.digest(self.disk), identity=app.identity(self.disk))
+        self.state.write_bytes(app.vm.packed(self.record))
+        self.args = SimpleNamespace(directory=self.home)
+
+    def test_existing_target_never_replaced(self):
+        with self.assertRaisesRegex(ValueError, 'already exists'):
+            app.create(self.args)
+        self.assertEqual(app.vm.digest(self.disk), self.record['disk'])
+
+    def test_wrong_kit_cannot_create_or_boot(self):
+        self.args.directory = self.root / 'new'
+        self.args.kit = self.home
+        self.args.sha256 = '0' * 64
+        (self.home / 'kit.json').write_bytes(b'{}')
+        with self.assertRaisesRegex(ValueError, 'wrong kit digest'):
+            app.create(self.args)
+        self.assertFalse(self.args.directory.exists())
+
+    def test_create_consumes_writer_and_preserves_receipt(self):
+        target = self.root / 'new'
+        seed, cold = self.home / 'seed', self.home / 'cold'
+        for base in (seed, cold):
+            (base / 'install/bin').mkdir(parents=True)
+            for name in (*app.vm.ARTIFACTS, 'candidate.json'):
+                (base / name).write_bytes(name.encode())
+        def fixture(home, archive):
+            (home / app.DISK).write_bytes(b'blank')
+        def writer(directory, expected, **kwargs):
+            self.assertEqual(expected, 'pin')
+            self.assertTrue((target / 'running.json').exists())
+            self.assertFalse((target / 'state.json').exists())
+            for name in ('result', 'command', 'attempt'):
+                (directory / (name + '.json')).write_bytes(b'{"outcome":"pass"}')
+            (directory / 'serial.log').write_bytes(b'X' * 2000)
+            (target / app.DISK).write_bytes(b'seeded')
+        args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
+        with patch.object(app, 'validate', return_value=('pin', self.record['boot'])), \
+             patch.object(app.pool, 'prepare_native_fixture', fixture), \
+             patch.object(app.vm, 'boot', writer), \
+             patch.object(app.pool, 'media', side_effect=['a' * 64, 'b' * 64]):
+            app.create(args)
+        self.assertFalse((target / 'seed').exists())
+        self.assertEqual((target / app.DISK).stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads((target / 'state.json').read_bytes())['generation'], 0)
+        receipt = json.loads((target / 'install.json').read_bytes())
+        self.assertEqual(len(receipt['tail']), 1600)
+        self.assertEqual(receipt['result']['outcome'], 'pass')
+
+    def test_symlink_parent_and_option_injection(self):
+        alias = self.root / 'link'
+        alias.symlink_to(self.home)
+        for path in (alias / 'new', self.root / 'x,format=raw', self.root / 'a\nb'):
+            with self.assertRaises(ValueError):
+                app.directory(path)
+
+    def test_private_and_exclusive(self):
+        with app.exclusive(self.home):
+            with self.assertRaisesRegex(ValueError, 'already in use'):
+                with app.exclusive(self.home):
+                    self.fail()
+        self.home.chmod(0o755)
+        with self.assertRaisesRegex(ValueError, 'private'):
+            app.reopen(self.args)
+
+    def test_dirty_session_and_occupied_outputs(self):
+        for name in ('running.json', 'next.json', 'vars.fd', 'display.sock', 'halt'):
+            path = self.home / name
+            path.symlink_to('missing')
+            with self.assertRaisesRegex(ValueError, 'incomplete'):
+                app.reopen(self.args)
+            path.unlink()
+
+    def test_reject_linked_and_substituted_disk(self):
+        prior = self.root / 'prior'
+        os.link(self.disk, prior)
+        with self.assertRaises(ValueError):
+            app.stopped(self.home)
+        self.disk.unlink()
+        self.disk.write_bytes(prior.read_bytes())
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            app.stopped(self.home)
+
+    def test_changed_boot_material(self):
+        (self.home / app.BOOT[0]).write_bytes(b'new')
+        with self.assertRaisesRegex(ValueError, 'boot media'):
+            app.stopped(self.home)
+
+    def test_unsealed_disk_and_wrong_geometry(self):
+        with self.assertRaises(ValueError):
+            app.stopped(self.home)
+        for bad in (None, '', 'f' * 63):
+            self.state.write_text(json.dumps(dict(self.record, disk=bad)))
+            with self.assertRaises((ValueError, TypeError)):
+                app.stopped(self.home)
+
+    def test_local_console_policy(self):
+        args = app.command(self.home)
+        for key, expected in [('-nic', 'none'), ('-vnc', 'unix:display.sock'),
+                              ('-serial', 'stdio'), ('-smp', '1'), ('-m', '512M'),
+                              ('-monitor', 'none')]:
+            self.assertEqual(args[args.index(key) + 1], expected)
+        self.assertNotIn('clipboard', ' '.join(args))
+        self.assertNotIn('seed', ' '.join(args))
+        self.assertIn('isa-debugcon,iobase=0x505,chardev=export', args)
+
+    def test_only_consistent_terminal_suffix(self):
+        self.assertTrue(app.clean_tail(CLEAN))
+        for token in (b'root_status=0', b'pipe_cleanup=0', b'mode_cleanup=0',
+                      b'descendants=2', b'reclaimed=4', b'phase=7', b'BLOCK PASS'):
+            self.assertFalse(app.clean_tail(CLEAN.replace(token, b'bad', 1)))
+        self.assertFalse(app.clean_tail(CLEAN + b'extra output'))
+
+    def test_failed_start_leaves_recovery_claim(self):
+        with patch.object(app.pool, 'media', return_value=self.record['disk']), \
+             patch.object(app.subprocess, 'check_output', return_value=(
+                 'QEMU emulator version ' + app.vm.LOCK['qemu']).encode()), \
+             patch.object(app, 'spawn', side_effect=OSError('refused')):
+            with self.assertRaises(OSError):
+                app.reopen(self.args)
+        self.assertFalse(self.state.exists())
+        self.assertTrue((self.home / 'running.json').exists())
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            app.reopen(self.args)
+
+    def test_unchanged_media_never_published(self):
+        self.state.rename(self.home / 'running.json')
+        with app.exclusive(self.home) as fd, patch.object(app.pool, 'media',
+                                                        return_value=self.record['disk']):
+            with self.assertRaisesRegex(ValueError, 'no new disk'):
+                app.publish(self.home, fd, self.record)
+        self.assertFalse(self.state.exists())
+
+    def test_real_pipes_need_private_signal_and_clean_suffix(self):
+        # A child substitutes only the emulator. Use actual UART pipes, stop
+        # handling and receipt publication. Fake media hashing for this tiny disk.
+        script = """
+from pathlib import Path
+import personal_vm as a, subprocess, sys
+from types import SimpleNamespace
+a.pool.media = lambda home, expected, pristine: a.vm.digest(home / a.DISK)
+a.subprocess.check_output = lambda *args, **kwargs: ('QEMU emulator version '+a.vm.LOCK['qemu']).encode()
+a.spawn = lambda cmd, home: subprocess.Popen([sys.executable, '-c', sys.argv[2]], cwd=home,
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
+a.reopen(SimpleNamespace(directory=Path(sys.argv[1])))
+"""
+        for mode in ('spoof', 'clean'):
+            child = ("import os, signal, time; from pathlib import Path; "
+                     "signal.signal(signal.SIGTERM,lambda *_:exit(0)); "
+                     "os.write(1,b'AETHER-ZSH> '); assert os.read(0,1)==b'Z'; "
+                     f"Path('{app.DISK}').write_bytes(b'changed'); os.write(1,{CLEAN!r}); ")
+            if mode == 'clean':
+                child += "Path('halt').write_bytes(b'S'); time.sleep(8)"
+            with subprocess.Popen([sys.executable, '-B', '-c', script, str(self.home), child],
+                                  cwd=app.vm.ROOT / 'scripts', stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                proc.stdin.write(b'Z')
+                proc.stdin.flush()
+                code = proc.wait(timeout=6)
+                self.assertTrue(proc.stdout.read().endswith(CLEAN), proc.stderr.read())
+            if mode == 'spoof':
+                self.assertNotEqual(code, 0)
+                self.assertFalse(self.state.exists())
+                # Reset this synthetic fixture only.
+                (self.home / 'running.json').rename(self.state)
+                (self.home / 'vars.fd').unlink()
+                self.disk.write_bytes(app.DISK.encode())
+            else:
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(self.state.read_bytes())['generation'], 1)
+                self.assertFalse((self.home / 'running.json').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

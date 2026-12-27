@@ -94,6 +94,9 @@ pub fn build(b: *std.Build) void {
     const rescue_probe = b.option(bool, "native-interactive-rescue-probe", "Test loss of seat and both terminal masters on relaunch") orelse false;
     if (interactive and visible_owner == null) @panic("interactive lifetime requires the visible owner");
     if (rescue_probe and !interactive) @panic("rescue probe requires the interactive profile");
+    const personal = b.option(bool, "native-personal-vm", "Report a settled interactive halt to the private QEMU launcher") orelse false;
+    if (personal and (!interactive or rescue_probe)) @panic("personal VM requires the production interactive profile");
+    options.addOption(bool, "native_personal_vm", personal);
     options.addOption(bool, "native_interactive", interactive);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);

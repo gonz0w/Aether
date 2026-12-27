@@ -6499,6 +6499,10 @@ fn sustainedOperation(f: *const Frame) *const Frame {
             if (af09_mode.negative()) af09Fail(active, -6);
         }
         if (combined_profile) serial.write("AETHER NATIVE BLOCK PASS\n");
+        // The operator controls UART text. Confirm the checked host halt on
+        // a separate, write-only QEMU port that no user task can access.
+        if (visible_host and @import("build_options").native_personal_vm)
+            serial.out(0x505, 0x53);
         serial.halt();
     }
     if (f.rax == 0x2a000) {

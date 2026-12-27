@@ -380,6 +380,11 @@
       "manual": "excluded-internal",
       "reason": "Independent read-only OpenZFS observer for private removal trials and the frozen development candidate documented in sys-init/docs/R1-CANDIDATE.md."
     },
+    "scripts/personal_vm.py": {
+      "reference": "docs/PERSONAL-VM.md",
+      "manual": "excluded-internal",
+      "reason": "Private development preview with a dedicated operator guide and pinned guest inputs."
+    },
     "scripts/r1_openzfs_engine.py": {
       "reference": "sys-init/docs/R1-ZSH-SOURCE.md",
       "manual": "excluded-internal",
@@ -642,6 +647,16 @@
       "invariants": "RAM-sized scattered desktop frames with reserved service capacity, copy-on-write, guarded 64 KiB ABI31 Owner, demand-zero desktop stack extension, first manager, authenticated copy and replacement, staged executable admission, application threads, two inherited nonblocking pipe ends and queued startup before publication.",
       "oracle": "Replay C requests and Rust replies in both directions with the ordinary and joint Owners. Check role-bound X11 and command names, FIONREAD, service enrollment, stale refusal and ordered drain. Check all four desktop fork grants and AF_UNIX stream frames, poll readiness, pending endpoint isolation, socket inode lifetime, fork references and exec filtering. Check the matched OpenZFS package tree and cold verifier, state and notice hashes, competing flat names and mode refusal. Check actual loaded segments, sparse zeroed stack growth, guards, exhaustion, shared fork, isolated first writes and clean exec, descriptors, EAGAIN and ping/pong. Reject malformed requests, stale identities, bad receipts and failed publication.",
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
+    },
+    {
+      "id": "AT-PERSONAL-VM",
+      "reference": "docs/PERSONAL-VM.md",
+      "owner": "kernel and sys-init integration",
+      "budget_seconds": 2220,
+      "command": "Run python3 -B tests/test_personal_vm.py. After review use scripts/personal_vm.py prepare, create and open twice as documented.",
+      "invariants": "One private disk, offline QEMU, local Unix VNC, no replacement, exclusive custody and stopped media between boots.",
+      "oracle": "Check both consoles, working directory prompts, package and file persistence, private kernel halt signal, reclaims and verified clean exports.",
+      "gaps": "Private inputs required. Same-image compilation, automatic repair and workstation sizing remain open."
     },
     {
       "id": "AT-DESKTOP-INTERACTIVE",
