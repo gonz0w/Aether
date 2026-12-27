@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! One serialized shell. Only live open descriptions pin name slots.
 use super::*;
-#[cfg(all(fs_development_desktop, any(fs_development_make, fs_development_cc)))]
+#[cfg(all(fs_development_desktop, fs_development_make, not(all(fs_development_cc, native_interactive))))]
 compile_error!("desktop file selection requires the base development profile");
 #[cfg(all(
     fs_installed_identity,
@@ -72,7 +72,9 @@ const PUFF: u8 = 30;
 const ZLIB: u8 = PUFF + 3;
 const PROJECT: u8 = if cfg!(fs_development_cc) { 46 } else { 28 };
 const PROJECTS: usize = if cfg!(fs_development_cc) { 16 } else { 0 };
-const BASE: u8 = if cfg!(fs_development_desktop) {
+const BASE: u8 = if cfg!(all(fs_development_desktop, fs_development_cc)) {
+    PROJECT + PROJECTS as u8 + 4
+} else if cfg!(fs_development_desktop) {
     24
 } else if cfg!(fs_development_cc) {
     PROJECT + PROJECTS as u8
@@ -81,6 +83,14 @@ const BASE: u8 = if cfg!(fs_development_desktop) {
 } else {
     20
 };
+#[cfg(fs_development_desktop)]
+const DESKTOP_RESULT_OK: u8 = BASE - 4;
+#[cfg(fs_development_desktop)]
+const DESKTOP_RESULT_INTERRUPT: u8 = BASE - 3;
+#[cfg(fs_development_desktop)]
+const DESKTOP_RESULT_FAILURE: u8 = BASE - 2;
+#[cfg(fs_development_desktop)]
+const DESKTOP_RESULT_CLOSED: u8 = BASE - 1;
 const LISTING_BYTES: usize = if cfg!(fs_development_cc) {
     512
 } else if cfg!(fs_development_make) {
@@ -350,7 +360,7 @@ fn directory_name(bytes: &[u8; 64]) -> &[u8] {
     &bytes[..bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len())]
 }
 fn project(node: u8) -> bool {
-    (PROJECT..BASE).contains(&node)
+    (PROJECT..PROJECT + PROJECTS as u8).contains(&node)
 }
 fn readable_directory(node: u8) -> Result<(), i64> {
     match node {
@@ -423,19 +433,21 @@ fn contents(node: u8) -> &'static [u8] {
         TERM => include_bytes!(env!("AETHER_ZSH_TERMINFO")),
         #[cfg(all(not(fs_development_make), not(fs_development_desktop)))]
         RC => include_bytes!("development.zshrc"),
-        #[cfg(fs_development_desktop)]
+        #[cfg(all(fs_development_desktop, fs_development_cc))]
+        RC => concat!(include_str!("development-cc.zshrc"), include_str!("development-desktop.zshrc")).as_bytes(),
+        #[cfg(all(fs_development_desktop, not(fs_development_cc)))]
         RC => concat!(include_str!("development.zshrc"), include_str!("development-desktop.zshrc")).as_bytes(),
         #[cfg(fs_development_desktop)]
-        20 => b"0\n",
+        DESKTOP_RESULT_OK => b"0\n",
         #[cfg(fs_development_desktop)]
-        21 => b"130\n",
+        DESKTOP_RESULT_INTERRUPT => b"130\n",
         #[cfg(fs_development_desktop)]
-        22 => b"1\n",
+        DESKTOP_RESULT_FAILURE => b"1\n",
         #[cfg(fs_development_desktop)]
-        23 => b"2\n",
+        DESKTOP_RESULT_CLOSED => b"2\n",
         #[cfg(all(fs_development_make, not(fs_development_cc)))]
         RC => include_bytes!("development-make.zshrc"),
-        #[cfg(fs_development_cc)]
+        #[cfg(all(fs_development_cc, not(fs_development_desktop)))]
         RC => include_bytes!("development-cc.zshrc"),
         #[cfg(fs_development_cc)]
         LOCAL_INSTALL => b"installed\n",
@@ -680,13 +692,13 @@ impl<T: Channel> Source<T> {
             b"/home/.terminfo/v/vt100" | b"/home/.terminfo/76/vt100" => Ok(TERM),
             b"/dev/.zshrc" => Ok(RC),
             #[cfg(fs_development_desktop)]
-            b"/dev/desktop-result/0" => Ok(20),
+            b"/dev/desktop-result/0" => Ok(DESKTOP_RESULT_OK),
             #[cfg(fs_development_desktop)]
-            b"/dev/desktop-result/130" => Ok(21),
+            b"/dev/desktop-result/130" => Ok(DESKTOP_RESULT_INTERRUPT),
             #[cfg(fs_development_desktop)]
-            b"/dev/desktop-result/1" => Ok(22),
+            b"/dev/desktop-result/1" => Ok(DESKTOP_RESULT_FAILURE),
             #[cfg(fs_development_desktop)]
-            b"/dev/desktop-result/2" => Ok(23),
+            b"/dev/desktop-result/2" => Ok(DESKTOP_RESULT_CLOSED),
             #[cfg(fs_development_cc)]
             _ if path.strip_prefix(b"/dev/pkg/install/").is_some_and(local_name) => Ok(LOCAL_INSTALL),
             #[cfg(fs_development_cc)]
@@ -1892,6 +1904,8 @@ mod development_metadata_tests {
             views: [None; VIEWS],
             cwd: [PM; VIEWS],
             shell: [false; VIEWS],
+            #[cfg(fs_development_desktop)]
+            graphical: [false; VIEWS],
             sequence: [1; VIEWS],
             pending: [false; VIEWS],
             ticket: None,
@@ -3317,11 +3331,12 @@ mod desktop_controls {
     use super::*;
     #[test]
     fn result_files_have_only_status_bytes_and_do_not_overlap_home_nodes() {
-        assert_eq!(BASE, 24);
-        assert_eq!(contents(20), b"0\n");
-        assert_eq!(contents(21), b"130\n");
-        assert_eq!(contents(22), b"1\n");
-        assert_eq!(contents(23), b"2\n");
+        assert_eq!(BASE, if cfg!(fs_development_cc) { 66 } else { 24 });
+        for (i, value) in [b"0\n".as_slice(), b"130\n", b"1\n", b"2\n"].iter().enumerate() {
+            let node = BASE - 4 + i as u8;
+            assert!(!project(node) && !import_node(node));
+            assert_eq!(contents(node), *value);
+        }
         assert!(contents(RC).windows(b"desktop()".len()).any(|p| p == b"desktop()"));
     }
 }

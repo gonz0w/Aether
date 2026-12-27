@@ -177,7 +177,7 @@ def owner_rows(role, *, installed=False, visible=False, installed_identity=False
                 cfg.append('native_package_bytecount_cold')
         if development:
             cfg.append('native_development')
-            if role == 'development' and not installed and name == 'native_app_runtime':
+            if (role == 'development' or visible and role == 'development-cc') and not installed and name == 'native_app_runtime':
                 cfg.append('native_base_development')
             if role == 'development-cc' and name in ('abi29_dispatch_core', 'fd_startup'):
                 cfg.append('fs_development_cc')
@@ -205,6 +205,12 @@ def owner_rows(role, *, installed=False, visible=False, installed_identity=False
         yield name, source, edition, cfg, dependencies
 
 
+def desktop_profile(args):
+    return args.role == 'development' or (
+        args.role == 'development-cc' and args.interactive and args.visible_roles
+        and not args.candidate_wc)
+
+
 def build(args, *, installed=None):
     if installed is not None and args.role != 'development':
         raise ValueError('installed build requires the original three-row service')
@@ -214,8 +220,8 @@ def build(args, *, installed=None):
     terminal = getattr(args, 'with_terminal', False)
     desktop = getattr(args, 'with_desktop', False)
     candidate = getattr(args, 'candidate_wc', False)
-    if desktop and (args.role != 'development' or not terminal):
-        raise ValueError('desktop requires the base terminal Owner')
+    if desktop and (not desktop_profile(args) or not terminal):
+        raise ValueError('desktop requires the base or interactive compiler terminal Owner')
     if candidate and (args.role != 'development-cc' or not terminal):
         raise ValueError('candidate wc requires the combined compiler terminal')
     if terminal and (args.role not in ('development', 'development-cc') or (installed is not None and not desktop)
@@ -455,7 +461,7 @@ pub static LAYOUT: [u64; 2] =
     if terminal:
         result.update(role=args.role + '-terminal')
     if desktop:
-        result.update(role='development-desktop')
+        result.update(role=args.role + '-desktop')
     if restart:
         result.update(role='development-engine-restart')
     if loss:
@@ -591,7 +597,7 @@ def check_hash_runtime(args):
         selections = ('native_app_runtime',) if args.installed_settings else (
             'native_app_runtime', 'filesystem_readonly', 'owner_control')
     if getattr(args, 'interactive', False):
-        selections = ('native_app_runtime',)
+        selections = ('native_app_runtime', 'filesystem_readonly') if args.role == 'development-cc' else ('native_app_runtime',)
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -603,7 +609,7 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
             if args.installed_settings and name == 'native_app_runtime':
                 cfg.append('native_base_development')
-        if getattr(args, 'interactive', False) and name == 'native_app_runtime':
+        if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         binary = work / (name + '-tests')
         # Compile the normal library above, then exercise the opt-in client
@@ -632,11 +638,11 @@ def check_hash_runtime(args):
                        'filesystem_readonly': [],
                        'owner_control': ['installed_cache_is_import_only_and_bounded']}[name]
         if getattr(args, 'interactive', False):
-            options = ['interactive_']
+            options = ['interactive_'] if name == 'native_app_runtime' else ['desktop_controls::', 'graphical_files_tests::']
         if args.installed_settings:
             options = ['installed', 'first_boot::']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
-        required = (b'interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve ... ok' if getattr(args, 'interactive', False) else b'installed_' if args.installed_settings else
+        required = (b'interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve ... ok' if getattr(args, 'interactive', False) and name == 'native_app_runtime' else b'installed_' if args.installed_settings else
                     b'mode_grant_is_attached_only_to_original_shell_identity ... ok')
         if args.role in DEVELOPMENT and name == 'native_app_runtime' and (required not in result or b'0 failed' not in result):
             raise ValueError('development Runtime controls missing')
@@ -769,9 +775,9 @@ def main():
                     or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
         if args.visible_roles and (not args.with_desktop or args.installed_settings):
-            parser.error('--visible-roles requires the base --with-desktop profile')
-        if args.with_desktop and (args.role != 'development' or not args.with_terminal or args.serial_boot):
-            parser.error('--with-desktop requires development --with-terminal')
+            parser.error('--visible-roles requires --with-desktop without installed settings')
+        if args.with_desktop and (not desktop_profile(args) or not args.with_terminal or args.serial_boot):
+            parser.error('--with-desktop requires base or interactive compiler development --with-terminal')
         if args.candidate_wc and (args.role != 'development-cc' or not args.with_terminal):
             parser.error('--candidate-wc requires development-cc --with-terminal')
         if args.with_terminal and (args.role not in ('development', 'development-cc') or args.serial_boot

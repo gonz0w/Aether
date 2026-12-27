@@ -878,8 +878,11 @@ def main():
                           help="link the selected native import shell for target fit")
     parser.add_argument("--development-desktop", action="store_true")
     args = parser.parse_args()
-    if args.development_desktop and (not args.development_only or args.development_make):
-        parser.error("desktop requires --development-only without Make")
+    compiler_desktop = (args.development_make
+                        and os.environ.get("AETHER_MAKE_RECIPES") == "1"
+                        and os.environ.get("AETHER_DEVELOPMENT_CC") == "1")
+    if args.development_desktop and not (compiler_desktop if args.development_make else args.development_only):
+        parser.error("desktop requires base development or the compiler Make profile")
     args.development_only |= args.development_make
     if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")

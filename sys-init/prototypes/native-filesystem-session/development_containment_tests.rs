@@ -247,6 +247,20 @@ fn payload() -> Payload<'static> {
         wc_installed: b"wc",
         tools_image: b"pair",
         tools_installed: b"pair",
+        #[cfg(fs_development_cc)]
+        runner_image: b"runner",
+        #[cfg(fs_development_cc)]
+        runner_slot: 0,
+        #[cfg(fs_development_cc)]
+        runner_delta: 0,
+        #[cfg(fs_development_cc)]
+        puff_sources: &[],
+        #[cfg(fs_development_cc)]
+        zlib_sources: &[],
+        #[cfg(fs_development_make)]
+        make_image: b"make",
+        #[cfg(fs_development_make)]
+        make_installed: b"make",
     }
 }
 
@@ -717,4 +731,39 @@ fn interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve() 
 #[test]
 fn interactive_partial_start_requires_settlement_and_preserves_serial_identity() {
     dual_partial_start_returns_failure_only_after_the_first_shell_is_settled();
+}
+
+#[cfg(all(native_interactive, fs_development_cc))]
+#[test]
+fn interactive_compiler_requires_one_graphical_child_and_file_input() {
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(Default::default()), payload()).unwrap();
+    let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    r.tree.root(root, 1).unwrap();
+    r.dual.active = true;
+    r.tree.graphical = true;
+    let left = r.tree.graphical_root(1, 2).unwrap();
+    let right = r.tree.graphical_root(2, 3).unwrap();
+    let identity = r.tree.stage(left, 1, 4).unwrap();
+    let mut plan = Plan {
+        identity, shell: 1, parent: left.pid, generation: 4,
+        bindings: [Binding::default(); 16], sources: [Source::default(); SOURCE_COUNT],
+        history: [0; PIPE_COUNT],
+    };
+    for path in [b"/bin/cc".as_slice(), b"/bin/run"] {
+        for kind in [2, 4] {
+            plan.bindings[0] = Binding { kind, selector: 3, cloexec: 0 };
+            assert!(!r.graphical_command(3, path, &plan));
+        }
+        plan.bindings[0].kind = 3;
+        assert!(r.graphical_command(3, path, &plan));
+        plan.parent = right.pid;
+        assert!(!r.graphical_command(3, path, &plan));
+        plan.parent = left.pid;
+        plan.bindings[1].kind = 2;
+        assert!(!r.graphical_command(3, path, &plan));
+        plan.bindings[1].kind = 4;
+    }
+    r.tree.stage(right, 1, 5).unwrap();
+    assert!(!r.graphical_command(3, b"/bin/cc", &plan));
 }

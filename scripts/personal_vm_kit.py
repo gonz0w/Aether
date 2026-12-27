@@ -47,6 +47,14 @@ def verify_map(kernel, peer):
     return end
 
 
+def compiler_flags(magic):
+    # Only select profiles from the digest-checked system input.
+    if magic == b'AENFS018':
+        return ('native-development-make', 'native-development-cc')
+    check(magic == b'AENFS014', 'unsupported personal VM system profile')
+    return ()
+
+
 def prepare(args):
     kit = args.directory
     vm.verify()
@@ -73,6 +81,8 @@ def prepare(args):
              'native-package-import', 'native-package-hash', 'native-package-query',
              'native-development', 'native-development-terminal', 'native-interactive',
              'native-personal-vm')
+    with (cold / 'native-c.bin').open('rb') as system:
+        flags += compiler_flags(system.read(8))
     vm.run_build(['zig', 'build', '-j2', '--prefix', str(cold / 'install'), '-Dsmp=false',
                   f'-Dnative-c-image={cold / "native-c.bin"}',
                   f'-Dnative-visible-owner={cold / "owner.bin"}',

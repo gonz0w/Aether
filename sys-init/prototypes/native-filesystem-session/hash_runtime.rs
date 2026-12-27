@@ -51,8 +51,12 @@ compile_error!("serial boot requires the base development profile");
 mod first_boot;
 #[cfg(all(native_installed, not(native_development)))]
 compile_error!("Installed startup requires the dedicated interactive service");
-#[cfg(all(native_development_desktop, any(not(native_base_development), not(native_development_terminal), fs_development_make, fs_development_cc, native_engine_restart)))]
-compile_error!("desktop console requires its separate base development terminal profile");
+#[cfg(all(native_development_desktop, any(
+    not(native_base_development), not(native_development_terminal), native_engine_restart,
+    all(any(fs_development_make, fs_development_cc),
+        not(all(native_interactive, fs_development_make, fs_development_cc))),
+)))]
+compile_error!("desktop console requires the base or interactive compiler terminal");
 #[cfg(all(fs_visible_roles, any(not(native_development_desktop), native_installed)))]
 compile_error!("visible role reads require the base desktop console");
 #[cfg(all(native_interactive, any(not(fs_visible_roles), not(native_development_desktop), native_engine_loss, native_engine_restart)))]
@@ -1471,6 +1475,7 @@ impl<K: AppControl> Runtime<K> {
         }
         result
     }
+    #[cfg_attr(all(fs_development_cc, native_development_desktop), inline(never))]
     fn root(&mut self, work: &mut [u8; 4096]) -> Result<(), i64> {
         if self.budget.left < 40 {
             return Err(-28);
@@ -1939,9 +1944,18 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_development_terminal)]
         let foreground = !cfg!(fs_development_cc)
             || e.parent == self.id(0)?.pid && development_terminal::command(&path[..n]);
+        #[cfg(all(native_development_desktop, fs_development_cc))]
+        let graphical = matches!(exec, filesystem_readonly::Exec::Tool { .. })
+            && self.graphical_command(i, &path[..n], &plan);
+        #[cfg(all(native_development_terminal, not(all(native_development_desktop, fs_development_cc))))]
+        let graphical = false;
+        #[cfg(native_development_terminal)]
+        let foreground = foreground || graphical;
         #[cfg(native_development_terminal)]
         {
-            let allowed = if foreground {
+            let allowed = if graphical {
+                self.console.can_join(member)
+            } else if foreground {
                 self.console.can_join(member)
                     && self.foreground_parent(i, e.parent)?
                     && matches!(exec, filesystem_readonly::Exec::Tool { .. })
@@ -2747,6 +2761,18 @@ impl<K: AppControl> Runtime<K> {
         let peer = self.tree.at(i)?;
         if self.graphical_shell(i) { return Some(i-1); }
         (1..=2).find(|&slot| self.tree.at(slot).and_then(|p| p.identity).is_some_and(|id| id.pid == peer.parent)).map(|slot| slot-1)
+    }
+    #[cfg(all(native_development_desktop, fs_development_cc))]
+    fn graphical_command(&self, i: usize, path: &[u8], plan: &Plan) -> bool {
+        // The two original shells stay live. Serialize tools across both PTYs.
+        self.dual.active && (3..5).contains(&i)
+            && self.graphical_index(i).is_some()
+            && self.tree.at(i).is_some_and(|p| p.parent == plan.parent)
+            && (development_terminal::command(path)
+                || matches!(path, b"/bin/cc" | b"/bin/run")
+                    && development_terminal::ordinary_streams(plan)
+                    && development::stdin_file(plan.bindings[0]).is_some())
+            && (3..PEER_COUNT).all(|slot| slot == i || self.tree.at(slot).is_none())
     }
     #[cfg(native_development_terminal)]
     fn foreground_parent(&self, _i: usize, parent: u32) -> Result<bool, i64> {

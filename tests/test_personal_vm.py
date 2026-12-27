@@ -36,6 +36,15 @@ class PersonalVM(unittest.TestCase):
         self.state.write_bytes(app.vm.packed(self.record))
         self.args = SimpleNamespace(directory=self.home)
 
+    def test_compiler_profile_is_separate_from_base_and_make(self):
+        from personal_vm_kit import compiler_flags
+        self.assertEqual(compiler_flags(b'AENFS014'), ())
+        self.assertEqual(compiler_flags(b'AENFS018'),
+                         ('native-development-make', 'native-development-cc'))
+        for magic in (b'AENFS017', b'AENFS01', b''):
+            with self.assertRaises(ValueError):
+                compiler_flags(magic)
+
     def test_existing_target_never_replaced(self):
         with self.assertRaisesRegex(ValueError, 'already exists'):
             app.create(self.args)
