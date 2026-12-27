@@ -63,8 +63,13 @@ built with `--cfg native_interactive` at `$base/interactive-display`
 The stager verifies the original bundle before substituting this seat in
 the combined receipt. The offline seat lacks the Ctrl+] recovery call.
 
-Add `--network-slate` to
-stage_desktop_network.py and build-r1-zsh-owner.py. Keep `--desktop-network`
+For the R1 bundle use `installed-visible-personal-r1.json` as
+`$base/payloads.json` with the matching manager, FvwmMFL and notices.
+Expect combined manifest `7aa11cf9c8659e47ceb08b8373ba5217d2ac96da0aaa8b4c05cd694599cfcdea`
+and payload receipt `595d2fd5fe023cefbbe9f379112c59cdd4c01695e86e8496db985d05aec95cb4`.
+The earlier bundle produces a different receipt. Never mix their files.
+
+Add `--network-slate` to stage_desktop_network.py and build-r1-zsh-owner.py. Keep `--desktop-network`
 on all four builds and controls above. The engine and graphical builders
 require both combined pins from scripts/desktop_selection.py. A partial
 match fails before admission. This selection installs 134 files including
