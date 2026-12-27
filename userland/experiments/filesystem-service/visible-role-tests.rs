@@ -50,6 +50,8 @@ struct Store {
     tree: Vec<(u64, &'static str, Option<&'static [u8]>)>,
     corrupt: bool,
     short: bool,
+    bad_config: u8,
+    config_stats: u8,
 }
 impl Store {
     fn new() -> Self {
@@ -72,7 +74,14 @@ impl Store {
             tree,
             corrupt: false,
             short: false,
+            bad_config: 0,
+            config_stats: 0,
         }
+    }
+    fn config(&mut self, bytes: &'static [u8]) {
+        self.tree.push((3, "fvwm", None));
+        let parent = self.tree.len() as u64;
+        self.tree.push((parent, "config", Some(bytes)));
     }
     fn node(&self, i: usize) -> Node {
         let file = self.tree[i].2;
@@ -111,20 +120,33 @@ impl Backend for Store {
     }
     fn metadata(&mut self, node: Node) -> Result<Metadata, Error> {
         let (object, generation) = node.identity();
-        let (parent, _, file) = self.tree[object as usize - 1];
-        Ok(Metadata {
+        let (parent, name, file) = self.tree[object as usize - 1];
+        let mut metadata = Metadata {
             node: filesystem_metadata::Node {
                 object,
                 generation,
                 size: file.map_or(2, |b| b.len() as u64),
-                mode: if file.is_some() { 0o100755 } else { 0o040700 },
+                mode: if name == "config" { 0o100600 }
+                    else if file.is_some() { 0o100755 } else { 0o040700 },
             },
             parent,
             uid: 1000,
             gid: 1000,
             links: if file.is_some() { 1 } else { 2 },
             ..Metadata::default()
-        })
+        };
+        if name == "config" {
+            self.config_stats += 1;
+            match self.bad_config {
+                1 => metadata.uid = 0,
+                2 => metadata.node.mode = 0o100644,
+                3 => metadata.links = 2,
+                4 => metadata.parent = 1,
+                5 if self.config_stats > 1 => metadata.node.size += 1,
+                _ => (),
+            }
+        }
+        Ok(metadata)
     }
     fn read(&mut self, node: Node, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
         let (id, generation) = node.identity();
@@ -135,7 +157,9 @@ impl Backend for Store {
         if self.corrupt && n > 0 && id == self.tree.len() as u64 {
             buf[0] ^= 1;
         }
-        Ok(if self.short { n.saturating_sub(1) } else { n })
+        Ok(if self.short || self.bad_config == 6 && self.tree[id as usize - 1].1 == "config" {
+            n.saturating_sub(1)
+        } else { n })
     }
     fn mutate(&mut self, _: Node, _: Namespace<'_>, _: Utc) -> Result<Completion, Lost> {
         panic!()
@@ -146,7 +170,10 @@ impl Backend for Store {
 }
 
 fn prepared() -> (Owner<Store, Time>, Session, Handle) {
-    let mut o = Owner::new(Store::new(), Time, 91).unwrap();
+    prepared_store(Store::new())
+}
+fn prepared_store(store: Store) -> (Owner<Store, Time>, Session, Handle) {
+    let mut o = Owner::new(store, Time, 91).unwrap();
     o.set_namespace_identity(Identity::new(1000, 1000).unwrap());
     o.verify_visible_roles().unwrap();
     let a = o.attach(1, Rights::ALL).unwrap();
@@ -238,4 +265,84 @@ fn refuse_wrong_grants_offsets_roles_and_retired_session() {
         owner.visible_read(2, g.session, g.root.handle, 1, 0, &mut buf),
         Err(Error::Stale)
     );
+}
+
+#[test]
+fn personal_config_uses_only_the_provisioned_home_grant() {
+    for bytes in [b"".as_slice(), b"Colorset 2 bg red\n", &[b'x'; 4095]] {
+        let mut store = Store::new();
+        store.config(bytes);
+        let (owner, session, home) = prepared_store(store);
+        let (a, b) = channel();
+        let (c, d) = channel();
+        let worker = std::thread::spawn(move || {
+            filesystem_service::run_home(owner, Wire(a, d), 1, session, home, 2, 91)
+        });
+        let mut client = Client::connect_home(Wire(c, b), 91).unwrap_or_else(|_| panic!("greeting"));
+        let mut page = [0x55; MAX_READ];
+        assert_eq!(client.visible_read(7, 0, &mut page), Ok(bytes.len() + 1));
+        assert_eq!(page[0], 1);
+        assert_eq!(&page[1..bytes.len() + 1], bytes);
+        assert!(page[bytes.len() + 1..].iter().all(|&byte| byte == 0));
+        assert_eq!(client.disconnect().unwrap(), [0, 0]);
+        let report = worker.join().unwrap();
+        assert_eq!(report.stop, Stop::Disconnected);
+        assert_eq!(report.mutation_attempts, 0);
+        assert_eq!(report.requests, 2);
+    }
+}
+
+#[test]
+fn personal_config_missing_files_are_empty_and_bad_files_are_refused() {
+    for bytes in [None, Some(b"valid".as_slice()), Some(b"a\0b"), Some(&[b'x'; 4096])] {
+        let mut store = Store::new();
+        if let Some(bytes) = bytes { store.config(bytes); }
+        let (mut owner, session, home) = prepared_store(store);
+        let g = owner.attach_home(1, session, home, 2).unwrap();
+        let mut page = [0x55; MAX_READ];
+        let result = owner.personal_read(2, g.session, g.home.handle, 0, &mut page);
+        if bytes.is_none() {
+            assert_eq!(result, Ok(1));
+            assert_eq!(page[0], 1);
+            assert_eq!(&page[1..], &[0; 4095]);
+        } else if bytes == Some(b"valid".as_slice()) {
+            assert_eq!(result, Ok(6));
+        } else {
+            assert!(result.is_err());
+            assert_eq!(page, [0; MAX_READ]);
+        }
+    }
+    let mut store = Store::new();
+    store.tree.push((3, "fvwm", None));
+    let (mut owner, session, home) = prepared_store(store);
+    let g = owner.attach_home(1, session, home, 2).unwrap();
+    let mut page = [0x55; MAX_READ];
+    assert_eq!(owner.personal_read(2, g.session, g.home.handle, 0, &mut page), Ok(1));
+    assert_eq!(page[0], 1);
+    assert_eq!(&page[1..], &[0; 4095]);
+    for bad_config in 1..=6 {
+        let mut store = Store::new();
+        store.config(b"valid");
+        store.bad_config = bad_config;
+        let (mut owner, session, home) = prepared_store(store);
+        let g = owner.attach_home(1, session, home, 2).unwrap();
+        let mut page = [0x55; MAX_READ];
+        assert!(owner.personal_read(2, g.session, g.home.handle, 0, &mut page).is_err());
+        assert_eq!(page, [0; MAX_READ]);
+    }
+}
+
+#[test]
+fn personal_config_denies_package_other_peer_and_nonzero_offsets() {
+    let (mut owner, session, home) = prepared();
+    let g = owner.attach_home(1, session, home, 2).unwrap();
+    let mut page = [0; MAX_READ];
+    for (peer, handle, offset) in [(2, g.root.handle, 0), (1, g.home.handle, 0),
+        (2, g.home.handle, 1)] {
+        page.fill(0x55);
+        assert!(owner.personal_read(peer, g.session, handle, offset, &mut page).is_err());
+        assert_eq!(page, [0; MAX_READ]);
+    }
+    owner.disconnect(2, g.session).unwrap();
+    assert_eq!(owner.personal_read(2, g.session, g.home.handle, 0, &mut page), Err(Error::Stale));
 }

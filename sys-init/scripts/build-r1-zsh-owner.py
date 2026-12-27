@@ -383,6 +383,8 @@ def build(args, *, installed=None):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
+            if desktop and args.role == 'development' and args.visible_roles:
+                argv.append('-Cllvm-args=-enable-machine-outliner=always')
             if removal is not None:
                 argv.append('-Clink-arg=-uAETHER_REMOVAL_REQUEST')
             if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):

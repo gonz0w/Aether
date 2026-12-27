@@ -322,6 +322,42 @@ impl<K: Control> Runtime<K> {
     pub fn fault_context(&self) -> (u32, u32) {
         (self.left, self.polling)
     }
+    fn read_personal_page(&mut self, page: &mut [u8; 4096]) -> Result<usize> {
+        page.fill(0);
+        let count = self.kernel.visible_page(7, 0, page);
+        let result = if !(1..=4096).contains(&count) {
+            Err(if count < 0 { count } else { -5 })
+        } else {
+            let count = count as usize;
+            if page[0] != 1 || page[count..].iter().any(|&byte| byte != 0)
+                || page[1..count].contains(&0)
+            {
+                Err(-5)
+            } else {
+                Ok(count)
+            }
+        };
+        if result.is_err() { page.fill(0); }
+        result
+    }
+    fn personal_reply(&self, i: usize, raw: &[u8; 32], personal: Option<&[u8]>) -> [u8; 32] {
+        let Some(personal) = personal else { return status(-13); };
+        if i != MANAGER || self.peers[MANAGER].generation == 0
+            || self.peers[MANAGER].done
+        {
+            return status(-13);
+        }
+        let offset = word(raw, 8) as usize;
+        if word(raw, 0) != 0x534b || word(raw, 4) != 18 || word(raw, 12) != 16
+            || raw[16..].iter().any(|&byte| byte != 0) || offset > personal.len()
+        {
+            return status(-22);
+        }
+        let count = (personal.len() - offset).min(16);
+        let mut reply = status(count as i32);
+        reply[16..16 + count].copy_from_slice(&personal[offset..offset + count]);
+        reply
+    }
     #[cfg(native_interactive)]
     fn now(&mut self) -> Result<u64> {
         let raw = self.kernel.ctl(0x2800f, 0, 0);
@@ -648,7 +684,7 @@ impl<K: Control> Runtime<K> {
         self.io(MODULE, &mut startup, true)?;
         self.ready(MODULE)
     }
-    fn stream(&mut self, i: usize, raw: &[u8; 32]) -> Result<[u8; 32]> {
+    fn stream(&mut self, i: usize, raw: &[u8; 32], personal: Option<&[u8]>) -> Result<[u8; 32]> {
         // No output or request from the fixture may escape to the real peer.
         #[cfg(native_command_faults)]
         if i == GO_CLIENT && self.epoch == 1 {
@@ -672,6 +708,13 @@ impl<K: Control> Runtime<K> {
             return Ok(status(n as i32));
         }
         if op == 0x534b {
+            if word(raw, 4) == 18 {
+                return Ok(if desktop_exec::personal_config() {
+                    self.personal_reply(i, raw, personal)
+                } else {
+                    status(-13)
+                });
+            }
             if i >= X_SERVER {
                 check(self.socket.current(i, self.peers[i].generation))?;
             }
@@ -796,7 +839,8 @@ impl<K: Control> Runtime<K> {
         Ok(true)
     }
     #[inline(never)]
-    fn poll(&mut self, i: usize, empty: u64, work: &mut [u8; 4096]) -> Result<bool> {
+    fn poll(&mut self, i: usize, empty: u64, work: &mut [u8; 4096],
+        personal: Option<&[u8]>) -> Result<bool> {
         let p = self.peers[i];
         if p.generation == 0 || p.done {
             return Ok(false);
@@ -830,7 +874,7 @@ impl<K: Control> Runtime<K> {
             self.replace(work[..608].try_into().unwrap())?;
         } else {
             self.io(i, &mut work[16..32], false)?;
-            let mut out = self.stream(i, work[..32].try_into().unwrap())?;
+            let mut out = self.stream(i, work[..32].try_into().unwrap(), personal)?;
             self.io(i, &mut out, true)?;
             if let Some(index) = [MANAGER, TERMINAL_A, TERMINAL_B]
                 .iter()
@@ -897,7 +941,7 @@ impl<K: Control> Runtime<K> {
         }
         Ok(())
     }
-    fn dispatch(&mut self, work: &mut [u8; 4096]) -> Result<bool> {
+    fn dispatch(&mut self, work: &mut [u8; 4096], personal: Option<&[u8]>) -> Result<bool> {
         #[cfg(native_interactive)]
         self.checkpoint()?;
         // The visible dispatch selector returns a slot mask instead of
@@ -909,7 +953,7 @@ impl<K: Control> Runtime<K> {
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
-            match self.poll(i, empty, work) {
+            match self.poll(i, empty, work, personal) {
                 #[cfg(native_command_faults)]
                 Err(-32 | -5) if i == GO_CLIENT && self.epoch == 1 && self.fault.1.stalled() => {
                     // Require the terminal receipt now, never retry the frame.
@@ -960,14 +1004,15 @@ impl<K: Control> Runtime<K> {
         Ok(false)
     }
     #[cfg(not(native_interactive))]
-    fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
+    fn session_inner(&mut self, work: &mut [u8; 4096],
+        personal: Option<&[u8]>) -> Result<(i64, u64, u64)> {
         self.launch(MANAGER)?;
         self.launch(SEAT)?;
         self.launch(X_SERVER)?;
         self.greet(X_SERVER)?;
         while !self.socket.listening(X_SERVER) {
             let seen = self.observe()?;
-            if !self.poll(X_SERVER, 0, work)? {
+            if !self.poll(X_SERVER, 0, work, personal)? {
                 self.park(seen.sequence, None)?;
             }
         }
@@ -985,7 +1030,7 @@ impl<K: Control> Runtime<K> {
                 return Ok(self.kernel.ctl(0x28018, 0xa001, 1));
             }
             Ok(()) if !cfg!(native_desktop_manager_loss) => {
-                while !self.dispatch(work)? {}
+                while !self.dispatch(work, personal)? {}
                 self.settle(&[
                     GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER,
                 ])?;
@@ -996,7 +1041,8 @@ impl<K: Control> Runtime<K> {
         }
     }
     #[cfg(native_interactive)]
-    fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
+    fn session_inner(&mut self, work: &mut [u8; 4096],
+        personal: Option<&[u8]>) -> Result<(i64, u64, u64)> {
         let now = self.now()?;
         self.lifecycle.start(now)?;
         self.left = 1_000_000;
@@ -1007,10 +1053,10 @@ impl<K: Control> Runtime<K> {
             self.greet(X_SERVER)?;
             while !self.socket.listening(X_SERVER) {
                 let seen = self.observe()?;
-                if !self.poll(X_SERVER, 0, work)? { self.park(seen.sequence, None)?; }
+                if !self.poll(X_SERVER, 0, work, personal)? { self.park(seen.sequence, None)?; }
             }
             self.greet(MANAGER)?;
-            while !self.dispatch(work)? {}
+            while !self.dispatch(work, personal)? {}
             Ok(())
         })();
         // No interrupted frame is retried. Child exit closes it before reuse.
@@ -1028,6 +1074,21 @@ impl<K: Control> Runtime<K> {
         // The kernel checks the matching complete or partial generation set.
         let status = if result.is_err() && reason != 2 { 1 } else { 0 };
         Ok(self.kernel.ctl(0x28018, 0xa001, status))
+    }
+    fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
+        // The snapshot lives only in this session's stack frame. It never
+        // enlarges the ABI31 Runtime region or aliases ordinary IO scratch.
+        let mut page = [0; 4096];
+        let result = (|| {
+            let personal = if desktop_exec::personal_config() {
+                let count = self.read_personal_page(&mut page)?;
+                Some(&page[1..count])
+            } else { None };
+            self.session_inner(work, personal)
+        })();
+        page.fill(0);
+        work.fill(0);
+        result
     }
     pub fn run(&mut self, work: &mut [u8; 4096]) -> Result<()> {
         loop {
@@ -1053,6 +1114,9 @@ mod scheduling {
         parks: usize,
         manager: Status,
         command: Status,
+        personal_page: std::vec::Vec<u8>,
+        personal_count: i64,
+        personal_reads: usize,
         #[cfg(native_interactive)]
         now: u64,
         #[cfg(native_interactive)]
@@ -1101,6 +1165,12 @@ mod scheduling {
         }
     }
     impl Control for Client {
+        fn visible_page(&mut self, role: u64, offset: u64, out: &mut [u8; 4096]) -> i64 {
+            assert_eq!((role, offset), (7, 0));
+            self.personal_reads += 1;
+            out[..self.personal_page.len()].copy_from_slice(&self.personal_page);
+            self.personal_count
+        }
         fn ctl(&mut self, op: u64, target: u64, arg: u64) -> Status {
             match op {
                 #[cfg(native_interactive)]
@@ -1186,6 +1256,9 @@ mod scheduling {
             parks: 0,
             manager: (0, 1, 0),
             command: (0, 1, 0),
+            personal_page: std::vec::Vec::new(),
+            personal_count: -38,
+            personal_reads: 0,
             #[cfg(native_interactive)]
             now: 0,
             #[cfg(native_interactive)]
@@ -1212,6 +1285,89 @@ mod scheduling {
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
     }
+    fn personal_request(offset: u32) -> [u8; 32] {
+        let mut request = [0; 32];
+        for (i, value) in [0x534b, 18, offset, 16].into_iter().enumerate() {
+            request[i * 4..i * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        request
+    }
+    #[test]
+    fn personal_snapshot_is_bounded_and_only_the_current_manager_reads_it() {
+        let mut owner = session();
+        owner.install(MANAGER, [7, 8, 9, 10]);
+        owner.kernel.personal_page = [std::vec![1], (0..4095).map(|n| b'a' + (n % 26) as u8).collect()].concat();
+        owner.kernel.personal_count = 4096;
+        let mut page = [0xaa; 4096];
+        let length = owner.read_personal_page(&mut page).unwrap();
+        let personal = Some(&page[1..length]);
+        assert_eq!(owner.kernel.personal_reads, 1);
+        for offset in (0..4095).step_by(16) {
+            let reply = owner.personal_reply(MANAGER, &personal_request(offset), personal);
+            let count = (4095 - offset).min(16) as usize;
+            assert_eq!(word(&reply, 0), count as u32);
+            assert!(reply[4..16].iter().all(|&b| b == 0));
+            assert_eq!(&reply[16..16 + count], &page[1 + offset as usize..1 + offset as usize + count]);
+            assert!(reply[16 + count..].iter().all(|&b| b == 0));
+        }
+        assert_eq!(owner.personal_reply(MANAGER, &personal_request(4095), personal), [0; 32]);
+        assert_eq!(owner.personal_reply(MANAGER, &personal_request(4096), personal), status(-22));
+        for i in 1..=8 {
+            assert_eq!(owner.personal_reply(i, &personal_request(0), personal), status(-13));
+        }
+        owner.peers[MANAGER].done = true;
+        assert_eq!(owner.personal_reply(MANAGER, &personal_request(0), personal), status(-13));
+        owner.peers[MANAGER].done = false;
+        owner.peers[MANAGER].generation = 0;
+        assert_eq!(owner.personal_reply(MANAGER, &personal_request(0), personal), status(-13));
+        page.fill(0);
+    }
+    #[test]
+    fn personal_snapshot_refuses_bad_page_frames_and_clears_all_scratch() {
+        for (page, count, error) in [
+            (std::vec![1], 0, -5), (std::vec![1], 4097, -5),
+            (std::vec![1], -13, -13), (std::vec![0], 1, -5),
+            (std::vec![1, 42], 1, -5),
+            (std::vec![1, b'a', 0, b'b'], 4, -5),
+        ] {
+            let mut owner = session();
+            owner.kernel.personal_page = page;
+            owner.kernel.personal_count = count;
+            let mut work = [0xaa; 4096];
+            assert_eq!(owner.read_personal_page(&mut work), Err(error));
+            assert_eq!(work, [0; 4096]);
+        }
+    }
+    #[test]
+    fn personal_rpc_rejects_malformed_requests_and_empty_snapshot_has_exact_eof() {
+        let mut owner = session();
+        owner.install(MANAGER, [7, 8, 9, 10]);
+        owner.kernel.personal_page = std::vec![1];
+        owner.kernel.personal_count = 1;
+        let mut page = [0; 4096];
+        let count = owner.read_personal_page(&mut page).unwrap();
+        let personal = Some(&page[1..count]);
+        let request = personal_request(0);
+        assert_eq!(owner.personal_reply(MANAGER, &request, personal), [0; 32]);
+        for at in [0, 4, 12, 16, 31] {
+            let mut bad = request;
+            bad[at] ^= 1;
+            assert_eq!(owner.personal_reply(MANAGER, &bad, personal), status(-22));
+        }
+        assert_eq!(owner.personal_reply(MANAGER, &personal_request(u32::MAX), personal), status(-22));
+        for i in 0..7 {
+            let reply = owner.stream(i, &request, personal).unwrap();
+            assert_eq!(reply, if i == MANAGER && desktop_exec::personal_config() {
+                [0; 32]
+            } else { status(-13) });
+        }
+        for peer in &mut owner.peers { peer.done = true; }
+        owner.restart((2, 0, 0), &mut [0; 4096]).unwrap();
+        owner.install(MANAGER, [7, 8, 9, 10]);
+        assert_eq!(owner.personal_reply(MANAGER, &request, None), status(-13));
+        assert_eq!(owner.stream(MANAGER, &request, None), Ok(status(-13)));
+        page.fill(0);
+    }
     #[cfg(native_interactive)]
     #[test]
     fn interactive_failed_staging_and_second_pair_refusal_close_unlaunched_ends() {
@@ -1234,7 +1390,7 @@ mod scheduling {
             owner.peers[SEAT].generation = 1;
             owner.kernel.empty = u64::MAX;
             owner.kernel.seat = terminal;
-            assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-32));
+            assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-32));
             assert!(owner.peers[SEAT].done);
             assert_eq!(owner.exited(SEAT, true), Ok(true));
             assert_eq!(owner.kernel.yields, 0);
@@ -1284,7 +1440,7 @@ mod scheduling {
         owner.kernel.empty = u64::MAX;
         owner.kernel.ready = 0;
         owner.left = 23;
-        for _ in 0..18_001 { assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false)); }
+        for _ in 0..18_001 { assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(false)); }
         assert!(owner.kernel.now > 180_000_000_000);
         assert_eq!(owner.left, 23);
         owner.begin_request().unwrap();
@@ -1366,7 +1522,7 @@ mod scheduling {
         stdout[4] = 1;
         stdout[12] = 1;
         stdout[16] = b'{';
-        assert!(owner.stream(GO_CLIENT, &stdout).is_err());
+        assert!(owner.stream(GO_CLIENT, &stdout, None).is_err());
         assert_eq!(owner.output_at, 0);
         owner.fault = (4, command_fault::tests::pending_timeout());
         for bad in [(1, 1, 1), (144, 1, 3), (75, 1, 1)] {
@@ -1388,18 +1544,18 @@ mod scheduling {
         raw[0] = 2;
         raw[4] = 1;
         raw[12] = 1;
-        assert!(owner.stream(GO_CLIENT, &raw).is_err());
+        assert!(owner.stream(GO_CLIENT, &raw, None).is_err());
         raw[16] = b'{';
-        assert!(owner.stream(X_SERVER, &raw).is_err());
+        assert!(owner.stream(X_SERVER, &raw, None).is_err());
         assert!(!owner.normal_exit(GO_CLIENT));
         for chunk in COMMAND_OUTPUT.chunks(16) {
             raw[12] = chunk.len() as u8;
             raw[16..].fill(0);
             raw[16..16 + chunk.len()].copy_from_slice(chunk);
-            assert_eq!(owner.stream(GO_CLIENT, &raw), Ok(status(chunk.len() as i32)));
+            assert_eq!(owner.stream(GO_CLIENT, &raw, None), Ok(status(chunk.len() as i32)));
         }
         assert!(owner.normal_exit(GO_CLIENT));
-        assert!(owner.stream(GO_CLIENT, &raw).is_err());
+        assert!(owner.stream(GO_CLIENT, &raw, None).is_err());
     }
     #[test]
     fn restart_requires_clean_resume_and_preserves_budget() {
@@ -1461,10 +1617,10 @@ mod scheduling {
         owner.peers[TERMINAL_B].generation = 1;
         for rejected in [(2, 1, 1), (144, 1, 3), (1, 1, 2)] {
             owner.kernel.manager = rejected;
-            assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-5));
+            assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-5));
         }
         owner.kernel.manager = (1, 1, 1);
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(true));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(true));
         assert!(owner.peers[MANAGER].done);
         assert!(!owner.peers[TERMINAL_A].done && !owner.peers[TERMINAL_B].done);
         assert_eq!(owner.kernel.replies, 0);
@@ -1476,10 +1632,10 @@ mod scheduling {
         owner.kernel.ready = 0;
         owner.kernel.empty = (1 << 1) | (1 << 3);
         owner.left = 2; // One observation, one compare-and-park.
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(false));
         assert_eq!(owner.kernel.parks, 1);
         assert_eq!(owner.left, 0);
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-110));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
     }
     #[test]
     fn idle_manager_does_not_mask_an_x_request_or_a_bad_exit() {
@@ -1487,11 +1643,11 @@ mod scheduling {
         owner.install(MANAGER, [5, 6, 7, 8]);
         owner.kernel.empty = 1 << 1;
         owner.left = 7;
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(false));
         assert_eq!(owner.kernel.replies, 32);
         assert_eq!(owner.left, 1);
         owner.kernel.manager = (2, 1, 1);
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-5));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-5));
         assert_eq!(owner.left, 0);
     }
     #[test]
@@ -1499,19 +1655,19 @@ mod scheduling {
         let mut owner = session();
         owner.left = 60;
         for _ in 0..10 {
-            assert!(!owner.dispatch(&mut [0; 4096]).unwrap());
+            assert!(!owner.dispatch(&mut [0; 4096], None).unwrap());
         }
         assert_eq!(owner.kernel.replies, 320);
         assert_eq!(owner.kernel.yields, 10);
         assert_eq!(owner.kernel.parks, 0);
         assert_eq!(owner.left, 0);
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-110));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
     }
     #[test]
     fn incomplete_request_retains_the_failing_slot_and_never_replies() {
         let mut owner = session();
         owner.left = 2;
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-110));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
         assert_eq!(owner.fault_context(), (0, 3));
         assert_eq!(owner.kernel.replies, 0);
         assert_eq!(owner.kernel.yields, 0);
@@ -1521,9 +1677,9 @@ mod scheduling {
         let mut owner = session();
         owner.kernel.ready = 0;
         owner.left = 3;
-        assert!(!owner.dispatch(&mut [0; 4096]).unwrap());
+        assert!(!owner.dispatch(&mut [0; 4096], None).unwrap());
         assert_eq!(owner.kernel.parks, 1);
         assert_eq!(owner.kernel.yields, 0);
-        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-110));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
     }
 }

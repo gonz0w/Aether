@@ -13,7 +13,8 @@ mod query_directory_service;
 
 #[cfg(fs_visible_roles)]
 fn visible_request<B: Backend, C: Clock>(
-    binding: &Binding, owner: &mut Owner<B, C>, raw: &Message, body: &mut [u8; MAX_READ],
+    binding: &Binding, home: Option<Entry>, owner: &mut Owner<B, C>,
+    raw: &Message, body: &mut [u8; MAX_READ],
 ) -> Result<Message, Error> {
     if raw[..8] != MAGIC[..] || word(raw, 1) != 20 || raw[40..].iter().any(|b| *b != 0) {
         return Err(Error::Invalid);
@@ -23,8 +24,13 @@ fn visible_request<B: Backend, C: Clock>(
     }
     let role = word(raw, 3);
     let offset = word(raw, 4);
-    let count = owner.visible_read(binding.peer, binding.attachment.session,
-        binding.attachment.root.handle, role, offset, body)?;
+    let count = if role == 7 {
+        owner.personal_read(binding.peer, binding.attachment.session,
+            home.ok_or(Error::Denied)?.handle, offset, body)?
+    } else {
+        owner.visible_read(binding.peer, binding.attachment.session,
+            binding.attachment.root.handle, role, offset, body)?
+    };
     let mut reply = message(binding.epoch, 0);
     put(&mut reply, 3, role);
     put(&mut reply, 4, offset);
@@ -347,7 +353,7 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
             } else if cfg!(fs_visible_roles) && opcode == 20 {
                 #[cfg(fs_visible_roles)]
                 {
-                    visible_request(&binding, owner, &raw, &mut body)
+                    visible_request(&binding, home, owner, &raw, &mut body)
                         .unwrap_or_else(|error| failure(epoch, error))
                 }
                 #[cfg(not(fs_visible_roles))]

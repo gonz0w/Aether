@@ -29,6 +29,12 @@ def check_visible_provider(work, digest, run):
         deps = ['--extern=' + dep + '=' + str(work / ('lib' + dep + '.rlib')) for dep in imports]
         run(['rustc', *flags, *safe, *deps, '--crate-type=lib', '--crate-name=' + name,
              source / file, '-o', output])
+    # Exercise directory leases and mutation limits in the actual visible
+    # engine profile, separately from the client and relay fixtures.
+    run(['rustc', *flags, '-Funsafe-code', '--test', '--crate-name=filesystem_policy',
+         '--extern=filesystem_metadata=' + str(work / 'libfilesystem_metadata.rlib'),
+         source / 'owner.rs', '-o', work / 'directory-policy'])
+    run([work / 'directory-policy', 'personal_', '--test-threads=1'])
     for name, _, _ in crates:
         flags.extend(['--extern', name + '=' + str(work / ('lib' + name + '.rlib'))])
     run(['rustc', *flags, '--test', '--crate-name=visible_role_tests',
@@ -101,6 +107,11 @@ def main():
             flags += ['--cfg', 'native_desktop_services', '--cfg', 'native_desktop_joint_probe']
         if visible:
             flags += ['--cfg', 'native_desktop_visible']
+            # The old Slate manager has identical argv but no config client.
+            if args.package_pins[1] == 'bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50':
+                if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
+                    raise ValueError('personal configuration requires Slate')
+                flags += ['--cfg', 'native_desktop_personal']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):

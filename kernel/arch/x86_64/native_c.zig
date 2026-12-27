@@ -455,6 +455,7 @@ var handoff: Console.Handoff = .fresh;
 // Host and peer each advance once, on the same synchronous entry. Slot
 // and channel generations, clocks and reclaim counts remain cumulative.
 var visible_epoch: u64 = 1;
+var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
 var masters: [2]Console.Pty = @splat(.{});
@@ -727,10 +728,17 @@ fn peerOperation(f: *const Frame) *const Frame {
     }
     if (!visibleOwner(f)) return denyVisible(-13);
     if (f.rax == role_page) {
-        if (handoff != .file or staged.size == 0 or staged.sealed or f.rdx != staged.used or f.rsi < 1 or f.rsi > 6 or f.rdx >= 5 * 1024 * 1024 or f.rdx % 4096 != 0 or
+        // Selector 7 is a single data loan before the manager starts.
+        // It cannot supply any part of an executable grant.
+        const config = f.rsi == 7 and f.rdx == 0 and staged.size == 0 and
+            config_epoch != visible_epoch and !states[1].admitted;
+        const image = staged.size != 0 and !staged.sealed and f.rdx == staged.used and
+            f.rsi >= 1 and f.rsi <= 6 and f.rdx < 5 * 1024 * 1024 and f.rdx % 4096 == 0;
+        if (handoff != .file or (!config and !image) or
             f.r8 != 4096 or f.r9 != 0 or f.r10 > std.math.maxInt(usize) - 4095) return denyVisible(-22);
         const owner = &states[active];
         if (byte(owner, f.r10, true) == null or byte(owner, f.r10 + 4095, true) == null) return denyVisible(-14);
+        if (config) config_epoch = visible_epoch;
         // All seven image uploads finish before either terminal startup.
         return visible_exchange(4, f.rsi, f.rdx);
     }

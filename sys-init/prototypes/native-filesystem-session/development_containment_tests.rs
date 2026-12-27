@@ -446,19 +446,21 @@ fn development_desktop_keeps_shell_modes_and_returns_normal_escape_failure() {
         #[cfg(fs_visible_roles)]
         if result == 0 {
             // No live filesystem loan. Abort once and clear the entire page.
-            trace.borrow_mut().desktop_result = Some((4, 1, 0));
-            let mut work = [0x55; 4096];
-            assert_eq!(r.stream_request(0, &frame, &mut work), Ok(true));
-            assert_eq!(work, [0; 4096]);
-            assert_eq!(word(&trace.borrow().desktop_bytes, 0) as i32, -5);
-            let mut t = trace.borrow_mut();
-            // Native::serial records a zero for each 16-byte chunk of the marker.
-            assert_eq!(t.output.as_slice(), b"AETHER DESKTOP CONSOLE v=1\n");
-            assert_eq!(t.calls.as_slice(), &[0, 0, 0x28018, 0x2801c]);
-            t.output.clear();
-            t.calls.clear();
-            t.desktop_bytes.clear();
-            t.desktop_result = Some((0, 0, 0));
+            for (selector, offset) in [(1, 0), (7, 0), (7, 1)] {
+                trace.borrow_mut().desktop_result = Some((4, selector, offset));
+                let mut work = [0x55; 4096];
+                assert_eq!(r.stream_request(0, &frame, &mut work), Ok(true));
+                assert_eq!(work, [0; 4096]);
+                assert_eq!(word(&trace.borrow().desktop_bytes, 0) as i32, -5);
+                let mut t = trace.borrow_mut();
+                // Native::serial records a zero for each 16-byte chunk of the marker.
+                assert_eq!(t.output.as_slice(), b"AETHER DESKTOP CONSOLE v=1\n");
+                assert_eq!(t.calls.as_slice(), &[0, 0, 0x28018, 0x2801c]);
+                t.output.clear();
+                t.calls.clear();
+                t.desktop_bytes.clear();
+                t.desktop_result = Some((0, 0, 0));
+            }
         }
         assert_eq!(r.stream(0, &frame), Ok(true));
         let reply: [u8; 32] = trace.borrow().desktop_bytes.as_slice().try_into().unwrap();
