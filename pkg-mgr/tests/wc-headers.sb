@@ -1,0 +1,7 @@
+(version 1)
+(allow default)
+(deny network*)
+(deny file-write*)
+(allow file-write* (subpath (param "SOURCE")) (subpath (param "TMP")) (literal "/dev/null") (subpath "/dev/fd"))
+(deny file-read-data (subpath "/Users"))
+(allow file-read-data (subpath (param "SDK")))
