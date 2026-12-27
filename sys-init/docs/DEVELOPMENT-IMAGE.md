@@ -63,6 +63,36 @@ and both later checks. Retain the UART and transport records with the
 export. These checks leave admission, fault and recovery evidence
 separate.
 
+### Pair counts and check refusals
+
+For a separately approved workload, add `--paired-counts` alongside
+the four installed identity pins throughout first, install and cold.
+The selection must match on reopen. First creates two additional
+home files using Zsh builtins. Cold reuses all four without rewriting
+them. Install retains its existing commands. The
+[paired reader](../scripts/paired_counts.py) expects decimal output
+followed by LF and status zero for each count.
+
+| File | Input | wc -l | bytecount --decimal |
+| --- | --- | ---: | ---: |
+| empty | Zero bytes | 0 | 0 |
+| lines | one, LF, two, LF, tail | 2 | 12 |
+| tail | tail without LF | 0 | 4 |
+| lf | 4096 LF bytes | 4096 | 4096 |
+
+First and cold also try wc without a flag, with `-w`, with an operand,
+and via `/home/wc` and `/pkg/../pkg/wc`. Require a shell diagnostic,
+status 126 or 127, no memory admission in that interval and all seven
+cleanup phases for the same child. These UART checks cannot observe
+ticket issuance directly. Keep the separate
+[Owner controls](../../userland/experiments/filesystem-service/development-store.rs).
+
+Compare package_prompt_seconds for each case, including first-boot
+file creation. The fixed inputs total 1885, 1220 and 1535 bytes
+respectively. Each command fits 71 bytes. These sizes establish no
+elapsed-time or guest resource margin. Preserve all existing limits
+and stop on a failed check.
+
 ## Build
 
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)
