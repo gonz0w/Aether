@@ -506,6 +506,10 @@ and clean stop. A real observer still needs independent sources for each.
 Loss shared by the stream and its witnesses can escape detection. These
 tests grant no runtime access and establish no native coverage.
 
+The [host collection design](OPENZFS-MAKE-COLLECTION.md) maps these
+synthetic observations to proposed measurement points, resource ceilings
+and rejection checks. Collection remains disabled.
+
 ## Decision gates
 
 - **Before scheduling**, bind source and observer revisions, OpenZFS pin,
