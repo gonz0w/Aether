@@ -4776,7 +4776,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
         for (0..plan.count) |offset| {
             const slot = if (service_memory) slots.next().? else plan.slotFrom(s.records(), offset, run.first, &batch);
             if (!@import("build_options").native_memory_skip_zero) @memset(&s.backing[slot], 0);
-            for (&s.backing[slot]) |value| if (value != 0) @panic("native runtime backing not zeroed");
+            for (std.mem.bytesAsSlice(u64, &s.backing[slot])) |value| if (value != 0) @panic("native runtime backing not zeroed");
             s.pages[slot] = .{};
         }
         for (tables.entries[0..tables.count]) |entry| {
