@@ -186,6 +186,55 @@ mark worklist and cleared slot reuse. Real stack switching and timing
 require the guest. This subset has no general GOOS, standard library,
 channels, growing stacks or a complete desktop helper.
 
+## FvwmCommand read-only port (#416)
+
+The [host check](fvwmcommand/check.py) builds Desktop's real
+`bin/FvwmPrompt/cmd/fvwmcommand` from
+[1713b24d](https://github.com/gonz0w/aether-desktop/commit/1713b24d9823d2b412b92d6dcb8b96f3977ed19c).
+Supply a local Desktop Git repository containing the commit. The check
+uses its pinned module tree, including vendor, independent of checkout
+changes. Use the Go 1.27.2 archive described below on the development Mac.
+Run from the system root with local Unix sockets available.
+
+```sh
+timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py \
+  "$DESKTOP" .deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+```
+
+The [source patch](fvwmcommand/readonly.patch) preserves the upstream
+GPL-2.0-or-later terms. It restricts the executable to these two forms.
+
+```sh
+FvwmCommand --version
+FvwmCommand -f /tmp/f --request '{"version":1,"id":"one","method":"query","resource":"files"}'
+```
+
+The command selects Desktop's Query instead of Request. Require a matching
+ID even on refusals. The first request sets read-only mode. Only a positive,
+correlated admission releases the files query on the same connection.
+No UID, environment search or arbitrary command selects a service. The
+test links a private temporary host socket in place of the assigned service
+path. The responder checks both frames, denial, fragmented and unrelated
+records, the six-second deadline, wrong and missing IDs, early close,
+exact formatted stdout, status, EOF and fresh invocation. Separately, the
+sys-init socket tests deny the X server access to the live module listener.
+The kernel parser checks the actual 512-byte sys-init argument record and
+rejects truncation. The ordinary 31-byte argument route cannot carry this query.
+
+### Native gap
+
+These are host checks. No native executable is installed or run.
+The pinned SDK rejects `GOOS=aether GOARCH=amd64`. The existing freestanding
+profile supplies its own runtime without the standard library graph for
+JSON, Unix networking, contexts, channels and deadlines. For size comparison
+the check links a stripped cgo-free stock amd64 ELF at 0x201000 and requires
+Aether's application loader to reject it. It measured 3,199,100 bytes and
+851 pages including startup, above 1,572,864 bytes and 384 pages. The
+comparison image lacks mapped TLS and still requires Linux system calls.
+A native runtime and the granted stream adapter must fit before guest review.
+The installed Go probe, graphical launch policy and eleven other planned
+Go programs are unchanged. No evidence for these programs comes from this check.
+
 ## Desktop helper framing
 
 [helper.go](freestanding/helper.go) adapts sendLine and its write-progress

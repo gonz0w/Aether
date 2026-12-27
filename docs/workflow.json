@@ -824,6 +824,16 @@
       "gaps": "No disk enumeration, installation, persistence or general shell integration."
     },
     {
+      "id": "AT-FVWMCOMMAND-HOST",
+      "reference": "userland/experiments/go-runtime/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Run timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py DESKTOP GO_ARCHIVE with the documented pins.",
+      "invariants": "Offline pinned module, private host socket, only version and the exact files query. No native execution or extra grants.",
+      "oracle": "Require read-only admission and correlated replies, exact stdout and status, refusal, timeout, EOF, reinvocation, X11 separation, full packed argv and rejection of the stock comparison ELF.",
+      "gaps": "No Aether Go standard library port, target image admission, guest or other helper qualification."
+    },
+    {
       "id": "AT-GO-GUEST",
       "reference": "userland/experiments/go-runtime/README.md",
       "owner": "Aether-userland",
