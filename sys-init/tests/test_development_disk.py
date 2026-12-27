@@ -24,6 +24,53 @@ def frame(tag, size):
 
 
 class DevelopmentDisk(unittest.TestCase):
+    def test_installed_identity_is_explicit_and_owner_only(self):
+        for role in ('development', 'development-cc'):
+            ordinary = list(owner.owner_rows(role))
+            selected = list(owner.owner_rows(role, installed_identity=True))
+            expected = [(*row[:3], row[3] + ['fs_installed_identity'], row[4])
+                        if row[0] == 'filesystem_readonly' else row for row in ordinary]
+            self.assertEqual(selected, expected)
+            self.assertFalse(any('fs_installed_identity' in row[3] for row in ordinary))
+        for role in set(owner.CODE_LIMITS) - {'development', 'development-cc'}:
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                list(owner.owner_rows(role, installed_identity=True))
+        with self.assertRaisesRegex(ValueError, 'identity'):
+            list(owner.owner_rows('development', installed=True, installed_identity=True))
+
+    def test_identity_selection_excludes_other_profiles(self):
+        builder = importlib.import_module('build-development')
+        for module, argv in (
+            (builder, ['work', '--tools-lock', 'lock', '--base', 'base', '--sources', 'src', '--with-cc']),
+            (owner, ['development-cc', '--work', 'work', '--rustc', 'rustc']),
+            (owner, ['development', '--work', 'work', '--rustc', 'rustc', '--engine-loss']),
+        ):
+            with patch.object(sys, 'argv', ['builder', '--installed-identity', *argv]), \
+                    patch('sys.stderr') as err, self.assertRaises(SystemExit) as result:
+                module.main()
+            self.assertEqual(result.exception.code, 2)
+            self.assertIn('requires the base', str(err.write.call_args))
+
+    def test_base_builder_forwards_identity_only_to_owner(self):
+        import json
+        builder = importlib.import_module('build-development')
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            lock = base / 'tools.json'
+            names = ('rustc', 'lld', 'objcopy', 'tic', 'zig', 'objdump')
+            lock.write_text(json.dumps({'tools': {n: {'path': str(base / n), 'sha256': 'x'}
+                                                   for n in names}}))
+            for enabled in (False, True):
+                flag = '--installed-identity'
+                argv = ['builder', str(base / str(enabled)), '--tools-lock', str(lock),
+                        '--sources', str(base), '--base', str(base)]
+                with patch.object(sys, 'argv', argv + ([flag] if enabled else [])), \
+                        patch.object(builder.image, 'identity', return_value='x'), \
+                        patch.object(builder.subprocess, 'run') as calls, patch.object(builder, 'assemble'):
+                    builder.main()
+                selected = [call.args[0][2].name for call in calls.call_args_list if flag in call.args[0]]
+                self.assertEqual(selected, ['build-r1-zsh-owner.py'] if enabled else [])
+
     def test_three_rows_in_separate_envelope(self):
         three = frame(b'AEDEV001', 1286) + frame(b'AEDEVWC1', 666) + frame(b'AEDEVGC1', 18652)
         four = three + frame(b'AEDEVMA1', 35151)

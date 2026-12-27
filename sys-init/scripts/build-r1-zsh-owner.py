@@ -121,13 +121,15 @@ def extract_rx(raw, limit):
     return raw[offset:offset + size]
 
 
-def owner_rows(role, *, installed=False, visible=False):
+def owner_rows(role, *, installed=False, visible=False, installed_identity=False):
     """One closed role selects existing crates; hash has its own Runtime body."""
     profiles = json.loads((HERE / 'r1-zsh-owner-profiles.json').read_text())
     shared = {row[0]: row for row in profiles['shared']}
     package = role.startswith('package-')
     mawk_leaf = role.startswith('mawk-')
     development = role in DEVELOPMENT
+    if installed_identity and (role not in ('development', 'development-cc') or installed or visible):
+        raise ValueError('installed identity requires a development Owner')
     if installed and role != 'development':
         raise ValueError('Installed Owner requires the interactive development service')
     import_role = development or role in (*package_import.ROLES, IMPORT_HOST_ROLE)
@@ -198,6 +200,8 @@ def owner_rows(role, *, installed=False, visible=False):
                 cfg.extend(('native_tty_mode_probe','native_tty_signal_probe','native_tty_canonical_probe'))
         if visible and name in ('filesystem_client', 'filesystem_readonly', 'native_app_runtime'):
             cfg.append('fs_visible_roles')
+        if installed_identity and name == 'filesystem_readonly':
+            cfg.append('fs_installed_identity')
         yield name, source, edition, cfg, dependencies
 
 
@@ -223,6 +227,10 @@ def build(args, *, installed=None):
         raise ValueError('engine restart requires the base development test image')
     if loss and (args.role != 'development' or installed is not None):
         raise ValueError('engine loss requires the base development test image')
+    identity = getattr(args, 'installed_identity', False)
+    if identity and (args.role != 'development' or installed is not None or loss or restart
+                     or configured or terminal or desktop or candidate):
+        raise ValueError('installed identity requires the base development Owner')
     inputs = load_inputs(args)
     removal = removal_input(args)
     rustc, linker = (tool.resolve(strict=True) for tool in (args.rustc, args.linker))
@@ -327,7 +335,9 @@ def build(args, *, installed=None):
     elif hash_leaf:
         environment.update(AETHER_PACKAGE_HASH_DIRNAME_BYTES=str(inputs['dirname'].stat().st_size),
                            AETHER_PACKAGE_HASH_SHA256SUM_BYTES=str(inputs['sha256sum'].stat().st_size))
-    for name, source, edition, cfg, dependencies in owner_rows(args.role, installed=installed is not None, visible=getattr(args, 'visible_roles', False)):
+    for name, source, edition, cfg, dependencies in owner_rows(
+            args.role, installed=installed is not None, visible=getattr(args, 'visible_roles', False),
+            installed_identity=identity):
         output = work / (f'lib{name}.rlib' if name else 'owner.elf')
         argv = [str(rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '--target=x86_64-unknown-none', '-Cpanic=abort', '-Crelocation-model=static',
@@ -414,6 +424,8 @@ pub static LAYOUT: [u64; 2] =
     result = dict(role=args.role, owner_bytes=len(image), owner_sha256=digest(image),
                   runtime_bytes=runtime, runtime_alignment=alignment,
                   stack_bytes=stack['entry_stack_bytes'])
+    if identity:
+        result['installed_identity'] = True
     if hash_leaf:
         result.update(inputs={name: dict(path=str(path), bytes=path.stat().st_size,
                                         sha256=digest(path.read_bytes())) for name, path in inputs.items()},
@@ -540,7 +552,8 @@ def check_hash_runtime(args):
         environment['AETHER_FIRST_BOOT_FILE'] = str(args.installed_settings.resolve(strict=True))
         environment['AETHER_INSTALLED_LAUNCH'] = str(work / 'launch.bin')
     rows = list(owner_rows('import' if args.role == IMPORT_HOST_ROLE else args.role,
-                           installed=args.installed_settings is not None, visible=args.visible_roles))
+                           installed=args.installed_settings is not None, visible=args.visible_roles,
+                           installed_identity=args.installed_identity))
     for name, source, edition, cfg, dependencies in rows:
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
@@ -708,6 +721,8 @@ def main():
     trial = parser.add_mutually_exclusive_group()
     parser.add_argument('--serial-boot', action='store_true',
                         help='use the configured serial development lifecycle')
+    parser.add_argument('--installed-identity', action='store_true',
+                        help='report installed record sizes and digests during base development verification')
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
@@ -733,6 +748,11 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.installed_identity:
+            expected = 'development-cc' if args.runtime_host_tests else 'development'
+            if (args.role != expected or args.host_tests or args.installed_settings or args.with_terminal
+                    or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
+                parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
         if args.visible_roles and (not args.with_desktop or args.installed_settings):
             parser.error('--visible-roles requires the base --with-desktop profile')
         if args.with_desktop and (args.role != 'development' or not args.with_terminal or args.serial_boot):

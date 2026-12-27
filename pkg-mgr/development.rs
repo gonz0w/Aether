@@ -120,9 +120,9 @@ unsafe extern "C" {
     fn aether_query_sha256_update(state: *mut DigestState, input: *const u8, n: usize);
     fn aether_query_sha256_final(state: *mut DigestState, out: *mut [u8; 32]);
 }
-#[cfg(any(fs_development_disk, fs_development_cc))]
+#[cfg(any(fs_development_disk, fs_development_cc, fs_installed_identity))]
 struct Sha256(DigestState);
-#[cfg(any(fs_development_disk, fs_development_cc))]
+#[cfg(any(fs_development_disk, fs_development_cc, fs_installed_identity))]
 impl Sha256 {
     fn new() -> Self {
         let mut state = DigestState([0; 16]);
@@ -525,6 +525,21 @@ impl<T: Channel> Source<T> {
         package: Package,
         copy_image: bool,
     ) -> Result<(), Error> {
+        self.read_package(
+            name,
+            package,
+            copy_image,
+            #[cfg(fs_installed_identity)]
+            None,
+        )
+    }
+    fn read_package(
+        &mut self,
+        name: &[u8],
+        package: Package,
+        copy_image: bool,
+        #[cfg(fs_installed_identity)] mut identity: Option<&mut Sha256>,
+    ) -> Result<(), Error> {
         #[cfg(fs_development_choices)]
         if package == Package::Make {
             self.make_verified = None;
@@ -564,6 +579,10 @@ impl<T: Channel> Source<T> {
                 #[cfg(not(fs_development_disk))]
                 if installed[start..start + count] != self.workspace[..count] {
                     return Err(Error::Remote(-8));
+                }
+                #[cfg(fs_installed_identity)]
+                if let Some(hash) = identity.as_mut() {
+                    hash.update(&self.workspace[..count]);
                 }
                 let n = image_len.saturating_sub(start).min(count);
                 if copy_image && n > 0 {
@@ -691,6 +710,16 @@ impl<T: Channel> Source<T> {
     }
     pub(super) fn verify(&mut self, package: Package) -> Result<(), Error> {
         self.load_package(package.names().0, package, false)
+    }
+    #[cfg(fs_installed_identity)]
+    pub(super) fn installed_identity(
+        &mut self,
+        package: Package,
+    ) -> Result<(usize, [u8; 32]), Error> {
+        let mut hash = Sha256::new();
+        // read_package requires the complete comparison and successful close.
+        self.read_package(package.names().0, package, false, Some(&mut hash))?;
+        Ok((self.payload.installed_len(package), hash.finish()))
     }
     pub(super) fn begin_install(&mut self, package: Package) -> Result<(), Error> {
         #[cfg(fs_development_disk)]
