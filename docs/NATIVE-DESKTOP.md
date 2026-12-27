@@ -873,13 +873,26 @@ the headless session, personal VM pins and launch ABI unchanged.
 
 #### Personal Slate selection
 
-Use [Desktop #642](https://github.com/gonz0w/aether-desktop/pull/642)
+Build [Desktop commit d6843ed9](https://github.com/gonz0w/aether-desktop/commit/d6843ed9c6efc616ec6254c58730b811e4f555b0)
 with `--personal-config` in addition to the two manager flags above.
-Keep the Origins Slate selection and launch record. Use
+Its tree is `60d96cbee8bef00c70702a93b1ba11d8d57d9939`. Build the
+manager and FvwmMFL together and refresh the notices from that source.
+Keep the Origins Slate selection and launch record. For this offline
+candidate use `pkg-mgr/fixtures/desktop-development/installed-visible-personal-r1.json`
+and the following SHA-256 pins throughout the bundle, stage and
+supervisor checks.
+
+- Origins manifest: `04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98`
+- Aether payload receipt: `08e96a6ab83833f34984f666015b3754d58133201e5628f920d41c6ffddc19d2`
+
+The earlier [Desktop #642](https://github.com/gonz0w/aether-desktop/pull/642)
+personal selection remains available for replay with
 `pkg-mgr/fixtures/desktop-development/installed-visible-personal.json`
-with SHA-256
-`bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50`
-throughout. Only this receipt enables the personal manager protocol.
+and receipt SHA-256
+`bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50`.
+Both receipts enable the personal manager protocol with the same Origins
+manifest. The new candidate is a private staged package for review. It
+still requires the reviewed guest checks above.
 The serial owner uses LLVM machine outlining for the visible base
 desktop to retain the 132 KiB code limit and static stack check.
 
