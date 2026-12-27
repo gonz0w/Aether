@@ -206,11 +206,13 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     if installed:
         profile = (*profile, 'fs_installed_root')
     if visible_manifest is not None:
-        if not development or development_make or installed or visible_manifest.stat().st_size != 352:
-            raise ValueError('visible roles require the base development provider and six pins')
+        if (not development or development_make and not (development_cc and interactive)
+                or installed or visible_manifest.stat().st_size != 352):
+            raise ValueError('visible roles require base or interactive compiler development and six pins')
         profile = (*profile, 'fs_visible_roles')
     if interactive:
-        if not development or visible_manifest is None or development_make or installed:
+        if (not development or visible_manifest is None
+                or development_make and not development_cc or installed):
             raise ValueError('interactive lifetime requires the visible development profile')
         profile = (*profile, 'fs_interactive')
     if (package is None) != (package_elf is None):

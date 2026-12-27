@@ -229,7 +229,7 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
     }
     #[cfg(fs_development_cc)]
     if matches!(path, b"/bin/cc" | b"/bin/run") {
-        if a.args[0] != path {
+        if a.args[0] != path || (cfg!(fs_development_desktop) && a.argc != 1) {
             return Err(Error::Remote(-13));
         }
         if path == b"/bin/cc" {
@@ -1396,6 +1396,10 @@ impl<T: Channel> Files<T> {
                         .source
                         .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
                 } else {
+                    // Desktop uses only the checked inherited home file.
+                    if cfg!(fs_development_desktop) {
+                        return Err(Error::Remote(-13));
+                    }
                     let program = a.args[program_index];
                     if let Some(name) = program.strip_prefix(b"@") {
                         self.descriptions.source.runner_local(name)?

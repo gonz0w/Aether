@@ -120,8 +120,9 @@ def build(args):
     visible = getattr(args, 'visible_root', None)
     package_pins = getattr(args, 'package_pins', None)
     need((visible is None) == (package_pins is None) and
-         (visible is None or args.role == 'development'),
-         'visible selection requires development, a staged root and both pins')
+         (visible is None or args.role == 'development' or
+          args.role == 'development-cc' and getattr(args, 'interactive', False)),
+         'visible selection requires base or interactive compiler development, a staged root and both pins')
     if visible is not None:
         role_bytes, tree_sha = visible_inputs(visible, package_pins)
     need(not getattr(args, 'interactive', False) or visible is not None, 'interactive requires visible development inputs')

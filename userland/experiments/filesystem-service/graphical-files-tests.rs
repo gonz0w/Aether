@@ -42,12 +42,34 @@ fn graphical_shells_start_empty_and_settle_independently() {
         wc_installed: &[],
         tools_image: &[],
         tools_installed: &[],
+        #[cfg(fs_development_cc)]
+        runner_image: b"runner",
+        #[cfg(fs_development_cc)]
+        runner_slot: 0,
+        #[cfg(fs_development_cc)]
+        runner_delta: 0,
+        #[cfg(fs_development_cc)]
+        puff_sources: &[],
+        #[cfg(fs_development_cc)]
+        zlib_sources: &[],
+        #[cfg(fs_development_make)]
+        make_image: b"make",
+        #[cfg(fs_development_make)]
+        make_installed: b"make",
     };
     let mut slot = Box::new(MaybeUninit::<Files<Wire>>::uninit());
     Files::connect_in_place(&mut slot, Wire(queue), 1, payload).unwrap();
     // SAFETY: connect_in_place initialized every field in the final allocation.
     let mut files = unsafe { slot.assume_init() };
     files.descriptions.source.ready = true;
+    let source = &mut files.descriptions.source;
+    for (name, output) in [("0", "0"), ("130", "130"), ("1", "1"), ("2", "2")] {
+        let path = std::format!("/dev/desktop-result/{name}");
+        let node = source.resolve(source::PM, path.as_bytes()).unwrap();
+        let metadata = source.metadata(node);
+        assert_eq!(u64::from_le_bytes(metadata[8..16].try_into().unwrap()), 0o100400);
+        assert_eq!(u64::from_le_bytes(metadata[..8].try_into().unwrap()), output.len() as u64 + 1);
+    }
     files.admit_root(binding(1)).unwrap();
     files.cwd[0] = 9;
     files.admit_graphical_shell(binding(2)).unwrap();

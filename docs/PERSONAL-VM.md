@@ -58,7 +58,7 @@ kit="$HOME/aether-kit"
 pin=$(python3 -B scripts/personal_vm.py prepare "$kit" \
   --seed "$inputs/seed.bin" --system "$inputs/system.bin" \
   --peer "$inputs/owner.bin" --fixture "$inputs/testpool_zstd.tar.gz" \
-  --sha256 b604735400d4b7b9d653f8b64ba32cb1fbd7c4802f7ba5e675f4b59b922ff99f) &&
+  --sha256 762617ef2426396b858166747084bae4506a53c2cf0bb9aac0da705148b47652) &&
 python3 -B scripts/personal_vm.py create "$HOME/aether-personal" \
   --kit "$kit" --sha256 "$pin"
 ```
@@ -84,10 +84,38 @@ Check the working directory in both prompts. In a graphical terminal run
 `/pkg/bytecount --decimal<log`. Expect 12 including the newline.
 Return to serial, run `exit 0`, wait for clean stop and reopen. Run
 `pkg verify` and `cat log` before starting `desktop` again. Check both
-prompts and repeat the count. The desktop uses the base development
-owner. The [separate compiler image](../sys-init/docs/DEVELOPMENT-IMAGE.md#offline-compiler-check)
-cannot be selected together with this owner. Building a new local program
-on this same image is still open under #453.
+prompts and repeat the count.
+
+## Edit and run a C program
+
+Use the compiler input set below when creating a new VM. Earlier base
+disks keep their original boot images. In a graphical Zsh terminal, use
+fresh names for both files. The first redirection replaces any existing
+`m.c`. Append the remaining lines and inspect the saved source.
+
+```sh
+print 'int puts(char*);'>m.c
+print 'int main(){'>>m.c
+print 'puts("COK");'>>m.c
+print 'return 6;}'>>m.c
+cat m.c
+/bin/cc < m.c > new
+print $?
+```
+
+Wait for status 0 before continuing. The compiler writes a binary
+record to `new`. Run it through the checked runner.
+
+```sh
+/bin/run < new
+print $?
+```
+
+Expect `COK` followed by status 6. The program deliberately returns 6.
+Use one command at a time across the two windows. Both tools require
+redirected home-file input. Pipes, terminal input and named compiler
+or runner grants are excluded. This is the freestanding C subset
+described in the [compiler guide](../sys-init/docs/DEVELOPMENT-IMAGE.md#offline-compiler-check).
 
 ## Recovery and limits
 
@@ -119,7 +147,7 @@ The trusted inputs have these SHA-256 identities.
 | Name | Source | SHA-256 |
 | --- | --- | --- |
 | seed.bin | Installed package writer with its seed supervisor | `983b4133950cfc35ccbe02327a54e990f857591bfbf140310738610b2c6ed4b9` |
-| system.bin | Packed development envelope with serial owner and engine | `10d1c8b910e8d75ffb5d22f37e1290adb370a9047a838016d032fe18de6c5e96` |
+| system.bin | AENFS018 interactive compiler envelope with serial owner and engine | `5b56b188875354bc2cb3db71fb8912cbdccb9706b5c1685685ba2f6df8d91483` |
 | owner.bin | Measured visible graphical supervisor | `5981414b98c9cc88988fe1731f749032eb7a56a200f74749ed641a45400d95e2` |
 | testpool_zstd.tar.gz | OpenZFS 71a9f957 compression fixture | `b5a4609e8b3575ca6ab9b7ed3b5db3b2967ca2f026df8b3ece901a6cfa513bcc` |
 
@@ -129,8 +157,14 @@ independent fixed pin. Only the personal kernel enables the private QEMU
 debug port at 0x505. It writes byte 0x53 after all existing halt checks.
 No task gets an I/O grant.
 
-Run `python3 -B tests/test_personal_vm.py` for host controls. A reviewed
-native check uses a fresh target, one seed and two bounded operator boots
+Run `python3 -B tests/test_personal_vm.py` for host controls. The persistence
+check uses a fresh target, one seed and two bounded operator boots
 (1500/360/360 seconds). Verify local VNC framebuffer access, serial and
 graphical commands, both prompts, same-disk handoff and clean stop on
 each boot. Stop at first failure. The operator path has no idle limit.
+
+
+For the compiler check, use one reviewed offline creation and one open
+(1500/360 seconds). Verify rendered source, compiler status, program output
+and status, both child reclaims, a command in the other window, Ctrl+]
+recovery to the original serial shell and a clean export.

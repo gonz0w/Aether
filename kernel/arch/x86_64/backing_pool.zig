@@ -55,6 +55,15 @@ pub const Partition = struct {
         else
             .{ .first = original.first + extra, .count = original.count };
     }
+    // The compiler uses only the remaining tail of the existing visible pool.
+    // Actual code, reference and cache mappings are checked against this count.
+    pub fn visibleDevelopmentCc(owner: usize, owners: usize) geometry.Error!Partition {
+        const roles = @import("native_import_roles.zig");
+        const selected = try visibleSerial(owner, owners);
+        if (owner != roles.owner_slot) return selected;
+        const available = geometry.visible_bytes / geometry.page - selected.first;
+        return .{ .first = selected.first, .count = @min(available, roles.cc_owner_pages) };
+    }
     pub fn filesystemDevelopmentMake(owner: usize, owners: usize) geometry.Error!Partition {
         const roles = @import("native_import_roles.zig");
         if (owners != roles.domain_count) return error.Invalid;
@@ -303,4 +312,27 @@ test "visible serial partitions have exclusive aliases through the owner tail" {
     }
     try std.testing.expectEqual(176, plan.page_count - next);
     try std.testing.expectError(error.Invalid, plan.frame(plan.page_count));
+}
+
+test "visible compiler owner consumes only the existing pool tail" {
+    const roles = @import("native_import_roles.zig");
+    const plan = try geometry.Plan.visible(0x200000, 0xffff800000200000);
+    try std.testing.expectError(error.Invalid, Partition.visibleDevelopmentCc(roles.domain_count, roles.domain_count));
+    var next: usize = 0;
+    for (0..roles.domain_count) |slot| {
+        const selected = try Partition.visibleDevelopmentCc(slot, roles.domain_count);
+        try std.testing.expectEqual(next, selected.first);
+        try std.testing.expectEqual(geometry.base + next * geometry.page, selected.alias());
+        _ = try selected.frame(plan, selected.count - 1);
+        try std.testing.expectError(error.Invalid, selected.frame(plan, selected.count));
+        if (slot != roles.owner_slot)
+            try std.testing.expectEqualDeep(try Partition.visibleSerial(slot, roles.domain_count), selected)
+        else {
+            try std.testing.expectEqual(@as(usize, 384), selected.count);
+            try std.testing.expect(selected.count < roles.cc_owner_pages);
+        }
+        next += selected.count;
+    }
+    try std.testing.expectEqual(plan.page_count, next);
+    try std.testing.expectError(error.Invalid, plan.frame(next));
 }

@@ -15,6 +15,21 @@ LAUNCH = '0000000000000000 T main\n0000000000000010 T aether_fs_home_launch_serv
 
 
 class NativeBuildContract(unittest.TestCase):
+    def test_visible_compiler_requires_interactive_and_rejects_other_make_profiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / 'visible-roles.bin'
+            manifest.write_bytes(bytes(352))
+            process = mock.Mock()
+            for options in (
+                    dict(development_make=True),
+                    dict(development_make=True, development_cc=True),
+                    dict(development_make=True, development_disk=True, interactive=True)):
+                with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'visible roles require'):
+                    builder['build'](Path(directory), process, {}, 0, {}, development=True,
+                                     visible_manifest=manifest, **options)
+            process.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [manifest])
+
     def test_installed_root_excludes_make_before_build(self):
         with tempfile.TemporaryDirectory() as directory:
             process = mock.Mock()

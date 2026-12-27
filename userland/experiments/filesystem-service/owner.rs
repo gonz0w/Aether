@@ -2,8 +2,9 @@
 //! Private userland filesystem policy, derived from the pinned readonly owner.
 //! No native bridge or client wire is selected by this module.
 #![no_std]
-#[cfg(all(fs_visible_roles, any(not(all(fs_development, fs_home_wire)), fs_installed_root, fs_development_make)))]
-compile_error!("visible roles require the base AF09 development provider");
+#[cfg(all(fs_visible_roles, any(not(all(fs_development, fs_home_wire)), fs_installed_root,
+    all(fs_development_make, not(all(fs_development_cc, fs_interactive))))))]
+compile_error!("visible roles require base or interactive compiler AF09 development");
 #[cfg(fs_visible_roles)]
 #[path = "visible-roles.rs"]
 mod visible_roles;

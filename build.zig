@@ -84,13 +84,13 @@ pub fn build(b: *std.Build) void {
     if (development_terminal and (!live or !native_fs_session or !native_fs_application_profile or installed != null or (development_make and !development_cc) or development_disk or choice_encoded != null or development_restart or release_artifact))
         @panic("foreground terminal requires the private base or compiler development profile");
     options.addOption(bool, "native_development_terminal", development_terminal);
-    const visible_owner = b.option([]const u8, "native-visible-owner", "Private measured graphical supervisor for the base development terminal");
-    if (visible_owner != null and (!development_terminal or !live or native_c_image == null or smp or
-        installed != null or development_make or development_disk or development_cc or
-        choice_encoded != null or development_restart or af09_diagnostic or release_artifact))
-        @panic("visible supervisor requires the private base development terminal");
-    options.addOption(bool, "native_visible_host", visible_owner != null);
     const interactive = b.option(bool, "native-interactive", "Private visible owner with phase deadlines and local rescue") orelse false;
+    const visible_owner = b.option([]const u8, "native-visible-owner", "Private measured graphical supervisor for the base or interactive compiler terminal");
+    if (visible_owner != null and (!development_terminal or !live or native_c_image == null or smp or
+        installed != null or (development_make and !(development_cc and interactive)) or development_disk or
+        (development_cc and !interactive) or choice_encoded != null or development_restart or af09_diagnostic or release_artifact))
+        @panic("visible supervisor requires the private base or interactive compiler development terminal");
+    options.addOption(bool, "native_visible_host", visible_owner != null);
     const rescue_probe = b.option(bool, "native-interactive-rescue-probe", "Test loss of seat and both terminal masters on relaunch") orelse false;
     if (interactive and visible_owner == null) @panic("interactive lifetime requires the visible owner");
     if (rescue_probe and !interactive) @panic("rescue probe requires the interactive profile");
