@@ -871,3 +871,204 @@ fn reject_broken_pool_queue() {
         }
     }
 }
+
+// Offline only. The expected keys and slot 5 observations must come from
+// outside the report. No success for an incomplete session.
+#[derive(Clone, Copy)]
+struct BootEvidence {
+    key: Key,
+    start: u64,
+    end: u64,
+    counts: [u64; 3],
+    complete: bool,
+}
+
+fn whole_boot(
+    profile: development_space::Profile,
+    expected: &[BootEvidence; 4],
+    bytes: &[u8],
+) -> Option<[Io; 4]> {
+    let records: &[u8; 320] = bytes.try_into().ok()?;
+    let tag = match profile {
+        development_space::Profile::Fixed => 16,
+        development_space::Profile::Choices => 19,
+    };
+    let mut totals = [Io::default(); 4];
+    for (i, row) in records.chunks_exact(80).enumerate() {
+        let evidence = expected[i];
+        let key = evidence.key;
+        if !evidence.complete
+            || evidence.start != 0
+            || key.boot != i as u8 + 1
+            || key.session != expected[0].key.session
+            || key.operation != expected[0].key.operation
+            || &row[..4] != b"AIO1"
+            || row[4..8] != [tag, key.boot, 5, 0]
+        {
+            return None;
+        }
+        let mut words = row[8..].chunks_exact(8);
+        for id in [key.session, key.generation, key.operation] {
+            if id == 0 || id == u64::MAX || words.next()? != id.to_le_bytes() {
+                return None;
+            }
+        }
+        // Compare both halves independently, including every kind. Equal
+        // submitted and completed totals alone could hide a missing pair.
+        for count in evidence.counts.into_iter().chain(evidence.counts) {
+            if words.next()? != count.to_le_bytes() {
+                return None;
+            }
+        }
+        let [reads, writes, flushes] = evidence.counts;
+        let sectors = reads.checked_add(writes)?;
+        let requests = sectors.checked_add(flushes)?;
+        if requests == 0 || requests == u64::MAX || requests != evidence.end {
+            return None;
+        }
+        sectors.checked_mul(512)?;
+        totals[i] = Io {
+            reads,
+            read_bytes: reads * 512,
+            writes,
+            write_bytes: writes * 512,
+            flushes,
+        };
+    }
+    Some(totals)
+}
+
+// A separate synthetic device observer supplies whole-boot boundaries. The
+// wire fixture below uses the existing phase model instead of these totals.
+fn boot_fixture(profile: development_space::Profile, size: u64) -> ([BootEvidence; 4], [u8; 320]) {
+    let (keys, samples) = fixture(profile, size);
+    let report = measure(samples.into_iter(), keys, size, 6).unwrap();
+    let mut install = report.pool;
+    install.add(report.late).unwrap();
+    let writes = size.div_ceil(4096);
+    let expected = [
+        [12, 3, 1],
+        [21, 6, 2],
+        [5, 16 * (writes + 2) + 1, writes + 2],
+        [5 + 8 * writes, 1, 0],
+    ];
+    let observed = [
+        [12, 3, 1],
+        [21, 6, 2],
+        [5 + install.reads, install.writes, install.flushes],
+        [
+            5 + report.cold.reads,
+            report.cold.writes,
+            report.cold.flushes,
+        ],
+    ];
+    let mut bytes = [0; 320];
+    let boots = std::array::from_fn(|i| {
+        let key = match i {
+            0 | 1 => Key {
+                boot: i as u8 + 1,
+                generation: i as u64 + 5,
+                ..keys[0]
+            },
+            _ => keys[i - 2],
+        };
+        let row = &mut bytes[i * 80..][..80];
+        row[..4].copy_from_slice(b"AIO1");
+        row[4..8].copy_from_slice(&[if size == 333141 { 16 } else { 19 }, key.boot, 5, 0]);
+        let words = [key.session, key.generation, key.operation];
+        for (dst, word) in row[8..]
+            .chunks_exact_mut(8)
+            .zip(words.into_iter().chain(observed[i]).chain(observed[i]))
+        {
+            dst.copy_from_slice(&word.to_le_bytes());
+        }
+        BootEvidence {
+            key,
+            start: 0,
+            end: expected[i].iter().sum(),
+            counts: expected[i],
+            complete: true,
+        }
+    });
+    (boots, bytes)
+}
+
+#[test]
+fn whole_boot_requires_exact_order_identity_and_length() {
+    for (profile, size) in PROFILES {
+        let (boots, bytes) = boot_fixture(profile, size);
+        let totals = whole_boot(profile, &boots, &bytes).unwrap();
+        assert_eq!(totals[2].read_bytes, 5 * 512);
+        assert_eq!(totals[3].read_bytes, size.div_ceil(4096) * 4096 + 5 * 512);
+        let other = PROFILES.iter().find(|(_, n)| *n != size).unwrap().0;
+        assert!(whole_boot(other, &boots, &bytes).is_none());
+        // Even a matching record cannot repair inconsistent external keys.
+        for (offset, value) in [(8, 99u64), (16, 0), (16, u64::MAX), (24, 99)] {
+            let mut altered = boots;
+            let mut data = bytes;
+            let key = &mut altered[1].key;
+            match offset {
+                8 => key.session = value,
+                16 => key.generation = value,
+                _ => key.operation = value,
+            }
+            data[80 + offset..88 + offset].copy_from_slice(&value.to_le_bytes());
+            assert!(whole_boot(profile, &altered, &data).is_none());
+        }
+        for n in 0..bytes.len() {
+            assert!(whole_boot(profile, &boots, &bytes[..n]).is_none());
+            let mut changed = bytes;
+            changed[n] ^= 1;
+            assert!(whole_boot(profile, &boots, &changed).is_none(), "byte {n}");
+        }
+        let mut extra = bytes.to_vec();
+        extra.push(0);
+        assert!(whole_boot(profile, &boots, &extra).is_none());
+        for i in 0..4 {
+            let mut replay = bytes;
+            replay.copy_within(i * 80..i * 80 + 80, ((i + 1) % 4) * 80);
+            assert!(whole_boot(profile, &boots, &replay).is_none());
+            let mut missing = boots;
+            missing[i].complete = false;
+            assert!(whole_boot(profile, &missing, &bytes).is_none());
+            let mut gap = boots;
+            gap[i].end += 1;
+            assert!(whole_boot(profile, &gap, &bytes).is_none());
+            gap[i].start = 1;
+            gap[i].end -= 1;
+            assert!(whole_boot(profile, &gap, &bytes).is_none());
+        }
+    }
+}
+
+#[test]
+fn whole_boot_rejects_balanced_loss_and_unrepresentable_totals() {
+    for (profile, size) in PROFILES {
+        let (boots, bytes) = boot_fixture(profile, size);
+        let mut lost = bytes;
+        // Remove the same boot 3 read from submissions and completions.
+        lost[2 * 80 + 32] -= 1;
+        lost[2 * 80 + 56] -= 1;
+        assert!(whole_boot(profile, &boots, &lost).is_none());
+        let max = u64::MAX;
+        for counts in [
+            [0, 0, 0],
+            [max, 1, 0],
+            [max / 512, 1, 0],
+            [1, 0, max - 1],
+            [1, 0, max],
+        ] {
+            let mut altered = boots;
+            altered[0].counts = counts;
+            altered[0].end = counts.into_iter().fold(0u64, u64::saturating_add);
+            let mut data = bytes;
+            for (dst, n) in data[32..80]
+                .chunks_exact_mut(8)
+                .zip(counts.into_iter().cycle())
+            {
+                dst.copy_from_slice(&n.to_le_bytes());
+            }
+            assert!(whole_boot(profile, &altered, &data).is_none());
+        }
+    }
+}

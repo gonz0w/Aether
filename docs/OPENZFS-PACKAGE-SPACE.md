@@ -149,8 +149,9 @@ rustc +1.98.0 --edition=2024 --test -Dwarnings tests/package_reservation.rs \
 "$scratch/cases" --test-threads=1
 ```
 
-Expect twelve passing tests. Five cover the reservation model and seven
-cover [offline measurements](OPENZFS-MAKE-TRIAL.md#offline-measurements).
+Expect 14 passing tests. Five cover the reservation model, seven cover
+[offline measurements](OPENZFS-MAKE-TRIAL.md#offline-measurements) and
+two check the [whole-boot report](OPENZFS-MAKE-TRIAL.md#whole-boot-report).
 The recovery loop examines 85 fixed and 89
 configurable states from admission through rename. At each boundary it
 drops the writer, checks that uncertain settlement blocks work, confirms
