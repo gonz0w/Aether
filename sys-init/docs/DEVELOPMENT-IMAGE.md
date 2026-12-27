@@ -40,6 +40,29 @@ cold reopen without reimport. Compare each result with its own
 independently recorded package identity. The switch grants no new
 access or execution permission. Host tests cannot qualify guest storage.
 
+### Select the host reader
+
+For a separately authorized run, add
+`--installed-identity ISO ENVELOPE OWNER REFERENCE` to the launcher
+for each of `first`, `install` and `cold`. Supply four lowercase
+SHA-256 digests in that order from one independently reviewed build
+of the unconfigured base image. Use the ISO, envelope.bin, instrumented
+owner.bin and boot-data.bin. Keep the pins outside the capture directory.
+The reader trusts that build association. It checks the ISO and envelope
+separately and reads the Owner and package reference from the envelope.
+It does not extract the envelope from the ISO. Leave the option off for
+the separate blank check and all ordinary sessions.
+
+The first script adds `pkg verify` with status label PREVERIFY just
+after bytecount import. Each session checks VERIFY and WCVERIFY in
+their own prompt intervals against the concatenated six members of
+each reference frame, excluding its header. The launcher records the
+four pins in installed_identity and requires the same selection on
+reopen. Read package_prompt_seconds for the extra first-boot interval
+and both later checks. Retain the UART and transport records with the
+export. These checks leave admission, fault and recovery evidence
+separate.
+
 ## Build
 
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)

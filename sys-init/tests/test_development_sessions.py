@@ -338,14 +338,17 @@ class BytecountTimingTests(unittest.TestCase):
 
 
 class PackageTimingTests(unittest.TestCase):
-    def session(self, inputs):
+    def session(self, inputs, identities=None):
         outputs = {
             b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14',
             b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14',
             b'SOURCES': b'2', b'LINES': b'2', b'EMPTY': b'0', b'RUN': b'6',
         }
         outputs[b'LIST'] = b'bytecount 0.1\nwc 0.8.14'
-        if inputs != development.FIRST:
+        if identities:
+            outputs.update(identities)
+            outputs[b'PREVERIFY'] = identities[b'VERIFY']
+        if inputs != development.FIRST and b'PREVERIFY' not in b''.join(inputs):
             outputs[b'LIST'] += b'\ntoybox-dev 0.8.14'
         raw, stages, times = bytearray(), [], []
         for i, command in enumerate(inputs):
@@ -376,6 +379,81 @@ class PackageTimingTests(unittest.TestCase):
                               if cmd.endswith(b'print "' + label.encode() + b' $?"\r')]
                     self.assertEqual(timing[label], 2 * index + 1)
                 self.assertEqual(timing['exit_to_stop'], 0.75)
+
+    def test_identity_selection_before_session(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            args = SimpleNamespace(session=root / 'session', installed_identity=['0' * 64] * 4)
+            for mode, configured, role in (('manual', None, 'development'), ('first', 0, 'development'),
+                                           ('cold', None, 'development-make'), ('failure', None, 'development')):
+                args.check = mode
+                with self.assertRaisesRegex(ValueError, 'unconfigured base'):
+                    development.run_selected(args, root, {}, configured, role)
+            self.assertFalse(args.session.exists())
+
+    def test_identity_export_chain(self):
+        identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
+                      b'WCVERIFY': b'verified wc 0.8.14 bytes=12 sha256=' + b'b' * 64}
+
+        def simulate(argv, *, inputs, prompt_times, **options):
+            raw, _, stages, times, elapsed = self.session(inputs, identities)
+            prompt_times.extend(times)
+            return raw, dict(input_stages=stages, elapsed_seconds=elapsed)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            fake = root / 'file'
+            fake.write_bytes(b'fixture')
+            args = SimpleNamespace(session=root / 'session', installed_identity=['1' * 64] * 4,
+                                   fixture=fake, check='first', qemu=fake)
+            boot = development.boot
+            version = boot.read_json(development.ROOT / 'boot/dependencies.json')['qemu']
+            def prepare(session, archive):
+                (session / 'native-namespace.raw').write_bytes(b'disk')
+                return dict(sha256='before')
+            with (patch.object(development, 'identity_lines', return_value=identities),
+                  patch.object(boot, 'checked', return_value=fake),
+                  patch.object(boot, 'prepare_native_fixture', side_effect=prepare),
+                  patch.object(boot, 'written_native_media_snapshot', return_value=dict(sha256='after')),
+                  patch.object(development.subprocess, 'check_output',
+                               return_value=('QEMU emulator version ' + version).encode()),
+                  patch.object(development, 'capture', side_effect=simulate) as capture,
+                  patch.object(development, 'check') as check):
+                for mode in ('first', 'install', 'cold'):
+                    args.check = mode
+                    result = development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
+                    self.assertEqual(result['installed_identity'], args.installed_identity)
+                    self.assertEqual('PREVERIFY' in result['package_prompt_seconds'], mode == 'first')
+                    self.assertEqual(check.call_args.kwargs['identities'], identities)
+                    args.fixture = None
+                    if mode == 'first':
+                        args.check = 'install'
+                        for changed in (None, ['2' * 64] * 4):
+                            with patch.object(args, 'installed_identity', changed), self.assertRaisesRegex(
+                                    ValueError, 'identity selection changed'):
+                                development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
+                self.assertEqual(capture.call_count, 3)
+
+    def test_identity_windows(self):
+        identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
+                      b'WCVERIFY': b'verified wc 0.8.14 bytes=12 sha256=' + b'b' * 64}
+        first = development.IDENTITY_FIRST
+        pre = first.index(b'pkg verify; print "PREVERIFY $?"\r')
+        self.assertEqual(first[pre - 1], b'pkg import; print "IMPORT $?"\r')
+        self.assertEqual(first[:pre] + first[pre + 1:], development.FIRST)
+        for inputs in (first, development.INSTALL, development.COLD):
+            raw, *args = self.session(inputs, identities)
+            timing = development.package_timing(raw, *args, identities=identities)
+            self.assertEqual('PREVERIFY' in timing, inputs == first)
+            with self.assertRaises(ValueError):
+                development.package_timing(raw, *args)
+            for bad in (raw.replace(b'bytes=11', b'bytes=12', 1),
+                        raw.replace(b'b' * 64, b'a' * 64), raw.replace(b'VERIFY 0', b'VERIFY 1', 1),
+                        raw + b'\nWCVERIFY 1\n', raw + b'\nPREVERIFY 0\n', raw + b'\n' + identities[b'VERIFY'] + b'\n'):
+                with self.assertRaises(ValueError):
+                    development.package_timing(bad, *args, identities=identities)
+        with self.assertRaises(ValueError):
+            development.package_timing(*self.session(development.FIRST), identities=identities)
 
     def test_bad_package_windows(self):
         raw, inputs, stages, times, end = self.session(development.FIRST)
