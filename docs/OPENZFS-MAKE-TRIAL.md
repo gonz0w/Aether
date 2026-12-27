@@ -285,6 +285,97 @@ session with stale external evidence. A native observer and independent
 capture still need design and review. Whole-boot totals cannot establish
 writer drain, attribute costs to Make or price a reservation.
 
+## Independent host observations
+
+**Hold both profiles.** For [#542](https://github.com/gonz0w/Aether/issues/542),
+neither the current runner nor the inspected QEMU event fields establish
+`BootEvidence.complete`. A matching disk hash can survive any number of
+extra reads or flushes. Matching totals can hide a missing request and
+completion. Keep the [whole-boot report](#whole-boot-report) synthetic.
+
+### Inspect without booting
+
+From the public source root, use the [pinned version](../boot/dependencies.json)
+and the event declarations installed with that executable. These commands
+only inspect files and print help. They neither attach media nor open a monitor.
+
+```sh
+qemu=$(command -v qemu-system-x86_64) || exit 1
+events=/opt/homebrew/share/qemu/trace-events-all
+shasum -a 256 "$qemu" "$events"
+"$qemu" --version
+"$qemu" -device virtio-blk-pci,help 2>&1 | grep -E 'request-merging|account-|[rw]error'
+"$qemu" -trace help 2>&1 | grep -E '^(virtio_blk_|virtqueue_|virtio_set_status)'
+grep -E '^(virtio_blk_|virtqueue_|virtio_set_status)' "$events"
+strings "$qemu" | grep -Ex 'query-blockstats|(rd|wr)_(bytes|merged)|(failed_|invalid_)?(rd|wr|flush)_operations'
+```
+
+The inspected QEMU 11.1.1 executable had SHA-256
+`25afcb2986e4a0f2c567de17273f55de3c99792b78a07c99e923bb62024c088f`
+and the declarations had SHA-256
+`b34f506579a9d20b050eb99564e869e17db4f1d73917133c073a456957c3687b`.
+Reassess changed inputs. Help and strings identify candidates only.
+This inspection used no running machine, live replies or emulator source
+to establish event ordering, loss behavior or counter semantics.
+
+### Compare at the writable queue
+
+The [base command](../sys-init/scripts/run-persistent-zsh.py) uses raw
+writeback drive `work`, serial stdio, `-monitor none` and no QMP channel.
+The [development runner](../sys-init/scripts/run-development.py) assigns
+`work` to PCI slot 5 for both disk roles. In boot 3 only, exclude the
+read-only `packages` drive in slot 6 for both the 651-sector fixed and
+688-sector vanilla choices media. Bind the host device to the pinned
+pool file and slot on each boot. Never subtract the package size from
+combined traffic or identify the device by request order.
+
+The [driver](../kernel/arch/x86_64/block.zig) resets slot 5 during
+`attach`, selects queue zero and sets status 7 before issuing requests.
+A host count from emulator launch could include firmware reads. Require
+an independently identified handoff to that queue with no pending work
+before the first Aether request. Reject ambiguous resets or a later
+rebind. Neither the first shell prompt nor a guessed firmware offset
+defines a zero baseline.
+
+| Candidate | What prevents acceptance |
+| --- | --- |
+| Host file bytes or backend calls | Cache activity and merging can change the number of operations. Two adjacent sector writes and one 1024-byte write have the same byte total. Neither proves two successful completions. |
+| QMP `query-blockstats` | The binary names read, write, flush, merged, failed and invalid counters. Device help shows merging on and failure and invalid accounting on auto. No verified snapshots bracket the driver lifetime. Do not infer success from absent fields or add merged counts to operations without verifying the accounting layer. |
+| Virtio block trace | `virtio_blk_handle_read` and `virtio_blk_handle_write` expose device and request pointers, sector and length. `virtio_blk_req_complete` supplies status without an opcode. No explicit block flush submission appears in the inspected list. An unmatched completion could also follow a lost read event. |
+| Generic queue trace | `virtqueue_pop` exposes descriptor counts and `virtqueue_fill` exposes length. Neither names a block opcode or PCI slot. `virtqueue_flush` has a queue and count, insufficient to identify a disk flush. Pointer reuse and a missing pair defeat simple pairing. |
+
+### Acceptance for a future observer
+
+First review the matching emulator source offline for a way to count
+decoded requests before merging and final used entries after status and
+length are known. Prefer an existing observation point if it meets all
+conditions. Do not enable a monitor, change merging or patch QEMU here.
+
+- Start observation before firmware. Keep firmware traffic separate and
+  count all slot 5 traffic in the verified Aether interval, including
+  setup, background work and export. Reject unclassified activity.
+- Exploit the driver's single outstanding request. Keep one pending
+  identity, a nonwrapping sequence, six checked counters and a sticky
+  failure flag per boot. Require explicit read, write or flush and one
+  successful matching completion. Check 512, 512 or zero payload bytes
+  respectively and used lengths 513, 1 or 1 including status. Reject
+  overlap, retry, failure, overflow, unknown kind or lost coverage.
+- Require independent continuity from the source through collection.
+  Numbering after receipt cannot expose a dropped pair. Bound output
+  and processing before any trial. Never assume a per-request trace
+  fits the [serial collector](../sys-init/scripts/persistent_zsh_serial.py)
+  limits of 65536 stdout and 4194304 stderr bytes.
+- Keep observing through export and clean halt until further queue work
+  is impossible. Reject pending or late traffic and require a complete
+  final observation before teardown can destroy it. The runner signals
+  the process group after the halt marker and checks EOF and group
+  absence. Those checks alone cannot establish device drain. Preserve
+  the existing stop deadlines and reject any uncertain capture or stop.
+
+Only then compare the independent counts with both triples on all four
+boots of each session. Even agreement would measure virtual device work.
+It cannot establish physical durability or assign shared costs to Make.
+
 ## Decision gates
 
 - **Before scheduling**, bind source and observer revisions, OpenZFS pin,
