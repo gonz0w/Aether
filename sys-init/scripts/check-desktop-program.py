@@ -126,7 +126,7 @@ def main():
         if visible:
             flags += ['--cfg', 'native_desktop_visible']
             # The old Slate manager has identical argv but no config client.
-            if personal_network or args.package_pins[1] == 'bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50':
+            if personal_network or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
                 if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
                     raise ValueError('personal configuration requires Slate')
                 flags += ['--cfg', 'native_desktop_personal']

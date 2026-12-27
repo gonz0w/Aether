@@ -17,6 +17,15 @@ import tempfile
 import time
 
 
+# Offline Slate versions share argv, but only these managers read personal rules.
+PERSONAL_SLATE_PINS = frozenset((
+    ('04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
+     'bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50'),
+    ('04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
+     '08e96a6ab83833f34984f666015b3754d58133201e5628f920d41c6ffddc19d2'),
+))
+
+
 PROFILE = ('native_package_hash', 'native_desktop', 'fs_process_views', 'fs_wait',
            'fs_namespace', 'fs_lifetimes', 'fs_mixed', 'fs_in_place',
            'fs_bulk', 'fs_runtime', 'fs_activation', 'fs_names',
