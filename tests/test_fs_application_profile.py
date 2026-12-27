@@ -126,6 +126,7 @@ pub fn main()void{launchCase();execCase();copyCase();std.debug.print("APPLICATIO
 
 
 BINDING_SCAFFOLD = r'''
+const service_pages=8192; // Non-visible filesystem service partition.
 const std=@import("std");const memory=@import("memory");const Page=memory.Page;const FsRoles=@import("roles");
 const cc_development=false;const make_development=false;
 const block_closed = @compileError("OFFLINE_FS_BLOCK");
