@@ -1291,10 +1291,13 @@ mod development_metadata_tests {
             let mut raw = reply();
             match op {
                 1 => {
-                    assert_eq!(word(request, 3), 2);
-                    if disk.expected_name == b"src" {
+                    if matches!(disk.expected_name, b"wc" | b"bytecount") {
+                        assert_eq!((word(request, 3), word(request, 4)), (1, 18));
+                    } else if disk.expected_name == b"src" {
+                        assert_eq!(word(request, 3), 2);
                         assert_eq!(word(request, 4), 3);
                     } else {
+                        assert_eq!(word(request, 3), 2);
                         assert!(matches!(word(request, 4), 18 | 22));
                     }
                     disk.lookup = true;
@@ -1671,6 +1674,95 @@ mod development_metadata_tests {
         files.descriptions.seek_in(1, fd, Seek::Set(9)).unwrap();
         (files, disk, b, fd as u8)
     }
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn wc_denials_never_issue_a_ticket_or_access_the_package() {
+        let (mut files, disk, b, fd) = runner_files();
+        let before = disk.borrow().operations.clone();
+        for (path, args) in [
+            (b"/pkg/wc".as_slice(), &[b"wc".as_slice()][..]),
+            (b"/pkg/wc", &[b"wc", b"-w"]),
+            (b"/pkg/wc", &[b"wc", b"-l", b"/home/input"]),
+            (b"/home/wc", &[b"wc", b"-l"]),
+            (b"/pkg/../pkg/wc", &[b"wc", b"-l"]),
+            (b"/pkg/toybox", &[b"wc", b"-l"]),
+        ] {
+            let raw = command_arguments(args);
+            assert_eq!(
+                files.validate_file_exec(b, path, &raw, Some(fd)),
+                Err(Error::Remote(-13))
+            );
+            assert!(files.ticket.is_none());
+            assert_eq!(disk.borrow().operations, before);
+        }
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn wc_ticket_requires_the_complete_installed_record() {
+        // The second read covers only the metadata after the executable.
+        static WC: [u8; 4097] = [0x57; 4097];
+        let (mut files, disk, b, fd) = runner_files();
+        let payload = &mut files.descriptions.source.payload;
+        payload.wc_image = &WC[..4096];
+        payload.wc_installed = &WC;
+        payload.image = b"bc";
+        payload.installed = b"bc-record";
+        let raw = command_arguments(&[b"wc", b"-l"]);
+        for change in [None, Some(0), Some(4096)] {
+            {
+                let mut disk = disk.borrow_mut();
+                disk.expected_name = b"wc";
+                disk.code = WC.to_vec();
+                disk.size = WC.len() as u64;
+                disk.offsets.clear();
+                disk.operations.clear();
+                if let Some(index) = change {
+                    disk.code[index] ^= 1;
+                }
+            }
+            let result = files.validate_file_exec(b, b"/pkg/wc", &raw, Some(fd));
+            if change.is_none() {
+                let exec = result.unwrap();
+                assert!(matches!(exec, Exec::Tool { length: 4096, .. }));
+                assert_eq!(files.ticket, Some((b, exec)));
+                assert_eq!(&files.descriptions.source.image[..4096], &WC[..4096]);
+                files.exec_refused(b).unwrap();
+            } else {
+                assert_eq!(result, Err(Error::Remote(-8)));
+            }
+            assert!(files.ticket.is_none());
+            assert!(
+                files
+                    .descriptions
+                    .source
+                    .image
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            let disk = disk.borrow();
+            let expected: &[u64] = if change == Some(0) { &[0] } else { &[0, 4096] };
+            assert_eq!(disk.offsets, expected);
+            assert_eq!(disk.operations.last(), Some(&(3, disk.next - 1)));
+            assert!(disk.operations.iter().all(|(op, _)| matches!(op, 1..=3)));
+        }
+        {
+            let mut disk = disk.borrow_mut();
+            disk.expected_name = b"bytecount";
+            disk.code = b"bc-record".to_vec();
+            disk.size = disk.code.len() as u64;
+        }
+        let args = command_arguments(&[b"bytecount", b"--decimal"]);
+        let exec = files
+            .validate_file_exec(b, b"/pkg/bytecount", &args, Some(fd))
+            .unwrap();
+        assert!(matches!(exec, Exec::Tool { length: 2, .. }));
+        assert_eq!(&files.descriptions.source.image[..2], b"bc");
+        files.exec_refused(b).unwrap();
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+    }
+
     #[cfg(fs_development_cc)]
     #[test]
     fn file_admission_keeps_runner_snapshot_and_inherited_offset_separate() {
