@@ -116,7 +116,7 @@ for [#491](https://github.com/gonz0w/Aether/issues/491). The
 [observer](../tests/make_measurement.rs) samples the model's create, write
 and rename transitions and checks the retained charge after restart.
 It covers the Make stage of boot 3 and one cold pass in boot 4.
-The first two boots, package media and actual OpenZFS code are absent.
+This phase model omits the first two boots, package media and OpenZFS code.
 
 Each mutation contributes a progress sample and a sync sample. Three
 passes contribute one record per chunk. Nine more cover baseline, reopen,
@@ -238,6 +238,52 @@ package reads. Limit each synthetic interval to 25 pool requests and
 738 input events including package markers. These bounds cover the
 largest shared sync and package snapshot without storing an event log.
 They do not set native limits.
+
+## Whole-boot report
+
+[Issue #538](https://github.com/gonz0w/Aether/issues/538) tests a host
+fixture only. Run the [reservation tests](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
+and look for both `whole_boot_` cases. No guest produces this format.
+There is no new output channel or native resource allowance.
+
+Take one 80-byte record per boot in the order above. Require exactly
+320 bytes per session, 640 for both profiles kept separate. Use byte
+offsets from the start of each record and little-endian unsigned integers.
+
+| Offset | Width in bytes | Value |
+| --- | --- | --- |
+| 0 | 4 | Literal ASCII `AIO1` |
+| 4 | 1 | Decimal 16 for fixed or 19 for configurable vanilla |
+| 5 | 1 | Boot number from 1 through 4 |
+| 6 | 1 | Writable pool slot 5 |
+| 7 | 1 | Reserved zero |
+| 8, 16, 24 | 8 each | Session, writer generation, operation |
+| 32, 40, 48 | 8 each | Submitted reads, writes, flushes |
+| 56, 64, 72 | 8 each | Successfully completed reads, writes, flushes |
+
+Before parsing, obtain the expected profile and four keys independently.
+Bind a fresh session and planned operation to the pinned inputs above.
+Check each generation against the expected writer for that boot. Require
+the pool and export chain above. Never infer these bindings from a record.
+Reject zero or maximum identifiers and any change of session or operation.
+
+Require independent slot 5 counts by kind from zero before the first
+request through the last export, including unrelated traffic. Set
+`BootEvidence.complete` only with uninterrupted observation, a drained
+queue after export, no later requests and confirmed clean shutdown.
+Missing proof invalidates the session. Compare both triples separately
+to those counts. Their common sum must equal the independent final
+request position and be positive and below the unsigned 64-bit maximum.
+Reject overflow in the sum or combined sector bytes. Return four totals
+only after all checks pass. The checker retains no request log.
+
+The fixtures script the first two boots. For boots 3 and 4 they add five
+background reads per boot to the phase model, including export traffic,
+and compare against separate formulas. These examples cannot prove real
+coverage, detect loss shared by both sources or prevent replay of a whole
+session with stale external evidence. A native observer and independent
+capture still need design and review. Whole-boot totals cannot establish
+writer drain, attribute costs to Make or price a reservation.
 
 ## Decision gates
 
