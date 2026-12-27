@@ -228,6 +228,9 @@ pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     } else {
         return Err(-13);
     };
+    if personal_config(name) {
+        return Ok(name);
+    }
     #[cfg(fs_development_cc)]
     if let Some((parent, child)) = project_parts(name) {
         return (name.len() <= 64 && cc_name(parent, false) && cc_name(child, false))
@@ -241,11 +244,17 @@ fn flat_home(name: &[u8]) -> bool {
         && !name.contains(&0) && !name.contains(&b'/')
 }
 fn project_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    if personal_config(name) {
+        return Some((b"fvwm", b"config"));
+    }
     if !cfg!(fs_development_cc) {
         return None;
     }
     let slash = name.iter().position(|&c| c == b'/')?;
     Some((&name[..slash], &name[slash + 1..]))
+}
+fn personal_config(name: &[u8]) -> bool {
+    cfg!(all(fs_visible_roles, not(fs_development_cc))) && name == b"fvwm/config"
 }
 #[cfg(fs_development_cc)]
 pub(super) fn cc_path(name: &[u8], source: bool) -> bool {
@@ -388,6 +397,8 @@ fn directory_entries(snapshot: &[u8], offset: u64, out: &mut [u8], _home: bool) 
         let len = u16::from_le_bytes([entries[0], entries[1]]) as usize;
         let name = &entries[4..4 + len];
         let valid = entries[2] == 8 && flat_home(name);
+        let valid = valid || cfg!(all(fs_visible_roles, not(fs_development_cc)))
+            && _home && entries[2] == 4 && name == b"fvwm";
         #[cfg(fs_development_cc)]
         let valid = valid || _home && entries[2] == 4 && cc_name(name, false);
         if !valid {
@@ -577,12 +588,20 @@ impl<T: Channel> Source<T> {
 
     // Walk only from held home. Acquire and close the parent within the
     // operation, including when a child lookup or mutation fails.
-    fn in_parent<R>(&mut self, name: &[u8], f: impl FnOnce(&mut Client<T>, Handle, &[u8]) -> Result<R, Error>) -> Result<R, Error> {
+    fn in_parent<R>(&mut self, name: &[u8], create: bool, f: impl FnOnce(&mut Client<T>, Handle, &[u8]) -> Result<R, Error>) -> Result<R, Error> {
         let home = self.client.home()?;
         let Some((parent, child)) = project_parts(name) else {
             return f(&mut self.client, home, name);
         };
-        let entry = self.client.lookup(home, parent, 31)?;
+        // Provision only this leaf's parent on an explicit user create.
+        let entry = match self.client.lookup(home, parent, 31) {
+            Err(Error::Remote(-2)) if create && personal_config(name) => {
+                self.client.namespace(home, NamespaceMutation::MakeDirectory(parent))
+                    .map_err(|failure| failure.error)?;
+                self.client.lookup(home, parent, 31)?
+            }
+            other => other?,
+        };
         let result = if entry.kind == Kind::Directory {
             f(&mut self.client, entry.handle, child)
         } else {
@@ -591,10 +610,10 @@ impl<T: Channel> Source<T> {
         self.client.close(entry.handle).and(result)
     }
     fn lookup_home(&mut self, name: &[u8], rights: u8) -> Result<filesystem_client::Entry, Error> {
-        self.in_parent(name, |client, parent, child| client.lookup(parent, child, rights))
+        self.in_parent(name, false, |client, parent, child| client.lookup(parent, child, rights))
     }
     fn mutate_home(&mut self, name: &[u8], create: bool) -> Result<(), i64> {
-        self.in_parent(name, |client, parent, child| {
+        self.in_parent(name, create, |client, parent, child| {
             let op = if create { NamespaceMutation::Create(child) } else { NamespaceMutation::Remove(child) };
             client.namespace(parent, op).map(|_| ()).map_err(|failure| failure.error)
         }).map_err(error)
@@ -1069,10 +1088,11 @@ impl<T: Channel> Source<T> {
         }
         let handle = h.physical.ok_or(-9)?;
         let size = self.info(h.node).size;
+        let maximum = if personal_config(self.info(h.node).bytes()) { 4095 } else { LIMIT };
         let start = if h.append { size } else { offset };
         let end = start
             .checked_add(data.len() as u64)
-            .filter(|&n| n <= LIMIT as u64)
+            .filter(|&n| n <= maximum as u64)
             .ok_or(-27)?;
         if start > size {
             return Err(-22);
@@ -1119,7 +1139,7 @@ impl<T: Channel> Source<T> {
         if self.info(node).opens != 0 {
             return Err(-16);
         }
-        self.in_parent(name, |client, parent, child| {
+        self.in_parent(name, false, |client, parent, child| {
             let to = project_parts(dest).map_or(dest, |p| p.1);
             let e = client.lookup(parent, child, 18)?;
             let result = client.import_rename(parent, child, parent, to, e.handle);
@@ -1274,6 +1294,28 @@ mod development_directory_tests {
         for path in [b"src//x".as_slice(), b"src/a/b", b"../x", b"src/..", b"src/.", b".terminfo/x", b"/pkg/x"] {
             assert_eq!(home_name(PM, path), Err(-13));
         }
+    }
+
+    #[test]
+    fn personal_config_is_one_exact_visible_home_path() {
+        let selected = cfg!(all(fs_visible_roles, not(fs_development_cc)));
+        for path in [b"fvwm/config".as_slice(), b"./fvwm/config", b"/home/fvwm/config"] {
+            assert_eq!(home_name(PM, path).is_ok(), selected || cfg!(fs_development_cc));
+        }
+        assert_eq!(home_name(ROOT, b"fvwm/config"), Err(-13));
+        for path in [b"fvwm//config".as_slice(), b"fvwm/../config", b"fvwm/config/x", b"fvwm/.", b"fvwm/.."] {
+            assert_eq!(home_name(PM, path), Err(-13));
+        }
+        if !cfg!(fs_development_cc) {
+            for path in [b"fvwm/other".as_slice(), b"other/config", b"fvwm/Config"] {
+                assert_eq!(home_name(PM, path), Err(-13));
+                assert_eq!(project_parts(path), None);
+            }
+        }
+        let raw = b"\x01\0\0\0\0\0\0\0\x04\0\x04\0fvwm";
+        let mut out = [0; 64];
+        assert_eq!(directory_entries(raw, 2, &mut out, true).is_ok(), selected || cfg!(fs_development_cc));
+        assert_eq!(directory_entries(raw, 2, &mut out, false), Err(-13));
     }
 
     #[test]

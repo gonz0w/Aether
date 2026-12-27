@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-wc-extract",
+      "sources": ["tests/origins_wc.py", "tests/origins_wc_test.py", "mk/verify-metadata.sh"],
+      "references": ["docs/ORIGINS-CHOICES.md", "docs/BUILD-FIXTURE.md"],
+      "tests": ["tests/origins_wc_test.py"],
+      "oracle": "Bind the verified Toybox copy to the standalone wc preflight, complete tree and matching receipts.",
+      "gap": "Offline host extraction only. Source admission and target build remain open."
+    },
+    {
       "id": "desktop-installed-selection",
       "sources": ["tools/desktop-development.py", "tools/desktop-snapshot.py", "fixtures/desktop-development/bundle.py", "tests/desktop_development_test.py"],
       "references": ["../docs/NATIVE-DESKTOP.md", "../userland/experiments/go-runtime/README.md"],
@@ -378,6 +386,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-WC-TREE",
+      "surface": "origins-wc-extract",
+      "owner": "pkg-mgr maintainer",
+      "family": "source intake",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_wc_test.py",
+      "anchor": "def test_tree_readback(",
+      "clauses": ["#584 standalone wc extraction"],
+      "oracle": "Match the complete expected member set, link targets, bytes and modes.",
+      "forbidden": "Accept changed files, extra paths or redirected links.",
+      "limits": "Synthetic private tree. Full archive comparison is opt-in."
+    },
     {
       "id": "ORIGINS-ACCOUNTING",
       "surface": "trust",

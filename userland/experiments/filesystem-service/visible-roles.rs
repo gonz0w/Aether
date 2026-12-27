@@ -56,7 +56,67 @@ fn verify<B: Backend>(backend: &mut B, file: Node, pin: &[u8]) -> Result<(), Err
     Ok(())
 }
 
+fn personal_metadata<B: Backend>(backend: &mut B, node: Node, parent: u64,
+    file: bool) -> Result<Metadata, Error> {
+    let meta = backend.metadata(node)?;
+    if !node.valid() || node.kind != if file { Kind::File } else { Kind::Directory }
+        || meta.node.object != node.object || meta.node.generation != node.generation
+        || meta.node.size != node.size || meta.parent != parent
+        || meta.uid != 1000 || meta.gid != 1000
+        || if file { !matches!(meta.node.mode, 0o100400 | 0o100600) || meta.links != 1 }
+            else { meta.node.mode != 0o040700 }
+    {
+        return Err(Error::InvalidMetadata);
+    }
+    Ok(meta)
+}
+
 impl<B: Backend, C: Clock> Owner<B, C> {
+    /// The service supplies its provisioned home handle, never a request token.
+    /// Only fixed component lookups occur and no new handles escape this call.
+    pub fn personal_read(&mut self, peer: u64, session: Session, home: Handle,
+        offset: u64, out: &mut [u8; MAX_READ]) -> Result<usize, Error> {
+        out.fill(0);
+        let result = (|| {
+            if offset != 0 { return Err(Error::Invalid); }
+            let slot = self.open(peer, session, home)?;
+            let held = self.handles[slot].ok_or(Error::Stale)?;
+            if held.node.identity() == self.root.identity()
+                || self.query_directories[0].map(Node::identity) == Some(held.node.identity())
+                || !held.rights.contains(Rights::new(3)?)
+            { return Err(Error::Denied); }
+            let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+            personal_metadata(backend, held.node, self.root.object, false)?;
+            let directory = match backend.lookup(held.node, b"fvwm") {
+                Ok(node) => node,
+                Err(Error::Backend(2)) => return Ok(0),
+                Err(error) => return Err(error),
+            };
+            let before_directory = personal_metadata(backend, directory, held.node.object, false)?;
+            let file = match backend.lookup(directory, b"config") {
+                Ok(node) => node,
+                Err(Error::Backend(2)) => return Ok(0),
+                Err(error) => return Err(error),
+            };
+            let before = personal_metadata(backend, file, directory.object, true)?;
+            if file.size > (MAX_READ - 1) as u64 { return Err(Error::InvalidMetadata); }
+            let size = file.size as usize;
+            if backend.read(file, 0, &mut out[..size + 1])? != size
+                || out[..size].contains(&0)
+                || personal_metadata(backend, file, directory.object, true)? != before
+                || personal_metadata(backend, directory, held.node.object, false)? != before_directory
+            { return Err(Error::InvalidCompletion); }
+            Ok(size)
+        })();
+        match result {
+            Ok(size) => {
+                out.copy_within(..size, 1);
+                out[0] = 1;
+                Ok(size + 1)
+            }
+            Err(error) => { out.fill(0); Err(error) }
+        }
+    }
     /// Before delegation, bind every selected generation atomically. Neither delegated
     /// tree has a mutation path to usr. Shutdown consumes the backing view.
     pub fn verify_visible_roles(&mut self) -> Result<(), Error> {

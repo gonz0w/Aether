@@ -350,7 +350,7 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
-        if getattr(args, 'desktop_network', False) and name == 'filesystem_client':
+        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
             cfg = [*cfg, 'native_desktop_network']
         if terminal and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
@@ -385,6 +385,8 @@ def build(args, *, installed=None):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
+            if desktop and args.role == 'development' and args.visible_roles:
+                argv.append('-Cllvm-args=-enable-machine-outliner=always')
             if removal is not None:
                 argv.append('-Clink-arg=-uAETHER_REMOVAL_REQUEST')
             if args.role in (*query.ROLES, *package_import.ROLES, *DEVELOPMENT):
@@ -565,6 +567,8 @@ def check_hash_runtime(args):
                            installed=args.installed_settings is not None, visible=args.visible_roles,
                            installed_identity=args.installed_identity))
     for name, source, edition, cfg, dependencies in rows:
+        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
+            cfg = [*cfg, 'native_desktop_network']
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -603,6 +607,8 @@ def check_hash_runtime(args):
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
+        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
+            cfg = [*cfg, 'native_desktop_network']
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -786,7 +792,7 @@ def main():
                     or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
         if args.desktop_network and not (args.interactive and args.visible_roles
-                and args.role == 'development-cc' and not args.runtime_host_tests):
+                and args.role == 'development-cc'):
             parser.error('--desktop-network requires the interactive visible compiler owner')
         if args.visible_roles and (not args.with_desktop or args.installed_settings):
             parser.error('--visible-roles requires --with-desktop without installed settings')

@@ -86,13 +86,20 @@ impl Guard {
             lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
                 && Self::same(self.home, lease.parent))
     }
+    fn personal_directory(&self, node: Node) -> bool {
+        cfg!(all(fs_visible_roles, not(fs_development_cc)))
+            && self.leases.iter().flatten().any(|lease|
+                lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
+                    && Self::same(self.home, lease.parent) && lease.name() == b"fvwm")
+    }
     fn home_directory(&self, node: Node) -> bool {
-        Self::same(self.home, node) || self.project(node)
+        Self::same(self.home, node) || self.project(node) || self.personal_directory(node)
     }
     fn flat(&self, parent: Node, name: &[u8]) -> bool {
         valid_name(name)
             && (Self::same(self.home, parent)
                 || self.project(parent) && project_name(name)
+                || self.personal_directory(parent) && name == b"config"
                 || Self::same(self.package, parent)
                     && (candidate_limit(name).is_some()
                         || matches!(name, b"bytecount" | b"wc" | b"toybox-dev")
@@ -117,6 +124,8 @@ impl Guard {
         } else if node.kind != Kind::File
             && !(cfg!(fs_development_cc) && Self::same(self.home, parent)
                 && project_name(name) && node.kind == Kind::Directory)
+            && !(cfg!(all(fs_visible_roles, not(fs_development_cc)))
+                && Self::same(self.home, parent) && name == b"fvwm" && node.kind == Kind::Directory)
         {
             return Err(Error::Denied);
         }
@@ -203,8 +212,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || m.uid != 1000
             || m.gid != 1000
             || m.links != 1 && node.kind == Kind::File
-            || cfg!(fs_development_cc) && node.kind == Kind::Directory
-                && Guard::same(self.import_guard.home, parent) && m.node.mode != 0o040700
+            || node.kind == Kind::Directory && Guard::same(self.import_guard.home, parent)
+                && (cfg!(fs_development_cc)
+                    || cfg!(all(fs_visible_roles, not(fs_development_cc))) && name == b"fvwm")
+                && m.node.mode != 0o040700
         {
             return Err(Error::InvalidMetadata);
         }
@@ -240,11 +251,15 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 parent.identity() == self.root.identity() && matches!(*name, b"pkg" | b"home")
                     || cfg!(fs_development_cc) && Guard::same(self.import_guard.home, parent)
                         && project_name(name)
+                    || cfg!(all(fs_visible_roles, not(fs_development_cc)))
+                        && Guard::same(self.import_guard.home, parent) && *name == b"fvwm"
             }
             Mutation::Create(name) | Mutation::Remove(name) => {
                 valid_name(name)
                     && (self.import_guard.home_directory(parent)
                         && (!self.import_guard.project(parent) || project_name(name))
+                        && (!self.import_guard.personal_directory(parent)
+                            || *name == b"config" && matches!(operation, Mutation::Create(_)))
                         || Guard::same(self.import_guard.package, parent)
                             && (candidate_limit(name).is_some()
                                 || matches!(operation, Mutation::Remove(_))
@@ -354,7 +369,9 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         bytes: &[u8],
     ) -> Result<(), Error> {
         let lease = self.import_guard.lease(file)?;
-        let maximum = if self.import_guard.home_directory(lease.parent) {
+        let maximum = if self.import_guard.personal_directory(lease.parent) {
+            HOME_BYTES - 1
+        } else if self.import_guard.home_directory(lease.parent) {
             HOME_BYTES
         } else if Guard::same(self.import_guard.package, lease.parent) {
             candidate_limit(lease.name()).ok_or(Error::Denied)?
@@ -670,6 +687,7 @@ mod development_tests {
         renamed: bool,
         project_renamed: bool,
         project_exists: bool,
+        personal_file: bool,
         size: u64,
         local_state: u8,
         local_size: u64,
@@ -733,6 +751,8 @@ mod development_tests {
                 }
                 (2, b"stage-freq") if self.local_stage => Ok(node(14, 89)),
                 (3, b"src") if self.project_exists => Ok(node(11, 1)),
+                (3, b"fvwm") if self.project_exists => Ok(node(11, 1)),
+                (11, b"config") if self.personal_file => Ok(node(12, self.size)),
                 (11, b"unit.c") if !self.project_renamed => Ok(node(12, self.size)),
                 (11, b"saved.c") if self.project_renamed => Ok(node(12, self.size)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
@@ -771,8 +791,11 @@ mod development_tests {
                 ..Metadata::default()
             })
         }
-        fn read(&mut self, _: Node, _: u64, _: &mut [u8]) -> Result<usize, Error> {
-            unreachable!()
+        fn read(&mut self, n: Node, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+            assert!(n.object == 12 && self.personal_file);
+            let count = out.len().min(n.size.saturating_sub(offset) as usize);
+            out[..count].fill(b'x');
+            Ok(count)
         }
         fn write(
             &mut self,
@@ -813,8 +836,15 @@ mod development_tests {
                     state: 2,
                 });
             }
+            if parent.object == 11 {
+                assert!(matches!(operation, Namespace::Create { name: b"config", uid: 1000, gid: 1000 }));
+                self.effects += 1;
+                self.personal_file = true;
+                self.size = 0;
+                return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
+            }
             assert_eq!(parent.object, 3);
-            assert!(matches!(operation, Namespace::MakeDirectory { name: b"src", uid: 1000, gid: 1000 }));
+            assert!(matches!(operation, Namespace::MakeDirectory { name: b"src" | b"fvwm", uid: 1000, gid: 1000 }));
             self.effects += 1;
             self.project_exists = true;
             Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 })
@@ -906,6 +936,7 @@ mod development_tests {
                 renamed: false,
                 project_renamed: false,
                 project_exists: true,
+                personal_file: false,
                 size: 0,
                 local_state: 0,
                 local_size: 89,
@@ -967,6 +998,83 @@ mod development_tests {
         owner.settled_mutations = usize::MAX;
         assert_eq!(owner.write(1, admin.session, file.handle, 0, b"x"), Err(Error::WriteLimit));
         assert!(owner.poisoned && owner.backend.is_none());
+    }
+    #[test]
+    fn personal_directory_requires_the_visible_profile_and_an_exact_home_lease() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let selected = cfg!(all(fs_visible_roles, not(fs_development_cc)));
+        let home_node = owner.handles[owner.open(1, admin.session, home.handle).unwrap()].unwrap().node;
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"fvwm")).is_ok(), selected || cfg!(fs_development_cc));
+        assert_eq!(owner.import_directory(node(11, 0)), Err(Error::Denied));
+        let directory = owner.lookup(1, admin.session, home.handle, b"fvwm", Rights::ALL);
+        if !selected {
+            assert!(!owner.import_guard.personal_directory(node(11, 0)));
+            if !cfg!(fs_development_cc) {
+                assert_eq!(directory, Err(Error::Denied));
+            }
+            assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+            return;
+        }
+        let directory = directory.unwrap();
+        let held = owner.handles[owner.open(1, admin.session, directory.handle).unwrap()].unwrap().node;
+        assert!(owner.import_guard.personal_directory(held));
+        assert_eq!(owner.hash_lookup(held, b"config"), Ok(()));
+        for name in [b"other".as_slice(), b"Config", b".", b"..", b"config/x", b"config\0"] {
+            assert_eq!(owner.hash_lookup(held, name), Err(Error::Denied));
+            assert_eq!(owner.hash_namespace(held, &Mutation::Create(name)), Err(Error::Denied));
+        }
+        assert_eq!(owner.hash_namespace(held, &Mutation::Create(b"config")), Ok(()));
+        for operation in [Mutation::Remove(b"config"), Mutation::MakeDirectory(b"config"),
+            Mutation::RemoveDirectory(b"config"), Mutation::Rename(b"config", b"other")] {
+            assert_eq!(owner.hash_namespace(held, &operation), Err(Error::Denied));
+        }
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"other")), Err(Error::Denied));
+        assert_eq!(owner.import_guard.observe(home_node, b"alias", held), Err(Error::Denied));
+        assert_eq!(owner.import_guard.observe(held, b"config", Node::new(15, 1, 0, Kind::Directory)), Err(Error::Denied));
+        let stale = Node::new(held.object, held.generation + 1, 0, Kind::Directory);
+        assert_eq!(owner.hash_lookup(stale, b"config"), Err(Error::Denied));
+        assert_eq!(owner.hash_namespace(stale, &Mutation::Create(b"config")), Err(Error::Denied));
+        owner.backend.as_mut().unwrap().personal_file = true;
+        owner.backend.as_mut().unwrap().size = 1;
+        let reader = owner.lookup(1, admin.session, home.handle, b"fvwm", Rights::new(3).unwrap()).unwrap();
+        let file = owner.lookup(1, admin.session, reader.handle, b"config", Rights::READ).unwrap();
+        let mut out = [0; MAX_READ];
+        assert_eq!(owner.read(1, admin.session, file.handle, 0, 1, &mut out), Ok(1));
+        assert_eq!(out[0], b'x');
+        assert!(out[1..].iter().all(|&byte| byte == 0));
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"y"), Err(Error::Denied));
+        assert_eq!(owner.namespace(1, admin.session, reader.handle, Mutation::Create(b"config")), Err(Error::Denied));
+        owner.close(1, admin.session, file.handle).unwrap();
+        owner.close(1, admin.session, reader.handle).unwrap();
+        owner.identity = Some(Identity::new(1001, 1000).unwrap());
+        assert_eq!(owner.hash_namespace(held, &Mutation::Create(b"config")), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
+    #[cfg(all(fs_visible_roles, not(fs_development_cc), not(fs_installed_root)))]
+    #[test]
+    fn personal_config_creation_and_replacement_retain_object_bound_limits() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().project_exists = false;
+        assert_eq!(owner.lookup(1, admin.session, home.handle, b"fvwm", Rights::ALL), Err(Error::Backend(2)));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+        owner.namespace(1, admin.session, home.handle, Mutation::MakeDirectory(b"fvwm")).unwrap();
+        let directory = owner.lookup(1, admin.session, home.handle, b"fvwm", Rights::ALL).unwrap();
+        assert_eq!(owner.lookup(1, admin.session, directory.handle, b"config", Rights::new(22).unwrap()), Err(Error::Backend(2)));
+        owner.namespace(1, admin.session, directory.handle, Mutation::Create(b"config")).unwrap();
+        let file = owner.lookup(1, admin.session, directory.handle, b"config", Rights::new(22).unwrap()).unwrap();
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"Style * BorderWidth 4\n").unwrap().bytes, 22);
+        let held = owner.handles[owner.open(1, admin.session, file.handle).unwrap()].unwrap().node;
+        assert_eq!(owner.hash_write(held, 4094, b"x"), Ok(()));
+        assert_eq!(owner.hash_write(held, 4095, b"x"), Err(Error::Denied));
+        assert_eq!(owner.hash_write(held, u64::MAX, b"x"), Err(Error::Denied));
+        owner.truncate_home(1, admin.session, file.handle).unwrap();
+        let refreshed = owner.handles[owner.open(1, admin.session, file.handle).unwrap()].unwrap().node;
+        assert_eq!(refreshed.identity(), held.identity());
+        assert_eq!(refreshed.size, 0);
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"Style * BorderWidth 6\n").unwrap().bytes, 22);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 5);
+        owner.close(1, admin.session, file.handle).unwrap();
+        owner.close(1, admin.session, directory.handle).unwrap();
     }
     #[test]
     fn development_project_directories_require_the_compiler_and_one_observed_level() {

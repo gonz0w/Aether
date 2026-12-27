@@ -446,19 +446,21 @@ fn development_desktop_keeps_shell_modes_and_returns_normal_escape_failure() {
         #[cfg(fs_visible_roles)]
         if result == 0 {
             // No live filesystem loan. Abort once and clear the entire page.
-            trace.borrow_mut().desktop_result = Some((4, 1, 0));
-            let mut work = [0x55; 4096];
-            assert_eq!(r.stream_request(0, &frame, &mut work), Ok(true));
-            assert_eq!(work, [0; 4096]);
-            assert_eq!(word(&trace.borrow().desktop_bytes, 0) as i32, -5);
-            let mut t = trace.borrow_mut();
-            // Native::serial records a zero for each 16-byte chunk of the marker.
-            assert_eq!(t.output.as_slice(), b"AETHER DESKTOP CONSOLE v=1\n");
-            assert_eq!(t.calls.as_slice(), &[0, 0, 0x28018, 0x2801c]);
-            t.output.clear();
-            t.calls.clear();
-            t.desktop_bytes.clear();
-            t.desktop_result = Some((0, 0, 0));
+            for (selector, offset) in [(1, 0), (7, 0), (7, 1)] {
+                trace.borrow_mut().desktop_result = Some((4, selector, offset));
+                let mut work = [0x55; 4096];
+                assert_eq!(r.stream_request(0, &frame, &mut work), Ok(true));
+                assert_eq!(work, [0; 4096]);
+                assert_eq!(word(&trace.borrow().desktop_bytes, 0) as i32, -5);
+                let mut t = trace.borrow_mut();
+                // Native::serial records a zero for each 16-byte chunk of the marker.
+                assert_eq!(t.output.as_slice(), b"AETHER DESKTOP CONSOLE v=1\n");
+                assert_eq!(t.calls.as_slice(), &[0, 0, 0x28018, 0x2801c]);
+                t.output.clear();
+                t.calls.clear();
+                t.desktop_bytes.clear();
+                t.desktop_result = Some((0, 0, 0));
+            }
         }
         assert_eq!(r.stream(0, &frame), Ok(true));
         let reply: [u8; 32] = trace.borrow().desktop_bytes.as_slice().try_into().unwrap();
@@ -772,4 +774,42 @@ fn interactive_compiler_requires_one_graphical_child_and_file_input() {
     }
     r.tree.stage(right, 1, 5).unwrap();
     assert!(!r.graphical_command(3, b"/bin/cc", &plan));
+}
+
+#[cfg(all(fs_visible_roles, native_development_desktop))]
+#[test]
+fn visible_namespace_keeps_network_images_and_personal_config_distinct() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    trace.borrow_mut().desktop_result = Some((0, 0, 0));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let mut count = 0;
+    let mut ends = [End::EMPTY; 4];
+    let mut io = Namespace {
+        kernel: Native(trace.clone()), reader: 71, writer: 72, budget: &mut r.budget,
+        count: &mut count, ends: &mut ends, bodies: 0, cleanup: false,
+        import_phase: 8, closed: None,
+    };
+    let mut expected = Vec::new();
+    let network = cfg!(native_desktop_network);
+    for (role, offset, reserved, phase, allowed) in [
+        (0u64, 0u64, 0u64, 8, false),
+        (7, 4096, 0, 8, network), (7, 1, 0, 8, false),
+        (8, 0, 0, 8, network), (9, 5 * 1024 * 1024 - 4096, 0, 8, network),
+        (9, 5 * 1024 * 1024, 0, 8, false), (10, 0, 0, 8, false),
+        (7, 0, 1, 8, false), (7, 0, 0, 4, false),
+        (6, 4096, 0, 8, true), (7, 0, 0, 8, true),
+    ] {
+        io.import_phase = phase;
+        let mut request = [0; 64];
+        request[..8].copy_from_slice(b"AFSRPC09");
+        for (at, value) in [(8, 20), (16, 1), (24, role), (32, offset), (40, reserved)] {
+            request[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(io.send(&request), if allowed { Ok(()) } else { Err(-22) });
+        if allowed { expected.extend_from_slice(&request); }
+        assert_eq!(trace.borrow().desktop_bytes, expected);
+    }
+    io.disarm();
+    assert_eq!(count, if network { 5 } else { 2 });
 }

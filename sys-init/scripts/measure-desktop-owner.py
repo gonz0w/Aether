@@ -124,6 +124,11 @@ def main():
                         raise ValueError('non-executable network role')
                     images[role] = payload
             argv = snapshot['pkg']['visible_manager_arguments'](tree)
+            # The old Slate manager has identical argv but no config client.
+            if args.package_pins[1] == 'bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50':
+                if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
+                    raise ValueError('personal configuration requires Slate')
+                cfg += ['--cfg', 'native_desktop_personal']
             source = work / 'manager.argv'
             source.write_bytes(argv)
             env['AETHER_VISIBLE_ARGV'] = str(source)
