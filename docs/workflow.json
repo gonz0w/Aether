@@ -828,7 +828,7 @@
       "reference": "userland/experiments/go-runtime/README.md",
       "owner": "Aether-userland",
       "budget_seconds": 300,
-      "command": "Run timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py DESKTOP GO_ARCHIVE with the documented pins.",
+      "command": "Run timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py DESKTOP GO_ARCHIVE with the documented pins. Add --bounded for the shared exchange and CLI socket controls only.",
       "invariants": "Offline pinned module, private host socket, only version and the exact files query. No native execution or extra grants.",
       "oracle": "Require read-only admission and correlated replies, exact stdout and status, refusal, timeout, EOF, reinvocation, X11 separation, full packed argv and rejection of the stock comparison ELF.",
       "gaps": "No Aether Go standard library port, target image admission, guest or other helper qualification."
@@ -838,9 +838,9 @@
       "reference": "userland/experiments/go-runtime/README.md",
       "owner": "Aether-userland",
       "budget_seconds": 300,
-      "command": "Run the documented test_guest.py controls and guest.py --prepare with the pinned archive. Boot one reviewed digest with guest.py --boot under the 30-second I/O smoke deadline. Independently prepare the actual-module ABI17 candidate using mfl/prepare.py and only boot its reviewed digest.",
+      "command": "Run the documented test_guest.py controls and guest.py --prepare with the pinned archive. Boot one reviewed digest with guest.py --boot under the 30-second I/O smoke deadline. For the bounded command runtime use --bounded on both preparation and boot with its own reviewed digest. Independently prepare the actual-module ABI17 candidate using mfl/prepare.py and only boot its reviewed digest.",
       "invariants": "Diskless AENFD001, single CPU, no NIC, pinned cooperative Go worker with a per-launch monotonic grant, no kernel thread creation, unchanged limits, private firmware variables and two worker lifetimes.",
-      "oracle": "Check denied launch, denied clock requests, private read-only admission/query exchange, wrong-ID reply rejection, short native reads/writes, helper line framing at 1000/4096 bytes, dynamic slices, partial-write failures, suspended-stack and cycle retention, pressure collection, goroutine ordering, 20 ms sleep, exact stdout, EOF, normal exit, stale references, two reclaims, ordered serial verdict and stop.",
+      "oracle": "Check denied launch, denied clock requests, private read-only admission/query exchange, wrong-ID reply rejection in the original profile or cancellation, reader join and exact JSON integer in the bounded profile, short native reads/writes, helper line framing at 1000/4096 bytes, dynamic slices, partial-write failures, suspended-stack and cycle retention, pressure collection, goroutine ordering, 20 ms sleep, exact stdout, EOF, normal exit, stale references, two reclaims, ordered serial verdict and stop.",
       "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
     },
     {

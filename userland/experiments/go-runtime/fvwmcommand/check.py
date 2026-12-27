@@ -26,7 +26,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(repo, archive, work):
+def build(repo, archive, work, bounded=False):
     env = dict(PATH=os.environ["PATH"], HOME=str(work), TMPDIR=str(work),
                GOENV="off", GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off",
                GOWORK="off", CGO_ENABLED="0", GOTELEMETRY="off", GOCACHE=str(work / "cache"),
@@ -63,12 +63,25 @@ def build(repo, archive, work):
     command = "./cmd/fvwmcommand"
     stamp = "-X main.version=" + VERSION
     client = work / "FvwmCommand"
+    if bounded:
+        target = module / "cmd/fvwmcommand"
+        request = target / "request.go"
+        src = request.read_text()
+        require(src.count("transport.Query(") == 1, "unexpected client call")
+        request.write_text(src.replace("transport.Query(", "boundedQuery("))
+        for name in ("exchange.go", "exchange_test.go", "host.go.in"):
+            src = (HERE / "bounded" / name).read_text()
+            (target / name.removesuffix(".in")).write_text(src.replace("//go:nosplit", ""))
+        run(go, "test", *flags, "-run", "^TestBounded", "-v", command, cwd=module)
     # Keep host socket names short. The guest endpoint stays literal in argv.
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="mfl-") as private:
         path = Path(private) / "f"
         run(go, "build", *flags, "-ldflags", stamp + " -X main.endpoint=" + str(path),
             "-o", client, command, cwd=module)
         check(client, path, VERSION)
+
+    if bounded:
+        return
 
     # The stock backend is a size measurement only. No Linux ELF is run.
     backend = dict(GOARCH="amd64", GOAMD64="v1", GOOS="linux")
@@ -103,6 +116,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop", type=Path)
     parser.add_argument("sdk", type=Path)
+    parser.add_argument("--bounded", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="fvwmcommand-") as temp:
-        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve())
+        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve(), args.bounded)

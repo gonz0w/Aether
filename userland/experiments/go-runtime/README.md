@@ -231,9 +231,52 @@ the check links a stripped cgo-free stock amd64 ELF at 0x201000 and requires
 Aether's application loader to reject it. It measured 3,199,100 bytes and
 851 pages including startup, above 1,572,864 bytes and 384 pages. The
 comparison image lacks mapped TLS and still requires Linux system calls.
-A native runtime and the granted stream adapter must fit before guest review.
+The complete command still needs native argument, output and desktop stream bindings.
 The installed Go probe, graphical launch policy and eleven other planned
 Go programs are unchanged. No evidence for these programs comes from this check.
+
+### Bounded command runtime (#414)
+
+The optional profile shares [the exchange](fvwmcommand/bounded/exchange.go)
+between the patched Desktop CLI and the freestanding Go worker. The host
+build replaces the call to transport.Query and removes compiler stack
+directives. Desktop still owns parsing, formatting and exit status.
+Use the same pinned inputs as above.
+
+```sh
+g=userland/experiments/go-runtime
+sdk=.deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+timeout 300 python3 -Bu "$g/fvwmcommand/check.py" --bounded "$DESKTOP" "$sdk"
+timeout 180 python3 -B -O -m unittest discover -s "$g" -p 'test_*[it].py' -v
+timeout 300 python3 -B -O "$g/guest.py" --bounded --prepare "$sdk"
+```
+
+Each invocation admits only the fixed files request. One reader processes
+up to 32 LF-terminated records of at most 4096 bytes each, including LF.
+JSON objects allow four levels, 24 fields total, unescaped printable ASCII
+strings, integers, booleans and null. Duplicate names, uppercase key bytes,
+unsupported encodings and ambiguous IDs fail closed. Integers stay in decimal
+text. Unknown events cannot grant admission. A single six-second deadline
+covers both requests. The host uses a private Unix socket with close and join.
+The native worker receives only its supervisor's private input and output.
+Its cooperative reader parks on empty input and its watchdog cancels it.
+The scheduler drains both tasks before the worker can finish.
+
+Use the diskless review and one-attempt procedure below with output directory
+`zig-out/go-command-414`. After independent review of that specific digest
+and with execution authority, run once.
+
+```sh
+python3 -B -O "$g/guest.py" --bounded --boot "${REVIEWED_DIGEST:?}"
+```
+
+A supervisor byte selects a 50 ms parent deadline with admission withheld
+on launch one, then the normal deadline with reordered fields, unsolicited
+events and exact integer 9007199254740993 on launch two. Require cancellation
+before the first join, no files query on timeout, exact frames and final
+worker output, stale handle refusal and two reclaims. This checks a runtime
+slice. The guest does not launch Desktop, resolve a pathname or run the CLI.
+
 
 ## Desktop helper framing
 

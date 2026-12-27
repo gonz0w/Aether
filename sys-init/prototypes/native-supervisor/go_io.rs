@@ -32,12 +32,16 @@ fn require(ok: bool, code: u64) {
 
 const ADMISSION: &[u8] =
     b"request {\"version\":1,\"id\":\"readonly\",\"method\":\"set_mode\",\"mode\":\"read-only\"}\n";
+#[cfg(not(command_runtime))]
 const QUERY_A: &[u8] =
     b"request {\"version\":1,\"id\":\"a\",\"method\":\"query\",\"resource\":\"appearance\"}\n";
+#[cfg(not(command_runtime))]
 const QUERY_B: &[u8] =
     b"request {\"version\":1,\"id\":\"b\",\"method\":\"query\",\"resource\":\"appearance\"}\n";
 const ADMITTED: &[u8] = b"{\"reply\":{\"version\":1,\"id\":\"readonly\",\"status\":\"ok\",\"result\":{\"read_only\":true}}}\n";
+#[cfg(not(command_runtime))]
 const ANSWER: &[u8] = b"{\"reply\":{\"version\":1,\"id\":\"a\",\"status\":\"ok\",\"result\":{\"generation\":\"one\"}}}\n";
+#[cfg(not(command_runtime))]
 const BAD: &[u8] = b"{\"reply\":{\"version\":1,\"id\":\"wrong\",\"status\":\"ok\"}}\n";
 fn expect(handle: u64, offset: &mut u64, text: &[u8]) {
     for &byte in text {
@@ -81,13 +85,31 @@ pub extern "C" fn _start(abi: u64, factory: u64) -> ! {
             require(call(0x20009, previous, 1 << 32).0 == -9, 4143);
         }
         let mut offset = 0;
-        expect(handle, &mut offset, ADMISSION);
-        reply(handle, ADMITTED);
-        expect(handle, &mut offset, QUERY_A);
-        reply(handle, ANSWER);
-        expect(handle, &mut offset, QUERY_B);
-        reply(handle, BAD);
-        require(call(0x20008, handle, 256).0 == 0, 4153);
+        #[cfg(command_runtime)]
+        {
+            // First launch leaves stdin open with no admission. The watchdog
+            // must cancel and join the reader before the final worker message.
+            reply(handle, if previous == 0 { &[1] } else { &[2] });
+            expect(handle, &mut offset, ADMISSION);
+            if previous != 0 {
+                reply(handle, b"{\"connection_profile\":{}}\n");
+                reply(handle, ADMITTED);
+                expect(handle, &mut offset, b"request {\"version\":1,\"id\":\"one\",\"method\":\"query\",\"resource\":\"files\"}\n");
+                reply(handle, b"{\"echo\":{\"message\":\"unsolicited\"}}\n");
+                reply(handle, b"{\"reply\":{\"result\":{\"integer\":9007199254740993},\"id\":\"one\",\"status\":\"ok\",\"version\":1}}\n");
+                require(call(0x20008, handle, 256).0 == 0, 4153);
+            }
+        }
+        #[cfg(not(command_runtime))]
+        {
+            expect(handle, &mut offset, ADMISSION);
+            reply(handle, ADMITTED);
+            expect(handle, &mut offset, QUERY_A);
+            reply(handle, ANSWER);
+            expect(handle, &mut offset, QUERY_B);
+            reply(handle, BAD);
+            require(call(0x20008, handle, 256).0 == 0, 4153);
+        }
         // Go never claims readiness. Query encodes a normal exit as status+1.
         for _ in 0..100_000 {
             if call(0x20001, handle, 0).0 != 0 {
