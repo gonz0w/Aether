@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,11 @@ class PersonalVM(unittest.TestCase):
         base = app.command(self.home)
         command = network.connected(base, 9)
         self.assertEqual(command[-4:-1], ['-netdev', 'socket,id=private,fd=9', '-device'])
+        self.assertEqual(command[command.index('-boot') + 1], 'order=d,strict=on')
+        self.assertEqual(base[base.index('-boot') + 1], 'd')
+        for bad in [base + ['-boot', 'n'], ['n' if a == 'd' else a for a in base]]:
+            with self.assertRaises(ValueError):
+                network.connected(bad, 9)
         self.assertNotIn('-nic', command)
         self.assertIn('-nic', base)
         for extra in [['-nic', 'user'], ['-netdev', 'user,id=x'], ['-device', 'virtio-net-pci']]:
@@ -76,6 +82,52 @@ class PersonalVM(unittest.TestCase):
         for bad in [rows[1:], rows[:-1], rows + rows, rows + [b'extra']]:
             with self.assertRaises(ValueError):
                 network.validate_dialogue(bad)
+
+    def test_peer_preserves_partial_frame_and_bounded_failure(self):
+        import personal_vm_network as network
+        notes = []
+        def spawn(command, directory, inherited):
+            self.backend = socket.socket(fileno=os.dup(inherited[0]))
+            self.addCleanup(self.backend.close)
+        frame = (128).to_bytes(4, 'big') + bytes(range(128))
+        def listener(argv, stdin, stdout, stderr):
+            self.assertEqual(stdin.recv(132), frame)
+            stderr.write(b'bad packet\n\x1b' + b'x' * 5000)
+            stderr.flush()
+            return SimpleNamespace(poll=lambda: 17)
+        with network.private_link(app.command(self.home), self.home, spawn, notes.append) as (_, observe), \
+                patch.object(network.subprocess, 'Popen', side_effect=listener) as launch:
+            self.backend.sendall(frame[:3])
+            observe()
+            self.backend.sendall(frame[3:19])
+            observe()
+            launch.assert_not_called()
+            self.backend.sendall(frame[19:])
+            observe()
+            observe(final=True)
+            launch.assert_called_once()
+        self.assertIn(frame[4:].hex(), notes[0])
+        self.assertIn('Private network check failed', notes[-1])
+        self.assertIn('17', notes[-1])
+        self.assertIn('bad packet', notes[-1])
+        self.assertNotIn(chr(27), notes[-1])
+        self.assertLess(len(notes[-1]), 4400)
+
+    def test_unexpected_first_packet_cannot_skip_to_the_peer(self):
+        import personal_vm_network as network
+        notes = []
+        def spawn(command, directory, inherited):
+            self.backend = socket.socket(fileno=os.dup(inherited[0]))
+            self.addCleanup(self.backend.close)
+        with network.private_link(app.command(self.home), self.home, spawn, notes.append) as (_, observe), \
+                patch.object(network.subprocess, 'Popen') as launch:
+            self.backend.sendall((60).to_bytes(4, 'big') + bytes(60))
+            observe()
+            self.backend.sendall((128).to_bytes(4, 'big') + bytes(128))
+            observe(final=True)
+            launch.assert_not_called()
+        self.assertIn('60', notes[0])
+        self.assertIn('Private network check failed', notes[-1])
 
     def test_compiler_profile_is_separate_from_base_and_make(self):
         from personal_vm_kit import compiler_flags

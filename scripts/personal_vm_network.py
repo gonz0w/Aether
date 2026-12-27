@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """One private TCP/UDP peer. No host interface, forwarded ports or external routes."""
 import contextlib
+import os
 from pathlib import Path
 import select
 import socket
@@ -22,6 +23,12 @@ def verify_peer(boot, pin):
 
 
 def connected(command, fd):
+    # Match the standalone NIC check. Never fall back to a network boot.
+    boot = command.index('-boot')
+    check(command.count('-boot') == 1 and command[boot:boot+2] == ['-boot', 'd'],
+          'expected optical boot')
+    command = command.copy()
+    command[boot + 1] = 'order=d,strict=on'
     at = command.index('-nic')
     check(command[at:at+2] == ['-nic', 'none'] and command.count('-nic') == 1
           and '-netdev' not in command and '-net' not in command
@@ -60,13 +67,25 @@ def private_link(command, directory, spawn, note):
             nonlocal listener, deadline, complete
             readable = bool(select.select([peer], [], [], 0)[0])
             if listener is None and readable:
+                if deadline is None:
+                    deadline = time.monotonic() + 30
+                # Peek without consuming bytes or changing the listener's blocking mode.
+                packet = peer.recv(132, socket.MSG_PEEK)
+                check(packet, 'private socket closed before the first frame')
+                size = int.from_bytes(packet[:4], 'big') if len(packet) >= 4 else None
+                if size is None or (size == 128 and len(packet) < 132):
+                    check(not final and time.monotonic() < deadline,
+                          f'incomplete first packet {packet.hex()}')
+                    return
+                note(f'Private network first frame bytes={size} data={packet[4:4+size].hex()}')
+                check(size == 128, 'unexpected first frame length')
                 listener = subprocess.Popen([PEER], stdin=peer, stdout=peer, stderr=log)
-                deadline = time.monotonic() + 30
             if listener is None:
                 return
             if not complete:
                 status = listener.poll()
-                check(log.tell() <= 4096 and status in (None, 0), 'private peer failed')
+                check(status in (None, 0), f'private peer exited with status {status}')
+                check(log.tell() <= 4096, 'private peer log exceeded 4096 bytes')
                 if status is None:
                     check(not final and time.monotonic() < deadline, 'private peer timed out')
                     return
@@ -75,6 +94,7 @@ def private_link(command, directory, spawn, note):
             check(not select.select([peer], [], [], 0)[0], 'unexpected trailing network traffic')
             if not complete:
                 complete = True
+                note(f'Private peer diagnostic {os.pread(log.fileno(), 4096, 0)!r}')
                 note("Private network dialogue verified")
 
         failed = False
@@ -91,7 +111,8 @@ def private_link(command, directory, spawn, note):
                 failed = True
                 if listener is not None and listener.poll() is None:
                     listener.kill()
-                note(f"Private network check failed. {error}")
+                diagnostic = os.pread(log.fileno(), 4096, 0)
+                note(f"Private network check failed. {error}. Peer diagnostic {diagnostic!r}")
 
         try:
             yield process, observe

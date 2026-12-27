@@ -39,6 +39,12 @@ to both `prepare` and `open`. Use the reviewed host tcp_peer executable
 digest. The ordinary `create` still installs offline. A different or
 missing selection on open fails before the VM claims the disk.
 
+The private launcher selects strict optical boot to prevent network boot
+fallback. It reports the first Ethernet frame as hex on standard error
+(up to 128 bytes) and escapes up to 4096 bytes of peer diagnostics.
+Keep these diagnostics private. An unexpected length ends the network
+check without skipping ahead to another frame.
+
 Run `desktop` once. The first session runs a single private TCP and UDP
 exchange. Look for `Private network dialogue verified` on the launcher’s
 diagnostic stream. Check the three normal worker exits and clean export
