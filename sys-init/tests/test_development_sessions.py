@@ -261,6 +261,20 @@ class DevelopmentSessions(unittest.TestCase):
                                             'failure', {}, disk, identity)
             digest.assert_not_called()
 
+    def test_cleanup_clock_is_opt_in_on_failed_capture(self):
+        for enabled in (True, False):
+            child = SimpleNamespace(pid=123, stdin=None, stdout=io.BytesIO(), stderr=io.BytesIO())
+            with (patch.object(serial, 'terminal', return_value=nullcontext()),
+                  patch.object(serial.subprocess, 'Popen', return_value=child),
+                  patch.object(serial, 'Transfer', side_effect=OSError('capture setup failed')),
+                  patch.object(serial.time, 'monotonic', side_effect=[10, 13, 14]),
+                  patch.object(serial, 'stop') as stop):
+                _, record = serial.capture([], file_limit=1, record_stop=enabled)
+            self.assertEqual(record['status'], 'failed')
+            self.assertEqual(record['elapsed_seconds'], 4)
+            self.assertEqual(record.get('stop_started_seconds'), 3 if enabled else None)
+            self.assertEqual(stop.call_args.args[-1], 13 + serial.STOP_SECONDS)
+
     def test_only_manual_compiler_capture_has_extended_deadlines(self):
         for manual, compiler, expected in ((False, False, (330, 360)),
                                            (True, False, (330, 360)),
@@ -407,7 +421,9 @@ class PackageTimingTests(unittest.TestCase):
         def simulate(argv, *, inputs, prompt_times, **options):
             raw, _, stages, times, elapsed = self.session(inputs, identities, paired=paired and inputs != development.INSTALL)
             prompt_times.extend(times)
-            return raw, dict(input_stages=stages, elapsed_seconds=elapsed)
+            self.assertEqual(options['record_stop'], paired)
+            return raw, dict(input_stages=stages, elapsed_seconds=elapsed,
+                             terminal='halt', stop_started_seconds=elapsed - 0.5)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -432,6 +448,9 @@ class PackageTimingTests(unittest.TestCase):
                     args.check = mode
                     result = development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
                     self.assertEqual(result['installed_identity'], args.installed_identity)
+                    self.assertEqual('paired_timing' in result, paired)
+                    if paired:
+                        self.assertEqual(result['paired_timing']['cleanup_seconds'], 0.5)
                     self.assertEqual(result.get('paired_counts', False), paired)
                     self.assertEqual('BLF' in result['package_prompt_seconds'], paired and mode != 'install')
                     self.assertEqual('PREVERIFY' in result['package_prompt_seconds'], mode == 'first')
@@ -447,6 +466,21 @@ class PackageTimingTests(unittest.TestCase):
                                     ValueError, 'identity selection changed|require installed identities'):
                                 development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
                 self.assertEqual(capture.call_count, 3)
+                if paired:
+                    def timeout(argv, *, inputs, prompt_times, **options):
+                        prompt_times.append(2)
+                        partial = dict(accepted_bytes=1, input_bytes=len(inputs[0]))
+                        return b'partial', dict(status='failed', terminal=None, input_stages=[partial],
+                                                elapsed_seconds=10, stop_started_seconds=9)
+                    capture.side_effect = timeout
+                    args.session, args.fixture, args.check = root / 'timeout', fake, 'first'
+                    with self.assertRaisesRegex(ValueError, 'incomplete paired timing'):
+                        development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
+                    record = boot.read_json(args.session / 'boot-1/result.json')
+                    self.assertEqual(record['paired_timing']['command_seconds'], [7])
+                    self.assertEqual(record['paired_timing']['last_boundary'], 'interrupted')
+                    self.assertEqual(record['transport']['status'], 'failed')
+                    self.assertFalse((args.session / 'export.json').exists())
 
     def test_identity_windows(self):
         identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
@@ -468,6 +502,38 @@ class PackageTimingTests(unittest.TestCase):
                     development.package_timing(bad, *args, identities=identities)
         with self.assertRaises(ValueError):
             development.package_timing(*self.session(development.FIRST), identities=identities)
+
+    def test_partial_transport_timing(self):
+        inputs = development.INSTALL
+        _, _, stages, times, elapsed = self.session(inputs)
+        measure = development.paired_counts.intervals
+        transport = dict(terminal='halt', input_stages=stages, stop_started_seconds=elapsed - 0.5,
+                         elapsed_seconds=elapsed)
+        summary = measure(inputs, times, transport)
+        self.assertEqual(summary['startup_seconds'], 1)
+        self.assertEqual(summary['cleanup_seconds'], 0.5)
+        self.assertEqual(summary['command_seconds'], [2 * i + 1 for i in range(len(inputs) - 1)] + [0.25])
+        self.assertEqual(summary['last_boundary'], 'halt')
+        self.assertEqual(sum(summary['command_seconds']) + 1.5, elapsed)
+        partial = dict(transport, terminal=None, input_stages=stages[:3], stop_started_seconds=9,
+                       elapsed_seconds=11)
+        partial['input_stages'][-1] = dict(stages[2], accepted_bytes=1)
+        self.assertEqual(measure(inputs, times[:3], partial),
+                         dict(startup_seconds=1, command_seconds=[1, 3, 4], cleanup_seconds=2,
+                              last_boundary='interrupted'))
+        self.assertEqual(measure(inputs, [], dict(partial, input_stages=[])),
+                         dict(startup_seconds=9, command_seconds=[], cleanup_seconds=2,
+                              last_boundary='interrupted'))
+        for stamps, changes in ((times[:2], {}), ([1, 4, 3], {}), ([1, 2, float('nan')], {}),
+                                (times[:3], dict(stop_started_seconds=4)),
+                                (times[:3], dict(elapsed_seconds=8)),
+                                (times[:3], dict(terminal='halt'))):
+            with self.assertRaises(ValueError):
+                measure(inputs, stamps, partial | changes)
+        for accepted in (-1, len(inputs[2]) + 1):
+            with self.assertRaises(ValueError):
+                measure(inputs, times[:3], dict(partial, input_stages=[*stages[:2],
+                        dict(stages[2], accepted_bytes=accepted)]))
 
     def test_paired_windows(self):
         identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,

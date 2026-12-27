@@ -93,6 +93,33 @@ respectively. Each command fits 71 bytes. These sizes establish no
 elapsed-time or guest resource margin. Preserve all existing limits
 and stop on a failed check.
 
+### Locate time spent in a paired capture
+
+For a paired session, inspect `paired_timing` in the boot directory's
+`result.json`. Capture records these host monotonic durations before
+checking command results. The same observations appear in a successful
+`export.json`. Match the mode and source revision to
+[the fixed schedules](../scripts/run-development.py). The following
+intervals partition `transport.elapsed_seconds` without overlap.
+
+- `startup_seconds` ends at the first scheduled prompt. With no scheduled
+  prompt it runs through the start of host cleanup.
+- `command_seconds` follows `transport.input_stages` in order. Each entry
+  begins at the prompt that triggered that input and ends at the next
+  scheduled prompt or the start of host cleanup. For example, entry
+  three (index 2) in install covers the toybox-dev import.
+- `cleanup_seconds` covers host stop and stream teardown through the
+  transport measurement. It excludes subsequent disk hashing and receipt
+  writes. Use the outer launcher measurement for the full phase cost.
+
+If `last_boundary` is `interrupted`, treat the last command interval
+as incomplete even when all its bytes were accepted. Check accepted
+bytes, the transport error and cleanup fields before attributing a
+timeout. A `halt` boundary alone cannot confirm cleanup or export.
+Failures before process creation or an external kill may leave no
+timing record. Never add the overlapping package and bytecount
+measurements to these durations or resume from a failed capture.
+
 ## Build
 
 Start at the public repository root. Follow [the offline input recipe](R1-ZSH-SOURCE.md)

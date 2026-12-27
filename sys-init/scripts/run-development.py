@@ -2446,7 +2446,8 @@ def run_selected(args, image, report, configured, role):
             state.rename(stage / 'prior.json')
         prompt_times = [] if role == 'development' and mode in ('first', 'install', 'cold') else None
         start = int(time.time())
-        raw, transport = capture(argv, prompt_times=prompt_times, file_limit=boot.FIXTURE_BYTES + 8192,
+        raw, transport = capture(argv, prompt_times=prompt_times, record_stop=paired,
+                                 file_limit=boot.FIXTURE_BYTES + 8192,
                                  manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  recovery_install=mode == 'recovery-install',
@@ -2456,6 +2457,8 @@ def run_selected(args, image, report, configured, role):
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
         result['transport'] = transport
+        if paired and 'stop_started_seconds' in transport:
+            result['paired_timing'] = paired_counts.intervals(inputs, prompt_times, transport)
         if mode in RECIPE_INPUTS or mode in CC_INPUTS or (mode in RECOVERY and mode != 'recovery-damage'):
             result['utc_window'] = [start, int(time.time())]
         if role == 'development-cc-terminal' and mode in ('failure', 'recovery-damage'):
@@ -2501,6 +2504,9 @@ def run_selected(args, image, report, configured, role):
             variables.unlink()
             return result
         observed = check(raw, mode, transport, choice, identities=identities)
+        if paired:
+            require(result.get('paired_timing', {}).get('last_boundary') == 'halt',
+                    'incomplete paired timing')
         if prompt_times is not None:
             result['package_prompt_seconds'] = package_timing(
                 raw, inputs, transport['input_stages'], prompt_times, transport['elapsed_seconds'],
