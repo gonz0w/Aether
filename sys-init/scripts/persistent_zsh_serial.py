@@ -362,7 +362,7 @@ def stop(child, transfer, record, owned, deadline):
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
             stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None,
-            recovery_install=False, prompt_times=None):
+            recovery_install=False, prompt_times=None, record_stop=False):
     """Run one reviewed command. Return observed UART and host transport facts."""
     if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup', 'pipeline'):
         raise ValueError('invalid framed terminal selection')
@@ -431,7 +431,10 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
             finally:
                 if child is not None:
                     try:
-                        stop_by = min(deadline, started + session_seconds, time.monotonic() + STOP_SECONDS)
+                        stopping = time.monotonic()
+                        stop_by = min(deadline, started + session_seconds, stopping + STOP_SECONDS)
+                        if record_stop:
+                            record['stop_started_seconds'] = stopping - started
                         stop(child, transfer, record, owned, stop_by)
                     except (OSError, subprocess.SubprocessError) as error:
                         record['stop_error'] = str(error)

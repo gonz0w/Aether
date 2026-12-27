@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Opt-in base package commands and prompt-local child checks."""
+import math
 import re
 
 
@@ -67,3 +68,28 @@ def check(output, cmd, label, prior, seen):
         if row != b'NATIVE CLEANUP v=1 %s phase=%d selected=%s pages=640 reclaimed=%d' % (
                 who, phase, selected, prior + (phase == 7)):
             raise ValueError('incomplete paired cleanup')
+
+
+def intervals(inputs, times, transport):
+    """Partition transport wall time. An observed interval does not imply success."""
+    stages = transport['input_stages']
+    stop = transport['stop_started_seconds']
+    elapsed = transport['elapsed_seconds']
+    halt = transport['terminal'] == 'halt'
+    if len(times) != len(stages) or len(times) > len(inputs) or (halt and len(times) != len(inputs)):
+        raise ValueError('inconsistent paired timing stages')
+    prior = 0
+    for stamp in (*times, stop, elapsed):
+        if not math.isfinite(stamp) or stamp < prior:
+            raise ValueError('invalid paired clock')
+        prior = stamp
+    for i, stage in enumerate(stages):
+        size = len(inputs[i])
+        accepted = stage['accepted_bytes']
+        if (stage['input_bytes'] != size or not 0 <= accepted <= size
+                or (accepted != size and (halt or i + 1 < len(stages)))):
+            raise ValueError('inconsistent paired input progress')
+    boundaries = [*times, stop]
+    return dict(startup_seconds=boundaries[0], cleanup_seconds=elapsed - stop,
+                command_seconds=[end - start for start, end in zip(times, boundaries[1:])],
+                last_boundary='halt' if halt else 'interrupted')
