@@ -775,3 +775,37 @@ fn interactive_compiler_requires_one_graphical_child_and_file_input() {
     r.tree.stage(right, 1, 5).unwrap();
     assert!(!r.graphical_command(3, b"/bin/cc", &plan));
 }
+
+#[cfg(all(fs_visible_roles, native_development_desktop))]
+#[test]
+fn visible_namespace_relays_only_one_config_page_shape() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    trace.borrow_mut().desktop_result = Some((0, 0, 0));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let mut count = 0;
+    let mut ends = [End::EMPTY; 4];
+    let mut io = Namespace {
+        kernel: Native(trace.clone()), reader: 71, writer: 72, budget: &mut r.budget,
+        count: &mut count, ends: &mut ends, bodies: 0, cleanup: false,
+        import_phase: 8, closed: None,
+    };
+    let mut expected = Vec::new();
+    for (role, offset, reserved, phase, allowed) in [
+        (7u64, 4096u64, 0u64, 8, false), (7, 1, 0, 8, false),
+        (8, 0, 0, 8, false), (7, 0, 1, 8, false), (7, 0, 0, 4, false),
+        (6, 4096, 0, 8, true), (7, 0, 0, 8, true),
+    ] {
+        io.import_phase = phase;
+        let mut request = [0; 64];
+        request[..8].copy_from_slice(b"AFSRPC09");
+        for (at, value) in [(8, 20), (16, 1), (24, role), (32, offset), (40, reserved)] {
+            request[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(io.send(&request), if allowed { Ok(()) } else { Err(-22) });
+        if allowed { expected.extend_from_slice(&request); }
+        assert_eq!(trace.borrow().desktop_bytes, expected);
+    }
+    io.disarm();
+    assert_eq!(count, 2);
+}
