@@ -210,6 +210,8 @@ impl<K: AppControl> Runtime<K> {
             self.console.handoff()?;
             terminal.retire_buffered_io();
             self.emit(&mut { *core::hint::black_box(b"AETHER DESKTOP CONSOLE v=1\n") })?;
+            #[cfg(native_interactive)]
+            self.budget.lifetime.active();
             let outcome = self.ctl(0x28018, 0xa001, 0)?;
             #[cfg(fs_visible_roles)]
             let outcome = self.relay_visible(outcome, work)?;

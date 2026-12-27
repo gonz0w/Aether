@@ -343,7 +343,16 @@ impl<K: AppControl> Runtime<K> {
     }
     #[cfg(native_development_desktop)]
     pub(super) fn finish_dual(&mut self, result: Status) -> Result<bool, i64> {
-        if result.1 != 0 || result.2 != 0 || !matches!(result.0, 0 | 1 | 130 | -32) { return Err(-5); }
+        #[cfg(native_interactive)]
+        let elapsed_deadline = self.budget.lifetime.deadline();
+        #[cfg(native_interactive)]
+        {
+            self.budget.observe(&mut self.kernel)?;
+            self.budget.lifetime.stop(result.1)?;
+            self.budget.observe(&mut self.kernel)?;
+        }
+        let finished = (|| {
+        if (!cfg!(native_interactive) && result.1 != 0) || result.2 != 0 || !matches!(result.0, 0 | 1 | 130 | -32) { return Err(-5); }
         for index in 0..2 {
             if self.dual.exited & (1 << index) == 0 { self.stop_graphical_shell(index)?; }
         }
@@ -357,6 +366,10 @@ impl<K: AppControl> Runtime<K> {
         else { reply[8..12].copy_from_slice(&(result.0 as u32).to_le_bytes()); }
         self.io(0, &mut reply, true)?;
         Ok(true)
+        })();
+        #[cfg(native_interactive)]
+        self.budget.lifetime.restore(elapsed_deadline);
+        finished
     }
     #[cfg(native_development_desktop)]
     #[inline(never)]

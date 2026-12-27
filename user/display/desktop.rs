@@ -4,6 +4,8 @@
 #![cfg_attr(not(test), no_main)]
 
 mod scanout;
+#[cfg(native_interactive)]
+mod escape;
 use core::sync::atomic::{
     AtomicU32,
     Ordering::{Acquire, Relaxed, Release},
@@ -17,6 +19,8 @@ struct Seat {
     completed: u32,
     produced: u32,
     consumed: u32,
+    #[cfg(native_interactive)]
+    escape: escape::Escape,
 }
 
 impl Seat {
@@ -47,6 +51,8 @@ impl Seat {
             completed: 0,
             produced: 0,
             consumed: 0,
+            #[cfg(native_interactive)]
+            escape: escape::Escape::default(),
         }
     }
 
@@ -91,12 +97,27 @@ impl Seat {
             if !(0x100..=0x2ff).contains(&raw) {
                 return Err(35);
             }
-            if self.produced - consumed >= RING || self.produced == u32::MAX {
-                return Err(36);
+            #[cfg(native_interactive)]
+            {
+                let batch = self.escape.filter(raw as u32);
+                for &byte in &batch.bytes[..batch.count] {
+                    if self.produced - consumed >= RING || self.produced == u32::MAX {
+                        return Err(36);
+                    }
+                    reply[INPUT + (self.produced % RING) as usize].store(byte, Relaxed);
+                    self.produced += 1;
+                    reply[2].store(self.produced, Release);
+                }
             }
-            reply[INPUT + (self.produced % RING) as usize].store(raw as u32, Relaxed);
-            self.produced += 1;
-            reply[2].store(self.produced, Release);
+            #[cfg(not(native_interactive))]
+            {
+                if self.produced - consumed >= RING || self.produced == u32::MAX {
+                    return Err(36);
+                }
+                reply[INPUT + (self.produced % RING) as usize].store(raw as u32, Relaxed);
+                self.produced += 1;
+                reply[2].store(self.produced, Release);
+            }
         }
         Ok(())
     }
@@ -159,6 +180,12 @@ mod native {
         loop {
             if let Err(code) = seat.service(request, pixels, reply, fb, || call(0x28016, token)) {
                 exit(code);
+            }
+            #[cfg(native_interactive)]
+            if seat.escape.take_request() {
+                if call(0x2801e, 0) != 0 {
+                    exit(38);
+                }
             }
             if call(0x1fffe, 0) != 0 {
                 exit(37);
@@ -269,6 +296,22 @@ mod tests {
         assert_eq!(reply[0].load(Acquire), 1);
         assert_eq!(reply[2].load(Acquire), 0);
         assert_eq!(fb[60 * 800 + 80], 7);
+    }
+
+    #[cfg(native_interactive)]
+    #[test]
+    fn escape_bypasses_a_full_input_ring_and_never_publishes_chord_bytes() {
+        let mut seat = Seat::new(1);
+        seat.completed = 1;
+        seat.produced = RING;
+        let request = [1, 1, 320, 240, 1280, scanout::XRGB8888, 307200, 0].map(AtomicU32::new);
+        let reply = [const { AtomicU32::new(0) }; 80];
+        let mut raw = [0x11d, 0x11b, 0x19b, 0x19d, -11].into_iter();
+        seat.service(&request, &[], &reply, &mut [], || raw.next().unwrap()).unwrap();
+        assert_eq!(seat.produced, RING);
+        assert_eq!(reply[2].load(Acquire), 0);
+        assert!(seat.escape.take_request());
+        assert!(!seat.escape.take_request());
     }
 
     #[test]

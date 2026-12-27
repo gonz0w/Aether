@@ -55,6 +55,11 @@ compile_error!("Installed startup requires the dedicated interactive service");
 compile_error!("desktop console requires its separate base development terminal profile");
 #[cfg(all(fs_visible_roles, any(not(native_development_desktop), native_installed)))]
 compile_error!("visible role reads require the base desktop console");
+#[cfg(all(native_interactive, any(not(fs_visible_roles), not(native_development_desktop), native_engine_loss, native_engine_restart)))]
+compile_error!("interactive lifetime requires the visible development desktop");
+#[cfg(native_interactive)]
+#[path = "interactive_lifetime.rs"]
+mod interactive_lifetime;
 const TRACE_EVENT_BYTES: usize = if cfg!(native_package_import) { 5 } else { 3 };
 #[cfg(native_package_import)]
 type TraceCount = u16;
@@ -285,6 +290,8 @@ struct Budget {
     sequence: u64,
     tick: u64,
     failed: i64,
+    #[cfg(native_interactive)]
+    lifetime: interactive_lifetime::Clock,
 }
 impl Budget {
     fn timeout(&mut self, origin: u8, status: i64) {
@@ -322,6 +329,8 @@ impl Budget {
     }
     fn observe(&mut self, k: &mut impl Control) -> Result<(), i64> {
         self.spend(1)?;
+        #[cfg(native_interactive)]
+        self.lifetime.observe(k.ctl(0x2800f, 0, 0).0)?;
         let raw = k.observe_events();
         self.timeout(b'O', raw.0);
         let seen = Observation::checked(raw)?;
@@ -329,7 +338,7 @@ impl Budget {
             return Err(-5);
         }
         self.tick = seen.tick;
-        let checked = self.deadline.check(raw);
+        let checked = if cfg!(native_interactive) { Ok(seen.sequence) } else { self.deadline.check(raw) };
         self.timeout(b'D', checked.err().unwrap_or(0));
         self.sequence = checked?;
         Ok(())
@@ -346,6 +355,8 @@ impl Budget {
             Deadline::after(self.tick, 1)?
         } else { self.deadline };
         let raw = k.park_events(sequence, Some(wake));
+        #[cfg(native_interactive)]
+        self.lifetime.observe(k.ctl(0x2800f, 0, 0).0)?;
         #[cfg(native_development)]
         if raw.0 == -110 {
             return self.observe(k);
@@ -356,7 +367,7 @@ impl Budget {
             return Err(-5);
         }
         self.tick = seen.tick;
-        let checked = self.deadline.check(raw);
+        let checked = if cfg!(native_interactive) { Ok(seen.sequence) } else { self.deadline.check(raw) };
         self.timeout(b'W', checked.err().unwrap_or(0));
         self.sequence = checked?;
         Ok(())
@@ -951,6 +962,13 @@ impl<K: AppControl> Runtime<K> {
         { 0 }
     }
 
+    #[cfg(native_development)]
+    fn budget_time(&self) -> u64 {
+        #[cfg(native_interactive)]
+        { self.budget.lifetime.now() }
+        #[cfg(not(native_interactive))]
+        { self.budget.tick }
+    }
     fn request_limit(&self) -> u32 {
         namespace_request_limit(self.import_phase())
     }
@@ -1021,7 +1039,9 @@ impl<K: AppControl> Runtime<K> {
                     deadline,
                     sequence: 0,
                     tick: 0,
-                    failed: 0
+                    failed: 0,
+                    #[cfg(native_interactive)]
+                    lifetime: interactive_lifetime::Clock::new(),
                 }
             );
             put!(tree, Tree::new());
@@ -1111,17 +1131,23 @@ impl<K: AppControl> Runtime<K> {
                 Ok(())
             })
             .map_err(fs)?;
-        #[cfg(native_development)]
+        #[cfg(all(native_development, not(native_interactive)))]
         let containing_deadline = self.budget.deadline;
-        #[cfg(native_development)]
+        #[cfg(native_interactive)]
+        let elapsed_deadline = self.budget.lifetime.operation()?;
+        #[cfg(native_interactive)]
+        self.budget.before(&mut self.kernel)?;
+        #[cfg(all(native_development, not(native_interactive)))]
         {
             self.budget.before(&mut self.kernel)?;
             self.budget.deadline = Deadline::after(0,
                 self.budget.tick.checked_add(6000).ok_or(-28)?.min(containing_deadline.get()))?;
         }
         let result = f(files);
-        #[cfg(native_development)]
+        #[cfg(all(native_development, not(native_interactive)))]
         { self.budget.deadline = containing_deadline; }
+        #[cfg(native_interactive)]
+        self.budget.lifetime.restore(elapsed_deadline);
         #[cfg(native_package_import)]
         if self.failure.is_none() {
             match result {
@@ -1412,9 +1438,13 @@ impl<K: AppControl> Runtime<K> {
         if !cap.owned || cap.attempted {
             return Err(-9);
         }
-        #[cfg(native_development)]
+        #[cfg(all(native_development, not(native_interactive)))]
         let containing_deadline = self.budget.deadline;
-        #[cfg(native_development)]
+        #[cfg(native_interactive)]
+        let elapsed_deadline = self.budget.lifetime.operation()?;
+        #[cfg(native_interactive)]
+        self.budget.before(&mut self.kernel)?;
+        #[cfg(all(native_development, not(native_interactive)))]
         {
             self.budget.before(&mut self.kernel)?;
             self.budget.deadline = Deadline::after(0,
@@ -1431,8 +1461,10 @@ impl<K: AppControl> Runtime<K> {
             bytes,
             writing,
         );
-        #[cfg(native_development)]
+        #[cfg(all(native_development, not(native_interactive)))]
         { self.budget.deadline = containing_deadline; }
+        #[cfg(native_interactive)]
+        self.budget.lifetime.restore(elapsed_deadline);
         #[cfg(native_package_import)]
         if result == Err(-32) {
             self.failed_io = Some(ImportFailureSource::peer(i + 1, writing, &self.peers[i]));
@@ -2525,8 +2557,10 @@ impl<K: AppControl> Runtime<K> {
             return Ok(false);
         }
         let at = self.peers[i].at;
+        #[cfg(native_interactive)]
+        self.budget.lifetime.constrain(self.peers[i].frame_deadline);
         #[cfg(native_development)]
-        if self.peers[i].frame_deadline != 0 && self.budget.tick >= self.peers[i].frame_deadline {
+        if self.peers[i].frame_deadline != 0 && self.budget_time() >= self.peers[i].frame_deadline {
             return Err(-110);
         }
         if at < 16 {
@@ -2552,9 +2586,14 @@ impl<K: AppControl> Runtime<K> {
             }
             #[cfg(native_development)]
             if self.peers[i].frame_deadline == 0 {
-                self.peers[i].frame_deadline = self.budget.tick.checked_add(6000).ok_or(-28)?
-                    .min(self.budget.deadline.get());
+                self.peers[i].frame_deadline = if cfg!(native_interactive) {
+                    self.budget_time().checked_add(60_000_000_000).ok_or(-28)?
+                } else {
+                    self.budget.tick.checked_add(6000).ok_or(-28)?.min(self.budget.deadline.get())
+                };
             }
+            #[cfg(native_interactive)]
+            self.budget.lifetime.constrain(self.peers[i].frame_deadline);
             self.peers[i].at += raw as usize;
             if self.peers[i].at < 16 {
                 return Ok(true);
@@ -2752,10 +2791,14 @@ impl<K: AppControl> Runtime<K> {
             self.swap_graphical(index);
             Some(index)
         } else { None };
+        #[cfg(native_interactive)]
+        let elapsed_deadline = self.budget.lifetime.deadline();
         let progress = match io {
             Some((work, image)) => self.poll(i, work, image),
             None => self.terminal(i),
         };
+        #[cfg(native_interactive)]
+        self.budget.lifetime.restore(elapsed_deadline);
         #[cfg(native_development_desktop)]
         if let Some(index) = index {
             self.swap_graphical(index);
@@ -2769,7 +2812,17 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(native_development)]
         self.budget.observe(&mut self.kernel)?;
         self.budget.deadline = Deadline::after(0, if cfg!(native_development) { 120000 } else { 24000 })?;
+        #[cfg(native_interactive)]
+        self.budget.lifetime.active();
         loop {
+            #[cfg(native_interactive)]
+            if self.peers.iter().all(|peer| peer.frame_deadline == 0) {
+                // Full pending reads wait for human input. No partial request,
+                // namespace RPC or unsettled transfer is live at this boundary.
+                self.budget.lifetime.replenish(self.budget.failed)?;
+                self.budget.left = 4_000_000 - 12;
+                self.requests = 0;
+            }
             self.budget.observe_as(&mut self.kernel, CreditKind::ControlScan)?;
             let sequence = self.budget.sequence;
             #[cfg(native_development_desktop)]
@@ -2785,7 +2838,7 @@ impl<K: AppControl> Runtime<K> {
                             let result = self.ctl(0x2801b, 0xa001, u64::MAX)?;
                             if !matches!(result.0, 0 | 1 | 130 | -32) { return Err(-5); }
                             if !matches!(code, -11 | -12 | -28) { return Err(code); }
-                            self.finish_dual((if result.0 == -32 { -32 } else { 1 }, 0, 0))?
+                            self.finish_dual((if result.0 == -32 { -32 } else { 1 }, if cfg!(native_interactive) { result.1 } else { 0 }, if cfg!(native_interactive) { result.2 } else { 0 }))?
                         }
                     }
                 };
@@ -2863,6 +2916,8 @@ impl<K: AppControl> Runtime<K> {
         let deadline = self.budget.tick.checked_add(6000).ok_or(-22)?
             .min(if cfg!(native_development) { 126000 } else { 30000 });
         self.budget.deadline = Deadline::after(0, deadline)?;
+        #[cfg(native_interactive)]
+        self.budget.lifetime.export()?;
         let (terminal, refs, who, mode) = self.tty.as_mut().ok_or(-9)?;
         for reference in [refs.stdin, refs.stdout, refs.stderr] {
             terminal.close(*who, reference).map_err(tty_errno)?;

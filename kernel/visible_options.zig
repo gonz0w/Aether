@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Closed graphical runtime. The serial runtime owns boot, storage and IRQs.
+pub const native_interactive = @import("profile").interactive;
+pub const native_interactive_rescue_probe = @import("profile").rescue_probe;
 pub const native_visible_peer = true;
 pub const smp_test = false;
 pub const native_fs_session = true;

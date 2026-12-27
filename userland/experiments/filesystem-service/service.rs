@@ -32,6 +32,8 @@ compile_error!("AF09 drain is incompatible with fs_home_probe_three");
 ))]
 compile_error!("AF09 drain requires the complete HOME feature closure");
 
+#[cfg(all(fs_interactive, any(not(fs_development), not(fs_visible_roles))))]
+compile_error!("interactive renewal requires the visible development service");
 pub const FRAME: usize = 64;
 pub const PAYLOAD: usize = 16;
 #[cfg(fs_package_import)]

@@ -214,3 +214,76 @@ test "empty request hints require the live writer and supervisor reader" {
     channels[1].stream.sealed = true;
     try std.testing.expectEqual(0, emptyRequests(&channels, &workers, 6));
 }
+
+// One notification per admitted seat. The caller authenticates the owner or
+// live device role before invoking these operations. Re-arm only on restart.
+pub const Recovery = struct {
+    pending: bool = false,
+    withdrawn: bool = false,
+    injected: bool = false,
+
+    pub fn notify(self: *Recovery, epoch: u64, generation: u64, phase: Handoff) bool {
+        if ((phase != .terminal and phase != .file) or epoch != generation or self.withdrawn or self.pending) return false;
+        self.pending = true;
+        return true;
+    }
+
+    pub fn control(self: *Recovery, phase: Handoff, request: u64) i64 {
+        if (request > 3) return -22;
+        if (request == 0) return @intFromBool(self.pending and phase == .terminal);
+        if (self.withdrawn) return -16;
+        self.withdrawn = true;
+        return 0;
+    }
+
+    pub fn allowProbe(self: Recovery, epoch: u64, phase: Handoff) bool {
+        return epoch == 2 and phase == .terminal and !self.pending and !self.withdrawn and !self.injected;
+    }
+};
+
+test "visible recovery latches only current seat and cannot rearm on poll" {
+    var state: Recovery = .{};
+    try std.testing.expect(!state.notify(2, 1, .terminal));
+    try std.testing.expect(!state.notify(1, 1, .retired));
+    try std.testing.expectEqual(0, state.control(.terminal, 0));
+    try std.testing.expect(state.notify(1, 1, .terminal));
+    try std.testing.expect(!state.notify(1, 1, .terminal));
+    try std.testing.expectEqual(1, state.control(.terminal, 0));
+    try std.testing.expectEqual(-22, state.control(.terminal, 4));
+    try std.testing.expectEqual(0, state.control(.terminal, 1));
+    try std.testing.expect(!state.allowProbe(2, .terminal));
+    state = .{};
+    try std.testing.expect(!state.allowProbe(1, .terminal));
+    try std.testing.expect(state.allowProbe(2, .terminal));
+    state.injected = true;
+    try std.testing.expect(!state.allowProbe(2, .terminal));
+    try std.testing.expectEqual(0, state.control(.terminal, 1));
+    try std.testing.expect(!state.notify(2, 2, .terminal));
+    try std.testing.expectEqual(-16, state.control(.terminal, 2));
+    state = .{};
+    try std.testing.expect(state.notify(2, 2, .file));
+    try std.testing.expectEqual(0, state.control(.file, 0));
+    try std.testing.expectEqual(1, state.control(.terminal, 0));
+}
+
+// A failed interactive launch may have admitted only a prefix. Never use
+// this path to authorize restart. Every started generation must be reaped.
+pub fn failedSession(epoch: u64, phase: Handoff, reclaimed: u64, generations: [7]u64) bool {
+    if ((epoch != 1 and epoch != 2) or (phase != .file and phase != .terminal)) return false;
+    var count: u64 = 0;
+    for (generations) |generation| {
+        if (generation != epoch and generation != epoch - 1) return false;
+        if (phase == .terminal and generation != epoch) return false;
+        count += generation;
+    }
+    return count == reclaimed;
+}
+
+test "partial launch may retire only after exact cumulative cleanup" {
+    const partial = [7]u64{ 2, 1, 2, 1, 2, 1, 2 };
+    try std.testing.expect(failedSession(2, .file, 11, partial));
+    try std.testing.expect(!failedSession(2, .terminal, 11, partial));
+    try std.testing.expect(!failedSession(2, .file, 10, partial));
+    try std.testing.expect(!failedSession(2, .file, 10, .{ 2, 0, 2, 1, 2, 1, 2 }));
+    try std.testing.expect(!canRetire(0, .file, 11, partial));
+}

@@ -360,6 +360,8 @@ def build(args, *, installed=None):
             cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
             cfg = [*cfg, 'native_package_removal']
+        if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg.append('native_interactive')
         for option in cfg:
             argv.extend(('--cfg', option))
         for dep in dependencies:
@@ -568,6 +570,8 @@ def check_hash_runtime(args):
         output = work / ('lib' + name + '.rlib')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--crate-name=' + name, '--crate-type=rlib']
+        if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg.append('native_interactive')
         for option in cfg:
             argv.extend(('--cfg', option))
         for dep in dependencies:
@@ -586,6 +590,8 @@ def check_hash_runtime(args):
     if args.role in DEVELOPMENT:
         selections = ('native_app_runtime',) if args.installed_settings else (
             'native_app_runtime', 'filesystem_readonly', 'owner_control')
+    if getattr(args, 'interactive', False):
+        selections = ('native_app_runtime',)
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -597,6 +603,8 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
             if args.installed_settings and name == 'native_app_runtime':
                 cfg.append('native_base_development')
+        if getattr(args, 'interactive', False) and name == 'native_app_runtime':
+            cfg.append('native_interactive')
         binary = work / (name + '-tests')
         # Compile the normal library above, then exercise the opt-in client
         # replacement path with controlled kernel replies in the test binary.
@@ -623,10 +631,12 @@ def check_hash_runtime(args):
             options = {'native_app_runtime': ['development'],
                        'filesystem_readonly': [],
                        'owner_control': ['installed_cache_is_import_only_and_bounded']}[name]
+        if getattr(args, 'interactive', False):
+            options = ['interactive_']
         if args.installed_settings:
             options = ['installed', 'first_boot::']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
-        required = (b'installed_' if args.installed_settings else
+        required = (b'interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve ... ok' if getattr(args, 'interactive', False) else b'installed_' if args.installed_settings else
                     b'mode_grant_is_attached_only_to_original_shell_identity ... ok')
         if args.role in DEVELOPMENT and name == 'native_app_runtime' and (required not in result or b'0 failed' not in result):
             raise ValueError('development Runtime controls missing')
@@ -657,6 +667,8 @@ def check_package_files(args):
         output = work / ('lib' + name + '.rlib')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Ldependency=' + str(work),
                 '--crate-name=' + name, '--crate-type=rlib']
+        if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+            cfg.append('native_interactive')
         for option in cfg:
             argv.extend(('--cfg', option))
         for dep in dependencies:
@@ -724,6 +736,7 @@ def main():
     parser.add_argument('--installed-identity', action='store_true',
                         help='report installed record sizes and digests during base development verification')
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
+    parser.add_argument('--interactive', action='store_true', help='use the approved interactive desktop lifecycle')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
@@ -748,6 +761,8 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.interactive and not (args.visible_roles and args.with_desktop and args.with_terminal):
+            parser.error('--interactive requires --visible-roles --with-desktop --with-terminal')
         if args.installed_identity:
             expected = 'development-cc' if args.runtime_host_tests else 'development'
             if (args.role != expected or args.host_tests or args.installed_settings or args.with_terminal

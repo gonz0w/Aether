@@ -90,6 +90,11 @@ pub fn build(b: *std.Build) void {
         choice_encoded != null or development_restart or af09_diagnostic or release_artifact))
         @panic("visible supervisor requires the private base development terminal");
     options.addOption(bool, "native_visible_host", visible_owner != null);
+    const interactive = b.option(bool, "native-interactive", "Private visible owner with phase deadlines and local rescue") orelse false;
+    const rescue_probe = b.option(bool, "native-interactive-rescue-probe", "Test loss of seat and both terminal masters on relaunch") orelse false;
+    if (interactive and visible_owner == null) @panic("interactive lifetime requires the visible owner");
+    if (rescue_probe and !interactive) @panic("rescue probe requires the interactive profile");
+    options.addOption(bool, "native_interactive", interactive);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
@@ -246,6 +251,8 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_clock_ticks", native_clock_ticks);
     const native_clock_skip_wait = negativeOption(b, release_artifact, af09_diagnostic, "native-clock-skip-wait", "Complete a future wait immediately for rejection");
     options.addOption(bool, "native_clock_skip_wait", native_clock_skip_wait);
+    if (interactive and (!native_clock or native_clock_ticks or native_clock_skip_wait))
+        @panic("interactive lifetime requires the real monotonic clock");
     if (development_clock and (native_clock_ticks or native_clock_skip_wait)) @panic("development clock requires the real monotonic source and wait");
 
     const native_thread_reuse = b.option(bool, "native-thread-reuse", "Allow 512 owner-local lifetime admissions; live slots unchanged") orelse false;
@@ -490,7 +497,12 @@ pub fn build(b: *std.Build) void {
                 .unwind_tables = .none,
             }),
         });
-        peer.root_module.addAnonymousImport("build_options", .{ .root_source_file = b.path("kernel/visible_options.zig") });
+        const profile = b.addOptions();
+        profile.addOption(bool, "interactive", interactive);
+        profile.addOption(bool, "rescue_probe", rescue_probe);
+        const peer_options = b.createModule(.{ .root_source_file = b.path("kernel/visible_options.zig") });
+        peer_options.addOptions("profile", profile);
+        peer.root_module.addImport("build_options", peer_options);
         kernel.root_module.addObject(peer);
     }
     kernel.root_module.addOptions("build_options", options);

@@ -242,3 +242,19 @@ References: [ncurses build options](https://invisible-island.net/ncurses/INSTALL
 support application-library/data separation and wide-character configuration; the
 upstream libtsm/vte/libseat references explain component scope, not Aether portability,
 security, native execution or performance.
+
+### Interactive visible recovery (#452)
+
+Only the admitted seat (slot 8, current epoch) may signal the reserved
+physical Ctrl+] chord through 0x2801e with zero arguments. Hold Control
+make bytes until the next key discriminates the chord. Consume escape
+and subsequent input through retirement even under ring backpressure.
+The graphical supervisor alone can query that latch, read minimum PTY
+startup bytes or withdraw routing with its owner token. While the host
+supervisor is suspended on the terminal bridge, 0x2801d lends that same
+graphical supervisor one raw UART byte at a time. This path requires no
+master transaction or running seat. Sys-init interprets the byte and
+initiates stop. A successful bridge return carries the withdrawal time
+for the remaining slave cleanup. Reuse requires the existing complete
+reclamation and fresh-seat checks. The recovery path assumes functioning
+kernel scheduling, clock and interrupts. See [operator instructions](NATIVE-DESKTOP.md#interactive-development-profile-452).

@@ -1216,3 +1216,56 @@ desktop reclaims and both graphical shells per session, serial recovery,
 same-disk export and stopped guests. The second command must use the real
 FvwmMFL and match all 278 output bytes. The injected failures exercise the
 client and supervisor. Fault handling inside FvwmMFL remains separate.
+
+### Interactive development profile (#452)
+
+Use the visible development inputs above with the same package pins across
+all builders. Build the display with an additional `--cfg native_interactive`
+and issue a separate payload receipt for that display. Select `--interactive`
+on `scripts/r1_openzfs_engine.py development`,
+`sys-init/scripts/build-r1-zsh-owner.py development` (terminal, desktop and
+visible roles), and `sys-init/scripts/measure-desktop-owner.py` (visible root).
+Pack that development envelope and add `-Dnative-interactive=true` to the
+visible kernel build with the measured peer. Require the granted q35
+monotonic clock. Keep the normal automated 1500/180 profiles unchanged.
+
+Keep an independent raw serial terminal attached to the guest UART.
+At serial Zsh run `desktop`. In the graphical window hold either Control
+key, press and release the right square bracket key, then release Control.
+If the seat or terminal clients stall, send Ctrl+] (one byte 0x1d, no
+Return) through the serial terminal. Disable any host-side binding for that
+byte. Rescue becomes available at the first PTY exchange. Before that
+point the startup deadline covers stalls and an early seat chord stays
+latched. Other serial input during graphical ownership is discarded. Wait for
+the original serial prompt before typing again. Run `desktop` once more
+after confirmed clean handback. The two-epoch identity limit still applies.
+Use `exit 0` in serial Zsh to request export. Require the zero-status owner,
+complete reclaims, init halt and native block pass before treating the
+disk as clean. Retain unconfirmed media for recovery after a forced stop.
+
+Sys-init measures elapsed nanoseconds via supervisor operation 0x2800f
+with zero arguments. Startup allows 180 seconds for serial and 120 for
+graphics through the two initial PTY prompt deliveries. Each incomplete
+operation has 60 seconds, including fragments. Graphical withdrawal and
+reaping share 30 seconds. Final export has 60 seconds. A quiet active
+session has no elapsed limit. Checkpoints use scheduler ticks for wakeups
+only. Completed transactions can replenish work allowances. Poison,
+identity exhaustion, live grants and finite storage remain binding.
+
+Run the console and device Zig tests, the display Rust tests with
+`--cfg native_interactive`, the matched desktop program checker and the
+interactive serial lifetime and engine controls before review. Only the
+reviewed fault fixture adds `--interactive-rescue-probe` to peer measurement
+and `-Dnative-interactive-rescue-probe=true` to the kernel. In epoch two
+send UART byte 0x14 to suspend slots 5, 7 and 8, confirm the freeze and
+then exercise UART rescue. Production has no freeze operation.
+
+Use one single-use offline sequence on one CPU with 512 MiB and no NIC.
+Allow 1500 seconds to seed, 180 to import bytecount and write a home file
+and 720 for cold readback and both launches. Check stopped disk identity
+between stages. After verifying the package and file, require both rendered
+prompts, over 180 seconds without input, a title-directed external byte
+count, local escape, fresh prompts without stale input and another command
+before the freeze. Check serial PID and a shell variable after both stops.
+Require every child status and reclaim, device release and clean export.
+These are finite acceptance bounds. An operator launcher is separate work.

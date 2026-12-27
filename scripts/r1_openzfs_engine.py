@@ -124,6 +124,7 @@ def build(args):
          'visible selection requires development, a staged root and both pins')
     if visible is not None:
         role_bytes, tree_sha = visible_inputs(visible, package_pins)
+    need(not getattr(args, 'interactive', False) or visible is not None, 'interactive requires visible development inputs')
     root_role = args.role in ('root-create', 'root-read')
     installed = args.role == 'installed'
     backing = getattr(args, 'installed_backing', None)
@@ -341,7 +342,7 @@ def build(args):
                  import_role=import_role, import_inputs=import_files, removal=removal,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
-                 visible_manifest=visible_manifest,
+                 visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False),
                  development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
@@ -451,6 +452,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate-musl', action='store_true', help='require the corrected compiler SDK')
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--interactive', action='store_true', help='select the approved interactive lifetime')
     parser.add_argument('--visible-root', type=Path, help='verified visible pkg-mgr stage for development')
     parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
     parser.add_argument('--removal-request', type=Path)

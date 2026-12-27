@@ -644,6 +644,16 @@
       "gaps": "Host observations and target compilation only. Live engine, scheduling, channel delegation, guest memory demand and X.Org remain open."
     },
     {
+      "id": "AT-DESKTOP-INTERACTIVE",
+      "reference": "docs/NATIVE-DESKTOP.md",
+      "owner": "kernel, sys-init and userland",
+      "budget_seconds": 2400,
+      "command": "Follow the interactive development profile with matched --interactive builders and -Dnative-interactive=true. Use the separate rescue probe only in the approved single-use 1500/180/720 check.",
+      "invariants": "Offline one CPU, same stopped disk, monotonic phase deadlines, private seat and serial rescue, two epochs, no retries.",
+      "oracle": "Cold readback, idle over 180 seconds, external command, physical and serial Ctrl+], fresh prompts, same serial shell, complete reclaims and clean export.",
+      "gaps": "Private inputs and independent review required. No operator launcher or kernel fault recovery."
+    },
+    {
       "id": "AT-DESKTOP-VM",
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel",

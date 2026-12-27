@@ -21,7 +21,7 @@ class NativeTickAssertion(unittest.TestCase):
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         tick = block(native, 'fn nativeTick(')
         cls.prefix = tick[:tick.index('    refreshSustained();')] + '}\n'
-        selectors = ('installed_probe', 'package_seed', 'cc_development', 'installing_base')
+        selectors = ('interactive', 'visible_host', 'visible_peer', 'installed_probe', 'package_seed', 'cc_development', 'installing_base')
         cls.limit_declaration = '\n'.join(
             next(line for line in native.splitlines() if line.startswith('const ' + name + ' ='))
             for name in selectors)
@@ -34,7 +34,7 @@ class NativeTickAssertion(unittest.TestCase):
 
     def run_case(self, name, start=2999, sustained=False, session=False,
                  prefix=None, iterations=1, extended=False, storage=False, combined=False, operator=False,
-                 installed=False, seed=False):
+                 installed=False, seed=False, visible=False, interactive=False):
         source = '''const std = @import("std");
 const serial = struct {
     fn write(text: []const u8) void { std.debug.print("{s}", .{text}); }
@@ -57,7 +57,9 @@ pub const panic = std.debug.FullPanic(panicImpl);
         path.write_text(source)
         binary = self.output / name
         options = self.output / (name + '-options.zig')
-        options.write_text(f'pub const native_desktop_installed_probe = {str(installed).lower()};\n'
+        options.write_text(f'pub const native_visible_host = {str(visible).lower()};\n'
+                           f'pub const native_interactive = {str(interactive).lower()};\n'
+                           f'pub const native_desktop_installed_probe = {str(installed).lower()};\n'
                            f'pub const native_desktop_package_seed = {str(seed).lower()};\n'
                            'pub const native_zsh_operator = ' + str(operator).lower() + ';\n' + 'pub const native_fs_owner_stack = false;\n' + 'pub const native_service_zpl_budget = ' + str(extended).lower() + ';\npub const native_service_lifetime = ' + str(storage).lower() + ';\n')
         command = ['zig', 'build-exe', '-OReleaseSafe', '--dep', 'build_options',
@@ -85,6 +87,12 @@ pub const panic = std.debug.FullPanic(panicImpl);
                                  (0, f'HOST TICK CONTINUE ticks={limit - 1}\n'))
                 self.assert_budget_rejection(self.run_case(role + '-at', start=limit - 1, **flags),
                                              limit)
+
+    def test_visible_automation_keeps_its_deadline(self):
+        flags = dict(visible=True, combined=True, session=True, start=17999)
+        self.assert_budget_rejection(self.run_case('visible-automated', **flags), 18000)
+        active = self.run_case('visible-interactive', interactive=True, **flags)
+        self.assertEqual((active.returncode, active.stdout), (0, 'HOST TICK CONTINUE ticks=18000\n'))
 
     def test_actual_guard_permits2999_and_rejects3000(self):
         ordinary = self.run_case('ordinary', start=2998)
