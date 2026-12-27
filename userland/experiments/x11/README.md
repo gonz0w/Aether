@@ -702,7 +702,7 @@ zig test kernel/native_desktop_console.zig
 The host tests cover the C producer and Rust peer, generation checks,
 opposite mapping permissions, stale peer rejection and independent PTY
 input credit. The terminal uses the installed /tmp/X0 transport and accepts
-only its assigned first-generation startup identity and matching argv[0]
+only its assigned startup identity in epoch 1 or 2 and matching argv[0]
 (`aether-terminal` or `aether-terminal-2`). Neither terminal inherits
 descriptors. At 320 by 240 the windows overlap. Verify focus and raise on
 each, then close one and verify the survivor before checking serial recovery.
@@ -715,6 +715,11 @@ to grow it by the same step. FVWM decides the actual geometry. Only an
 X ConfigureNotify updates the grid and the dimensions reported to the
 PTY. Ctrl+Shift+W closes that frontend, including a live shell session.
 These shortcuts consume their keypress locally.
+
+To move a focused terminal, hold Ctrl+Shift and drag with the left mouse
+button inside the client. The terminal releases its pointer grab and sends
+`_NET_WM_MOVERESIZE` to FVWM, which tracks the pointer until release.
+Ordinary clicks remain available for focus.
 
 From the system root, use a fresh work directory for `D` and run
 

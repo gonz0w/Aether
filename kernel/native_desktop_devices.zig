@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Installed visible seat framebuffer and polled PS/2 input.
-//! The kernel assigns slot 8 and its initial token. Callers pass the actual
+//! The kernel assigns slot 8 and its session token. Callers pass the actual
 //! generation and liveness. These helpers never perform application port I/O.
 //! Focused host command: zig test kernel/native_desktop_devices.zig
 const std = @import("std");
@@ -10,7 +10,10 @@ const Layout = @import("framebuffer.zig").Layout;
 pub const address = grants.base;
 pub const operation = 0x28016;
 pub const seat_slot: usize = 8;
-pub const token: u64 = 0xd001000000000001;
+pub const token: u64 = seatToken(1);
+pub fn seatToken(generation: u64) u64 {
+    return 0xd001000000000000 | generation;
+}
 pub const bytes = 800 * 600 * 4;
 pub const flags: u64 = 0x1f | (@as(u64, 1) << 63); // present,user,RW,UC,NX
 pub const Error = error{ InvalidLayout, InvalidMemory, Timeout, Controller };
@@ -49,7 +52,7 @@ pub fn mapping(grant: grants.Grant, occupied: bool, plan: *[512]u64) !void {
 /// This scalar is valid only with the selected kernel's admitted seat state.
 /// The kernel removes liveness before revoking its framebuffer and input grant.
 pub fn authorized(slot: usize, generation: u64, live: bool, supplied: u64) bool {
-    return slot == seat_slot and generation == 1 and live and supplied == token;
+    return slot == seat_slot and generation >= 1 and generation <= 2 and live and supplied == seatToken(generation);
 }
 
 pub fn tagged(status: u8, value: u8) Error!i64 {
@@ -86,19 +89,21 @@ fn response(io: anytype, mouse: bool) Error!u8 {
     }
     return error.Timeout;
 }
-/// Bounded controller setup is kernel-owned. The delegated operation only reads.
-pub fn initialize(io: anytype) Error!void {
-    try command(io, 0xad);
-    try command(io, 0xa7);
-    var drained = false;
-    for (0..64) |_| {
-        if (io.input(0x64) & 1 == 0) {
-            drained = true;
-            break;
-        }
+pub const Drain = struct { disabled: u8, enabled: u8 };
+
+fn drain(io: anytype, limit: u8) Error!u8 {
+    for (0..limit) |count| {
+        if (io.input(0x64) & 1 == 0) return @intCast(count);
         _ = io.input(0x60);
     }
-    if (!drained) return error.Controller;
+    return error.Controller;
+}
+
+/// Bounded controller setup is kernel-owned. The delegated operation only reads.
+pub fn initialize(io: anytype) Error!Drain {
+    try command(io, 0xad);
+    try command(io, 0xa7);
+    const disabled = try drain(io, 64);
     try command(io, 0x20);
     const config = try response(io, false);
     // Polling only, both ports enabled, keyboard set2 -> translated set1.
@@ -106,6 +111,10 @@ pub fn initialize(io: anytype) Error!void {
     try data(io, (config | 0x40) & ~@as(u8, 0x33));
     try command(io, 0xae);
     try command(io, 0xa8);
+    // Disabled ports can hide pending bytes behind the latched output.
+    // Drain again before sending any device command. A keyboard reply
+    // can otherwise jump ahead of a break byte that then masks an AUX ACK.
+    const enabled = try drain(io, 64 - disabled);
     try data(io, 0xf4);
     if (try response(io, false) != 0xfa) return error.Controller;
     try command(io, 0xd4);
@@ -114,8 +123,9 @@ pub fn initialize(io: anytype) Error!void {
     try command(io, 0xd4);
     try data(io, 0xf4);
     if (try response(io, true) != 0xfa) return error.Controller;
+    return .{ .disabled = disabled, .enabled = enabled };
 }
-test "only the live first installed seat may use its device token" {
+test "only the live installed seat may use its current device token" {
     try std.testing.expect(authorized(8, 1, true, token));
     for (0..128) |slot| {
         if (slot != 8) try std.testing.expect(!authorized(slot, 1, true, token));
@@ -126,6 +136,15 @@ test "only the live first installed seat may use its device token" {
     try std.testing.expect(!authorized(8, 1, false, token));
     for ([_]u64{ 0, 0xd001000000000000, 0xd001000000000002, std.math.maxInt(u64) }) |supplied|
         try std.testing.expect(!authorized(8, 1, true, supplied));
+}
+
+test "a replacement seat rejects the retired device token" {
+    try std.testing.expectEqual(@as(u64, 0xd001000000000002), seatToken(2));
+    try std.testing.expect(authorized(8, 2, true, 0xd001000000000002));
+    try std.testing.expect(!authorized(8, 2, true, token));
+    try std.testing.expect(!authorized(8, 1, true, 0xd001000000000002));
+    try std.testing.expect(!authorized(8, 2, false, 0xd001000000000002));
+    try std.testing.expect(!authorized(8, 3, true, 0xd001000000000003));
 }
 
 test "polled input preserves source tags and refuses controller faults" {
@@ -195,7 +214,31 @@ test "controller setup checks ACK and leaves polling ports enabled" {
         keyboard: bool = false,
         mouse: bool = false,
         bad: bool = false,
+        stale: usize = 0,
+        discarded: usize = 0,
+        // With the ports disabled the controller can expose one latched
+        // make byte and hide its pending break until the mode write.
+        pending_break: bool = false,
+        ports_open: bool = false,
+        breaks: usize = 0,
+        wrong_source: bool = false,
         pub fn input(self: *@This(), port: u16) u8 {
+            if (self.stale != 0) {
+                if (port == 0x64) return 0x21;
+                std.debug.assert(port == 0x60);
+                self.stale -= 1;
+                self.discarded += 1;
+                return 0xff;
+            }
+            // Keyboard command replies take priority over queued keys.
+            // A pending keyboard byte in turn takes priority over AUX.
+            if (self.pending_break and self.ports_open and (!self.queued or self.aux)) {
+                if (port == 0x64) return 1;
+                std.debug.assert(port == 0x60);
+                self.pending_break = false;
+                self.breaks += 1;
+                return 0xac;
+            }
             if (port == 0x64) return if (self.queued) (if (self.aux) @as(u8, 0x21) else @as(u8, 1)) else 0;
             std.debug.assert(port == 0x60 and self.queued);
             self.queued = false;
@@ -204,6 +247,7 @@ test "controller setup checks ACK and leaves polling ports enabled" {
         pub fn output(self: *@This(), port: u16, value: u8) void {
             if (port == 0x64) {
                 switch (value) {
+                    0xad => self.ports_open = false,
                     0x20 => {
                         self.queued = true;
                         self.aux = false;
@@ -217,10 +261,11 @@ test "controller setup checks ACK and leaves polling ports enabled" {
             }
             if (self.config_next) {
                 self.configured = value;
+                self.ports_open = value & 0x30 == 0;
                 self.config_next = false;
                 return;
             }
-            self.aux = self.mouse_next;
+            self.aux = self.mouse_next != self.wrong_source;
             self.mouse_next = false;
             self.queued = true;
             self.value = if (self.bad) 0xfe else 0xfa;
@@ -230,7 +275,7 @@ test "controller setup checks ACK and leaves polling ports enabled" {
         }
     };
     var good = Fake{};
-    try initialize(&good);
+    _ = try initialize(&good);
     try std.testing.expect(good.keyboard and good.mouse and good.configured & 0x33 == 0 and good.configured & 0x40 != 0);
     good.queued = true;
     good.aux = true;
@@ -239,6 +284,23 @@ test "controller setup checks ACK and leaves polling ports enabled" {
     try std.testing.expectEqual(@as(i64, -11), try read(&good));
     var bad = Fake{ .bad = true };
     try std.testing.expectError(error.Controller, initialize(&bad));
+    // Input accumulated after the previous seat stopped must not enter the
+    // new seat's fresh software ring or PS/2 decoder.
+    var queued = Fake{ .queued = true, .value = 0x2c, .pending_break = true };
+    const counts = try initialize(&queued);
+    try std.testing.expectEqual(Drain{ .disabled = 1, .enabled = 1 }, counts);
+    try std.testing.expectEqual(@as(usize, 1), queued.breaks);
+    try std.testing.expectEqual(@as(i64, -11), try read(&queued));
+    var wrong = Fake{ .wrong_source = true };
+    try std.testing.expectError(error.Controller, initialize(&wrong));
+    var flooded = Fake{ .stale = 64 };
+    try std.testing.expectError(error.Controller, initialize(&flooded));
+    var split_flood = Fake{ .stale = 63, .pending_break = true };
+    try std.testing.expectError(error.Controller, initialize(&split_flood));
+    good.stale = 63;
+    _ = try initialize(&good);
+    try std.testing.expectEqual(@as(usize, 63), good.discarded);
+    try std.testing.expectEqual(@as(i64, -11), try read(&good));
 }
 
 test "mapping plan refuses collision and invalid span before publication" {

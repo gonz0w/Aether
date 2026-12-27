@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! A single synchronous foreground call. The filesystem supervisor owns
+//! One synchronous foreground call at a time. The filesystem supervisor owns
 //! the waiting shell. The desktop supervisor retains its epoch across calls.
 const std = @import("std");
-pub const Handoff = enum { fresh, peer, file, terminal, retired };
+pub const Handoff = enum { fresh, peer, file, terminal, restartable, retired };
 pub const operation = 0x28018;
 pub const master = 0x2801a;
 pub const slave = 0x2801b;
@@ -137,9 +137,14 @@ test "only the two original graphical handles may probe without posting" {
 // Slot order is manager, module, X, Go, terminals A and B, seat.
 // A failed greeting precedes module admission and all PTY exchanges.
 pub fn canRetire(status: u64, phase: Handoff, reclaimed: u64, generations: [7]u64) bool {
+    const epoch = generations[0];
+    if (epoch != 1 and epoch != 2) return false;
+    const prior = epoch - 1;
     return switch (status) {
-        0 => phase == .terminal and reclaimed == 7 and std.mem.eql(u64, &generations, &@as([7]u64, @splat(1))),
-        1 => phase == .file and reclaimed == 3 and std.mem.eql(u64, &generations, &.{ 1, 0, 1, 0, 0, 0, 1 }),
+        0 => phase == .terminal and reclaimed == 7 * epoch and
+            std.mem.eql(u64, &generations, &@as([7]u64, @splat(epoch))),
+        1 => phase == .file and reclaimed == 7 * prior + 3 and
+            std.mem.eql(u64, &generations, &.{ epoch, prior, epoch, prior, prior, prior, epoch }),
         else => false,
     };
 }
@@ -160,4 +165,52 @@ test "visible retirement requires exact phase, generation set and reclaims" {
         wrong[i] = 0;
         try std.testing.expect(!canRetire(0, .terminal, 7, wrong));
     }
+}
+
+test "second retirement counts both generations and refuses mixed or third sessions" {
+    try std.testing.expect(canRetire(0, .terminal, 14, @splat(2)));
+    try std.testing.expect(canRetire(1, .file, 10, .{ 2, 1, 2, 1, 1, 1, 2 }));
+    try std.testing.expect(!canRetire(0, .terminal, 7, @splat(2)));
+    try std.testing.expect(!canRetire(0, .terminal, 14, @splat(1)));
+    try std.testing.expect(!canRetire(0, .terminal, 21, @splat(3)));
+    for (0..7) |i| {
+        var mixed: [7]u64 = @splat(2);
+        mixed[i] = 1;
+        try std.testing.expect(!canRetire(0, .terminal, 14, mixed));
+    }
+}
+
+/// A set bit suppresses only the speculative read of that worker's empty
+/// request FIFO. Closed, replaced or unrelated channels get no such hint.
+pub fn emptyRequests(channels: anytype, workers: anytype, owner: usize) u64 {
+    var mask: u64 = 0;
+    for (channels) |*channel| {
+        if (channel.owners[0] != owner or channel.stream.count != 0 or
+            channel.stream.sealed or channel.stream.reader_closed) continue;
+        const slot = channel.owners[1] orelse continue;
+        if (slot >= workers.len or slot >= 64 or slot == owner) continue;
+        if (channel.lookup(slot, workers[slot].channel_reply_cap) == 1)
+            mask |= @as(u64, 1) << @intCast(slot);
+    }
+    return mask;
+}
+
+test "empty request hints require the live writer and supervisor reader" {
+    const Channel = @import("native_channel.zig").Channel;
+    var channels = [_]Channel{ .{}, .{ .identity = 1 } };
+    var workers = [_]struct { channel_reply_cap: u64 = 0 }{.{}} ** 9;
+    for (&channels, [_]usize{ 1, 7 }) |*c, slot| {
+        try std.testing.expect(c.create(6) > 0);
+        workers[slot].channel_reply_cap = c.cap(1);
+        try std.testing.expect(c.transfer(6, c.cap(1), slot));
+    }
+    try std.testing.expectEqual(0x82, emptyRequests(&channels, &workers, 6));
+    try std.testing.expectEqual(0, emptyRequests(&channels, &workers, 5));
+    try std.testing.expectEqual(0, channels[0].stream.push(1));
+    try std.testing.expectEqual(0x80, emptyRequests(&channels, &workers, 6));
+    channels[1].generation += 1;
+    try std.testing.expectEqual(0, emptyRequests(&channels, &workers, 6));
+    workers[7].channel_reply_cap = channels[1].cap(1);
+    channels[1].stream.sealed = true;
+    try std.testing.expectEqual(0, emptyRequests(&channels, &workers, 6));
 }

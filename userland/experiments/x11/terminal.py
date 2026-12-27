@@ -20,7 +20,7 @@ def build(sdk, descriptor, output):
     xau = x11 / 'lib/libXau.a'
     recipe.verify(xcb, 'c37fa4d0c27f3298dbb2c3639c70a319c4d834da266253260b16c0e0dd145057')
     recipe.verify(xau, 'ab2656c3ff397cee7ed169f832baa611f074be4ee236de7c9d34ab8f268d9674')
-    recipe.verify(descriptor, 'f6f5e3ac9dcf11cbaaca3aaba4474fb68e0ae2de31f5f5ed576addeedb4a804e')
+    recipe.verify(descriptor, '3a0caf62b3a90f0ce5565dbdd599a3e5a57e3e0e91053ad31b902da6419bc9b9')
     with tempfile.TemporaryDirectory(dir=recipe.BUILD) as directory:
         root = Path(directory)
         runtime = runpy.run_path(str(HERE.parent / 'native-service-runtime/build.py'))

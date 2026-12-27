@@ -129,7 +129,9 @@ func line(expected string, banner bool) bool {
 
 //go:nosplit
 func validate(frame *[304]byte, memory, reader uintptr, pid, parent int64) bool {
-	if memory != 0x40000105 || pid != 12 || parent != 9 {
+	epoch := uint32(memory>>8) & 0xffff
+	if epoch < 1 || epoch > 2 || memory != uintptr(0x40000005|epoch<<8) ||
+		pid != int64(epoch*7+5) || parent != int64(epoch*7+2) {
 		return false
 	}
 	expected := [304]byte{}
@@ -144,9 +146,9 @@ func validate(frame *[304]byte, memory, reader uintptr, pid, parent int64) bool 
 	put(expected[:], 24, 29)
 	put(expected[:], 28, 7)
 	put(expected[:], 32, 4)
-	put(expected[:], 36, 1)
-	put(expected[:], 40, 9)
-	put(expected[:], 44, 1)
+	put(expected[:], 36, epoch)
+	put(expected[:], 40, epoch*7+2)
+	put(expected[:], 44, epoch)
 	for i := 0; i < 8; i++ {
 		expected[48+i] = "AEFDT001"[i]
 	}

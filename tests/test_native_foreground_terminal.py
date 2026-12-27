@@ -255,7 +255,8 @@ const role_page=0x2801c;
 var states:[4]State=@splat(.{});
 var active:usize=0;
 const idle=false;
-var handoff:enum{peer,file,terminal,retired}=.peer;
+var handoff:enum{peer,file,terminal,restartable,retired}=.peer;
+var visible_epoch:u64=1;
 var graphical_roots=[2]u64{0xb0000103,0xb0000104};
 var rotations:usize=0;
 var serviced:[2]usize=.{0,0};
@@ -282,7 +283,8 @@ test "actual PTY rendezvous services both shells without host timer ticks" {
  try std.testing.expectEqual([2]usize{6,6},serviced);
 }
 test "actual upload and retirement replies retain their current scheduling" {
- for([_]u64{4,0,1})|code|{
+ for([_]u64{4,0,1,0},0..)|code,index|{
+  visible_epoch=if(index==3) 2 else 1;
   active=0;rotations=0;handoff=.peer;
   graphical_roots=if(code==1).{0,0} else .{0xb0000103,0xb0000104};
   states[0].frame=.{.rax=switch(code){4=>Console.operation,1=>role_page,else=>Console.slave}};
@@ -292,7 +294,7 @@ test "actual upload and retirement replies retain their current scheduling" {
   try std.testing.expectEqual(code,returned.rax);
   try std.testing.expectEqual(@as(u64,17),returned.rdx);
   try std.testing.expectEqual(@as(u64,23),returned.r8);
-  try std.testing.expect(if(code==4) handoff==.file else handoff==.retired);
+  try std.testing.expect(if(code==4) handoff==.file else if(index==1) handoff==.restartable else handoff==.retired);
  }
 }
 """.replace('ACTUAL', body(native, 'exchangeVisible'))

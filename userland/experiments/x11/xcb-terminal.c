@@ -111,6 +111,7 @@ int main(int argc, char **argv)
     xcb_window_t w = xcb_generate_id(c);
     uint32_t attrs[] = {0x211e19, XCB_EVENT_MASK_EXPOSURE |
                                       XCB_EVENT_MASK_KEY_PRESS |
+                                      XCB_EVENT_MASK_BUTTON_PRESS |
                                       XCB_EVENT_MASK_STRUCTURE_NOTIFY |
                                       XCB_EVENT_MASK_FOCUS_CHANGE};
     xcb_create_window(c, s->root_depth, w, s->root, second ? 28 : 4,
@@ -121,8 +122,9 @@ int main(int argc, char **argv)
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, XCB_ATOM_WM_NAME,
                         XCB_ATOM_STRING, 8, strlen(title), title);
     xcb_atom_t protocols = atom(c, "WM_PROTOCOLS"),
-               close = atom(c, "WM_DELETE_WINDOW");
-    if (!protocols || !close)
+               close = atom(c, "WM_DELETE_WINDOW"),
+               moveresize = atom(c, "_NET_WM_MOVERESIZE");
+    if (!protocols || !close || !moveresize)
         return 116;
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, protocols, XCB_ATOM_ATOM,
                         32, 1, &close);
@@ -155,6 +157,24 @@ int main(int argc, char **argv)
                 mapped = 1;
                 xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
                                     XCB_CURRENT_TIME);
+            } else if (event->response_type == XCB_BUTTON_PRESS && ready) {
+                xcb_button_press_event_t *e = (void *)event;
+                if (e->event == w && e->root == s->root && e->same_screen &&
+                    move_gesture(e->detail, e->state)) {
+                    /* Release the implicit grab before asking the manager
+                     * to track the pointer (EWMH move 8, source application). */
+                    xcb_client_message_event_t move = {
+                        .response_type = XCB_CLIENT_MESSAGE, .format = 32,
+                        .window = w, .type = moveresize,
+                        .data.data32 = {(uint32_t)e->root_x, (uint32_t)e->root_y,
+                                        8, e->detail, 1}};
+                    xcb_ungrab_pointer(c, e->time);
+                    xcb_send_event(c, 0, s->root,
+                                   XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
+                                   XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY,
+                                   (const char *)&move);
+                    xcb_flush(c);
+                }
             } else if (type == XCB_KEY_PRESS && ready) {
                 xcb_key_press_event_t *e = (void *)event;
                 unsigned geometry[2];

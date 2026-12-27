@@ -20,19 +20,21 @@ type Result<T> = core::result::Result<T, i64>;
 fn check(ok: bool) -> Result<()> {
     if ok { Ok(()) } else { Err(-5) }
 }
-fn handle(i: usize) -> u64 {
-    0xb0000100 | (SLOTS[i] as u64 + 1)
+fn handle_at(i: usize, epoch: u32) -> u64 {
+    0xb0000000 | (u64::from(epoch) << 8) | (SLOTS[i] as u64 + 1)
 }
-fn id(i: usize) -> Result<Identity> {
-    Ok(Identity::admitted(SLOTS[i], 1, handle(i))?)
+#[cfg(test)]
+fn handle(i: usize) -> u64 { handle_at(i, 1) }
+fn id_at(i: usize, epoch: u32) -> Result<Identity> {
+    Ok(Identity::admitted(SLOTS[i], epoch, handle_at(i, epoch))?)
 }
-fn caller(i: usize) -> Caller {
+fn caller_at(i: usize, epoch: u32) -> Caller {
     if i == MANAGER {
         Caller::Parent
     } else {
         Caller::Participant {
             slot: 1,
-            generation: 1,
+            generation: epoch,
         }
     }
 }
@@ -217,6 +219,7 @@ fn fragmented_focus_and_key() {
 }
 
 pub struct Runtime<K> {
+    epoch: u32,
     trace: [XTrace; 3],
     events: u64,
     kernel: K,
@@ -239,9 +242,34 @@ fn source(i: usize) -> Source {
 }
 
 impl<K: Control> Runtime<K> {
+    fn handle(&self, i: usize) -> u64 { handle_at(i, self.epoch) }
+    fn id(&self, i: usize) -> Result<Identity> { id_at(i, self.epoch) }
+    // The kernel returns only when a cleanly retired session is explicitly
+    // entered again by the serial owner. Keep all lifetime budgets and the
+    // original region claim while replacing per-session protocol state.
+    fn restart(&mut self, response: (i64, u64, u64), work: &mut [u8; 4096]) -> Result<()> {
+        check(response == (2, 0, 0) && self.epoch == 1)?;
+        check(self.peers.iter().all(|peer| peer.done))?;
+        self.socket.restart()?;
+        self.streams = State::new(
+            core::array::from_fn(|i| Some(source(i))),
+            [SessionPipe::new(), SessionPipe::new()],
+        )?;
+        self.peers = [Peer::default(); 7];
+        self.trace = Default::default();
+        self.events = 0;
+        self.polling = 0;
+        self.parent = None;
+        self.module_eof = false;
+        self.module_unlinked = false;
+        self.epoch = 2;
+        work.fill(0);
+        Ok(())
+    }
     pub fn new(kernel: K) -> Result<Self> {
         Ok(Self {
             kernel,
+            epoch: 1,
             trace: Default::default(),
             events: 0,
             left: 1_000_000,
@@ -269,9 +297,9 @@ impl<K: Control> Runtime<K> {
         self.spend()?;
         Observation::checked(self.kernel.observe_events())
     }
-    fn park(&mut self, observed: Observation, deadline: Option<Deadline>) -> Result<()> {
+    fn park(&mut self, sequence: u64, deadline: Option<Deadline>) -> Result<()> {
         self.spend()?;
-        check(self.kernel.park_events(observed.sequence, deadline).0 == 0)
+        check(self.kernel.park_events(sequence, deadline).0 == 0)
     }
     fn pair(&mut self) -> Result<[u64; 4]> {
         let (a, b, _) = self.kernel.ctl(0x24000, 0xd001, 0);
@@ -297,25 +325,25 @@ impl<K: Control> Runtime<K> {
     fn ready(&mut self, i: usize) -> Result<()> {
         loop {
             let seen = self.observe()?;
-            let (state, ready, _) = self.kernel.ctl(0x20001, handle(i), 0);
+            let (state, ready, _) = self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0);
             check(state == 0 && ready <= 1)?;
             if ready == 1 {
                 return Ok(());
             }
-            self.park(seen, None)?;
+            self.park(seen.sequence, None)?;
         }
     }
     fn freeze(&mut self, i: usize) -> Result<u64> {
         loop {
             let seen = self.observe()?;
-            let token = self.kernel.ctl(0x23004, handle(i), 0).0;
+            let token = self.kernel.ctl(0x23004, handle_at(i, self.epoch), 0).0;
             if token < 0 {
                 return Err(token);
             }
             if token != 0 {
                 return Ok(token as u64);
             }
-            self.park(seen, None)?;
+            self.park(seen.sequence, None)?;
         }
     }
     fn install(&mut self, i: usize, pair: [u64; 4]) {
@@ -360,9 +388,9 @@ impl<K: Control> Runtime<K> {
             .kernel
             .launch_desktop_image(dest, grant, &args, pair[0], pair[3]);
         check(self.kernel.desktop_image(0x2300f, grant, &[], 0) == 0)?;
-        check(result.0 == handle(i) as i64)?;
+        check(result.0 == self.handle(i) as i64)?;
         if i == SEAT {
-            self.peers[i].generation = 1;
+            self.peers[i].generation = u64::from(self.epoch);
         } else {
             self.install(i, pair);
             if i >= X_SERVER {
@@ -376,12 +404,12 @@ impl<K: Control> Runtime<K> {
         let mut frame = [0; 304];
         let generation = self.peers[i].generation;
         if i == TERMINAL_A || i == TERMINAL_B {
-            desktop_exec::terminal_startup(SLOTS[i], handle(i), generation, &mut frame)?;
+            desktop_exec::terminal_startup(SLOTS[i], self.handle(i), generation, &mut frame)?;
         } else {
             let mut plan = Plan {
-                identity: id(i)?,
-                shell: 1,
-                parent: if i == MANAGER { 7 } else { 9 },
+                identity: self.id(i)?,
+                shell: self.epoch,
+                parent: if i == MANAGER { 7 } else { self.id(MANAGER)?.pid },
                 generation,
                 bindings: [Binding::default(); 16],
                 sources: [Source::default(); 7],
@@ -409,18 +437,18 @@ impl<K: Control> Runtime<K> {
         check(self.parent.is_none() && self.peers[MODULE].generation == 0)?;
         let mut startup = [0; 304];
         let (plan, seq) =
-            fork_frames::request(raw, id(MANAGER)?, 7, self.peers[0].generation, &mut startup)?;
-        let child = id(MODULE)?;
+            fork_frames::request(raw, self.id(MANAGER)?, 7, self.peers[0].generation, &mut startup)?;
+        let child = self.id(MODULE)?;
         let token = self.freeze(MANAGER)?;
         let pair = self.pair()?;
         self.streams.stage_child(child.pid, &plan)?;
-        check(self.kernel.copy(handle(0), 2, token, pair[0], pair[3]) == child.handle as i64)?;
+        check(self.kernel.copy(handle_at(0, self.epoch), 2, token, pair[0], pair[3]) == child.handle as i64)?;
         self.install(MODULE, pair);
         self.socket.inherit();
         let copied = Plan {
             identity: child,
-            shell: 1,
-            parent: 9,
+            shell: self.epoch,
+            parent: self.id(MANAGER)?.pid,
             generation: pair[0],
             bindings: plan.bindings,
             sources: plan.sources,
@@ -445,15 +473,16 @@ impl<K: Control> Runtime<K> {
         let mut startup = [0; 304];
         let (mut old, _) = exec_frames::request(
             raw,
-            (id(MODULE)?, 9, self.peers[MODULE].generation),
+            (self.id(MODULE)?, self.id(MANAGER)?.pid, self.peers[MODULE].generation),
             &mut startup,
         )?;
         let (write, read, window, context) = desktop_exec::request(raw[304..].try_into().unwrap())?;
-        self.streams.validate_context(caller(MODULE), &old)?;
+        self.streams.validate_context(caller_at(MODULE, self.epoch), &old)?;
         let freeze = self.freeze(MODULE)?;
         let parent = self.parent.as_ref().ok_or(-9)?;
+        let module_handle = self.handle(MODULE);
         let k = &mut self.kernel;
-        let before = k.receipt(handle(MODULE));
+        let before = k.receipt(module_handle);
         check(before.0 >= 0 && before.2 == 0)?;
         old.generation = old.generation.checked_add(1).ok_or(-75)?;
         let next = old.generation;
@@ -502,7 +531,7 @@ impl<K: Control> Runtime<K> {
                 let ready = self
                     .streams
                     .pipe_mut((selector - 3) / 2)?
-                    .readiness(caller(i), word(raw, 12), (selector - 3) % 2)
+                    .readiness(caller_at(i, self.epoch), word(raw, 12), (selector - 3) % 2)
                     .unwrap_or_else(|e| e);
                 return Ok(status(ready));
             }
@@ -524,7 +553,7 @@ impl<K: Control> Runtime<K> {
             check(i == MANAGER && raw[12..].iter().all(|b| *b == 0) && word(raw, 8) <= 1)?;
             // The only child must remain live until controlled retirement.
             let target = word(raw, 4) as i32;
-            if self.parent.is_none() || !matches!(target, -1 | 10) {
+            if self.parent.is_none() || target != -1 && target != self.id(MODULE)?.pid as i32 {
                 return Ok(status(-10));
             }
             return if word(raw, 8) == 1 {
@@ -534,7 +563,7 @@ impl<K: Control> Runtime<K> {
             };
         }
         check(matches!(op, 1..=3 | 82))?;
-        let reply = match self.streams.request(caller(i), raw, |writing, bytes| {
+        let reply = match self.streams.request(caller_at(i, self.epoch), raw, |writing, bytes| {
             if writing {
                 self.kernel.serial(true, bytes)
             } else {
@@ -583,7 +612,7 @@ impl<K: Control> Runtime<K> {
         if p.done {
             return Ok(true);
         }
-        let (code, _, kind) = self.kernel.ctl(0x20001, handle(i), 0);
+        let (code, _, kind) = self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0);
         if code == 0 {
             return Ok(false);
         }
@@ -595,13 +624,13 @@ impl<K: Control> Runtime<K> {
             self.socket.retire(i);
         }
         if i <= MODULE {
-            self.streams.confirmed_terminal(caller(i))?;
+            self.streams.confirmed_terminal(caller_at(i, self.epoch))?;
         }
         self.peers[i].done = true;
         Ok(true)
     }
     #[inline(never)]
-    fn poll(&mut self, i: usize, work: &mut [u8; 4096]) -> Result<bool> {
+    fn poll(&mut self, i: usize, empty: u64, work: &mut [u8; 4096]) -> Result<bool> {
         let p = self.peers[i];
         if p.generation == 0 || p.done {
             return Ok(false);
@@ -609,7 +638,9 @@ impl<K: Control> Runtime<K> {
         if self.exited(i, false)? {
             return Ok(true);
         }
-        if i == SEAT {
+        // Always check termination, even when the FIFO was empty. A write
+        // after the snapshot changes the sequence used for compare-and-park.
+        if i == SEAT || empty & (1 << SLOTS[i]) != 0 {
             return Ok(false);
         }
         self.spend()?;
@@ -648,14 +679,14 @@ impl<K: Control> Runtime<K> {
         for &i in roles {
             deadline.check(self.kernel.observe_events())?;
             if !self.exited(i, false)? {
-                check(self.kernel.ctl(0x20007, handle(i), 0).0 == 0)?;
+                check(self.kernel.ctl(0x20007, handle_at(i, self.epoch), 0).0 == 0)?;
                 loop {
                     let seen = self.observe()?;
                     check(seen.tick < deadline.get())?;
                     if self.exited(i, true)? {
                         break;
                     }
-                    self.park(seen, Some(deadline))?;
+                    self.park(seen.sequence, Some(deadline))?;
                 }
             }
             if i != SEAT {
@@ -663,18 +694,23 @@ impl<K: Control> Runtime<K> {
                 let closed = [self.kernel.close(p.read), self.kernel.close(p.write)];
                 check(closed == [0, 0])?;
             }
-            check(self.kernel.ctl(0x20002, handle(i), 0).0 == 0)?;
-            check(self.kernel.ctl(0x20001, handle(i), 0).0 == -9)?;
+            check(self.kernel.ctl(0x20002, handle_at(i, self.epoch), 0).0 == 0)?;
+            check(self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0).0 == -9)?;
         }
         deadline.check(self.kernel.observe_events())?;
         Ok(())
     }
     fn dispatch(&mut self, work: &mut [u8; 4096]) -> Result<bool> {
-        let seen = self.observe()?;
+        // The visible dispatch selector returns a slot mask instead of
+        // ticks. Only the sequence may be passed to the ordinary park.
+        self.spend()?;
+        let snapshot = self.kernel.ctl(0x2a000, 0xe002, 1);
+        let sequence = Observation::checked(snapshot)?.sequence;
+        let empty = snapshot.2;
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
-            progress |= self.poll(i, work)?;
+            progress |= self.poll(i, empty, work)?;
             // Quit closes the display before the manager exits. Once its
             // clean exit is confirmed, retire the masters without waiting
             // for shell input. The serial owner reaps both slave sessions
@@ -708,48 +744,52 @@ impl<K: Control> Runtime<K> {
             // immediately spends a full empty sweep before that peer can run.
             self.spend()?;
             let events = core::mem::take(&mut self.events);
-            check(self.kernel.ctl(0x1fffe, 0x5831, events).0 == 0)?;
+            check(self.kernel.ctl(0x1fffe, 0x5831, (u64::from(self.left) << 32) | events).0 == 0)?;
         } else {
-            self.park(seen, None)?;
+            self.park(sequence, None)?;
         }
         Ok(false)
     }
-    pub fn run(&mut self, work: &mut [u8; 4096]) -> Result<()> {
+    fn session(&mut self, work: &mut [u8; 4096]) -> Result<(i64, u64, u64)> {
         self.launch(MANAGER)?;
         self.launch(SEAT)?;
         self.launch(X_SERVER)?;
         self.greet(X_SERVER)?;
         while !self.socket.listening(X_SERVER) {
             let seen = self.observe()?;
-            if !self.poll(X_SERVER, work)? {
-                self.park(seen, None)?;
+            if !self.poll(X_SERVER, 0, work)? {
+                self.park(seen.sequence, None)?;
             }
         }
         // The probe removes the real reader. It must still exercise the
         // ordinary greeting and prove the manager's terminal status.
         #[cfg(native_desktop_manager_loss)]
         {
-            check(self.kernel.ctl(0x20001, handle(MANAGER), 0).0 == 0)?;
-            check(self.kernel.ctl(0x20007, handle(MANAGER), 0).0 == 0)?;
+            check(self.kernel.ctl(0x20001, handle_at(MANAGER, self.epoch), 0).0 == 0)?;
+            check(self.kernel.ctl(0x20007, handle_at(MANAGER, self.epoch), 0).0 == 0)?;
         }
         match self.greet(MANAGER) {
             Err(-32) => {
                 check(self.exited(MANAGER, true)?)?;
                 self.settle(&[MANAGER, SEAT, X_SERVER])?;
-                self.kernel.ctl(0x28018, 0xa001, 1);
+                return Ok(self.kernel.ctl(0x28018, 0xa001, 1));
             }
             Ok(()) if !cfg!(native_desktop_manager_loss) => {
                 while !self.dispatch(work)? {}
                 self.settle(&[
                     GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER,
                 ])?;
-                self.kernel.ctl(0x28018, 0xa001, 0);
+                return Ok(self.kernel.ctl(0x28018, 0xa001, 0));
             }
             Ok(()) => return Err(-5),
             Err(code) => return Err(code),
         }
-        // Neither handback may resume the retired owner.
-        Err(-5)
+    }
+    pub fn run(&mut self, work: &mut [u8; 4096]) -> Result<()> {
+        loop {
+            let response = self.session(work)?;
+            self.restart(response, work)?;
+        }
     }
 }
 
@@ -763,6 +803,7 @@ mod scheduling {
     #[derive(Clone)]
     struct Client {
         ready: usize,
+        empty: u64,
         replies: usize,
         yields: usize,
         parks: usize,
@@ -792,10 +833,11 @@ mod scheduling {
         }
     }
     impl Control for Client {
-        fn ctl(&mut self, op: u64, target: u64, _: u64) -> Status {
+        fn ctl(&mut self, op: u64, target: u64, arg: u64) -> Status {
             match op {
                 0x20001 if target == handle(MANAGER) => self.manager,
                 0x20001 => (0, 1, 0),
+                0x2a000 if arg == 1 => (0, 17, self.empty),
                 0x2a000 => (0, 17, 2),
                 0x1fffe => {
                     assert_eq!(self.ready, 0);
@@ -841,6 +883,7 @@ mod scheduling {
     fn session() -> Runtime<Client> {
         let mut owner = Runtime::new(Client {
             ready: 32,
+            empty: 0,
             replies: 0,
             yields: 0,
             parks: 0,
@@ -850,6 +893,35 @@ mod scheduling {
         owner.install(X_SERVER, [1, 2, 3, 4]);
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
+    }
+    #[test]
+    fn restart_requires_clean_resume_and_preserves_budget() {
+        let mut owner = session();
+        let mut work = [0xa5; 4096];
+        let left = owner.left;
+        assert_eq!(owner.restart((2, 0, 0), &mut work), Err(-5));
+        assert_eq!(owner.epoch, 1);
+        for peer in &mut owner.peers { peer.done = true; }
+        for rejected in [(0, 0, 0), (1, 0, 0), (2, 1, 0), (2, 0, 1), (-32, 0, 0)] {
+            assert_eq!(owner.restart(rejected, &mut work), Err(-5));
+            assert_eq!(owner.epoch, 1);
+            assert_eq!(work, [0xa5; 4096]);
+        }
+        owner.left = 123;
+        owner.module_eof = true;
+        owner.module_unlinked = true;
+        owner.restart((2, 0, 0), &mut work).unwrap();
+        assert_eq!(owner.left, 123);
+        assert!(owner.left < left);
+        assert_eq!(owner.epoch, 2);
+        assert_eq!(owner.id(MANAGER).unwrap().pid, 16);
+        assert_eq!(owner.id(MODULE).unwrap().pid, 17);
+        assert_eq!(owner.handle(TERMINAL_B), 0xb0000208);
+        assert_ne!(owner.handle(MANAGER), handle(MANAGER));
+        assert!(owner.peers.iter().all(|p| !p.done && p.generation == 0));
+        assert!(!owner.module_eof && !owner.module_unlinked);
+        assert_eq!(work, [0; 4096]);
+        assert_eq!(owner.restart((2, 0, 0), &mut work), Err(-5));
     }
     #[test]
     fn quit_requires_an_established_session_and_module_cleanup_is_not_quit() {
@@ -889,6 +961,31 @@ mod scheduling {
         assert!(owner.peers[MANAGER].done);
         assert!(!owner.peers[TERMINAL_A].done && !owner.peers[TERMINAL_B].done);
         assert_eq!(owner.kernel.replies, 0);
+    }
+    #[test]
+    fn idle_readers_cost_no_probes_and_park_on_the_original_sequence() {
+        let mut owner = session();
+        owner.install(MANAGER, [5, 6, 7, 8]);
+        owner.kernel.ready = 0;
+        owner.kernel.empty = (1 << 1) | (1 << 3);
+        owner.left = 2; // One observation, one compare-and-park.
+        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false));
+        assert_eq!(owner.kernel.parks, 1);
+        assert_eq!(owner.left, 0);
+        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-110));
+    }
+    #[test]
+    fn idle_manager_does_not_mask_an_x_request_or_a_bad_exit() {
+        let mut owner = session();
+        owner.install(MANAGER, [5, 6, 7, 8]);
+        owner.kernel.empty = 1 << 1;
+        owner.left = 7;
+        assert_eq!(owner.dispatch(&mut [0; 4096]), Ok(false));
+        assert_eq!(owner.kernel.replies, 32);
+        assert_eq!(owner.left, 1);
+        owner.kernel.manager = (2, 1, 1);
+        assert_eq!(owner.dispatch(&mut [0; 4096]), Err(-5));
+        assert_eq!(owner.left, 0);
     }
     #[test]
     fn busy_replies_do_not_require_empty_scans_before_the_producer_runs() {

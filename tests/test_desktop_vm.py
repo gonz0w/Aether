@@ -163,6 +163,70 @@ class VisibleFocus(unittest.TestCase):
         rgb[offset:offset + 30] = bytes.fromhex('d9bf73') * 10
         return rgb
 
+    @staticmethod
+    def paint_title(rgb, lower, slot, dx=0):
+        x, y = (102 + dx, 50) if lower else (82, 10)
+        for dy, row in enumerate(focus.TITLE_INK):
+            ink = row if slot == 7 else row[:90]
+            pixels = b''.join(bytes([0 if c == '#' else 190]) * 6 for c in ink.center(110, '.'))
+            offset = 3 * ((60 + 2 * (y + dy)) * 800 + 80 + 2 * x)
+            for i in (offset, offset + 2400):
+                rgb[i:i + len(pixels)] = pixels
+
+    def test_rendered_titles_bind_distinct_ptys_in_either_order(self):
+        for lower, upper in ((7, 5), (5, 7)):
+            rgb = self.frame(True, 0, 65)
+            self.paint_title(rgb, True, lower)
+            self.assertIsNone(focus.terminal_order(rgb))
+            self.paint_title(rgb, False, lower)
+            self.assertIsNone(focus.terminal_order(rgb))
+            self.paint_title(rgb, False, upper)
+            self.assertEqual(focus.terminal_order(rgb), (lower, upper))
+            # Damage just one doubled scanline in the suffix cell.
+            x, y = (202, 50) if lower == 7 else (182, 10)
+            rgb[3 * ((61 + 2 * y) * 800 + 80 + 2 * x)] ^= 255
+            self.assertIsNone(focus.terminal_order(rgb))
+        with self.assertRaises(ValueError):
+            focus.terminal_order(rgb[:-1])
+
+    def test_drag_requires_matching_titles_and_complete_repaint(self):
+        def frame(dx):
+            rgb = self.frame(True, 0, 65)
+            self.paint_title(rgb, True, 7, dx)
+            self.paint_title(rgb, False, 5)
+            for x, y, w, h, color in ((20, 46, dx, 120, '211e19'),
+                                      (20 + dx, 70, 1, 130, '5f5f5f'),
+                                      (294, 90, max(0, dx - 7), 60, '211e19')):
+                for row in range(2 * h):
+                    i = 3 * ((60 + 2 * y + row) * 800 + 80 + 2 * x)
+                    rgb[i:i + 6 * w] = bytes.fromhex(color) * (2 * w)
+            return rgb
+
+        before, after = frame(0), frame(16)
+        self.assertEqual(focus.moved_lower(before, after), 16)
+        self.assertIsNone(focus.moved_lower(before, before))
+        for x, y in ((20, 65), (26, 210), (295, 120), (36, 70)):
+            damaged = after.copy()
+            damaged[3 * ((61 + 2 * y) * 800 + 81 + 2 * x)] ^= 255
+            self.assertIsNone(focus.moved_lower(before, damaged))
+        self.paint_title(after, True, 5, 16)
+        self.paint_title(after, False, 7)
+        self.assertIsNone(focus.moved_lower(before, after))
+
+    def test_changed_title_blocks_prefix_and_command_tail(self):
+        sent = []
+
+        def wait(label, predicate):
+            rgb = self.frame(True, len(sent), 65)
+            self.paint_title(rgb, True, 5)
+            self.assertFalse(predicate(rgb))
+            self.paint_title(rgb, True, 7)
+            return predicate(rgb)
+
+        focus.enter(True, 'echo blue', slot=7, click=lambda x, y: None,
+                    wait_frame=wait, keys=sent.append, locate=lambda *args: args[-1])
+        self.assertEqual(sent, ['e', 'cho blue\n'])
+
     def test_only_current_target_echo_releases_tail_and_return(self):
         for lower, row, other in [(False, 25, 65), (True, 83, 43)]:
             sent = []

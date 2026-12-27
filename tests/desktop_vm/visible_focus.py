@@ -7,6 +7,48 @@ WORKDIR_PROMPT = '[/home] Zsh>'
 POINTS = ((200, 30), (200, 208))
 
 
+# Fixed 6x13 glyphs of "Aether Terminal 2" in the installed FVWM title
+# bar. The shorter label uses the first 15 cells, centered six pixels
+# farther right. Include blank margins so a partial suffix cannot match.
+TITLE_INK = (
+    '..#...............#.......................#####......................................##..........###..',
+    '.#.#.........#....#.........................#.......................#.................#.........#...#.',
+    '#...#........#....#.........................#.........................................#.........#...#.',
+    '#...#..###..####..#.##...###..#.##..........#....###..#.##..##.#...##...#.##...###....#.............#.',
+    '#...#.#...#..#....##..#.#...#.##..#.........#...#...#.##..#.#.#.#...#...##..#.....#...#............#..',
+    '#####.#####..#....#...#.#####.#.............#...#####.#.....#.#.#...#...#...#..####...#...........#...',
+    '#...#.#......#....#...#.#.....#.............#...#.....#.....#.#.#...#...#...#.#...#...#..........#....',
+    '#...#.#...#..#..#.#...#.#...#.#.............#...#...#.#.....#.#.#...#...#...#.#..##...#.........#.....',
+    '#...#..###....##..#...#..###..#.............#....###..#.....#...#..###..#...#..##.#..###........#####.',
+)
+TITLE_SLOTS = {'Aether Terminal': 5, 'Aether Terminal 2': 7}
+
+
+def title_slot(rgb, lower, dx=0):
+    """Identify the visible title even when the other window is obscured."""
+    if len(rgb) != 800 * 600 * 3:
+        raise ValueError('incomplete visible frame')
+    x, y = (102 + dx, 50) if lower else (82, 10)
+    start = 3 * ((60 + 2 * y) * 800 + 80 + 2 * x)
+    for title, slot in TITLE_SLOTS.items():
+        width = 6 * len(title)
+        for dy, ink in enumerate(TITLE_INK):
+            row = ink[:width].center(110, '.')
+            pixels = b''.join((b'\0' if c == '#' else b'\xbe') * 6 for c in row)
+            offset = start + dy * 4800
+            if any(rgb[i:i + len(pixels)] != pixels for i in (offset, offset + 2400)):
+                break
+        else:
+            return slot
+    return None
+
+
+def terminal_order(rgb, dx=0):
+    """Bind lower then upper before the first key, independently of input."""
+    order = (title_slot(rgb, True, dx), title_slot(rgb, False))
+    return order if set(order) == {5, 7} else None
+
+
 def raised(rgb, lower):
     """Require a visible FVWM bevel and the opposite edge obscured."""
     if len(rgb) != 800 * 600 * 3:
@@ -24,10 +66,36 @@ def raised(rgb, lower):
     return True
 
 
-def cursor_row(rgb, lower, typed, prompt=PROMPT):
+def moved_lower(before, after):
+    """Measure the horizontal move from the title and check both exposed surfaces."""
+    order = terminal_order(before)
+    if not order or not raised(before, True) or not raised(after, True):
+        return None
+
+    def solid(rgb, x, y, width, height, color):
+        start = 3 * ((60 + 2 * y) * 800 + 80 + 2 * x)
+        line = bytes.fromhex(color) * (2 * width)
+        return all(rgb.startswith(line, start + row * 2400) for row in range(2 * height))
+
+    # The original frame spans [20, 294). Require movement beyond its
+    # seven-pixel border while keeping a strip of root clear for Quit.
+    for dx in range(10, 21):
+        if terminal_order(after, dx) != order:
+            continue
+        if (solid(before, 20, 70, 1, 130, '5f5f5f')
+                and solid(before, 294, 90, dx - 7, 60, '000000')
+                and solid(after, 20, 46, dx, 120, '211e19')
+                and solid(after, 20, 193, dx, 24, '000000')
+                and solid(after, 294, 90, dx - 7, 60, '211e19')
+                and solid(after, 20 + dx, 70, 1, 130, '5f5f5f')):
+            return dx
+    return None
+
+
+def cursor_row(rgb, lower, typed, prompt=PROMPT, dx=0):
     # Include the trailing space. Require the live underline at the
     # prompt end so an older command cannot unlock input.
-    x = (29 if lower else 9) + 6 * (len(prompt) + 1 + typed)
+    x = (29 + dx if lower else 9) + 6 * (len(prompt) + 1 + typed)
     for y in range(65 if lower else 25, 216 if lower else 176, 9):
         offset = 3 * ((60 + 2 * (y + 7)) * 800 + 80 + 2 * x)
         if rgb[offset:offset + 30] == b'\xd9\xbf\x73' * 10:
@@ -35,20 +103,23 @@ def cursor_row(rgb, lower, typed, prompt=PROMPT):
     return None
 
 
-def enter(lower, line, *, click, wait_frame, keys, locate, prompt=PROMPT):
+def enter(lower, line, *, click, wait_frame, keys, locate, prompt=PROMPT, slot=None, dx=0):
     """Never send a command tail or Return until the target echoed its prefix."""
+    def target(rgb):
+        return raised(rgb, lower) and (slot is None or title_slot(rgb, lower, dx) == slot)
+
     click(*POINTS[lower])
-    x = 29 if lower else 9
+    x = 29 + dx if lower else 9
 
     def ready(rgb):
-        y = cursor_row(rgb, lower, 0, prompt)
-        return y is not None and raised(rgb, lower) and locate(rgb, prompt, lower, (x, y))
+        y = cursor_row(rgb, lower, 0, prompt, dx)
+        return y is not None and target(rgb) and locate(rgb, prompt, lower, (x, y))
 
     pos = wait_frame('raised', ready)
     keys(line[0])
 
     def echoed(rgb):
-        return (raised(rgb, lower) and cursor_row(rgb, lower, 1, prompt) == pos[1]
+        return (target(rgb) and cursor_row(rgb, lower, 1, prompt, dx) == pos[1]
                 and locate(rgb, prompt + ' ' + line[0], lower, pos))
 
     wait_frame('first key', echoed)

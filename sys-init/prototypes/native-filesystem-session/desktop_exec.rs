@@ -57,7 +57,7 @@ fn pack_environment(argv: &[&[u8]], env: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES
     }
     put16(raw, 4, used);
 }
-/// Two installed terminal roles use a fixed first-generation greeting on their
+/// Two installed terminal roles use a generation-bound greeting on their
 /// own delegated channel. The supervisor slot at six is never a terminal role.
 #[cfg(native_desktop_visible)]
 pub fn terminal_startup(
@@ -70,7 +70,8 @@ pub fn terminal_startup(
     if !matches!(slot, 5 | 7) {
         return Err(-13);
     }
-    if handle != (0xb0000100 | u64::from(slot + 1)) {
+    let epoch = ((handle >> 8) & 0xffff) as u32;
+    if !(1..=2).contains(&epoch) || handle != (0xb0000000 | (u64::from(epoch) << 8) | u64::from(slot + 1)) {
         return Err(-9);
     }
     if generation == 0 {
@@ -81,7 +82,7 @@ pub fn terminal_startup(
     out[12..16].copy_from_slice(&304u32.to_le_bytes());
     out[16..24].copy_from_slice(b"AEFSH001");
     for (at, value) in [
-        (24, 29u32), (28, 7), (32, slot), (36, 1), (40, 9), (44, 1),
+        (24, 29u32), (28, 7), (32, slot), (36, epoch), (40, epoch * 7 + 2), (44, epoch),
     ] {
         out[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
@@ -305,7 +306,7 @@ pub fn prepare(
     if !cfg!(native_package_hash)
         || fd_startup::PIPE_COUNT != 2
         || old.identity.slot != 2
-        || old.shell != 1
+        || !(old.shell == 1 || cfg!(native_desktop_visible) && old.shell == 2)
         || old.parent != old.shell * 7 + 2
         || old.identity.epoch == 0
         || old.identity.epoch > fd_startup::PROCESS_GENERATIONS
