@@ -490,3 +490,50 @@ release its pin. The existing experiment-wide watchdogs remain in force.
 The explicitly selected [bounded Zsh profile](NATIVE-ZSH-APPLICATION.md) retains
 this profile's existing defaults and grants. It defines a distinct application
 image and backing allowance; host checks do not establish native workload fit.
+
+## Host page-fault regression
+
+From the repository root, use the dedicated fault options and filter together.
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_fault_options.zig --test-filter 'native fault'
+```
+
+The fixture binds two process windows to a four-frame budget. Synthetic user
+vector 14 frames exercise retry and terminal dispatch. Direct handler calls
+check refusal without terminating the fixture. Coverage includes stack growth,
+anonymous reservation and first touch, permissions, credit and table exhaustion,
+copy-on-write and supervisor reclamation.
+
+The host supplies the fault address, prebound anonymous leaves and aligned
+buffers. The copy test seeds the child's initial bytes because the arrays have
+no hardware alias. Frame identities, permissions and reference counts come
+from the kernel. Returning a saved frame and counting invalidation requests
+cannot verify hardware faults, instruction retry, page walks or TLB behavior.
+See the [native memory probe](NATIVE-DESKTOP.md#native-memory-check) for guest coverage.
+
+## Host fork and exec regression
+
+Use the fault profile with the fork filter from the repository root.
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_fault_options.zig --test-filter 'native fork'
+```
+
+The fixture drives freeze, channel creation, process copy, executable upload,
+replacement, publication and reclaim through the native syscall router. It
+checks child identity and endpoint ownership, copy-on-write for anonymous
+and loaded pages, immutable text and RELRO, cancellation and worker retirement.
+A 19-page replacement must fit alongside two parent commitments in 21 frames.
+With 20 frames the frozen child must retain its old image and resume on cancel.
+
+Two application slots use host buffers with up to 38 frames. The test seeds
+shared bytes in the child view, rebinds host storage on reset and supplies
+fixed test bytes for startup randomness. The supervisor reads from synthetic
+pages. The tests inspect the new stack and return context without entering
+user mode. Hardware translations, entropy delivery, service descriptor policy
+and end-to-end POSIX behavior remain outside this check.

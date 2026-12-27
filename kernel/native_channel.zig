@@ -496,3 +496,62 @@ test "compiler channels keep distinct capabilities through doubled process lifet
     try std.testing.expectEqualDeep(exhausted, channel);
     try std.testing.expectEqual(@as(i64, -28), channel.createImport(10));
 }
+
+test "exiting owner closes only its ends and preserves queued data for the surviving reader" {
+    var channels = [_]Channel{ .{}, .{ .identity = 1 }, .{ .identity = 2 } };
+    const outgoing = &channels[0];
+    const incoming = &channels[1];
+    const unrelated = &channels[2];
+    const reader: u64 = @intCast(outgoing.createSession(5));
+    const writer = outgoing.cap(1);
+    try std.testing.expect(outgoing.transfer(5, reader, 6));
+    _ = incoming.createSession(5);
+    try std.testing.expect(incoming.transfer(5, incoming.cap(1), 6));
+    _ = unrelated.createSession(7);
+    try std.testing.expectEqual(0, unrelated.stream.push(80));
+    const untouched = unrelated.*;
+
+    try std.testing.expectEqual(0, outgoing.stream.push(41));
+    try std.testing.expectEqual(0, outgoing.stream.push(42));
+    for (0..incoming.stream.bytes.len) |_| try std.testing.expectEqual(0, incoming.stream.push(9));
+    var blocked = Wait{};
+    try std.testing.expectEqual(null, blocked.begin(incoming, 6, incoming.cap(1), false));
+
+    for (&channels) |*channel| channel.closeOwner(5);
+    const after = channels;
+    for (&channels) |*channel| channel.closeOwner(5);
+    try std.testing.expectEqualDeep(after, channels);
+    try std.testing.expectEqualDeep(untouched, unrelated.*);
+    try std.testing.expectEqual(-13, outgoing.close(5, writer));
+    try std.testing.expectEqual(-16, outgoing.createSession(5));
+    try std.testing.expectEqual(41, outgoing.stream.pop());
+    try std.testing.expectEqual(42, outgoing.stream.pop());
+    try std.testing.expectEqual(256, outgoing.stream.pop());
+    try std.testing.expectEqual(@as(?i64, 0), blocked.poll(incoming, 6, false));
+    try std.testing.expectEqual(null, blocked.poll(incoming, 6, false));
+    try std.testing.expectEqual(-32, incoming.stream.push(7));
+
+    for (&channels) |*channel| channel.closeOwner(6);
+    try std.testing.expectEqualDeep(Stream{}, outgoing.stream);
+    try std.testing.expectEqualDeep(Stream{}, incoming.stream);
+    try std.testing.expectEqualDeep(untouched, unrelated.*);
+}
+
+test "pending wait cannot be replaced or completed by a reused owner and channel" {
+    var c = Channel{};
+    const old: u64 = @intCast(c.createSession(5));
+    var wait = Wait{};
+    try std.testing.expectEqual(null, wait.begin(&c, 5, old, false));
+    const pending = wait;
+    try std.testing.expectEqual(@as(?i64, -16), wait.begin(&c, 5, c.cap(1), false));
+    try std.testing.expectEqualDeep(pending, wait);
+    c.closeOwner(5);
+    const fresh: u64 = @intCast(c.createSession(5));
+    try std.testing.expectEqual(0, c.stream.push(71));
+    const before = c;
+    try std.testing.expectEqual(@as(?i64, -13), wait.poll(&c, 5, false));
+    try std.testing.expectEqual(null, wait.poll(&c, 5, false));
+    try std.testing.expectEqual(@as(?i64, 0), wait.begin(&c, 5, fresh, false));
+    try std.testing.expectEqualDeep(before, c);
+    try std.testing.expectEqual(71, c.stream.pop());
+}
