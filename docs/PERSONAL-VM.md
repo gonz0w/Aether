@@ -40,12 +40,15 @@ digest. The ordinary `create` still installs offline. A different or
 missing selection on open fails before the VM claims the disk.
 
 The private launcher selects strict optical boot to prevent network boot
-fallback. Before the kernel prints `AETHER M1 PASS`, the launcher records
-and consumes at most one exact IPv6 multicast membership report from
-the pinned firmware. Any other early traffic fails the check. After that
-marker the peer requires the complete 128-byte guest frames as usual.
-The launcher reports the first frame as hex on standard error
-(up to 128 bytes) and escapes up to 4096 bytes of peer diagnostics.
+fallback. Until the first `AETHER M1 PASS` marker, the launcher records
+up to 16 IPv6 multicast frames from the configured NIC, each at most
+1514 bytes. It sends no replies. The 180-second serial startup deadline
+still applies. Malformed envelopes, excess traffic or a partial record
+at handoff fail the check. The firmware phase cannot reopen.
+
+Only the guest’s complete 128-byte frames reach the private TCP and UDP
+peer. The launcher logs firmware frames and the first guest frame in hex
+on standard error and escapes up to 4096 bytes of peer diagnostics.
 Keep these diagnostics private. An unexpected length ends the network
 check without skipping ahead to another frame.
 

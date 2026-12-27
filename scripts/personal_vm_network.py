@@ -14,12 +14,42 @@ from personal_vm_kit import check, vm
 PEER = Path(__file__).resolve().parents[1] / 'userland/build/network583/cargo/release/examples/tcp_peer'
 
 
-# Pinned UEFI firmware joins the NIC's IPv6 solicited-node group even on
-# strict DVD boot. Match the entire report including MACs and checksum.
-FIRMWARE_REPORT = bytes.fromhex(
-    '3333ff12345652540012345686dd6000000000200001'
-    '00000000000000000000000000000000ff0200000000000000000001ff123456'
-    '3a00050200000100830017d300000000ff0200000000000000000001ff123456')
+# Receive-only UEFI phase. Each record includes a four-byte QEMU length.
+FIRMWARE_LIMIT = 16
+MAX_FRAME = 1514
+
+
+def drain_firmware(peer, pending, count, note):
+    # Bound work even if the sender never yields. No read can extend into
+    # another record and no bytes here can be handed off to the TCP peer.
+    while select.select([peer], [], [], 0)[0]:
+        check(count < FIRMWARE_LIMIT, 'firmware frame limit exceeded')
+        if len(pending) < 4:
+            needed = 4 - len(pending)
+        else:
+            size = int.from_bytes(pending[:4], 'big')
+            needed = 4 + size - len(pending)
+        chunk = peer.recv(needed)
+        check(chunk, 'private socket closed during firmware startup')
+        pending.extend(chunk)
+        if len(pending) < 4:
+            continue
+        size = int.from_bytes(pending[:4], 'big')
+        check(54 <= size <= MAX_FRAME, 'invalid firmware frame length')
+        if len(pending) < 4 + size:
+            continue
+        frame = pending[4:]
+        # Validate the IPv6 multicast envelope only. Firmware gets no
+        # responses and its payload is never part of guest acceptance.
+        note(f'Private firmware frame bytes={size} data={frame.hex()}')
+        check(frame[:2] == bytes.fromhex('3333') and frame[2:6] == frame[50:54]
+              and frame[6:14] == bytes.fromhex('52540012345686dd')
+              and frame[14] >> 4 == 6 and frame[38] == 0xff
+              and int.from_bytes(frame[18:20], 'big') == size - 54,
+              'invalid firmware multicast envelope')
+        count += 1
+        pending.clear()
+    return count
 
 
 def verify_peer(boot, pin):
@@ -71,10 +101,18 @@ def private_link(command, directory, spawn, note):
         deadline = None
         complete = False
 
-        report_seen = False
+        pending = bytearray()
+        firmware_count = 0
+        guest_started = False
 
         def poll(final, firmware):
-            nonlocal listener, deadline, complete, report_seen
+            nonlocal listener, deadline, complete, firmware_count, guest_started
+            if firmware:
+                check(not guest_started and not final, 'unexpected firmware phase')
+                firmware_count = drain_firmware(peer, pending, firmware_count, note)
+                return
+            check(not pending, 'incomplete firmware record at kernel handoff')
+            guest_started = True
             readable = bool(select.select([peer], [], [], 0)[0])
             if listener is None and readable:
                 if deadline is None:
@@ -83,19 +121,11 @@ def private_link(command, directory, spawn, note):
                 packet = peer.recv(132, socket.MSG_PEEK)
                 check(packet, 'private socket closed before the first frame')
                 size = int.from_bytes(packet[:4], 'big') if len(packet) >= 4 else None
-                expected = len(FIRMWARE_REPORT) if firmware else 128
-                if size is None or (size == expected and len(packet) < 4 + size):
+                if size is None or (size == 128 and len(packet) < 132):
                     check(not final and time.monotonic() < deadline,
                           f'incomplete first packet {packet.hex()}')
                     return
-                if firmware and not report_seen and size == expected and packet[4:4+size] == FIRMWARE_REPORT:
-                    check(peer.recv(4 + size) == packet[:4+size], 'incomplete firmware report')
-                    note(f'Private firmware MLD report bytes={size} data={FIRMWARE_REPORT.hex()}')
-                    report_seen = True
-                    deadline = None
-                    return
                 note(f'Private network first frame bytes={size} data={packet[4:4+size].hex()}')
-                check(not firmware, 'unexpected firmware traffic')
                 check(size == 128, 'unexpected first frame length')
                 listener = subprocess.Popen([PEER], stdin=peer, stdout=peer, stderr=log)
             if listener is None:

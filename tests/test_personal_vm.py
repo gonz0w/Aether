@@ -129,45 +129,71 @@ class PersonalVM(unittest.TestCase):
         self.assertIn('60', notes[0])
         self.assertIn('Private network check failed', notes[-1])
 
-    def test_captured_uefi_report_is_separate_from_guest_traffic(self):
+    def test_firmware_replay_and_strict_guest_handoff(self):
         import personal_vm_network as network
-        # Exact first record from the failed strict DVD boot, including length.
+        # Both length-prefixed QEMU records from the same strict DVD boot.
         report = bytes.fromhex(
-            '000000563333ff12345652540012345686dd60000000002000010000000000'
-            '0000000000000000000000ff0200000000000000000001ff1234563a0005'
-            '0200000100830017d300000000ff0200000000000000000001ff123456')
+            '000000563333ff12345652540012345686dd600000000020000100000000'
+            '000000000000000000000000ff0200000000000000000001ff1234563a00'
+            '050200000100830017d300000000ff0200000000000000000001ff123456')
+        solicitation = bytes.fromhex(
+            '0000004e3333ff12345652540012345686dd6000000000183aff00000000'
+            '000000000000000000000000ff0200000000000000000001ff1234568700'
+            'c40200000000fe80000000000000505400fffe123456')
         guest = (128).to_bytes(4, 'big') + bytes(range(128))
         notes = []
+
         def spawn(command, directory, inherited):
             self.backend = socket.socket(fileno=os.dup(inherited[0]))
             self.addCleanup(self.backend.close)
+
         def listener(argv, stdin, stdout, stderr):
             self.assertEqual(stdin.recv(132), guest)
             return SimpleNamespace(poll=lambda: 17)
+
         def link():
+            notes.clear()
             return network.private_link(app.command(self.home), self.home, spawn, notes.append)
+
         with link() as (_, observe), patch.object(network.subprocess, 'Popen', side_effect=listener) as launch:
-            self.backend.sendall(report[:22])
-            observe(firmware=True)
-            self.backend.sendall(report[22:])
-            observe(firmware=True)
+            for chunk in (report[:2], report[2:22], report[22:] + solicitation + report):
+                self.backend.sendall(chunk)
+                observe(firmware=True)
             launch.assert_not_called()
-            self.assertEqual(len(notes), 1)
-            self.assertIn('firmware', notes[0])
-            self.assertNotIn('failed', notes[0])
+            self.assertEqual(len(notes), 3)
+            for frame, note in zip((report, solicitation, report), notes, strict=True):
+                self.assertIn(frame[4:].hex(), note)
+            self.backend.setblocking(False)
+            with self.assertRaises(BlockingIOError):
+                self.backend.recv(1)
+            observe(firmware=False)
             self.backend.sendall(guest)
             observe(firmware=False)
             launch.assert_called_once()
             self.assertIn('status 17', notes[-1])
-        for firmware, raw in [(False, report), (True, report + report),
-                              (True, report[:-1] + b'X'), (True, guest)]:
-            notes.clear()
+
+        for raw in (guest, bytes(4), (1515).to_bytes(4, 'big'), report[:-1],
+                    report[:10] + b'X' + report[11:], report[:23] + b'X' + report[24:],
+                    report * (network.FIRMWARE_LIMIT + 1)):
             with link() as (_, observe), patch.object(network.subprocess, 'Popen') as launch:
                 self.backend.sendall(raw)
-                observe(firmware=firmware)
-                observe(firmware=firmware)
+                observe(firmware=True)
+                observe(firmware=False)
                 launch.assert_not_called()
                 self.assertIn('Private network check failed', notes[-1])
+
+        for late in (report, solicitation):
+            with link() as (_, observe), patch.object(network.subprocess, 'Popen') as launch:
+                observe(firmware=False)
+                self.backend.sendall(late)
+                observe(firmware=False)
+                launch.assert_not_called()
+                self.assertIn('Private network check failed', notes[-1])
+
+        with link() as (_, observe):
+            observe(firmware=False)
+            observe(firmware=True)
+            self.assertIn('Private network check failed', notes[-1])
 
     def test_split_kernel_marker_permanently_ends_firmware_phase(self):
         receipt = self.home / 'halt'
