@@ -14,6 +14,14 @@ from personal_vm_kit import check, vm
 PEER = Path(__file__).resolve().parents[1] / 'userland/build/network583/cargo/release/examples/tcp_peer'
 
 
+# Pinned UEFI firmware joins the NIC's IPv6 solicited-node group even on
+# strict DVD boot. Match the entire report including MACs and checksum.
+FIRMWARE_REPORT = bytes.fromhex(
+    '3333ff12345652540012345686dd6000000000200001'
+    '00000000000000000000000000000000ff0200000000000000000001ff123456'
+    '3a00050200000100830017d300000000ff0200000000000000000001ff123456')
+
+
 def verify_peer(boot, pin):
     expected = boot.get('private_peer')
     check(pin == expected, 'network selection differs from installed kit')
@@ -63,8 +71,10 @@ def private_link(command, directory, spawn, note):
         deadline = None
         complete = False
 
-        def poll(final):
-            nonlocal listener, deadline, complete
+        report_seen = False
+
+        def poll(final, firmware):
+            nonlocal listener, deadline, complete, report_seen
             readable = bool(select.select([peer], [], [], 0)[0])
             if listener is None and readable:
                 if deadline is None:
@@ -73,11 +83,19 @@ def private_link(command, directory, spawn, note):
                 packet = peer.recv(132, socket.MSG_PEEK)
                 check(packet, 'private socket closed before the first frame')
                 size = int.from_bytes(packet[:4], 'big') if len(packet) >= 4 else None
-                if size is None or (size == 128 and len(packet) < 132):
+                expected = len(FIRMWARE_REPORT) if firmware else 128
+                if size is None or (size == expected and len(packet) < 4 + size):
                     check(not final and time.monotonic() < deadline,
                           f'incomplete first packet {packet.hex()}')
                     return
+                if firmware and not report_seen and size == expected and packet[4:4+size] == FIRMWARE_REPORT:
+                    check(peer.recv(4 + size) == packet[:4+size], 'incomplete firmware report')
+                    note(f'Private firmware MLD report bytes={size} data={FIRMWARE_REPORT.hex()}')
+                    report_seen = True
+                    deadline = None
+                    return
                 note(f'Private network first frame bytes={size} data={packet[4:4+size].hex()}')
+                check(not firmware, 'unexpected firmware traffic')
                 check(size == 128, 'unexpected first frame length')
                 listener = subprocess.Popen([PEER], stdin=peer, stdout=peer, stderr=log)
             if listener is None:
@@ -99,12 +117,12 @@ def private_link(command, directory, spawn, note):
 
         failed = False
 
-        def observe(*, final=False):
+        def observe(*, firmware=False, final=False):
             nonlocal failed
             if failed:
                 return
             try:
-                poll(final)
+                poll(final, firmware)
             except (ValueError, OSError) as error:
                 # A withdrawn desktop may have interrupted the exchange.
                 # Preserve serial access and the ordinary clean export path.

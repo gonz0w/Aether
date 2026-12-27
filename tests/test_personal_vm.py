@@ -129,6 +129,68 @@ class PersonalVM(unittest.TestCase):
         self.assertIn('60', notes[0])
         self.assertIn('Private network check failed', notes[-1])
 
+    def test_captured_uefi_report_is_separate_from_guest_traffic(self):
+        import personal_vm_network as network
+        # Exact first record from the failed strict DVD boot, including length.
+        report = bytes.fromhex(
+            '000000563333ff12345652540012345686dd60000000002000010000000000'
+            '0000000000000000000000ff0200000000000000000001ff1234563a0005'
+            '0200000100830017d300000000ff0200000000000000000001ff123456')
+        guest = (128).to_bytes(4, 'big') + bytes(range(128))
+        notes = []
+        def spawn(command, directory, inherited):
+            self.backend = socket.socket(fileno=os.dup(inherited[0]))
+            self.addCleanup(self.backend.close)
+        def listener(argv, stdin, stdout, stderr):
+            self.assertEqual(stdin.recv(132), guest)
+            return SimpleNamespace(poll=lambda: 17)
+        def link():
+            return network.private_link(app.command(self.home), self.home, spawn, notes.append)
+        with link() as (_, observe), patch.object(network.subprocess, 'Popen', side_effect=listener) as launch:
+            self.backend.sendall(report[:22])
+            observe(firmware=True)
+            self.backend.sendall(report[22:])
+            observe(firmware=True)
+            launch.assert_not_called()
+            self.assertEqual(len(notes), 1)
+            self.assertIn('firmware', notes[0])
+            self.assertNotIn('failed', notes[0])
+            self.backend.sendall(guest)
+            observe(firmware=False)
+            launch.assert_called_once()
+            self.assertIn('status 17', notes[-1])
+        for firmware, raw in [(False, report), (True, report + report),
+                              (True, report[:-1] + b'X'), (True, guest)]:
+            notes.clear()
+            with link() as (_, observe), patch.object(network.subprocess, 'Popen') as launch:
+                self.backend.sendall(raw)
+                observe(firmware=firmware)
+                observe(firmware=firmware)
+                launch.assert_not_called()
+                self.assertIn('Private network check failed', notes[-1])
+
+    def test_split_kernel_marker_permanently_ends_firmware_phase(self):
+        receipt = self.home / 'halt'
+        process = SimpleNamespace(stdout=9, poll=lambda: None)
+        phases = []
+        def observe(*, firmware, final=False):
+            phases.append((firmware, final))
+        def chunks(fd, limit):
+            if len(phases) == 1:
+                return b'UEFI DVD\r\nAETHER M1 P'
+            if len(phases) == 2:
+                return b'ASS\r\n' + b'x' * 5000
+            receipt.write_bytes(b'S')
+            return CLEAN
+        with patch.object(app.selectors, 'DefaultSelector') as selector, \
+                patch.object(app, 'raw_terminal'), patch.object(app.sys, 'stdout'), \
+                patch.object(app.os, 'read', side_effect=chunks):
+            events = selector.return_value.__enter__.return_value
+            events.select.return_value = [(SimpleNamespace(fd=9), 1)]
+            app.console(process, receipt, observe)
+        self.assertEqual(phases, [(True, False), (True, False), (False, False),
+                                  (False, False), (False, True)])
+
     def test_compiler_profile_is_separate_from_base_and_make(self):
         from personal_vm_kit import compiler_flags
         self.assertEqual(compiler_flags(b'AENFS014'), ())

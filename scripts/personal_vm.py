@@ -177,6 +177,7 @@ def console(process, receipt, observe=None):
     tail = b''
     started = time.monotonic()
     ready = False
+    firmware = True
     sent = None
     with selectors.DefaultSelector() as events, raw_terminal():
         events.register(process.stdout, selectors.EVENT_READ)
@@ -185,14 +186,14 @@ def console(process, receipt, observe=None):
             check(process.poll() is None, 'QEMU exited before confirmed export')
             now = time.monotonic()
             if observe is not None:
-                observe()
+                observe(firmware=firmware)
             check(ready or now - started < 180, 'serial startup timed out')
             if receipt.exists() and receipt.stat().st_size:
                 check(receipt.stat().st_size == 1 and receipt.read_bytes() == b'S',
                       'invalid kernel halt signal')
                 if clean_tail(tail):
                     if observe is not None:
-                        observe(final=True)
+                        observe(firmware=firmware, final=True)
                     return
                 if sent is None:
                     sent = now
@@ -202,6 +203,8 @@ def console(process, receipt, observe=None):
                 chunk = os.read(key.fd, 8192 if serial else 1)
                 check(chunk, 'serial connection closed before clean shutdown')
                 if serial:
+                    if firmware and b"AETHER M1 PASS" in tail + chunk:
+                        firmware = False
                     tail = (tail + chunk)[-4096:]
                     ready |= b'AETHER-ZSH> ' in tail
                     sys.stdout.buffer.write(chunk)
