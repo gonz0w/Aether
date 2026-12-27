@@ -4728,7 +4728,9 @@ fn memoryOperation(f: *const Frame) *const Frame {
         result(s, @intCast(plan.address));
         return select(); // CR3 reload completes translation invalidation.
     }
-    const plan = arena.range(s.records(), f.rsi, f.rdx, s.execution.fs, s.execution.clear_tid) catch |err| return memoryError(s, err);
+    var batch = arena.SlotBatch{};
+    var run: arena.Run = undefined;
+    const plan = arena.rangeWithRun(s.records(), f.rsi, f.rdx, s.execution.fs, s.execution.clear_tid, &run) catch |err| return memoryError(s, err);
     for (s.children) |c| if (c.running and !@import("build_options").native_threads_skip_pin) {
         plan.checkPins(c.execution.fs, c.execution.clear_tid) catch |err| return memoryError(s, err);
         if (c.execution.tls_bytes != 0 and plan.address < c.execution.tls_base + c.execution.tls_bytes and
@@ -4754,7 +4756,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
         if (!@import("build_options").native_memory_skip_protect or flags & 2 != 0) {
             var slots = plan.rangeSlots(s.records());
             for (0..plan.count) |offset| {
-                const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
+                const slot = if (service_memory) slots.next().? else run.slot(plan, s.records(), offset, &batch);
                 const t = tables.slot(s.pages[slot].address);
                 s.pages[slot].protect(flags);
                 s.pts[t][s.pages[slot].address / 4096 % 512] = if (flags & 1 != 0) backingFrame(s, slot) | flags else 0;
@@ -4764,7 +4766,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
     } else {
         var slots = plan.rangeSlots(s.records());
         for (0..plan.count) |offset| {
-            const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
+            const slot = if (service_memory) slots.next().? else run.slot(plan, s.records(), offset, &batch);
             const t = tables.slot(s.pages[slot].address);
             s.pts[t][s.pages[slot].address / 4096 % 512] = 0;
             memoryAlias(s, slot, true);
@@ -4772,7 +4774,7 @@ fn memoryOperation(f: *const Frame) *const Frame {
         flushMemory(); // Access removed before zeroing and returning quota.
         slots = plan.rangeSlots(s.records());
         for (0..plan.count) |offset| {
-            const slot = if (service_memory) slots.next().? else plan.slot(s.records(), offset);
+            const slot = if (service_memory) slots.next().? else plan.slotFrom(s.records(), offset, run.first, &batch);
             if (!@import("build_options").native_memory_skip_zero) @memset(&s.backing[slot], 0);
             for (&s.backing[slot]) |value| if (value != 0) @panic("native runtime backing not zeroed");
             s.pages[slot] = .{};
@@ -6010,12 +6012,13 @@ fn channelOperation(f: *const Frame) *const Frame {
         }
         return select();
     }
-    const selected = ownedChannel(active, f.rdi) orelse {
+    const endpoint = @import("../../native_channel.zig").findEndpoint(channels[0..channelCount()], active, f.rdi) orelse {
         result(s, -13);
         if (af09_enabled and f.rax == 0x24003 and active == 6) af09CloseFailed(f.rdi, -13);
         return select();
     };
-    const end = selected.lookup(active, f.rdi).?;
+    const selected = endpoint.channel;
+    const end = endpoint.end;
     if (f.rax == 0x24004) {
         // A channel wait parks the entire domain. Do not strand a runnable peer.
         if ((@import("build_options").native_service_channel_wait and s.on_child) or
@@ -6080,10 +6083,7 @@ fn channelOperation(f: *const Frame) *const Frame {
         if (visible_peer) return resumeFrame(!buffer.remapped);
         return select();
     }
-    for (0..amount) |i| {
-        const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];
-        if (reading) p.* = @intCast(selected.stream.pop()) else require(selected.stream.push(p.*) == 0);
-    }
+    require(selected.stream.transfer(reading, buffer.first, buffer.second, amount));
     if (reading) selected.read_started = true else selected.write_started = true;
     if (amount > 0) publishSustained();
     result(s, @intCast(amount));
@@ -6106,8 +6106,8 @@ fn channelHandoff(c: *const @import("../../native_channel.zig").Channel, reading
 }
 
 fn ownedChannel(owner: usize, value: u64) ?*@import("../../native_channel.zig").Channel {
-    for (channels[0..channelCount()]) |*c| if (c.lookup(owner, value) != null) return c;
-    return null;
+    const endpoint = @import("../../native_channel.zig").findEndpoint(channels[0..channelCount()], owner, value) orelse return null;
+    return endpoint.channel;
 }
 fn closeChannels(owner: usize) void {
     // Exit, fault and forced stop all pass through here before slot reuse.

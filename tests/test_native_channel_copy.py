@@ -367,7 +367,8 @@ class ChannelCopy(unittest.TestCase):
             hint = hint.replace('const page = s.pages[hint];', 'probes += 1; const page = s.pages[hint];')
             hint = hint.replace('if (' + condition + ')', 'if (blk: { probes += 1; break :blk ' + condition + '; })')
         operation = block(source, 'fn channelOperation(')
-        tail = operation[operation.index('    const selected = ownedChannel'):]
+        tail = operation[operation.index('    const endpoint = @import("../../native_channel.zig").findEndpoint'):]
+        tail = tail.replace('@import("../../native_channel.zig")', 'C')
         owned = block(source, 'fn ownedChannel(').replace('@import("../../native_channel.zig")', 'C')
         handoff = block(source, 'fn channelHandoff(').replace('@import("../../native_channel.zig")', 'C')
         commit = block(source, 'fn result(').replace('fn result(', 'fn commitResult(', 1)
@@ -386,7 +387,8 @@ class ChannelCopy(unittest.TestCase):
             ('second-write-right', helper.replace('channelByte(s, address + length, write, &remapped)', 'channelByte(s, address + length, false, &remapped)'), function, hint, 'CHANNEL_READONLY_SECOND'),
             ('contiguous-backing', helper.replace('second = next[0 .. count - length];', '_ = next; second = first[length..count];'), function, hint, 'CHANNEL_BYTES'),
             ('early-effect', helper, function.replace('    const buffer = channelBuffer', '    if (reading and selected.stream.count > 0) { const p = byte(s, @intCast(f.rsi), true) orelse unreachable; p.* = @intCast(selected.stream.pop()); }\n    const buffer = channelBuffer'), hint, 'CHANNEL_QUEUE_UNCHANGED'),
-            ('repeated-lookup', helper, function.replace('const p = if (i < buffer.first.len) &buffer.first[i] else &buffer.second[i - buffer.first.len];', 'const p = byte(s, @intCast(f.rsi + i), reading).?;'), hint, 'CHANNEL_LOOKUP_BOUND'),
+            ('repeated-lookup', helper, function.replace('    require(selected.stream.transfer(',
+                '    for (0..amount) |i| { _ = byte(s, @intCast(f.rsi + i), reading).?; }\n    require(selected.stream.transfer('), hint, 'CHANNEL_LOOKUP_BOUND'),
             ('unchecked-hit-flags', helper, function, hint.replace('page.flags & 5 == 5', 'true'), 'CHANNEL_HINT_FLAGS'),
             ('unchecked-hit-write', helper, function, hint.replace('if (write and page.flags & 2 == 0) return null;', ''), 'CHANNEL_HINT_FLAGS'),
             ('unchecked-hit-count', helper, function, hint.replace('hint < s.count and hint < s.backing.len', 'hint < s.pages.len and hint < s.backing.len'), 'CHANNEL_HINT_COUNT'),
