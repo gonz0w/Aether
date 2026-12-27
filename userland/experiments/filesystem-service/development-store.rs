@@ -1204,6 +1204,104 @@ mod development_metadata_tests {
     use filesystem_service::Message;
     use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec, vec::Vec};
 
+    #[cfg(fs_development_cc)]
+    struct Packages {
+        // Separate namespace entries survive replacement of the Owner fixture.
+        records: [Option<Vec<u8>>; 3],
+        held: Vec<(u64, usize)>,
+        lookup: bool,
+        create: bool,
+        writing: Option<(u64, usize, usize, usize)>,
+    }
+    #[cfg(fs_development_cc)]
+    impl Packages {
+        fn send(
+            &mut self,
+            request: &Message,
+            replies: &mut VecDeque<Message>,
+            next: &mut u64,
+        ) -> bool {
+            const NAMES: [&[u8]; 3] = [b"wc-candidate", b"wc", b"bytecount"];
+            let mut raw = reply();
+            if self.lookup || self.create {
+                let index = NAMES
+                    .iter()
+                    .position(|name| request[..name.len()] == **name && request[name.len()] == 0)
+                    .expect("unexpected package name");
+                if self.create {
+                    assert!(self.records[index].is_none());
+                    self.records[index] = Some(vec![]);
+                    put(&mut raw, 4, 1);
+                    put(&mut raw, 6, 2);
+                } else if let Some(bytes) = &self.records[index] {
+                    raw = entry(*next, 2, bytes.len() as u64);
+                    self.held.push((*next, index));
+                    *next += 1;
+                } else {
+                    put(&mut raw, 1, (-2i64) as u64);
+                }
+                self.lookup = false;
+                self.create = false;
+            } else if let Some((handle, offset, count, received)) = self.writing.take() {
+                let index = self.held.iter().find(|(h, _)| *h == handle).unwrap().1;
+                let bytes = self.records[index].as_mut().unwrap();
+                assert_eq!(offset + received, bytes.len());
+                let n = (count - received).min(64);
+                bytes.extend_from_slice(&request[..n]);
+                if received + n < count {
+                    self.writing = Some((handle, offset, count, received + n));
+                    return true;
+                }
+                put(&mut raw, 4, 1);
+                put(&mut raw, 5, count as u64);
+                put(&mut raw, 6, 2);
+            } else {
+                let op = word(request, 1);
+                let handle = word(request, 3);
+                if op == 1 && handle == 1 {
+                    assert!(matches!(word(request, 4), 18 | 22));
+                    self.lookup = true;
+                    return true;
+                }
+                if op == 7 && handle == 1 {
+                    self.create = true;
+                    return true;
+                }
+                let Some(at) = self.held.iter().position(|(h, _)| *h == handle) else {
+                    return false;
+                };
+                let index = self.held[at].1;
+                match op {
+                    2 => {
+                        let bytes = self.records[index].as_ref().unwrap();
+                        let offset = word(request, 4) as usize;
+                        let count =
+                            (word(request, 5) as usize).min(bytes.len().saturating_sub(offset));
+                        put(&mut raw, 5, count as u64);
+                        replies.push_back(raw);
+                        for chunk in bytes[offset..offset + count].chunks(64) {
+                            let mut body = [0; 64];
+                            body[..chunk.len()].copy_from_slice(chunk);
+                            replies.push_back(body);
+                        }
+                        return true;
+                    }
+                    3 => {
+                        self.held.remove(at);
+                    }
+                    5 => {
+                        let count = word(request, 5) as usize;
+                        assert!((1..=4096).contains(&count));
+                        self.writing = Some((handle, word(request, 4) as usize, count, 0));
+                        return true;
+                    }
+                    _ => panic!("unexpected package operation {op}"),
+                }
+            }
+            replies.push_back(raw);
+            true
+        }
+    }
     struct Disk {
         raw: [u8; 112],
         replies: VecDeque<Message>,
@@ -1228,6 +1326,8 @@ mod development_metadata_tests {
         offsets: Vec<u64>,
         #[cfg(fs_development_cc)]
         writing: Option<(usize, usize)>,
+        #[cfg(fs_development_cc)]
+        packages: Option<Packages>,
     }
     #[derive(Clone)]
     struct Wire(Rc<RefCell<Disk>>);
@@ -1247,6 +1347,20 @@ mod development_metadata_tests {
     impl Channel for Wire {
         fn send(&mut self, request: &Message) -> Result<(), i64> {
             let mut disk = self.0.borrow_mut();
+            #[cfg(fs_development_cc)]
+            {
+                let Disk {
+                    packages,
+                    replies,
+                    next,
+                    ..
+                } = &mut *disk;
+                if let Some(packages) = packages {
+                    if packages.send(request, replies, next) {
+                        return Ok(());
+                    }
+                }
+            }
             #[cfg(fs_development_cc)]
             if let Some((offset, count)) = disk.writing.take() {
                 disk.code.resize(offset + count, 0);
@@ -1340,6 +1454,14 @@ mod development_metadata_tests {
                     return Ok(());
                 }
                 3 => put(&mut raw, 1, disk.close_error as u64),
+                #[cfg(fs_development_cc)]
+                4 if disk.packages.is_some() => {
+                    let packages = disk.packages.as_ref().unwrap();
+                    assert!(packages.held.is_empty());
+                    assert!(!packages.lookup && !packages.create && packages.writing.is_none());
+                    assert!(!disk.lookup && disk.mutation == 0 && disk.writing.is_none());
+                    assert!(disk.replies.is_empty());
+                }
                 19 => {
                     assert!(disk.exists && disk.size != 0);
                     assert_eq!(word(request, 3), disk.next - 1);
@@ -1418,7 +1540,12 @@ mod development_metadata_tests {
             offsets: vec![],
             #[cfg(fs_development_cc)]
             writing: None,
+            #[cfg(fs_development_cc)]
+            packages: None,
         }));
+        (source_on(disk.clone()), disk)
+    }
+    fn source_on(disk: Rc<RefCell<Disk>>) -> Source<Wire> {
         let mut source = Source {
             client: Client::connect_home(Wire(disk.clone()), 1).ok().unwrap(),
             ready: true,
@@ -1457,7 +1584,7 @@ mod development_metadata_tests {
         };
         source.leaves[0].set(b"a.c");
         source.leaves[0].size = 3;
-        (source, disk)
+        source
     }
     #[cfg(fs_development_cc)]
     #[test]
@@ -1642,7 +1769,12 @@ mod development_metadata_tests {
 
     #[cfg(fs_development_cc)]
     fn runner_files() -> (Files<Wire>, Rc<RefCell<Disk>>, Binding, u8) {
-        let (mut source, disk, input) = runner_source();
+        let (source, disk, input) = runner_source();
+        let (files, b, fd) = files_with_input(source, input);
+        (files, disk, b, fd)
+    }
+    #[cfg(fs_development_cc)]
+    fn files_with_input(mut source: Source<Wire>, input: Open) -> (Files<Wire>, Binding, u8) {
         source.payload.tools_image = &[0xaa, 0xbb];
         // The fixture installs this held lease as an actual open description.
         source.leaves[0].opens = 1;
@@ -1672,7 +1804,7 @@ mod development_metadata_tests {
             .open_read_using(1, false, |_| Ok(input))
             .unwrap();
         files.descriptions.seek_in(1, fd, Seek::Set(9)).unwrap();
-        (files, disk, b, fd as u8)
+        (files, b, fd as u8)
     }
     #[cfg(fs_development_cc)]
     #[test]
@@ -1696,6 +1828,139 @@ mod development_metadata_tests {
             assert_eq!(disk.borrow().operations, before);
         }
         assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn interrupted_wc_batch_stays_unpublished_for_a_fresh_owner() {
+        use std::boxed::Box;
+        static WC: [u8; 6 * 4096 + 1] = [0x57; 6 * 4096 + 1];
+        fn owner(mut source: Source<Wire>) -> (Files<Wire>, Binding, u8) {
+            source.payload.wc_image = &WC[..WC.len() - 1];
+            source.payload.wc_installed = &WC;
+            source.payload.image = b"bc";
+            source.payload.installed = b"bc-record";
+            source.image = Box::leak(vec![0; 65536].into_boxed_slice());
+            let input = source.open(PM, b"a.c", 1, 0).unwrap();
+            files_with_input(source, input)
+        }
+        let (source, disk) = source();
+        disk.borrow_mut().packages = Some(Packages {
+            records: [None, None, Some(b"bc-record".to_vec())],
+            held: vec![],
+            lookup: false,
+            create: false,
+            writing: None,
+        });
+        let bc_args = command_arguments(&[b"bytecount", b"--decimal"]);
+        let (mut files, b, fd) = owner(source);
+        let root = files.descriptions.source.client.root().unwrap();
+        let exec = files
+            .validate_file_exec(b, b"/pkg/bytecount", &bc_args, Some(fd))
+            .unwrap();
+        assert!(matches!(exec, Exec::Tool { length: 2, .. }));
+        assert_eq!(&files.descriptions.source.image[..2], b"bc");
+        files.exec_refused(b).unwrap();
+
+        let import = files
+            .descriptions
+            .source
+            .open(PM, b"/dev/pkg/wc/import", 1, 0)
+            .unwrap();
+        let mut progress = [0; 4096];
+        assert_eq!(
+            files
+                .descriptions
+                .source
+                .read(import, 0, 4096, &mut progress),
+            Ok(1)
+        );
+        assert_eq!(progress[0], contents(WC_IMPORT)[0]);
+        assert!(matches!(
+            files.descriptions.source.install_next,
+            Some((Package::Wc, 1))
+        ));
+        assert!(!files.descriptions.source.install_published);
+        {
+            let disk = disk.borrow();
+            let packages = disk.packages.as_ref().unwrap();
+            assert_eq!(packages.records[0].as_deref(), Some(&WC[..5 * 4096]));
+            assert!(packages.records[1].is_none());
+            assert_eq!(
+                packages.records[2].as_deref(),
+                Some(b"bc-record".as_slice())
+            );
+            assert!(packages.held.is_empty());
+        }
+        // Interrupt after a real bounded write batch, before the publish read.
+        files.descriptions.source.close(import).unwrap();
+        assert!(files.descriptions.source.install_next.is_none());
+        assert!(files.ticket.is_none());
+        assert_eq!(files.descriptions.source.client.root().unwrap(), root);
+        files.descriptions.settle_view(1).unwrap();
+        assert_eq!(files.descriptions.source.leaves[0].opens, 0);
+        assert_eq!(files.descriptions.disconnect_source(), Ok([0; 2]));
+        drop(files);
+        {
+            let mut disk = disk.borrow_mut();
+            assert_eq!(disk.closed, 1);
+            assert!(disk.replies.is_empty());
+            // New connection greetings and handle sequence; stored bytes stay put.
+            disk.replies.extend([entry(1, 1, 0), entry(2, 1, 0)]);
+            disk.next = 3;
+        }
+
+        let (mut files, b, fd) = owner(source_on(disk.clone()));
+        assert!(files.descriptions.source.install_next.is_none());
+        assert!(!files.descriptions.source.install_published);
+        let root = files.descriptions.source.client.root().unwrap();
+        let wc_args = command_arguments(&[b"wc", b"-l"]);
+        assert_eq!(
+            files.validate_file_exec(b, b"/pkg/wc", &wc_args, Some(fd)),
+            Err(Error::Remote(-2))
+        );
+        assert!(files.ticket.is_none());
+        assert!(
+            files
+                .descriptions
+                .source
+                .image
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+        let exec = files
+            .validate_file_exec(b, b"/pkg/bytecount", &bc_args, Some(fd))
+            .unwrap();
+        assert!(matches!(exec, Exec::Tool { length: 2, .. }));
+        assert_eq!(&files.descriptions.source.image[..2], b"bc");
+        assert_eq!(files.ticket, Some((b, exec)));
+        files.exec_refused(b).unwrap();
+        assert!(files.ticket.is_none());
+        assert!(
+            files
+                .descriptions
+                .source
+                .image
+                .iter()
+                .all(|&byte| byte == 0)
+        );
+        assert_eq!(files.descriptions.position_in(1, i32::from(fd)).unwrap(), 9);
+        assert_eq!(files.descriptions.source.client.root().unwrap(), root);
+        files.descriptions.settle_view(1).unwrap();
+        assert_eq!(files.descriptions.source.leaves[0].opens, 0);
+        assert_eq!(files.descriptions.disconnect_source(), Ok([0; 2]));
+        drop(files);
+        let disk = disk.borrow();
+        assert_eq!(disk.closed, 2);
+        assert!(disk.replies.is_empty());
+        let packages = disk.packages.as_ref().unwrap();
+        assert!(packages.held.is_empty());
+        assert_eq!(packages.records[0].as_deref(), Some(&WC[..5 * 4096]));
+        assert!(packages.records[1].is_none());
+        assert_eq!(
+            packages.records[2].as_deref(),
+            Some(b"bc-record".as_slice())
+        );
     }
 
     #[cfg(fs_development_cc)]
