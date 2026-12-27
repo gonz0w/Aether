@@ -268,3 +268,28 @@ test "first transmitter observation retains RX errors through later polls and re
     try std.testing.expectEqual(@as(u8, 0x06), pending.errors);
     try std.testing.expect(pending.takeError(0));
 }
+
+test "publication after cancellation remains observable across take and repark" {
+    var events: Events = .{};
+    try events.park(0, 1, 5, false);
+    events.cancel(2);
+    try events.publish(3);
+    events.poll(5, true);
+    try std.testing.expectError(error.Busy, events.park(1, 5, null, false));
+    const cancelled = events.take().?;
+    try std.testing.expectEqualDeep(Completion{ .outcome = .cancelled, .sequence = 0, .tick = 2 }, cancelled);
+    try std.testing.expect(events.take() == null);
+
+    try events.park(cancelled.sequence, 6, null, false);
+    const changed = events.take().?;
+    try std.testing.expectEqualDeep(Completion{ .outcome = .event, .sequence = 1, .tick = 6 }, changed);
+    try events.park(changed.sequence, 7, 12, false);
+    for (8..12) |tick| {
+        events.poll(tick, false);
+        try std.testing.expect(events.parked());
+    }
+    try events.publish(12);
+    events.cancel(12);
+    try std.testing.expectEqualDeep(Completion{ .outcome = .deadline, .sequence = 2, .tick = 12 }, events.take().?);
+    try std.testing.expect(events.take() == null);
+}

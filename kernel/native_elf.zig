@@ -172,6 +172,17 @@ fn fixture() [8196]u8 {
     b[4096] = 0xc3; // Header-shaped fixture, never executed.
     return b;
 }
+
+// Reuse the parser fixture in the native loader's host tests.
+pub fn testImage(data_address: u64, data_size: u64, relro: bool) [8196]u8 {
+    if (!@import("builtin").is_test) @compileError("test ELF only");
+    var bytes = fixture();
+    putHeader(&bytes, 3, 1, 6, 8192, data_address, 4, data_size);
+    putHeader(&bytes, 4, 7, 4, 8192, data_address, 4, 8);
+    if (relro) putHeader(&bytes, 6, 0x6474e552, 4, 8192, data_address, 4, data_size);
+    return bytes;
+}
+
 test "bounded native ELF accepts layout and rejects authority and range changes" {
     const base = fixture();
     const parsed = try parse(&base);

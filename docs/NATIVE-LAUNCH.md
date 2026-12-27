@@ -65,6 +65,30 @@ requests without consuming generations, exercise replacement/stale handles and
 reject incorrect image/result expectations. Kernel source changes also require
 existing memory, consumer and default-SMP regressions.
 
+## Host admission regression
+
+Run the single-context lifecycle suite from the repository root with Zig 0.16.0.
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_lifecycle_options.zig --test-filter 'native lifecycle'
+```
+
+The host selects the AENSUP01 or AENFS001 profile flags and passes inert
+ELF fixtures through supervised preparation and normalized syscall frames.
+Checks cover fixed and selectable images, user page-table entries, alias
+permissions, startup data, paired endpoint transfer, stop, reclaim and reuse.
+Failure tests compare the destination, live peer and channels before retry.
+Two cases inject parsed metadata at preflight to exercise stack overlap and
+a larger image than the destination can hold. Ordinary boot rejects those
+inputs earlier.
+
+The test uses host addresses for backing and indexes aliases from the state
+array. It skips the higher-half kernel mapping and CR3 reload. No executable
+bytes run. Guest loader, interrupt, translation and SMP qualification remain
+separate.
+
 ## Reproduce
 
 Use an explicit retained strict-musl build and its pinned compiler/linker lock:

@@ -516,3 +516,63 @@ test "missing or regressing clock completes error rather than success or timeout
     context.reset();
     try std.testing.expect(context.wait.completeAt(0, 1, 200) == null);
 }
+
+test "exit wake times out a due parent and returns a waiting peer to rotation" {
+    var parent: Execution = .{};
+    var children: [3]Child = @splat(.{ .used = true, .running = true });
+    const exiting = &children[0];
+    const peer = &children[1].execution;
+    const other = &children[2].execution;
+    const contexts = [_]*Execution{ &parent, &exiting.execution, peer, other };
+    exiting.execution.clear_tid = 4096;
+    try std.testing.expectEqual(0, parent.wait.park(4096, 7, 7, 2, 8));
+    try std.testing.expectEqual(0, peer.wait.park(4096, 7, 7, 3, 8));
+    try std.testing.expectEqual(0, other.wait.parkIndefinite(8192, 1, 1, 4));
+    try std.testing.expectEqual(1, nextContext(&children, 0, parent.wait.address != 0).?);
+
+    // Supply the clear-TID wake and stop transition performed by native_c.
+    try std.testing.expectEqual(1, wake(&contexts, exiting.execution.clear_tid, 10, null, std.math.maxInt(usize)));
+    exiting.execution.clear_tid = 0;
+    exiting.running = false;
+    try std.testing.expectEqual(-110, @as(i64, @bitCast(parent.frame.rax)));
+    try std.testing.expectEqual(8, parent.frame.rdx);
+    try std.testing.expectEqual(0, peer.frame.rax);
+    try std.testing.expectEqual(7, peer.frame.rdx);
+    try std.testing.expectEqual(8192, other.wait.address);
+    var cursor: usize = 1;
+    for ([_]usize{ 2, 0, 2, 0 }) |expected| {
+        cursor = nextContext(&children, cursor, parent.wait.address != 0).?;
+        try std.testing.expectEqual(expected, cursor);
+    }
+}
+
+test "retiring a stopped requeued waiter leaves no old wake or timeout on slot reuse" {
+    var children = [_]Child{.{ .used = true, .id = 11, .running = true }};
+    const child = &children[0];
+    const contexts = [_]*Execution{&child.execution};
+    try std.testing.expectEqual(0, child.execution.wait.park(4096, 1, 1, 1, 9));
+    try std.testing.expectEqual(1, requeue(&contexts, 4096, 8192, 2, null, 0, 1));
+    child.running = false;
+    try std.testing.expectEqual(-16, child.retire(11));
+    try std.testing.expectEqual(8192, child.execution.wait.address);
+    try std.testing.expect(nextContext(&children, 0, true) == null);
+
+    // The domain owner must discard the pending registration before retire.
+    child.execution.wait = .{};
+    try std.testing.expectEqual(0, child.retire(11));
+    child.used = true;
+    child.id = 19;
+    child.running = true;
+    try std.testing.expectEqual(0, child.execution.wait.park(12288, 1, 1, 5, 10));
+    const replacement = child.*;
+    try std.testing.expectEqual(-9, child.retire(11));
+    try std.testing.expectEqual(0, wake(&contexts, 4096, 8, null, 1));
+    try std.testing.expectEqual(0, wake(&contexts, 8192, 9, null, 1));
+    try std.testing.expectEqual(0, wake(&contexts, 0, 10, null, 0));
+    try std.testing.expectEqualDeep(replacement, child.*);
+    try std.testing.expect(nextContext(&children, 0, true) == null);
+    try std.testing.expectEqual(0, wake(&contexts, 0, 15, null, 0));
+    try std.testing.expectEqual(-110, @as(i64, @bitCast(child.execution.frame.rax)));
+    try std.testing.expectEqual(10, child.execution.frame.rdx);
+    try std.testing.expectEqual(1, nextContext(&children, 0, true).?);
+}
