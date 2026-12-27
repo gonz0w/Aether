@@ -6,7 +6,7 @@ read-only system ISO with a writable OpenZFS data disk. The installer
 runs only during creation. No physical disk, network adapter, host
 clipboard service or TCP listener is attached. The tested profile is one
 CPU, 512 MiB RAM, an 800×600 framebuffer and two graphical terminals.
-The larger workstation configuration remains separate.
+For larger systems, [check workstation sizing](#check-workstation-sizing-on-the-host).
 
 ## Reopen an existing VM
 
@@ -116,6 +116,74 @@ Use one command at a time across the two windows. Both tools require
 redirected home-file input. Pipes, terminal input and named compiler
 or runner grants are excluded. This is the freestanding C subset
 described in the [compiler guide](../sys-init/docs/DEVELOPMENT-IMAGE.md#offline-compiler-check).
+
+## Check workstation sizing on the host
+
+Run `python3 -B scripts/personal_vm.py budget` with the pinned Zig 0.16.0.
+The command prints a JSON report. It runs the [Zig model](../kernel/workstation.zig)
+against the kernel's visible-memory planner and role limits. It opens no
+disk and starts no guest. A missing or mismatched compiler stops the check.
+The existing `open` command still requires no compiler.
+
+The **workstation** target is 16 GiB, eight vCPUs, 2560×1440, 16 graphical
+Zsh terminals, one editor and two concurrent builds. The model allows
+1 GiB for firmware, kernel and holes. It exercises a synthetic usable map
+of 3 GiB below the 4 GiB boundary and 12 GiB above. Neither usable memory
+nor online CPU count has been measured for a workstation guest. Both
+fields remain null. A successful host result establishes sizing only.
+
+The smallest tested personal configuration remains one CPU, 512 MiB and
+800×600 with two terminals and one build at a time. The [#574 run](https://github.com/gonz0w/Aether/issues/453)
+reported 437,424,128 usable bytes. The visible image runs on a single CPU.
+The current shell service has nine application slots, seven pipes, two
+PTYs and serialized tools. More emulated RAM alone cannot start 16 shells.
+The larger display, editor, session capacity, multiprocessing and parallel
+builds still need guest integration under #31 and #442.
+
+### What the report charges
+
+The planner reserves 88 MiB for the serial side, including the 64 MiB
+filesystem engine, nine 640-page application slots and 384 supervisor
+pages. Its 20 channels and recovery shell remain outside desktop demand.
+The graphics supervisor has a separate 128-page reservation. Metadata
+and page tables consume 1,081,239 pages in this map, leaving 873,513
+application pages in the graphics pool. Reserving 32 worker records
+per process already contributes to that metadata. Stack and TLS pages
+are charged to the applications. The two supervisor channels are excluded
+from the 252 application channels.
+
+The following are proposed peak allowances for **overlapping** activity.
+Each process budgets 16 descriptors and two channels. Each group includes
+its main threads plus the listed additional workers. Memory includes private
+worker stacks, TLS and room for guard pages. The display adds two tightly
+packed 32-bit surfaces, 28.125 MiB in total, counted once in services.
+Pitch padding and compositor copies still need measurement.
+
+| Group | Count | Processes each | Workers each | Pipes each | X clients each | Mapped / resident MiB each |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| X server, manager, module, display, command client | 1 | 5 | 32 | 4 | 2 | 256 / 128 plus display |
+| Terminal, PTY and shell | 16 | 2 | 2 | 1 | 1 | 32 / 16 |
+| Editor | 1 | 1 | 4 | 1 | 1 | 128 / 64 |
+| Build coordinator, compiler and runner | 2 | 3 | 8 | 3 | 0 | 256 / 128 |
+
+The model admits 44 application processes, 84 workers, 704 descriptor
+slots, 27 of 32 pipes, 19 of 24 X clients and 16 of 16 PTYs. The next
+terminal must fail before any allocation changes. A build must fit in
+full. Services reserve 128 of 256 MiB for packages and each build reserves
+128 MiB of the 512 MiB home budget. These are proposed writable allowances.
+Actual OpenZFS free space, metadata costs and dirty peaks are unmeasured.
+The graphics pool models future placement of the extra shells and builds,
+without transferring any current shell authority or serial pages.
+
+The earlier guest admitted 326 pages per shell, 64 per terminal client,
+120 for the compiler and 76 for the runner. These startup observations
+are lower bounds. Check observed peaks under #328 before setting production
+defaults. Per-boot operation, request and deadline limits remain unchanged.
+Worker retirement releases an active slot without refunding a lifetime ID.
+
+Run `zig test kernel/desktop_vm_tests.zig`, `python3 -B tests/test_personal_vm.py`
+and `python3 -B -m unittest discover -s tests -p test_desktop_vm.py` for
+the host controls.
 
 ## Recovery and limits
 

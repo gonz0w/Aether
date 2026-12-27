@@ -136,6 +136,36 @@ class PersonalVM(unittest.TestCase):
             with self.assertRaises((ValueError, TypeError)):
                 app.stopped(self.home)
 
+    def test_budget_uses_the_kernel_planner_without_touching_the_vm(self):
+        before = self.state.read_bytes()
+        result = subprocess.run([sys.executable, '-B', app.__file__, 'budget'],
+                                cwd=self.root, check=True, capture_output=True, timeout=195)
+        report = json.loads(result.stdout)
+        self.assertEqual(report['requested'], dict(name='workstation', ram_mib=16384, vcpus=8,
+                         width=2560, height=1440, terminals=16, editors=1, builds=2))
+        self.assertEqual(report['host_admission'], 'pass')
+        self.assertEqual(report['excess_terminal'], 'refused')
+        self.assertFalse(report['guest_verified'])
+        self.assertIsNone(report['workstation_online_cpus'])
+        self.assertIsNone(report['workstation_usable_bytes'])
+        self.assertEqual(report['permanent']['workers_per_process'], 32)
+        self.assertEqual(report['permanent']['serial_reserved_pages'], 22528)
+        self.assertEqual(report['application_pool_pages'], 873513)
+        self.assertEqual(report['proposed_budget']['ptys'], 16)
+        self.assertEqual(report['planned_including_services']['processes'], 44)
+        self.assertEqual(self.state.read_bytes(), before)
+        self.assertFalse((self.home / 'running.json').exists())
+
+    def test_budget_requires_the_pinned_zig_only_for_planning(self):
+        with patch.object(app.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'install Zig'):
+                app.workstation_budget()
+            self.assertIn('512M', app.command(self.home))
+        with patch.object(app.shutil, 'which', return_value='zig'), \
+                patch.object(app.subprocess, 'check_output', return_value='wrong'):
+            with self.assertRaisesRegex(ValueError, 'requires Zig'):
+                app.workstation_budget()
+
     def test_local_console_policy(self):
         args = app.command(self.home)
         for key, expected in [('-nic', 'none'), ('-vnc', 'unix:display.sock'),

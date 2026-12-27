@@ -122,9 +122,10 @@ General VM objects remain under [VM-01](https://github.com/gonz0w/Aether/issues/
 
 ## Threads and executable admission
 
-Applications receive generation-bound memory and thread grants. Thread capacity
-is derived from the admitted process capacity, from 2 to 32 worker slots per
-application. The auxiliary vector entry `0xa006` supplies the thread grant.
+Applications receive generation-bound memory and thread grants. The runtime exposes all
+32 reserved worker records per application at every admitted process count.
+The [host budget](PERSONAL-VM.md#check-workstation-sizing-on-the-host)
+uses the same process, channel and worker limits. The auxiliary vector entry `0xa006` supplies the thread grant.
 Use `0x28006` with the 96-byte descriptor. A worker needs separate resident,
 writable anonymous stack and TLS ranges and a PROT_NONE page immediately
 below its stack. A process can admit up to 65,536 workers over its lifetime.

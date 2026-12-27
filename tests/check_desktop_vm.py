@@ -887,6 +887,8 @@ def compare(small, large):
               for data in (first_data, second_data)]
     if counts[1][0] <= counts[0][0]:
         raise ValueError('larger guest did not increase the process budget')
+    if counts[1][1] < counts[0][1]:
+        raise ValueError('larger guest reduced the per-application worker budget')
     if pools[1] <= pools[0]:
         raise ValueError('larger guest did not provide more application pages')
     print('PASS RAM capacity increased from ' + str(pools[0]) + ' to ' + str(pools[1]) +

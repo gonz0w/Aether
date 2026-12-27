@@ -8,6 +8,14 @@ const Plan = memory.Arena(8192).Plan;
 const page = memory.page_size;
 
 pub const admissions = 65536;
+
+// This preflight is read-only. Refuse before touching the descriptor, stack,
+// clear-TID words or creator state when all contexts or IDs are consumed.
+pub fn available(children: []const execution.Child, issued: u32) ?usize {
+    if (issued >= admissions) return null;
+    for (children, 0..) |child, i| if (!child.used) return i;
+    return null;
+}
 pub fn id(slot: usize, generation: u64, ordinal: u32) u32 {
     std.debug.assert(slot < 128 and generation > 0 and generation < 128 and ordinal < admissions);
     return 0x40000000 | (@as(u32, @intCast(generation)) << 23) | (@as(u32, @intCast(slot)) << 16) | ordinal;
@@ -67,4 +75,27 @@ test "live contexts pin guard, stack, TLS, wait and clear-TID until stopped" {
     c.running = false;
     try std.testing.expect(!pinned(&.{c}, .{ .address = a, .count = 6 }));
     try std.testing.expect(id(7, 1, 0) != id(7, 2, 0) and id(127, 15, 65535) != id(7, 15, 65535));
+}
+
+test "full application worker admission refuses the excess without changing live contexts" {
+    const roles = @import("desktop_roles.zig");
+    var children: [roles.workers_per_process]execution.Child = @splat(.{});
+    const peer = execution.Child{ .used = true, .running = true, .id = id(127, 1, 0), .stack = memory.base + 4096, .stack_bytes = 4096 };
+    for (&children, 0..) |*child, ordinal| {
+        try std.testing.expectEqual(ordinal, available(&children, @intCast(ordinal)).?);
+        child.* = peer;
+        child.id = id(7, 1, @intCast(ordinal));
+        child.execution.frame.rax = ordinal + 1;
+    }
+    const full = children;
+    try std.testing.expectEqual(null, available(&children, roles.workers_per_process));
+    try std.testing.expectEqualDeep(full, children);
+    try std.testing.expectEqual(@as(usize, 4096), peer.stack_bytes);
+    children[0].running = false;
+    try std.testing.expectEqual(null, available(&children, roles.workers_per_process));
+    try std.testing.expectEqual(@as(i64, 0), children[0].retire(children[0].id));
+    try std.testing.expectEqual(@as(usize, 0), available(&children, roles.workers_per_process).?);
+    try std.testing.expectEqual(null, available(&children, admissions));
+    try std.testing.expectEqual(@as(usize, 0), available(&children, admissions - 1).?);
+    try std.testing.expect(id(127, 127, admissions - 1) != peer.id);
 }

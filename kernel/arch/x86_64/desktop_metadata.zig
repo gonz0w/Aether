@@ -30,7 +30,7 @@ const Layout = struct {
         const directories = (memory.base + n * page - 1) / gib;
         const images = leaves + (leaf_count + directories) * page;
         const threads = images + 8 * page;
-        const stride = threads + std.mem.alignForward(usize, 32 * @sizeOf(Child), page);
+        const stride = threads + std.mem.alignForward(usize, roles.workers_per_process * @sizeOf(Child), page);
         return .{ .total = n, .records = records, .leaves = leaves, .tables = leaf_count, .directories = directories, .stride = stride, .images = images, .threads = threads };
     }
     fn start(self: Layout, owner: usize) usize {
@@ -115,6 +115,7 @@ test "runtime tables and thread slices are disjoint for every application slot" 
         const image = tables(&storage, owner);
         const thread = children(&storage, owner);
         try std.testing.expectEqual(8, image.len);
+        try std.testing.expectEqual(roles.workers_per_process, thread.len);
         try std.testing.expect(@intFromPtr(image.ptr) % page == 0);
         try std.testing.expect(@intFromPtr(thread.ptr) % @alignOf(Child) == 0);
         try std.testing.expect(@intFromPtr(image.ptr) + image.len * @sizeOf(Table) <= @intFromPtr(thread.ptr));

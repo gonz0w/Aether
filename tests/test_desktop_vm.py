@@ -128,7 +128,7 @@ def runtime_trace(pages=12288):
 TRACE = trace()
 
 
-def candidate(root, ram_mib, pages, runtime=False):
+def candidate(root, ram_mib, pages, runtime=False, workers=2):
     root.mkdir()
     files = {}
     for name in vm.ARTIFACTS:
@@ -143,7 +143,8 @@ def candidate(root, ram_mib, pages, runtime=False):
     sha = hashlib.sha256(raw).hexdigest()
     (root / 'attempt.json').write_text(json.dumps({'sha256': sha}))
     serial = root / 'serial.log'
-    serial.write_bytes(runtime_trace(pages) if runtime else trace(pages))
+    data = runtime_trace(pages) if runtime else trace(pages)
+    serial.write_bytes(data.replace(b'threads=2', f'threads={workers}'.encode()))
     (root / 'result.json').write_text(json.dumps({'outcome': 'pass', 'ram_mib': ram_mib,
         'sha256': sha, 'serial_sha256': vm.digest(serial)}))
 
@@ -404,6 +405,10 @@ class DesktopVm(unittest.TestCase):
             candidate(small, 256, 12288)
             candidate(large, 512, 65536)
             vm.compare(small, large)
+            more_workers = Path(directory) / 'more-workers'
+            candidate(more_workers, 256, 12288, workers=19)
+            with self.assertRaisesRegex(ValueError, 'worker budget'):
+                vm.compare(more_workers, large)
             # A valid sealed run with no capacity increase still fails comparison.
             same = Path(directory) / 'same'
             candidate(same, 512, 12288)
