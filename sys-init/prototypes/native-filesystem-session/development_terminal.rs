@@ -48,50 +48,11 @@ impl Member {
         self.write != 0 && other.read != 0 && self.write == other.read + 1
     }
 }
-// The master is the isolated XCB client. Only this owner holds the slave.
-// TTY discipline and foreground-group authority stay in Terminal and Console.
 #[cfg(native_development_desktop)]
-pub(super) struct Pty {
-    pub(super) attached: bool,
-    pub(super) size: u32,
-    #[cfg(fs_visible_roles)]
-    pub(super) traced: bool,
-    output: [u8; 128],
-    pub(super) len: usize,
-}
+#[path = "development_pty.rs"]
+mod pty;
 #[cfg(native_development_desktop)]
-impl Pty {
-    const NEW: Self = Self { attached: false, size: 0, #[cfg(fs_visible_roles)] traced: false, output: [0; 128], len: 0 };
-    pub(super) fn attach(&mut self, size: u64) -> Result<(), i64> {
-        if self.attached || !Self::valid_size(size) { return Err(-22); }
-        *self = Self::NEW;
-        self.attached = true;
-        self.size = size as u32;
-        Ok(())
-    }
-    fn valid_size(size: u64) -> bool {
-        size >> 32 == 0 && (1..=120).contains(&(size & 65535)) && (1..=50).contains(&(size >> 16))
-    }
-    pub(super) fn write(&mut self, input: &[u8]) -> i64 {
-        if !self.attached { return -32; }
-        let n = input.len().min(self.output.len() - self.len);
-        if n == 0 && !input.is_empty() { return -11; }
-        self.output[self.len..self.len+n].copy_from_slice(&input[..n]);
-        self.len += n;
-        n as i64
-    }
-    fn packet(&self, refuse: bool) -> (u64, usize) {
-        let n = self.len.min(7);
-        let mut packet = (n as u64) << 56 | (u64::from(refuse) << 59);
-        for i in 0..n { packet |= (self.output[i] as u64) << (8*i); }
-        (packet, n)
-    }
-    fn accepted(&mut self, n: usize) {
-        self.output.copy_within(n..self.len, 0);
-        self.len -= n;
-        self.output[self.len..].fill(0);
-    }
-}
+use pty::Pty;
 #[cfg(native_development_desktop)]
 type Tty = (serial_tty::Terminal, serial_tty::Bindings, serial_tty::Caller, tty_mode::State);
 #[cfg(native_development_desktop)]

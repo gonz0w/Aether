@@ -653,9 +653,9 @@
       "reference": "docs/PERSONAL-VM.md",
       "owner": "kernel and sys-init integration",
       "budget_seconds": 180,
-      "command": "Run python3 -B scripts/personal_vm.py budget, zig test kernel/desktop_vm_tests.zig and the personal and desktop VM host controls in the guide.",
+      "command": "Run python3 -B scripts/personal_vm.py budget, zig test kernel/desktop_vm_tests.zig and the personal and desktop VM host controls in the guide. Check workstation_terminal_tests.rs and the interactive development-cc runtime host controls for changes to the shared PTY.",
       "invariants": "Use the runtime scatter planner, protect serial recovery and preserve worker capacity as RAM grows. No guest or disk access.",
-      "oracle": "Admit sixteen terminals, an editor and two builds. Reject another terminal and a full worker table without changing live allocations.",
+      "oracle": "Admit sixteen terminals, an editor and two builds. Reject another terminal, short channel or process tables, exhausted pipes and a full worker table without changing live allocations. Verify isolated PTY and pipe traffic, cleanup, stale refusal and serial recovery controls.",
       "gaps": "Guest SMP, display, session scaling, storage and measured workload peaks remain open."
     },
     {

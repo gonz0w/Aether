@@ -597,7 +597,7 @@ def check_hash_runtime(args):
         selections = ('native_app_runtime',) if args.installed_settings else (
             'native_app_runtime', 'filesystem_readonly', 'owner_control')
     if getattr(args, 'interactive', False):
-        selections = ('native_app_runtime', 'filesystem_readonly') if args.role == 'development-cc' else ('native_app_runtime',)
+        selections = ('native_app_runtime', 'filesystem_readonly', 'fork_streams') if args.role == 'development-cc' else ('native_app_runtime',)
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
@@ -636,12 +636,20 @@ def check_hash_runtime(args):
         if args.role in DEVELOPMENT:
             options = {'native_app_runtime': ['development'],
                        'filesystem_readonly': [],
+                       'fork_streams': ['workstation'],
                        'owner_control': ['installed_cache_is_import_only_and_bounded']}[name]
         if getattr(args, 'interactive', False):
-            options = ['interactive_'] if name == 'native_app_runtime' else ['desktop_controls::', 'graphical_files_tests::']
+            if name == 'native_app_runtime':
+                options = ['interactive_']
+                if args.role == 'development-cc':
+                    options.extend(('development_terminal::', 'development_containment_tests::'))
+            elif name == 'filesystem_readonly':
+                options = ['desktop_controls::', 'graphical_files_tests::']
         if args.installed_settings:
             options = ['installed', 'first_boot::']
         result = run(name + '-tests', [str(binary), *options, '--test-threads=1'])
+        if name == 'fork_streams' and b'workstation_exhaustion_preserves_serial_recovery ... ok' not in result:
+            raise ValueError('missing workstation serial recovery control')
         required = (b'interactive_runtime_uses_granted_elapsed_clock_and_retains_cleanup_reserve ... ok' if getattr(args, 'interactive', False) and name == 'native_app_runtime' else b'installed_' if args.installed_settings else
                     b'mode_grant_is_attached_only_to_original_shell_identity ... ok')
         if args.role in DEVELOPMENT and name == 'native_app_runtime' and (required not in result or b'0 failed' not in result):

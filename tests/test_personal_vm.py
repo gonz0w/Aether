@@ -153,6 +153,11 @@ class PersonalVM(unittest.TestCase):
         self.assertEqual(report['application_pool_pages'], 873513)
         self.assertEqual(report['proposed_budget']['ptys'], 16)
         self.assertEqual(report['planned_including_services']['processes'], 44)
+        self.assertEqual(report['proposed_budget']['pipes'], 32)
+        self.assertEqual(report['terminal_pairs'], [
+            dict(master=7 + 2 * i, shell=8 + 2 * i, first_channel=10 + 4 * i)
+            for i in range(16)
+        ])
         self.assertEqual(self.state.read_bytes(), before)
         self.assertFalse((self.home / 'running.json').exists())
 

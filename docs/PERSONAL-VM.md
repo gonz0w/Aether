@@ -185,6 +185,59 @@ Run `zig test kernel/desktop_vm_tests.zig`, `python3 -B tests/test_personal_vm.p
 and `python3 -B -m unittest discover -s tests -p test_desktop_vm.py` for
 the host controls.
 
+### Graphical shell capacity on the host
+
+The report lists one `terminal_pairs` entry per window. Each entry places
+a terminal master and a shell in separate graphics application domains.
+The first five domains serve the desktop and domain 6 is the supervisor.
+Pairs use domains 7–38 and channels 10–73, with a request and reply channel
+per process. These numbers describe placement. They confer no rights.
+The kernel host test allocates 64 terminal pages and 326 shell pages per
+pair through the desktop frame pool, using the startup sizes above. It
+checks all 6,240 pages and 64 channels together and then releases them.
+
+The [sys-init workstation owner](../sys-init/prototypes/native-filesystem-session/workstation_terminal.rs)
+keeps 16 independent PTYs and a shared pool of 32 bounded pipes.
+Each admitted shell gets one pipe. The budget charges another 11 pipes
+for services, the editor and builds during overlapping use. The serial
+owner retains its nine application slots, seven pipes, 20 channels and
+88 MiB reserve. Neither a session number nor a pipe index authenticates
+a caller. The dispatcher must supply the current kernel identity.
+
+The new table belongs to `fork_streams` in the development import profile.
+The small VM allocates no workstation table. Each PTY buffers 128 bytes
+in each direction. The master can resize its own PTY and acknowledge up to seven
+output bytes per packet. The shell can allocate additional pipes while
+capacity remains. Each pipe uses the existing 256-byte FIFO with 16-byte
+requests. Resolve its opaque token from the owner's descriptors before
+dispatch. A raw endpoint word is local to one pipe. Pipe inheritance by
+tool children is outside this check.
+
+Release a session only after confirming both terminal records and settling
+its pending requests and replies. This clears both queues and retires all
+owned pipes. Reuse requires fresh identities on both sides. A desktop
+domain still has 15 process generations and a pipe has 64 creations.
+
+For the Rust checks use Rust 1.98.0, the 32-byte development digest and
+the pinned VT100 entry from the development build. Set `work` to a new
+directory. Run from the repository root.
+
+```sh
+python3 -B sys-init/scripts/build-r1-zsh-owner.py development-cc \
+  --interactive --with-terminal --with-desktop --visible-roles \
+  --runtime-host-tests --work "$work" --terminfo "$terminfo" \
+  --probe "$digest" --zig "$(command -v zig)" --rustc "$(rustup which --toolchain 1.98.0 rustc)"
+```
+
+The check fills the workstation table with the existing serial dispatcher
+live. It verifies that the serial dispatcher still reads a recovery byte
+and can allocate a pipe after the workstation refuses further requests.
+
+This is host coverage. The installed image still uses its two-window
+handoff. Connecting the additional shells to the graphical supervisor,
+TTY discipline, filesystem and desktop input path needs guest integration.
+The capacity check does not boot Zsh or exercise hardware page invalidation.
+
 ## Recovery and limits
 
 Never edit or delete `running.json` to bypass a refusal. Only a clean

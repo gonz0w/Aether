@@ -4,6 +4,8 @@
 use fd_startup::{ForkStreams, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source};
 #[path = "fork_pipe.rs"]
 mod pipe;
+#[cfg(all(native_development, native_package_import))]
+pub mod workstation_terminal;
 pub use pipe::{Caller, Outcome, SessionPipe};
 /// The owner's actual cores and live parent console records, not a mirror of
 /// another dispatcher. All mutation/access must remain inside Owner admission.
@@ -581,4 +583,75 @@ fn reply(error: i32) -> Outcome {
     let mut raw = [0; 32];
     put(&mut raw, 0, error as u32);
     Outcome::Reply(raw)
+}
+
+// Keep the existing serial dispatcher live across workstation saturation.
+// No identity, pipe selector or console reference is shared between owners.
+#[cfg(all(test, native_development, native_package_import))]
+#[test]
+fn workstation_exhaustion_preserves_serial_recovery() {
+    use workstation_terminal::{Bank, Identity, PIPES, TERMINALS};
+    assert_eq!((PEER_COUNT, PIPE_COUNT), (9, 7));
+    let console = Source {
+        reference: 0x100,
+        selector: 0,
+        rights: 1,
+        bound: 16,
+    };
+    let mut serial = State::new(
+        [Some(console), None, None],
+        core::array::from_fn(|_| SessionPipe::new()),
+    )
+    .unwrap();
+    let mut create = [0; 32];
+    put(&mut create, 0, 82);
+    put(&mut create, 4, pipe::FACTORY);
+    put(&mut create, 8, 1);
+    let Outcome::Reply(first) = serial.request(Caller::Parent, &create, |_, _| unreachable!())
+    else {
+        panic!()
+    };
+    assert_eq!(word(&first, 0), 0);
+    let before = serial.pipes.clone();
+
+    let identity = |slot: u8| Identity::observed(slot, 1, 0xb0000101 + u64::from(slot)).unwrap();
+    let mut bank = Bank::new();
+    let mut last = None;
+    for i in 0..TERMINALS {
+        let master = 7 + 2 * i as u8;
+        let shell = identity(master + 1);
+        let (session, _) = bank
+            .admit(i, shell, identity(master), 80 | (24 << 16))
+            .unwrap();
+        last = Some((session, shell));
+    }
+    let (session, shell) = last.unwrap();
+    for _ in TERMINALS..PIPES {
+        bank.allocate_pipe(session, shell).unwrap();
+    }
+    assert_eq!(bank.allocate_pipe(session, shell), Err(-28));
+    assert_eq!(
+        bank.admit(TERMINALS, identity(40), identity(39), 80 | (24 << 16)),
+        Err(-28)
+    );
+    assert_eq!(serial.pipes, before);
+
+    let mut read = [0; 32];
+    put(&mut read, 0, 1);
+    put(&mut read, 4, console.reference);
+    put(&mut read, 12, 1);
+    let Outcome::Reply(response) = serial.request(Caller::Parent, &read, |writing, bytes| {
+        assert!(!writing);
+        bytes[0] = 0x1d;
+        1
+    }) else {
+        panic!()
+    };
+    assert_eq!((word(&response, 0), response[16]), (1, 0x1d));
+    let Outcome::Reply(next) = serial.request(Caller::Parent, &create, |_, _| unreachable!())
+    else {
+        panic!()
+    };
+    assert_eq!(word(&next, 0), 0);
+    assert_ne!(word(&first, 8), word(&next, 8));
 }

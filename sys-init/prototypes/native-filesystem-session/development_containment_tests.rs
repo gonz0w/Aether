@@ -486,6 +486,9 @@ fn development_desktop_refuses_children_before_kernel_or_terminal_access() {
     trace.borrow_mut().desktop_result = Some((0, 0, 0));
     let mut slot = Box::new(MaybeUninit::uninit());
     let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    // This rejection writes a reply without first entering desktop control.
+    #[cfg(native_interactive)]
+    r.budget.observe(&mut r.kernel).unwrap();
     let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
     r.tree.root(root, 1).unwrap();
     r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
@@ -652,7 +655,10 @@ fn development_dual_reopens_with_fresh_shells_modes_and_empty_queues() {
             }
         }
         trace.borrow_mut().desktop_bytes.clear();
-        assert_eq!(r.finish_dual((0, 0, 0)), Ok(true));
+        #[cfg(native_interactive)]
+        { trace.borrow_mut().elapsed_ns = i64::from(epoch); }
+        let stop = if cfg!(native_interactive) { u64::from(epoch) } else { 0 };
+        assert_eq!(r.finish_dual((0, stop, 0)), Ok(true));
         assert!(!r.dual.active);
         assert!(r.tree.at(1).is_none() && r.tree.at(2).is_none());
         assert_eq!(r.console.read(&mut [0]), -11);
