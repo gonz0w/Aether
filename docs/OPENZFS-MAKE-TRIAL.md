@@ -139,8 +139,9 @@ records at every position, including the final export.
 A passing report establishes accounting for these inputs only. The model
 cannot observe allocator events between samples, separate transaction
 groups, measure per-worker stacks or prove that every writer stopped.
-Native work still needs the observation points above, including independent
-device completion tracking, whole-boot totals and linked resource fits.
+The kernel now counts writable queue events separately. The trial still
+needs an independently checked record spanning each boot, including
+final drain and export, and fresh linked resource fits.
 Do not use fixture values to size a reservation.
 
 See the [native counter assessment](OPENZFS-MAKE-COUNTERS.md) for the
@@ -190,6 +191,23 @@ current used entry before advancing the wrapping sequence or copying read
 data. A length mismatch stops the kernel with DMA retained. The separate
 claim wrapper keeps its existing check. Package intake uses its own queue.
 
+For [#532](https://github.com/gonz0w/Aether/issues/532), the two Make disk
+profiles keep six 64-bit counters in kernel memory for one boot. Each
+read, write and flush has separate submitted and completed counts.
+The serialized driver increments the submitted count just after publishing
+the available index, before notifying the device. A range refusal adds
+nothing. A timeout or rejected completion leaves a submission outstanding
+and stops the kernel. Only a validated completion increments its count.
+The counters survive a 16-bit ring wrap. Slot 6 traffic stays separate.
+
+Compare each pair between requests. Reject mismatches, saturation and
+totals that cannot represent the request count or payload bytes. Each read
+or write transfers 512 payload bytes. Flushes and status bytes add none.
+The offline check reserves the maximum 64-bit request count as invalid.
+Equal counts alone cannot prove writer fencing, export or attribution.
+The counters have no reporting channel. Recheck both linked images before
+a trial because alignment can add more than the 48 bytes of counter state.
+
 Run the offline regression from the repository root with Zig 0.16.0.
 
 ```sh
@@ -202,7 +220,8 @@ The [pool test root](../kernel/native_block_test.zig) includes the driver
 test. Look for `pool completion checks the current used entry before advancing`.
 It checks simulated ring entries at depths 4 and 256, including sequence
 wrap, wrong head, stale index, device failure and incorrect lengths.
-The tests do not exercise real DMA or establish independent I/O coverage.
+The counter tests also check unmatched submissions, per-operation totals,
+saturation and the unmeasured path. These tests use no real DMA.
 
 The host fixture streams one pending request at a time. Bind the request
 to the expected key, sample ordinal, operation kind and full sequence.

@@ -20,6 +20,9 @@ const State = struct {
     pages: [2]Page = .{ .{ .address = 0x1000 }, .{ .address = 0x2000 } },
     backing: [2][4096]u8 = @splat(@splat(0)),
 };
+fn supervisorSlot() usize {
+    return if (partition_owner.installed != null) 10 else 2;
+}
 fn workerCount() usize {
     return 2;
 }
@@ -116,6 +119,8 @@ fn grant() i64 {
 test "only first live engine, exact transfer, no supervisor or sibling I/O" {
     reset();
     try expect(call(0, 0x27002, 0, 0, 0) == -13);
+    try expect(supervisorSlot() == 2);
+    try expect(call(2, 0x27005, handle(2), 0x1000, 24) == -9);
     try expect(call(2, 0x27003, handle(0), 7, 0) == -13);
     try expect(call(2, 0x27005, handle(1), 0x1000, 24) == -13);
     try expect(call(2, 0x27005, handle(0) + 256, 0x1000, 24) == -9);
@@ -276,6 +281,8 @@ test "installed session requires the pinned pair, target and matching fresh obse
 
 test "only installed sys-init delegates and only generation one uses the region" {
     resetInstalled();
+    try expect(supervisorSlot() == 10);
+    try expect(call(10, 0x27005, handle(10), 0x1000, 24) == -9 and device.reads == 0);
     try expect(grant() == -13);
     states[10].generation = 1;
     try expect(transfer() == -13);
