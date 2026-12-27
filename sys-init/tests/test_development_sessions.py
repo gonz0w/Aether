@@ -261,6 +261,20 @@ class DevelopmentSessions(unittest.TestCase):
                                             'failure', {}, disk, identity)
             digest.assert_not_called()
 
+    def test_cleanup_clock_is_opt_in_on_failed_capture(self):
+        for enabled in (True, False):
+            child = SimpleNamespace(pid=123, stdin=None, stdout=io.BytesIO(), stderr=io.BytesIO())
+            with (patch.object(serial, 'terminal', return_value=nullcontext()),
+                  patch.object(serial.subprocess, 'Popen', return_value=child),
+                  patch.object(serial, 'Transfer', side_effect=OSError('capture setup failed')),
+                  patch.object(serial.time, 'monotonic', side_effect=[10, 13, 14]),
+                  patch.object(serial, 'stop') as stop):
+                _, record = serial.capture([], file_limit=1, record_stop=enabled)
+            self.assertEqual(record['status'], 'failed')
+            self.assertEqual(record['elapsed_seconds'], 4)
+            self.assertEqual(record.get('stop_started_seconds'), 3 if enabled else None)
+            self.assertEqual(stop.call_args.args[-1], 13 + serial.STOP_SECONDS)
+
     def test_only_manual_compiler_capture_has_extended_deadlines(self):
         for manual, compiler, expected in ((False, False, (330, 360)),
                                            (True, False, (330, 360)),
@@ -338,7 +352,7 @@ class BytecountTimingTests(unittest.TestCase):
 
 
 class PackageTimingTests(unittest.TestCase):
-    def session(self, inputs, identities=None):
+    def session(self, inputs, identities=None, *, paired=False, leak=False):
         outputs = {
             b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14',
             b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14',
@@ -358,6 +372,10 @@ class PackageTimingTests(unittest.TestCase):
             stages.append(dict(prompt_offset=start, uart_offset=len(raw),
                                input_bytes=len(command), accepted_bytes=len(command)))
             raw.extend(command + b'\n')
+            if paired and command in development.paired_counts.CASES:
+                label = command.split(b'"')[-2].split()[0]
+                raw.extend(self.paired_output(command, label, raw.count(b'NATIVE terminal '), leak))
+                continue
             for label, value in outputs.items():
                 if command.endswith(b'print "' + label + b' $?"\r'):
                     raw.extend(value + b'\r\n')
@@ -392,20 +410,27 @@ class PackageTimingTests(unittest.TestCase):
             self.assertFalse(args.session.exists())
 
     def test_identity_export_chain(self):
+        for paired in (False, True):
+            with self.subTest(paired=paired):
+                self.export_chain(paired)
+
+    def export_chain(self, paired):
         identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
                       b'WCVERIFY': b'verified wc 0.8.14 bytes=12 sha256=' + b'b' * 64}
 
         def simulate(argv, *, inputs, prompt_times, **options):
-            raw, _, stages, times, elapsed = self.session(inputs, identities)
+            raw, _, stages, times, elapsed = self.session(inputs, identities, paired=paired and inputs != development.INSTALL)
             prompt_times.extend(times)
-            return raw, dict(input_stages=stages, elapsed_seconds=elapsed)
+            self.assertEqual(options['record_stop'], paired)
+            return raw, dict(input_stages=stages, elapsed_seconds=elapsed,
+                             terminal='halt', stop_started_seconds=elapsed - 0.5)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             fake = root / 'file'
             fake.write_bytes(b'fixture')
             args = SimpleNamespace(session=root / 'session', installed_identity=['1' * 64] * 4,
-                                   fixture=fake, check='first', qemu=fake)
+                                   fixture=fake, check='first', qemu=fake, paired_counts=paired)
             boot = development.boot
             version = boot.read_json(development.ROOT / 'boot/dependencies.json')['qemu']
             def prepare(session, archive):
@@ -423,16 +448,39 @@ class PackageTimingTests(unittest.TestCase):
                     args.check = mode
                     result = development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
                     self.assertEqual(result['installed_identity'], args.installed_identity)
+                    self.assertEqual('paired_timing' in result, paired)
+                    if paired:
+                        self.assertEqual(result['paired_timing']['cleanup_seconds'], 0.5)
+                    self.assertEqual(result.get('paired_counts', False), paired)
+                    self.assertEqual('BLF' in result['package_prompt_seconds'], paired and mode != 'install')
                     self.assertEqual('PREVERIFY' in result['package_prompt_seconds'], mode == 'first')
                     self.assertEqual(check.call_args.kwargs['identities'], identities)
                     args.fixture = None
                     if mode == 'first':
                         args.check = 'install'
+                        with patch.object(args, 'paired_counts', not paired), self.assertRaisesRegex(
+                                ValueError, 'paired counts selection changed'):
+                            development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
                         for changed in (None, ['2' * 64] * 4):
                             with patch.object(args, 'installed_identity', changed), self.assertRaisesRegex(
-                                    ValueError, 'identity selection changed'):
+                                    ValueError, 'identity selection changed|require installed identities'):
                                 development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
                 self.assertEqual(capture.call_count, 3)
+                if paired:
+                    def timeout(argv, *, inputs, prompt_times, **options):
+                        prompt_times.append(2)
+                        partial = dict(accepted_bytes=1, input_bytes=len(inputs[0]))
+                        return b'partial', dict(status='failed', terminal=None, input_stages=[partial],
+                                                elapsed_seconds=10, stop_started_seconds=9)
+                    capture.side_effect = timeout
+                    args.session, args.fixture, args.check = root / 'timeout', fake, 'first'
+                    with self.assertRaisesRegex(ValueError, 'incomplete paired timing'):
+                        development.run_selected(args, root, dict(iso_sha256='1' * 64), None, 'development')
+                    record = boot.read_json(args.session / 'boot-1/result.json')
+                    self.assertEqual(record['paired_timing']['command_seconds'], [7])
+                    self.assertEqual(record['paired_timing']['last_boundary'], 'interrupted')
+                    self.assertEqual(record['transport']['status'], 'failed')
+                    self.assertFalse((args.session / 'export.json').exists())
 
     def test_identity_windows(self):
         identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
@@ -454,6 +502,90 @@ class PackageTimingTests(unittest.TestCase):
                     development.package_timing(bad, *args, identities=identities)
         with self.assertRaises(ValueError):
             development.package_timing(*self.session(development.FIRST), identities=identities)
+
+    def test_partial_transport_timing(self):
+        inputs = development.INSTALL
+        _, _, stages, times, elapsed = self.session(inputs)
+        measure = development.paired_counts.intervals
+        transport = dict(terminal='halt', input_stages=stages, stop_started_seconds=elapsed - 0.5,
+                         elapsed_seconds=elapsed)
+        summary = measure(inputs, times, transport)
+        self.assertEqual(summary['startup_seconds'], 1)
+        self.assertEqual(summary['cleanup_seconds'], 0.5)
+        self.assertEqual(summary['command_seconds'], [2 * i + 1 for i in range(len(inputs) - 1)] + [0.25])
+        self.assertEqual(summary['last_boundary'], 'halt')
+        self.assertEqual(sum(summary['command_seconds']) + 1.5, elapsed)
+        partial = dict(transport, terminal=None, input_stages=stages[:3], stop_started_seconds=9,
+                       elapsed_seconds=11)
+        partial['input_stages'][-1] = dict(stages[2], accepted_bytes=1)
+        self.assertEqual(measure(inputs, times[:3], partial),
+                         dict(startup_seconds=1, command_seconds=[1, 3, 4], cleanup_seconds=2,
+                              last_boundary='interrupted'))
+        self.assertEqual(measure(inputs, [], dict(partial, input_stages=[])),
+                         dict(startup_seconds=9, command_seconds=[], cleanup_seconds=2,
+                              last_boundary='interrupted'))
+        for stamps, changes in ((times[:2], {}), ([1, 4, 3], {}), ([1, 2, float('nan')], {}),
+                                (times[:3], dict(stop_started_seconds=4)),
+                                (times[:3], dict(elapsed_seconds=8)),
+                                (times[:3], dict(terminal='halt'))):
+            with self.assertRaises(ValueError):
+                measure(inputs, stamps, partial | changes)
+        for accepted in (-1, len(inputs[2]) + 1):
+            with self.assertRaises(ValueError):
+                measure(inputs, times[:3], dict(partial, input_stages=[*stages[:2],
+                        dict(stages[2], accepted_bytes=accepted)]))
+
+    def test_paired_windows(self):
+        identities = {b'VERIFY': b'verified bytecount 0.1 bytes=11 sha256=' + b'a' * 64,
+                      b'WCVERIFY': b'verified wc 0.8.14 bytes=12 sha256=' + b'b' * 64}
+        for first in (True, False):
+            inputs = development.PAIRED_FIRST if first else development.PAIRED_COLD
+            self.assertLess(sum(map(len, inputs)), 1900)
+            self.assertLessEqual(max(map(len, inputs)), 71)
+            self.assertEqual(inputs[-1], b'exit 0\r')
+            self.assertEqual(b'pkg import' in b''.join(inputs), first)
+            self.assertEqual(b'> lf' in b''.join(inputs), first)
+            self.assertEqual(b'> tail' in b''.join(inputs), first)
+            raw, *args = self.session(inputs, identities, paired=True)
+            measure = development.package_timing
+            times = measure(raw, *args, identities=identities, paired=True)
+            for label in ('LINES', 'EMPTY', 'BEMPTY', 'BLINES', 'BTAIL', 'WTAIL', 'BLF', 'WLF',
+                          'NOFLAG', 'WORDS', 'OPERANDWC', 'HOMEWC', 'DOTWC'):
+                self.assertGreater(times[label], 0)
+            with self.assertRaises(ValueError):
+                measure(raw, *args, identities=identities)
+            for old, new in ((b'4096\nNATIVE', b'4095\nNATIVE'), (b'BTAIL 0', b'BTAIL 1'),
+                             (b'WORDS 127', b'WORDS 126'), (b'phase=7', b'phase=6'),
+                             (b'NOFLAG 127', b'NOFLAG 000'), (b'zsh: ', b'bad: '),
+                             (b'BLINES 0', b'BEMPTY 0')):
+                self.assertIn(old, raw)
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    measure(raw.replace(old, new, 1), *args, identities=identities, paired=True)
+            with self.assertRaises(ValueError):
+                measure(*self.session(inputs, identities, paired=True, leak=True),
+                        identities=identities, paired=True)
+
+    def paired_output(self, command, label, prior, leak):
+        counts = {b'LINES': 2, b'EMPTY': 0, b'BEMPTY': 0, b'BLINES': 12, b'BTAIL': 4,
+                  b'WTAIL': 0, b'BLF': 4096, b'WLF': 4096}
+        if label in (b'TAILFILE', b'LFFILE'):
+            return label + b' 0\n'
+        slot = 2 + prior % 8
+        who = f'slot={slot} generation={1 + prior // 8}'
+        lines = []
+        status = 0 if label in counts else 127
+        if not status or leak:
+            lines.append(f'NATIVE MEMORY admitted {who} used=22 remaining=618')
+        if status:
+            lines.append('zsh: argument list too long: ' + command.split()[0].decode())
+        else:
+            lines.append(str(counts[label]))
+        lines.append(f'NATIVE terminal {who} kind=1 detail={status}')
+        for phase in range(1, 8):
+            lines.append(f'NATIVE CLEANUP v=1 {who} phase={phase} selected={slot if phase == 1 else 10} '
+                         f'pages=640 reclaimed={prior + (phase == 7)}')
+        lines.append(f'{label.decode()} {status}')
+        return ('\n'.join(lines) + '\n').encode()
 
     def test_bad_package_windows(self):
         raw, inputs, stages, times, end = self.session(development.FIRST)
