@@ -143,14 +143,29 @@ impl<T: Channel> Client<T> {
         let mut frame = [0; FRAME];
         let mut filled = 0;
         // Rename names are one body: padding between names would change meaning.
-        for byte in parts.iter().flat_map(|part| part.iter()) {
-            frame[filled] = *byte;
-            filled += 1;
-            if filled == FRAME {
-                self.send(&frame)
-                    .map_err(|error| self.mutation_failure(error, MutationOutcome::Unknown))?;
-                frame.fill(0);
-                filled = 0;
+        // A complete aligned frame can be borrowed for the synchronous send.
+        // The transport still makes its private copy before mutable I/O.
+        for mut part in parts.iter().copied() {
+            while !part.is_empty() {
+                if filled == 0 {
+                    if let Some((whole, rest)) = part.split_first_chunk::<FRAME>() {
+                        self.send(whole).map_err(|error| {
+                            self.mutation_failure(error, MutationOutcome::Unknown)
+                        })?;
+                        part = rest;
+                        continue;
+                    }
+                }
+                let n = (FRAME - filled).min(part.len());
+                frame[filled..filled + n].copy_from_slice(&part[..n]);
+                filled += n;
+                part = &part[n..];
+                if filled == FRAME {
+                    self.send(&frame)
+                        .map_err(|error| self.mutation_failure(error, MutationOutcome::Unknown))?;
+                    frame.fill(0);
+                    filled = 0;
+                }
             }
         }
         if filled != 0 {
