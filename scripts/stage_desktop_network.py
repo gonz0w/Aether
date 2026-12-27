@@ -36,6 +36,11 @@ def stage(base, roles, output, expected, *, personal=False):
             target = bundle / str(PKG['relative'](name))
             raw = PKG['regular'](base / 'visible-bundle' / name)
             PKG['require'](PKG['digest'](raw) == digest, 'changed offline input')
+            # The offline Slate seat predates viewer Ctrl+] recovery. Use the
+            # reviewed interactive seat without changing the offline bundle.
+            if personal and name == 'installed/aether-display':
+                raw = PKG['regular'](base / 'interactive-display')
+                receipt['files'][name] = PKG['digest'](raw)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
         for name, pin in zip(NAMES, expected, strict=True):
