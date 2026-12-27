@@ -179,7 +179,7 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -209,6 +209,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         if not development or development_make or installed or visible_manifest.stat().st_size != 352:
             raise ValueError('visible roles require the base development provider and six pins')
         profile = (*profile, 'fs_visible_roles')
+    if interactive:
+        if not development or visible_manifest is None or development_make or installed:
+            raise ValueError('interactive lifetime requires the visible development profile')
+        profile = (*profile, 'fs_interactive')
     if (package is None) != (package_elf is None):
         raise ValueError('package roles require the matched bytecount ELF')
     if package is not None and source_toolchain is None:
@@ -377,7 +381,7 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         if development_cc:
             package_file_bytes['local'] = 65600
         env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS=str(mutations))
-        record['home_engine_rust']['development'] = dict(package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=16384 if development_cc else 8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=65536 if development_cc else 4096, observed_objects=40 if development_cc else 20)
+        record['home_engine_rust']['development'] = dict(interactive=interactive, package_file_bytes=package_file_bytes, mutation_limit=mutations, request_limit=16384 if development_cc else 8192, grants=['/pkg', '/home'], grant_rights=31, home_file_bytes=65536 if development_cc else 4096, observed_objects=40 if development_cc else 20)
     if hash_payload is not None:
         if import_role is not None:
             names = payload['NAMES']

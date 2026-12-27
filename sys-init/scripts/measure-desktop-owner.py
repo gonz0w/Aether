@@ -30,10 +30,16 @@ def main():
     probes.add_argument('--command-faults', action='store_true')
     probes.add_argument('--stop-before-manager-greeting', action='store_true',
                         help='probe visible startup recovery after X listens')
+    parser.add_argument('--interactive-rescue-probe', action='store_true', help='freeze the second seat and terminals for serial rescue')
+    parser.add_argument('--interactive', action='store_true', help='use the approved interactive lifecycle')
     parser.add_argument('--visible-root', type=Path)
     parser.add_argument('--package-pins', nargs=2)
     args = parser.parse_args()
     visible = args.visible_root is not None
+    if args.interactive_rescue_probe and not args.interactive:
+        parser.error('rescue probe requires interactive lifecycle')
+    if args.interactive and (not visible or args.command_faults or args.stop_before_manager_greeting):
+        parser.error('interactive lifecycle requires the ordinary visible session')
     if args.command_faults and not visible:
         parser.error('command faults require the visible session')
     if args.stop_before_manager_greeting and not visible:
@@ -69,6 +75,10 @@ def main():
         selected += ('native_desktop_manager_loss',)
     if args.command_faults:
         selected += ('native_command_faults',)
+    if args.interactive:
+        selected += ('native_interactive',)
+    if args.interactive_rescue_probe:
+        selected += ('native_interactive_rescue_probe',)
     cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}

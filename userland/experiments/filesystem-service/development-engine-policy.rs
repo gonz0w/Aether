@@ -400,6 +400,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         if utc.seconds > i64::MAX as u64 || utc.nanoseconds >= 1_000_000_000 {
             return Err(Error::Clock);
         }
+        #[cfg(fs_interactive)]
+        self.interactive_mutation()?;
         self.writes = self.writes.checked_add(1).ok_or(Error::WriteLimit)?;
         self.write_used = true;
         let outcome = self
@@ -941,6 +943,30 @@ mod development_tests {
             .select_hash_root(1, admin.session, pkg.handle)
             .unwrap();
         (owner, admin, pkg, home)
+    }
+    #[cfg(fs_interactive)]
+    #[test]
+    fn interactive_transactions_exceed_trial_fuel_without_refunding_failure() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = owner.lookup(1, admin.session, home.handle, b"note", Rights::new(22).unwrap()).unwrap();
+        let serial = owner.next_serial;
+        for n in 1..=200 {
+            owner.write(1, admin.session, file.handle, 0, b"x").unwrap();
+            owner.settle_interactive().unwrap();
+            assert_eq!(owner.mutation_attempts(), n);
+            assert_eq!(owner.next_serial, serial);
+        }
+        owner.backend.as_mut().unwrap().fail = true;
+        assert!(owner.write(1, admin.session, file.handle, 0, b"x").is_err());
+        let spent = owner.mutation_attempts();
+        assert_eq!(owner.settle_interactive(), Err(Error::Poisoned));
+        assert_eq!(owner.mutation_attempts(), spent);
+        assert!(owner.poisoned && owner.backend.is_none());
+        let (mut owner, admin, _pkg, home) = setup();
+        let file = owner.lookup(1, admin.session, home.handle, b"note", Rights::new(22).unwrap()).unwrap();
+        owner.settled_mutations = usize::MAX;
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"x"), Err(Error::WriteLimit));
+        assert!(owner.poisoned && owner.backend.is_none());
     }
     #[test]
     fn development_project_directories_require_the_compiler_and_one_observed_level() {

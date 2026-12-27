@@ -156,6 +156,11 @@ def main():
                          '--test', '--crate-name=' + name, OWNER / file,
                          '-Clink-arg=' + str(digest), '-o', probe])
                     run([probe, 'command_'])
+                    probe = work / 'interactive-tests'
+                    run(['rustc', *flags, *deps, '--cfg', 'native_interactive',
+                         '--test', '--crate-name=' + name, OWNER / file,
+                         '-Clink-arg=' + str(digest), '-o', probe])
+                    run([probe, 'interactive_'])
         if visible and args.record:
             record = (work / 'manager.bin').read_bytes()
             if len(record) != 512:
