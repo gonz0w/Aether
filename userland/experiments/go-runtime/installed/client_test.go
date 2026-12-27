@@ -8,18 +8,48 @@ import (
 )
 
 func valid() [304]byte {
+	return validSession(1, 123)
+}
+func validSession(epoch uint32, reader uint64) [304]byte {
 	var b [304]byte
 	copy(b[:], "AEFDB001")
 	put(b[:], 8, 1)
 	put(b[:], 12, 304)
 	copy(b[16:], "AEFSH001")
-	for i, n := range []uint32{29, 7, 4, 1, 9, 1} {
+	for i, n := range []uint32{29, 7, 4, epoch, epoch*7 + 2, epoch} {
 		put(b[:], 24+i*4, n)
 	}
 	copy(b[48:], "AEFDT001")
-	put(b[:], 56, 123)
+	put(b[:], 56, uint32(reader))
+	put(b[:], 60, uint32(reader>>32))
 	put(b[:], 64, 16)
 	return b
+}
+func TestRestartStartupRequiresMatchingIdentityAndFreshChannel(t *testing.T) {
+	const reader = uint64(0xd1230201)
+	b := validSession(2, reader)
+	if !validate(&b, 0x40000205, uintptr(reader), 19, 16) {
+		t.Fatal("second session startup")
+	}
+	for i := range b {
+		x := b
+		x[i] ^= 1
+		if validate(&x, 0x40000205, uintptr(reader), 19, 16) {
+			t.Fatal("accepted byte", i)
+		}
+	}
+	old := valid()
+	if validate(&old, 0x40000205, uintptr(reader), 19, 16) ||
+		validate(&b, 0x40000105, 123, 12, 9) ||
+		validate(&b, 0x40000205, 123, 19, 16) {
+		t.Fatal("accepted old session identity or channel")
+	}
+	for _, epoch := range []uint32{0, 3} {
+		x := validSession(epoch, reader)
+		if validate(&x, uintptr(0x40000005|epoch<<8), uintptr(reader), int64(epoch*7+5), int64(epoch*7+2)) {
+			t.Fatal("accepted unsupported session", epoch)
+		}
+	}
 }
 func TestStartupRejectsEveryUnexpectedByte(t *testing.T) {
 	b := valid()

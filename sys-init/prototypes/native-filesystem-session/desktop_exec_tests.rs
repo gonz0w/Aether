@@ -32,11 +32,12 @@ fn reply(state: &mut State, caller: Caller, raw: [u8; 32]) -> [u8; 32] {
 fn status(raw: [u8; 32]) -> i32 {
     i32::from_le_bytes(raw[..4].try_into().unwrap())
 }
-fn fixture() -> (State, Plan, Plan) {
+fn fixture() -> (State, Plan, Plan) { fixture_at(1) }
+fn fixture_at(epoch: u32) -> (State, Plan, Plan) {
     let mut state = State::new([None; 3], [SessionPipe::new(), SessionPipe::new()]).unwrap();
     let mut parent = Plan {
-        identity: Identity::admitted(1, 1, 0xb0000102).unwrap(),
-        shell: 1,
+        identity: Identity::admitted(1, epoch, 0xb0000002 | (u64::from(epoch) << 8)).unwrap(),
+        shell: epoch,
         parent: 7,
         generation: 1,
         bindings: [Binding::default(); 16],
@@ -76,12 +77,12 @@ fn fixture() -> (State, Plan, Plan) {
             };
         }
     }
-    state.stage_child(10, &parent).unwrap();
-    state.child_ready(10).unwrap();
+    state.stage_child(epoch * 7 + 3, &parent).unwrap();
+    state.child_ready(epoch * 7 + 3).unwrap();
     let mut child = Plan {
-        identity: Identity::admitted(2, 1, 0xb0000103).unwrap(),
-        shell: 1,
-        parent: 9,
+        identity: Identity::admitted(2, epoch, 0xb0000003 | (u64::from(epoch) << 8)).unwrap(),
+        shell: epoch,
+        parent: epoch * 7 + 2,
         generation: 1,
         bindings: parent.bindings,
         sources: parent.sources,
@@ -92,6 +93,7 @@ fn fixture() -> (State, Plan, Plan) {
     (state, parent, child)
 }
 fn run(state: &mut State, parent: &Plan, child: &mut Plan, result: i64) -> Result<(), Error> {
+    let process = child.identity.handle;
     execute(
         state,
         parent,
@@ -104,7 +106,7 @@ fn run(state: &mut State, parent: &Plan, child: &mut Plan, result: i64) -> Resul
         |_| Ok(()),
         |op, args| {
             assert_eq!(args[0], 0xa001);
-            assert_eq!(args[1], 0xb0000103);
+            assert_eq!(args[1], process);
             match op {
                 EXEC_OP => {
                     assert_eq!(args[2], MODULE_CACHE);
@@ -697,15 +699,34 @@ fn selected_module_image_requires_its_exact_pending_receipt() {
 
 #[cfg(native_desktop_visible)]
 #[test]
+fn terminal_second_session_exec_binds_the_new_manager_and_child() {
+    let (mut state, mut parent, mut child) = fixture_at(2);
+    let mut startup = [0; fd_startup::BYTES];
+    prepare(&state, &child, 4, 5, &mut [0; ARGUMENT_BYTES], &mut startup).unwrap();
+    assert_eq!(u32::from_le_bytes(startup[36..40].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(startup[40..44].try_into().unwrap()), 16);
+    assert_eq!(u32::from_le_bytes(startup[44..48].try_into().unwrap()), 2);
+    let current = parent.identity;
+    parent.identity = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    assert!(run(&mut state, &parent, &mut child, 0).is_err());
+    parent.identity = current;
+    run(&mut state, &parent, &mut child, 0).unwrap();
+    assert_eq!(child.identity.handle, 0xb0000203);
+    assert_eq!(child.identity.pid, 17);
+}
+
+#[cfg(native_desktop_visible)]
+#[test]
 fn terminal_startup_matches_the_installed_frontend_contract() {
-    for (slot, handle, generation) in [(5, 0xb0000106, 1), (7, 0xb0000108, 37)] {
+    for (slot, handle, generation) in [(5, 0xb0000106, 1), (7, 0xb0000108, 37), (5, 0xb0000206, 38), (7, 0xb0000208, 39)] {
         let mut raw = [0xa5; 304];
         terminal_startup(slot, handle, generation, &mut raw).unwrap();
         let mut expected = [0; 304];
         expected[..24].copy_from_slice(b"AEFDB001\x01\x00\x00\x00\x30\x01\x00\x00AEFSH001");
+        let epoch = ((handle >> 8) & 0xffff) as u8;
         expected[24..48].copy_from_slice(&[
             29, 0, 0, 0, 7, 0, 0, 0, slot as u8, 0, 0, 0,
-            1, 0, 0, 0, 9, 0, 0, 0, 1, 0, 0, 0,
+            epoch, 0, 0, 0, epoch * 7 + 2, 0, 0, 0, epoch, 0, 0, 0,
         ]);
         expected[48..56].copy_from_slice(b"AEFDT001");
         expected[56..64].copy_from_slice(&generation.to_le_bytes());
@@ -717,7 +738,7 @@ fn terminal_startup_matches_the_installed_frontend_contract() {
         (1, 0xb0000102, 1, -13),
         (6, 0xb0000107, 1, -13),
         (8, 0xb0000109, 1, -13),
-        (5, 0xb0000206, 1, -9),
+        (5, 0xb0000306, 1, -9),
         (7, 0xb0000106, 1, -9),
         (5, 0xb0000106, 0, -22),
     ] {

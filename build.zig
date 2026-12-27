@@ -457,7 +457,7 @@ pub fn build(b: *std.Build) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("kernel/main.zig"),
             .target = target,
-            .optimize = .Debug,
+            .optimize = if (visible_owner != null) .ReleaseSafe else .Debug,
             // Keep this diagnostic ISO within the existing build-file bound.
             .strip = native_zsh_terminfo or native_desktop or native_x11_probe,
             .code_model = .kernel,
@@ -479,7 +479,7 @@ pub fn build(b: *std.Build) void {
             .root_module = b.createModule(.{
                 .root_source_file = b.path("kernel/visible_peer.zig"),
                 .target = target,
-                .optimize = .Debug,
+                .optimize = .ReleaseSafe,
                 .strip = true,
                 .code_model = .kernel,
                 .red_zone = false,

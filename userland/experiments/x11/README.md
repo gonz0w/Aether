@@ -702,7 +702,7 @@ zig test kernel/native_desktop_console.zig
 The host tests cover the C producer and Rust peer, generation checks,
 opposite mapping permissions, stale peer rejection and independent PTY
 input credit. The terminal uses the installed /tmp/X0 transport and accepts
-only its assigned first-generation startup identity and matching argv[0]
+only its assigned startup identity in epoch 1 or 2 and matching argv[0]
 (`aether-terminal` or `aether-terminal-2`). Neither terminal inherits
 descriptors. At 320 by 240 the windows overlap. Verify focus and raise on
 each, then close one and verify the survivor before checking serial recovery.

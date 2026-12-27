@@ -64,6 +64,8 @@ def main():
              ['desktop', 'exec-native', 'desktop-exec-tests']),
             ('entry', ['-Dfcntl=aefd_desktop_test_fcntl'],
              ['desktop', 'desktop-native', 'desktop-entry-tests']),
+            ('terminal-entry', ['-Dfcntl=aefd_desktop_test_fcntl', '-DAEFD_XCB_TERMINAL'],
+             ['desktop', 'desktop-native', 'desktop-entry-tests']),
             ('socket', ['-DAEFD_DESKTOP', '-DAEFD_FORK_BINDINGS', '-DAEFD_EXEC_BINDINGS'],
              ['desktop-socket', 'desktop-socket-tests']),
             ('io', ['-DAEFD_DESKTOP'], ['desktop-io', 'desktop-io-tests']),

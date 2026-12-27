@@ -34,6 +34,7 @@ const development_clock = false;
 const GoClock = @compileError("development clock disabled");
 // This harness loads the manager and module without a graphical seat.
 const visible_peer = false;
+var visible_epoch: u64 = 1;
 const bindSeat = @compileError("visible seat disabled");
 const x11_probe = false;
 const X11Probe = @compileError("diskless X11 disabled");
@@ -278,6 +279,30 @@ fn checkConsoleStat(s: *State) void {
         require(std.mem.readInt(u32, stat[28..32], .little) == 1000);
         require(std.mem.allEqual(u8, stat[36..], 0));
     }
+    // Reacquisition replaces both channel generations and the manager.
+    visible_epoch = 2;
+    s.generation = 2;
+    reader.generation += 1;
+    writer.generation += 1;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    s.channel_cap = reader.cap(0);
+    require(desktopConsoleStat(1, 0, address) == -38);
+    s.channel_reply_cap = writer.cap(1);
+    for (0..3) |fd| {
+        const rc = desktopConsoleStat(1, fd, address);
+        std.debug.print("replacement manager fstat({d}) = {d}\n", .{ fd, rc });
+        require(rc == 0);
+    }
+    writer.write_started = true;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    writer.write_started = false;
+    reader.generation -= 1;
+    writer.generation -= 1;
+    s.channel_cap = reader.cap(0);
+    s.channel_reply_cap = writer.cap(1);
+    s.generation = 1;
+    require(desktopConsoleStat(1, 0, address) == -38);
+    visible_epoch = 1;
     copy(s, address, &original);
     reader.read_started = false;
     s.ready = false;
