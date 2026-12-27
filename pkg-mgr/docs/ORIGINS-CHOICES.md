@@ -96,6 +96,47 @@ indicates I/O failure. Inspect stderr, verify the local inputs against
 the reviewed choices and discard any partial output on failure.
 Signals follow host Python behavior. No package state is written.
 
+## Extract standalone wc offline
+
+Use the host fixture from pkg-mgr with Python 3.10+, POSIX sh and a
+SHA-256 utility. It accepts only the [reviewed Origins inputs](https://github.com/gonz0w/Aether-origins/tree/f1c7d867e056ac93489bd36849e618c0864bee7a)
+and the matching 3,618,474-byte Toybox 0.8.14 archive. Supply physical
+absolute paths without links, printable ASCII names and stable ancestors.
+Use a fresh private parent on a filesystem that supports Unix modes and
+symlinks. Allow 32 MiB per attempt. Exclude concurrent writers.
+
+```sh
+python3 -B tests/origins_wc_test.py
+origins=/absolute/path/to/Aether-origins
+archive=/absolute/path/to/toybox-0.8.14.tar.gz
+parent=$(mktemp -d) || exit 1
+parent=$(cd "$parent" && pwd -P) || exit 1
+python3 -I -B tests/origins_wc.py "$origins" "$archive" "$parent/run"
+```
+
+The command copies just the pinned tools, recipe inputs and archive.
+The pkg-mgr metadata verifier checks the copied archive. The isolated
+Origins helpers preflight the recipe and materialize a fresh work directory.
+The ordinary [Make fixture](BUILD-FIXTURE.md) rejects all symlinks, so
+keep this output outside its root. Only the six fixed sibling links are
+allowed. The helper creates them last. No recipe, Makefile or upstream
+code runs.
+
+Require exit 0 and the same JSON on stdout and in run/wc.json. The wrkdir
+field points to the directory containing source/ and the intake receipt.
+Check run/preflight.json and the intake receipt against the reported hashes.
+The tree digest covers the 638 rows below the private root sorted by path,
+encoded as compact ASCII JSON with sorted keys and a final LF. It binds
+regular file bytes and modes, directories and literal link targets.
+The fixture checks the root mode and reads the tree back before committing
+wc.json. The intake digest varies with the work path.
+
+Usage errors exit 2. On failure or interruption inspect stderr and retain
+the entire attempt. Intermediate receipts alone do not indicate success.
+Start again with an absent destination. This is an offline host check
+under a trusted caller. It grants no source admission, sandbox guarantee,
+SDK binding, generator execution, link, stage or installation authority.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate
