@@ -188,6 +188,40 @@ Retain failures and partial files without resuming them. Never run the
 generated build.sh. This evidence covers header generation only. It does
 not authorize source admission, wc linking, installation or execution.
 
+## Link standalone wc offline
+
+Run `python3 -B tests/origins_wc_link_test.py` for synthetic checks.
+Each real link needs separate authorization. Use the same reviewed host,
+stable physical inputs and private scratch rules as the generator trial.
+Reserve 512 MiB for a fresh trial including Zig caches. Supply the pinned
+development tools lock (including Zig), guarded SDK with its musl source
+tree, retained generation directory and independently recorded SHA-256
+of its headers.json. Keep the checkout outside /Users for sandbox reads.
+Unset AETHER_DEVELOPMENT_CC and AETHER_MAKE_RECIPES.
+
+```sh
+python3 -E -B -S tests/origins_wc_link.py --approved-link-trial \
+    "$origins" "$archive" "$sdk" "$lock" "$generation" "$parent/trial" \
+    --pin "$headers_sha256"
+```
+
+The fixture repeats verified extraction and copies only the six pinned
+headers. It reuses the [provider builder](../../userland/experiments/filesystem-service/r1-zsh-source.py)
+and guarded Make tool checks. No generator or target runs. Compiler,
+linker and inspection tools use the generator sandbox with writes confined
+to link scratch and device exceptions. Each has 180 seconds and 4 MiB
+combined diagnostics. Scratch size is checked between calls, not a disk quota.
+Trusted local orchestration and extraction run outside that sandbox.
+
+Require exit 0 and stdout matching trial/link.json. Keep it private with
+link/commands.jsonl, logs, target.map, objects and both ELFs. Check the
+ordered CRT, application, provider, libc and final CRT hashes and wraps.
+The host checker embeds both files as data for the kernel parser and
+layout checks. Disassembly screening does not prove runtime behavior.
+The size projection uses the existing reference builder's record lengths
+only. Never publish that record for this build. No package is staged or
+registered. Stop and retain partial evidence on failure.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate

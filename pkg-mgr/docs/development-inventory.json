@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-wc-link",
+      "sources": ["tests/origins_wc_link.py", "tests/origins_wc_link_test.py"],
+      "references": ["docs/ORIGINS-CHOICES.md"],
+      "tests": ["tests/origins_wc_link_test.py"],
+      "oracle": "Bind wc inputs and development providers and check both ELF layouts.",
+      "gap": "Separate approval for real links. No installation or runtime coverage."
+    },
+    {
       "id": "origins-wc-headers",
       "sources": ["tests/origins_wc_headers.py", "tests/origins_wc_headers_test.py", "tests/wc-headers.sb"],
       "references": ["docs/ORIGINS-CHOICES.md", "../userland/experiments/toybox-reference/README.md"],
@@ -394,6 +402,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-WC-LINK",
+      "surface": "origins-wc-link",
+      "owner": "pkg-mgr maintainer",
+      "family": "host linking",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_wc_link_test.py",
+      "anchor": "def test_strip(",
+      "clauses": ["#588 wc static link"],
+      "oracle": "Preserve program headers and loaded bytes except ELF section metadata.",
+      "forbidden": "Accept truncated or altered loaded segments.",
+      "limits": "Synthetic bytes without a compiler or target execution."
+    },
     {
       "id": "ORIGINS-WC-HEADERS",
       "surface": "origins-wc-headers",
