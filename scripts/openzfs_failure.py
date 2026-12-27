@@ -106,8 +106,19 @@ def instrument_thread_backend(text):
             '    if (seen_live >= capacity)\n        return thread_denial(4, EAGAIN, seen_live);')
     replace('    if (attr == __ATTRP_C11_THREAD)\n        return ENOTSUP;',
             '    if (attr == __ATTRP_C11_THREAD)\n        return thread_denial(5, ENOTSUP, 0);')
-    replace('given->_a_guardsize % 4096 || given->_a_detach > 1)\n            return ENOTSUP;',
-            'given->_a_guardsize % 4096 || given->_a_detach > 1)\n            return thread_denial(6, ENOTSUP, 0);')
+    # The sealed v3 backend uses literal admission and direct mapping authority.
+    # Keep the source backend's named bound and capability selection together.
+    if text.count('given->_a_detach >') != 1:
+        raise ValueError('ambiguous thread detach guard')
+    limit, memory = '1', 'memory_cap'
+    if 'allow_detach' in text:
+        declaration = 'enum { reserved_workers = 1, allow_detach = 1 };'
+        if text.splitlines().count(declaration) != 1 or text.count('allow_detach') != 2:
+            raise ValueError('thread detach limit changed')
+        limit, memory = 'allow_detach', 'mapping_cap()'
+    guard = f'given->_a_guardsize % 4096 || given->_a_detach > {limit})\n'
+    replace(guard + '            return ENOTSUP;',
+            guard + '            return thread_denial(6, ENOTSUP, 0);')
     replace('        if (memcmp(given, &accepted, sizeof accepted))\n            return ENOTSUP;',
             '        if (memcmp(given, &accepted, sizeof accepted))\n            return thread_denial(7, ENOTSUP, 0);')
     scope = 'clone'
@@ -126,9 +137,9 @@ def instrument_thread_backend(text):
             '    if (result < 0)\n        thread_denial(13, result, 0);')
     scope = 'syscall'
     for stage, call in ((14, 'memtrap(0x28009, thread_cap, a, b, c)'),
-                        (15, 'memtrap(0x22001, memory_cap, b, c, 0)'),
-                        (16, 'memtrap(0x22002, memory_cap, a, b, c)'),
-                        (17, 'memtrap(0x22003, memory_cap, a, b, 0)')):
+                        (15, f'memtrap(0x22001, {memory}, b, c, 0)'),
+                        (16, f'memtrap(0x22002, {memory}, a, b, c)'),
+                        (17, f'memtrap(0x22003, {memory}, a, b, 0)')):
         replace('return ' + call + ';', f'return thread_result({stage}, {call});')
     helper = """
 static long thread_denial(unsigned stage, long result, unsigned value)
