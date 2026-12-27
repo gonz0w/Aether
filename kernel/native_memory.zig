@@ -159,6 +159,26 @@ pub fn Arena(comptime quota: usize) type {
                 @panic("native range plan metadata changed");
             }
 
+            // The owner keeps mapped addresses unique and stable except for
+            // entries already committed. Hints belong to this operation only.
+            pub fn slotFrom(self: Plan, pages: Records, offset: usize, first: usize, batch: *SlotBatch) usize {
+                std.debug.assert(offset < self.count);
+                if (offset < batch.start or offset - batch.start >= batch.indices.len) {
+                    if (first < pages.len and offset < pages.len - first) {
+                        const p = pages[first + offset];
+                        if (p.address == self.address + offset * page_size and p.anonymous) return first + offset;
+                    }
+                    if (quota >= 8192 or self.count - offset < 3) return self.slot(pages, offset);
+                    batch.fill(self, pages, offset, @min(self.count - offset, batch.indices.len));
+                }
+                // A filled batch already identifies the candidate. Recheck
+                // that exact record without probing an unrelated slot first.
+                const index = batch.indices[offset - batch.start];
+                const p = pages[index];
+                if (p.anonymous and p.address == self.address + offset * page_size) return index;
+                @panic("native range plan metadata changed");
+            }
+
             // Map only: preflight already proved count free records. Advancing
             // before returning permits the caller to publish each visited record.
             pub fn freeSlots(self: Plan, pages: Records) FreeSlots {
@@ -169,6 +189,26 @@ pub fn Arena(comptime quota: usize) type {
             // mutation/dispatch except for already visited records during commit.
             pub fn rangeSlots(self: Plan, pages: Records) RangeSlots {
                 return .{ .pages = pages, .plan = self, .remaining = self.count };
+            }
+        };
+        // Small arenas commit in virtual order. On a miss, collect a bounded
+        // window of backing indices rather than restarting at zero per page.
+        pub const SlotBatch = struct {
+            start: usize = std.math.maxInt(usize),
+            indices: [64]u16 = undefined,
+
+            noinline fn fill(self: *SlotBatch, plan: Plan, pages: Records, offset: usize, n: usize) void {
+                const low = plan.address + offset * page_size;
+                const high = low + n * page_size;
+                var missing: u64 = ~@as(u64, 0) >> @intCast(64 - n);
+                for (pages, 0..) |p, i| {
+                    if (p.address < low or p.address >= high or !p.anonymous or p.address % page_size != 0) continue;
+                    const bit = (p.address - low) / page_size;
+                    self.indices[bit] = @intCast(i);
+                    missing &= ~(@as(u64, 1) << @intCast(bit));
+                    if (missing == 0) break;
+                } else @panic("native range plan metadata changed");
+                self.start = offset;
             }
         };
         pub const RangeSlots = struct {
@@ -274,6 +314,40 @@ pub fn Arena(comptime quota: usize) type {
             return error.Exhausted;
         }
         pub fn range(pages: Records, address: u64, bytes: u64, fs: u64, clear_tid: usize) Error!Plan {
+            var run: Run = undefined;
+            return rangeWithRun(pages, address, bytes, fs, clear_tid, &run);
+        }
+
+        // Valid only with the successful plan and its unchanged owner ledger.
+        // Every address and anonymous bit in an ordered run was checked during
+        // preflight. No dispatch or mutation of unvisited records is permitted.
+        pub const Run = struct {
+            first: usize = 0,
+            ordered: bool = false,
+
+            pub inline fn slot(self: Run, plan: Plan, pages: Records, offset: usize, batch: *SlotBatch) usize {
+                std.debug.assert(offset < plan.count);
+                if (self.ordered) return self.first + offset;
+                return plan.slotFrom(pages, offset, self.first, batch);
+            }
+        };
+
+        // A hole requires a complete search. Check four records per
+        // loop branch, including arenas with a partial final group.
+        noinline fn containsAnonymous(pages: Records, address: u64) bool {
+            var i: usize = 0;
+            while (i + 4 <= pages.len) : (i += 4) {
+                inline for (0..4) |j| {
+                    const p = pages[i + j];
+                    if (p.address == address and p.anonymous) return true;
+                }
+            }
+            for (pages[i..]) |p| if (p.address == address and p.anonymous) return true;
+            return false;
+        }
+
+        pub fn rangeWithRun(pages: Records, address: u64, bytes: u64, fs: u64, clear_tid: usize, run: *Run) Error!Plan {
+            run.* = .{};
             if (pages.len == 0 or pages.len > quota) return error.Invalid;
             const n = try length(bytes);
             if (address % page_size != 0 or address > std.math.maxInt(usize) - n * page_size) return error.Invalid;
@@ -282,27 +356,73 @@ pub fn Arena(comptime quota: usize) type {
             if (address < base or stop > base + pages.len * page_size) return error.Denied;
             const plan = Plan{ .address = @intCast(address), .count = n };
             try plan.checkPins(fs, clear_tid);
-            if (quota >= 8192) {
-                var window: usize = 0;
-                while (window < n) : (window += 8192) {
-                    const low = @as(usize, @intCast(address)) + window * page_size;
-                    const size = @min(8192, n - window);
-                    var covered = std.StaticBitSet(8192).initEmpty();
-                    for (pages) |p| {
-                        if (p.anonymous and p.address >= low and p.address < low + size * page_size and p.address % page_size == 0)
-                            covered.set((p.address - low) / page_size);
+            // Follow an ordered run from the first matching record. On a
+            // break, a single exact search can reject a hole cheaply, or
+            // complete the request if only the last page was outstanding.
+            if (quota < 8192) {
+                const first = for (pages, 0..) |p, i| {
+                    if (p.address == address and p.anonymous) break i;
+                } else return error.Exhausted;
+                run.first = first;
+                if (n == 1) {
+                    run.ordered = true;
+                    return plan;
+                }
+                var matched: usize = 1;
+                for (pages[first + 1 ..]) |p| {
+                    if (p.address != address + matched * page_size or !p.anonymous) break;
+                    matched += 1;
+                    if (matched == n) {
+                        run.ordered = true;
+                        return plan;
                     }
-                    if (covered.count() != size) return error.Exhausted;
                 }
-            } else {
-                for (0..n) |i| {
-                    var found = false;
-                    for (pages) |p| if (p.address == address + i * page_size and p.anonymous) {
-                        found = true;
-                        break;
-                    };
-                    if (!found) return error.Exhausted;
+                // Follow a run across the ledger boundary. The commit still
+                // uses checked batch indices because the slots are not linear.
+                if (first + matched == pages.len) {
+                    for (pages[0..first]) |p| {
+                        if (p.address != address + matched * page_size or !p.anonymous) break;
+                        matched += 1;
+                        if (matched == n) return plan;
+                    }
                 }
+                if (matched > 1 or n == 2) {
+                    if (!containsAnonymous(pages, address + matched * page_size)) return error.Exhausted;
+                    if (matched + 1 == n) return plan;
+                }
+                // Recheck fragmented ranges in any ledger order. Each
+                // distinct aligned address clears just its own bit.
+                if (n <= 64) {
+                    var missing: u64 = ~@as(u64, 0) >> @intCast(64 - n);
+                    for (pages) |p| {
+                        if (p.address < address or p.address >= stop or !p.anonymous or p.address % page_size != 0) continue;
+                        missing &= ~(@as(u64, 1) << @intCast((p.address - address) / page_size));
+                        if (missing == 0) return plan;
+                    }
+                    return error.Exhausted;
+                }
+            }
+            // Check larger ranges in one ledger pass per window. The bitmap
+            // is local to this preflight and duplicates cannot hide holes.
+            var window: usize = 0;
+            while (window < n) : (window += 8192) {
+                const low = @as(usize, @intCast(address)) + window * page_size;
+                const size = @min(8192, n - window);
+                var covered = std.StaticBitSet(@min(quota, 8192)).initEmpty();
+                var remaining = size;
+                for (pages) |p| {
+                    if (!p.anonymous or p.address < low or p.address >= low + size * page_size or p.address % page_size != 0) continue;
+                    const bit = (p.address - low) / page_size;
+                    if (quota < 8192) {
+                        // A small arena fits in one window. Only a newly
+                        // covered page can complete this request.
+                        if (covered.isSet(bit)) continue;
+                        remaining -= 1;
+                        if (remaining == 0) return plan;
+                    }
+                    covered.set(bit);
+                }
+                if (quota < 8192 or covered.count() != size) return error.Exhausted;
             }
             return plan;
         }
@@ -774,4 +894,151 @@ test "range and mapping plans stay within the caller ledger at equal virtual add
         try std.testing.expectEqual(null, slots.next());
     }
     try std.testing.expectEqualDeep(before, records);
+}
+
+test "anonymous coverage rejects duplicates, unaligned records, holes and pins before commit" {
+    var pages: [128]Page = @splat(.{});
+    for (&pages, 0..) |*p, i| p.* = .{ .address = base + ((i * 37) % 128) * page_size, .anonymous = true, .flags = 7 | nx };
+    for ([_]usize{ 7, 8, 9, 63, 64, 65, 128 }) |n| {
+        const bytes = n * page_size;
+        try std.testing.expectEqual(n, (try range(&pages, base, bytes, 0, 0)).count);
+        const saved = pages[0];
+        pages[0] = pages[1];
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        pages[0] = saved;
+        pages[0].address += 1;
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        pages[0] = saved;
+        pages[0].anonymous = false;
+        const before = pages;
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        try std.testing.expectError(error.Denied, range(&pages, base, bytes, base + page_size, 0));
+        try std.testing.expectError(error.Denied, range(&pages, base, bytes, 0, base + bytes - 4));
+        try std.testing.expectEqualDeep(before, pages);
+        pages[0] = saved;
+    }
+}
+
+test "nearby permutation needs every distinct page even with a duplicate before the last slot" {
+    var pages: [128]Page = @splat(.{});
+    for (pages[0..8], 0..) |*p, i| p.* = .{ .address = base + i * page_size, .anonymous = true };
+    std.mem.swap(Page, &pages[3], &pages[4]);
+    try std.testing.expectEqual(8, (try range(&pages, base, 8 * page_size, 0, 0)).count);
+    const last = pages[7];
+    pages[7] = pages[3];
+    try std.testing.expectError(error.Exhausted, range(&pages, base, 8 * page_size, 0, 0));
+    pages[127] = last;
+    try std.testing.expectEqual(8, (try range(&pages, base, 8 * page_size, 0, 0)).count);
+}
+
+test "short range validation can wrap the ledger but cannot borrow a missing page" {
+    var pages: [128]Page = @splat(.{});
+    for ([_]usize{ 2, 3, 7, 8, 63, 64, 65 }) |n| {
+        pages = @splat(.{});
+        // First record at the end forces the search to revisit earlier slots.
+        for (0..n) |i| pages[(127 + i) % pages.len] = Page.reserve(base + i * page_size, try flags(1));
+        const bytes = n * page_size - 1;
+        try std.testing.expectEqual(n, (try range(&pages, base, bytes, 0, 0)).count);
+        const last = pages[n - 2];
+        pages[n - 2] = pages[127];
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        pages[n - 2] = last;
+        pages[n - 2].address += 1;
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        pages[n - 2] = last;
+        pages[n - 2].anonymous = false;
+        const before = pages;
+        try std.testing.expectError(error.Exhausted, range(&pages, base, bytes, 0, 0));
+        try std.testing.expectError(error.Denied, range(&pages, base, bytes, 0, last.address));
+        try std.testing.expectEqualDeep(before, pages);
+    }
+}
+
+test "commit hint rechecks ownership and address through fragmentation and clearing" {
+    var pages: [128]Page = @splat(.{});
+    const order = [_]usize{ 120, 121, 9, 8, 124, 11, 12, 13, 14 };
+    for (order, 0..) |slot, i| pages[slot] = .{ .address = base + i * page_size, .anonymous = true };
+    pages[122] = .{ .address = base + 2 * page_size };
+    pages[123] = .{ .address = base + 30 * page_size, .anonymous = true };
+    var run: Default.Run = undefined;
+    const plan = try Default.rangeWithRun(&pages, base, order.len * page_size, 0, 0, &run);
+    try std.testing.expectEqual(120, run.first);
+    var batch = Default.SlotBatch{};
+    for (order, 0..) |slot, offset| {
+        try std.testing.expectEqual(slot, plan.slotFrom(&pages, offset, std.math.maxInt(usize), &batch));
+        try std.testing.expectEqual(slot, run.slot(plan, &pages, offset, &batch));
+        pages[slot] = .{};
+    }
+    try std.testing.expectEqual(base + 2 * page_size, pages[122].address);
+    try std.testing.expectEqual(base + 30 * page_size, pages[123].address);
+    try std.testing.expectError(error.Exhausted, Default.rangeWithRun(&pages, base, page_size, 0, 0, &run));
+}
+
+test "scattered commit walks virtual order across bounded batches and both unmap passes" {
+    const A = Arena(256);
+    try std.testing.expect(@sizeOf(A.SlotBatch) <= 136);
+    try std.testing.expectEqual(@sizeOf(A.SlotBatch), @sizeOf(Arena(2048).SlotBatch));
+    var pages: [256]Page = @splat(.{});
+    for (0..256) |i| pages[(i * 37 + 19) % 256] = Page.reserve(base + i * page_size, try flags(3));
+    const original = pages;
+    for ([_]usize{ 4, 8, 64, 65, 66, 129, 132, 200 }) |n| {
+        pages = original;
+        var run: A.Run = undefined;
+        const plan = try A.rangeWithRun(&pages, base, n * page_size, 0, 0, &run);
+        var batch = A.SlotBatch{};
+        for (0..2) |pass| {
+            for (0..n) |offset| {
+                const slot = run.slot(plan, &pages, offset, &batch);
+                try std.testing.expectEqual((offset * 37 + 19) % 256, slot);
+                if (pass == 1) pages[slot] = .{};
+            }
+        }
+        try std.testing.expectEqual(256 - n, A.used(&pages));
+        for (n..256) |i| {
+            const slot = (i * 37 + 19) % 256;
+            try std.testing.expectEqualDeep(original[slot], pages[slot]);
+        }
+    }
+}
+
+test "only a completely ordered preflight can use direct commit indices" {
+    var pages: [128]Page = @splat(.{});
+    for (pages[64..], 0..) |*p, i| p.* = Page.reserve(base + i * page_size, try flags(3));
+    var run: Default.Run = undefined;
+    var batch = Default.SlotBatch{};
+    for ([_]usize{ 1, 2, 64 }) |n| {
+        const plan = try Default.rangeWithRun(&pages, base, n * page_size, 0, 0, &run);
+        try std.testing.expect(run.ordered);
+        for (0..n) |i| try std.testing.expectEqual(64 + i, run.slot(plan, &pages, i, &batch));
+    }
+    std.mem.swap(Page, &pages[127], &pages[0]);
+    const fragmented = try Default.rangeWithRun(&pages, base, 64 * page_size, 0, 0, &run);
+    try std.testing.expect(!run.ordered);
+    try std.testing.expectEqual(0, run.slot(fragmented, &pages, 63, &batch));
+    _ = try Default.rangeWithRun(&pages, base, page_size, 0, 0, &run);
+    try std.testing.expectError(error.Denied, Default.rangeWithRun(&pages, base, page_size, base, 0, &run));
+    try std.testing.expect(!run.ordered);
+    pages[0].anonymous = false;
+    try std.testing.expectError(error.Exhausted, Default.rangeWithRun(&pages, base, 64 * page_size, 0, 0, &run));
+    try std.testing.expect(!run.ordered);
+}
+
+test "wrapped range checks both sides and falls back after a displaced page" {
+    const A = Arena(7);
+    var pages: [7]Page = @splat(.{});
+    for (0..6) |i| pages[(5 + i) % 7] = Page.reserve(base + i * page_size, try flags(3));
+    var run: A.Run = undefined;
+    var batch = A.SlotBatch{};
+    const plan = try A.rangeWithRun(&pages, base, 6 * page_size, 0, 0, &run);
+    try std.testing.expect(!run.ordered);
+    for (0..6) |i| try std.testing.expectEqual((5 + i) % 7, run.slot(plan, &pages, i, &batch));
+    std.mem.swap(Page, &pages[1], &pages[4]);
+    batch = .{};
+    const displaced = try A.rangeWithRun(&pages, base, 6 * page_size, 0, 0, &run);
+    try std.testing.expectEqual(4, run.slot(displaced, &pages, 3, &batch));
+    for ([_]usize{ 6, 0, 4, 3 }) |hole| {
+        pages[hole].anonymous = false;
+        try std.testing.expectError(error.Exhausted, A.rangeWithRun(&pages, base, 6 * page_size, 0, 0, &run));
+        pages[hole].anonymous = true;
+    }
 }

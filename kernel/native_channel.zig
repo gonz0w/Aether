@@ -21,6 +21,15 @@ pub fn connectionPair(channels: []Channel, owner: usize, reader: u64, writer: u6
     return .{ .request = a, .reply = b };
 }
 
+// Borrow only until the next possible ownership or generation change.
+// The caller serializes lookup and use. Never retain this result across a wait.
+pub fn findEndpoint(channels: []Channel, owner: usize, value: u64) ?struct { channel: *Channel, end: usize } {
+    for (channels) |*c| {
+        if (c.lookup(owner, value)) |end| return .{ .channel = c, .end = end };
+    }
+    return null;
+}
+
 pub const Channel = struct {
     identity: u64 = 0,
     sustained: bool = false,
@@ -554,4 +563,26 @@ test "pending wait cannot be replaced or completed by a reused owner and channel
     try std.testing.expectEqual(@as(?i64, 0), wait.begin(&c, 5, fresh, false));
     try std.testing.expectEqualDeep(before, c);
     try std.testing.expectEqual(71, c.stream.pop());
+}
+
+test "endpoint selection checks current holder, generation, direction and active extent" {
+    var channels: [2]Channel = .{ .{}, .{ .identity = 1 } };
+    _ = channels[0].create(4);
+    const c = &channels[1];
+    const reader: u64 = @intCast(c.create(4));
+    const writer = c.cap(1);
+    try std.testing.expect(findEndpoint(channels[0..1], 4, reader) == null);
+    try std.testing.expect(findEndpoint(&channels, 5, reader) == null);
+    const found = findEndpoint(&channels, 4, reader).?;
+    try std.testing.expect(found.channel == c and found.end == 0);
+    try std.testing.expectEqual(1, findEndpoint(&channels, 4, writer).?.end);
+    try std.testing.expect(c.transfer(4, reader, 5));
+    try std.testing.expect(findEndpoint(&channels, 4, reader) == null);
+    try std.testing.expectEqual(0, findEndpoint(&channels, 5, reader).?.end);
+    c.closeOwner(4);
+    c.closeOwner(5);
+    _ = c.create(4);
+    try std.testing.expect(findEndpoint(&channels, 4, reader) == null);
+    try std.testing.expect(findEndpoint(&channels, 4, writer) == null);
+    try std.testing.expectEqual(1, findEndpoint(&channels, 4, c.cap(1)).?.end);
 }
