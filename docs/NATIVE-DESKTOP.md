@@ -893,6 +893,10 @@ and receipt SHA-256
 Both receipts enable the personal manager protocol with the same Origins
 manifest. The new candidate is a private staged package for review. It
 still requires the reviewed guest checks above.
+The [private network profile](NETWORKING.md#installed-desktop-check)
+uses the earlier Desktop #642 inputs with a separate interactive display
+and network receipt. Its guest evidence applies only to that selection.
+
 The serial owner uses LLVM machine outlining for the visible base
 desktop to retain the 132 KiB code limit and static stack check.
 
@@ -910,7 +914,10 @@ Missing or empty input preserves stock Slate. Invalid input or a failed
 read aborts startup before any personal commands run. Use trusted rules
 only. Changes take effect on the next session.
 
-Selector 7 carries one data page per epoch before image staging. The
+Offline selector 7 carries one data page per epoch before image staging.
+The combined personal network profile reserves selectors 7–9 for the
+three network images and uses selector 10 for this page at offset zero.
+The original private network profile admits no configuration page. The
 service binds it to the provisioned home grant. Byte one marks success,
 followed by the exact file bytes. The visible owner lends this snapshot
 only to the manager through SK operation 18, up to 16 bytes per request.

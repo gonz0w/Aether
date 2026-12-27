@@ -86,3 +86,8 @@ pub fn create(channels: anytype, owner: usize) Created {
     }
     return .{ .status = -28 };
 }
+
+pub fn configPage(network: bool, slate: bool, selector: u64, offset: u64, staging: bool, loaned: bool, manager_admitted: bool) bool {
+    if (offset != 0 or staging or loaned or manager_admitted) return false;
+    return if (network) slate and selector == 10 else !slate and selector == 7;
+}

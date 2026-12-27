@@ -358,7 +358,8 @@ impl<K: Control> Runtime<K> {
     }
     fn read_personal_page(&mut self, page: &mut [u8; 4096]) -> Result<usize> {
         page.fill(0);
-        let count = self.kernel.visible_page(7, 0, page);
+        let selector = if cfg!(all(native_desktop_network, native_desktop_personal)) { 10 } else { 7 };
+        let count = self.kernel.visible_page(selector, 0, page);
         let result = if !(1..=4096).contains(&count) {
             Err(if count < 0 { count } else { -5 })
         } else {
@@ -1218,7 +1219,8 @@ mod scheduling {
     }
     impl Control for Client {
         fn visible_page(&mut self, role: u64, offset: u64, out: &mut [u8; 4096]) -> i64 {
-            assert_eq!((role, offset), (7, 0));
+            let selector = if cfg!(all(native_desktop_network, native_desktop_personal)) { 10 } else { 7 };
+            assert_eq!((role, offset), (selector, 0));
             self.personal_reads += 1;
             out[..self.personal_page.len()].copy_from_slice(&self.personal_page);
             self.personal_count

@@ -205,6 +205,10 @@ fn selected_roles_over_two_grant_af09() {
     let roots = (client.root().unwrap(), client.home().unwrap());
     assert_ne!(roots.0, roots.1);
     let mut buf = [0; MAX_READ];
+    let outside = if cfg!(all(native_desktop_network, native_desktop_personal)) { 11 }
+        else if cfg!(native_desktop_network) { 10 } else { 8 };
+    assert_eq!(client.visible_read(outside, 0, &mut buf), Err(filesystem_client::Error::Invalid));
+    assert_eq!(buf, [0; MAX_READ]);
     for (i, (_, image)) in IMAGES.iter().enumerate() {
         for (page, chunk) in image.chunks(MAX_READ).enumerate() {
             let count = client
@@ -293,7 +297,7 @@ fn refuse_wrong_grants_offsets_roles_and_retired_session() {
 }
 
 #[test]
-#[cfg(not(native_desktop_network))]
+#[cfg(any(not(native_desktop_network), native_desktop_personal))]
 fn personal_config_uses_only_the_provisioned_home_grant() {
     for bytes in [b"".as_slice(), b"Colorset 2 bg red\n", &[b'x'; 4095]] {
         let mut store = Store::new();
@@ -306,7 +310,14 @@ fn personal_config_uses_only_the_provisioned_home_grant() {
         });
         let mut client = Client::connect_home(Wire(c, b), 91).unwrap_or_else(|_| panic!("greeting"));
         let mut page = [0x55; MAX_READ];
-        assert_eq!(client.visible_read(7, 0, &mut page), Ok(bytes.len() + 1));
+        let config_role = if cfg!(native_desktop_network) { 10 } else { 7 };
+        for role in [0, config_role + 1] {
+            assert_eq!(client.visible_read(role, 0, &mut page), Err(filesystem_client::Error::Invalid));
+            assert_eq!(page, [0; MAX_READ]);
+        }
+        assert_eq!(client.visible_read(config_role, 4096, &mut page), Err(filesystem_client::Error::Invalid));
+        assert_eq!(page, [0; MAX_READ]);
+        assert_eq!(client.visible_read(config_role, 0, &mut page), Ok(bytes.len() + 1));
         assert_eq!(page[0], 1);
         assert_eq!(&page[1..bytes.len() + 1], bytes);
         assert!(page[bytes.len() + 1..].iter().all(|&byte| byte == 0));

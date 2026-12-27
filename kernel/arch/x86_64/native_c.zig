@@ -731,10 +731,9 @@ fn peerOperation(f: *const Frame) *const Frame {
     }
     if (!visibleOwner(f)) return denyVisible(-13);
     if (f.rax == role_page) {
-        // Only the six-image profile uses selector 7 for a data loan.
-        // It cannot supply any part of an executable grant.
-        const config = !desktop_network and f.rsi == 7 and f.rdx == 0 and staged.size == 0 and
-            config_epoch != visible_epoch and !states[1].admitted;
+        // The one data loan must stay outside the executable selector range.
+        const slate = @hasDecl(@import("build_options"), "native_network_slate") and @import("build_options").native_network_slate;
+        const config = DesktopNet.configPage(desktop_network, slate, f.rsi, f.rdx, staged.size != 0, config_epoch == visible_epoch, states[1].admitted);
         const image = staged.size != 0 and !staged.sealed and f.rdx == staged.used and
             f.rsi >= 1 and f.rsi <= (if (desktop_network) @as(u64, 9) else 6) and
             f.rdx < 5 * 1024 * 1024 and f.rdx % 4096 == 0;

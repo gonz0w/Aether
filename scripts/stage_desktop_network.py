@@ -7,10 +7,14 @@ from pathlib import Path
 import runpy
 import tempfile
 
+from desktop_selection import network_slate
+
 ROOT = Path(__file__).resolve().parents[1]
 PKG = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))
 ORIGINS = 'd4a2835b2d0eae06dbe3dbb9d98ba472b7bf7102400db21203a26c5bea9c6778'
 PAYLOADS = '277af1a1eae3b1e091db4187fc6672118d63e89fa677525a30851e27a66c03e1'
+SLATE_ORIGINS = '04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98'
+SLATE_PAYLOADS = 'bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50'
 NAMES = ('netdrv', 'netstack', 'netcheck')
 
 
@@ -18,11 +22,12 @@ def encode(data):
     return (json.dumps(data, sort_keys=True, indent=2) + '\n').encode()
 
 
-def stage(base, roles, output, expected):
+def stage(base, roles, output, expected, *, personal=False):
     """Keep the original selection immutable. Pin each additional ELF before staging."""
-    manifest, _ = PKG['load'](base / 'manifest.json', ORIGINS)
-    receipt, _ = PKG['load'](base / 'payloads.json', PAYLOADS)
-    PKG['require'](receipt['manifest_sha256'] == ORIGINS, 'different offline selection')
+    selection = SLATE_ORIGINS if personal else ORIGINS
+    manifest, _ = PKG['load'](base / 'manifest.json', selection)
+    receipt, _ = PKG['load'](base / 'payloads.json', SLATE_PAYLOADS if personal else PAYLOADS)
+    PKG['require'](receipt['manifest_sha256'] == selection, 'different offline selection')
     PKG['plan'](manifest, receipt)
     package = dict(name='aether-private-network', version='1', depends=[], files=[])
     with tempfile.TemporaryDirectory(dir=output.parent) as scratch:
@@ -31,6 +36,11 @@ def stage(base, roles, output, expected):
             target = bundle / str(PKG['relative'](name))
             raw = PKG['regular'](base / 'visible-bundle' / name)
             PKG['require'](PKG['digest'](raw) == digest, 'changed offline input')
+            # The offline Slate seat predates viewer Ctrl+] recovery. Use the
+            # reviewed interactive seat without changing the offline bundle.
+            if personal and name == 'installed/aether-display':
+                raw = PKG['regular'](base / 'interactive-display')
+                receipt['files'][name] = PKG['digest'](raw)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
         for name, pin in zip(NAMES, expected, strict=True):
@@ -47,8 +57,10 @@ def stage(base, roles, output, expected):
         origins.write_bytes(encode(manifest))
         receipt['manifest_sha256'] = PKG['digest'](origins.read_bytes())
         payloads.write_bytes(encode(receipt))
-        return PKG['stage'](origins, receipt['manifest_sha256'], payloads,
-                            PKG['digest'](payloads.read_bytes()), bundle, output)
+        pins = (receipt['manifest_sha256'], PKG['digest'](payloads.read_bytes()))
+        if personal:
+            PKG['require'](network_slate(pins, True), 'unreviewed personal network selection')
+        return PKG['stage'](origins, pins[0], payloads, pins[1], bundle, output)
 
 
 if __name__ == '__main__':
@@ -57,5 +69,6 @@ if __name__ == '__main__':
     parser.add_argument('roles', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--sha256', required=True, nargs=3, metavar=NAMES)
+    parser.add_argument('--network-slate', action='store_true', help='use the pinned personal Slate manager')
     args = parser.parse_args()
-    print(json.dumps(stage(args.base, args.roles, args.output, args.sha256)))
+    print(json.dumps(stage(args.base, args.roles, args.output, args.sha256, personal=args.network_slate)))

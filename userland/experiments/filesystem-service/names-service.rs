@@ -24,7 +24,10 @@ fn visible_request<B: Backend, C: Clock>(
     }
     let role = word(raw, 3);
     let offset = word(raw, 4);
-    let count = if !cfg!(native_desktop_network) && role == 7 {
+    let config_role = if cfg!(native_desktop_network) {
+        if cfg!(native_desktop_personal) { 10 } else { 0 }
+    } else { 7 };
+    let count = if config_role != 0 && role == config_role {
         owner.personal_read(binding.peer, binding.attachment.session,
             home.ok_or(Error::Denied)?.handle, offset, body)?
     } else {

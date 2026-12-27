@@ -55,6 +55,22 @@ check-desktop-program.py controls. Keep the 8 MiB seed cap and 512 MiB VM.
 The private inputs and bounded preparation procedure in the personal VM
 guide still apply.
 
+For personal Slate, start from the [personal manager](NATIVE-DESKTOP.md)
+bundle and its matching manifest and receipt. Place the reviewed
+[interactive display](NATIVE-DESKTOP.md#interactive-development-profile-452)
+built with `--cfg native_interactive` at `$base/interactive-display`
+(SHA-256 `fb5431c57c0ccc13917151b9096ebea09ee994bcdf21808e689995235e7e0e7d`).
+The stager verifies the original bundle before substituting this seat in
+the combined receipt. The offline seat lacks the Ctrl+] recovery call.
+
+Add `--network-slate` to
+stage_desktop_network.py and build-r1-zsh-owner.py. Keep `--desktop-network`
+on all four builds and controls above. The engine and graphical builders
+require both combined pins from scripts/desktop_selection.py. A partial
+match fails before admission. This selection installs 134 files including
+FvwmCommand. FvwmDesktop and fvwm-desktop-worker belong to the separate
+stock panel work in #411.
+
 Only the cold opt-in kernel selects `-Dnative-desktop-network=true`.
 One inherited socket pair links legacy VirtIO to the reviewed peer.
 No host port is opened. The graphical supervisor creates channels 12–15

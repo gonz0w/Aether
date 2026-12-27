@@ -82,12 +82,13 @@ impl Guard {
             .ok_or(Error::Denied)
     }
     fn project(&self, node: Node) -> bool {
-        cfg!(fs_development_cc) && self.leases.iter().flatten().any(|lease|
+        cfg!(fs_development_cc) && !self.personal_directory(node)
+            && self.leases.iter().flatten().any(|lease|
             lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
                 && Self::same(self.home, lease.parent))
     }
     fn personal_directory(&self, node: Node) -> bool {
-        cfg!(all(fs_visible_roles, not(fs_development_cc)))
+        cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))))
             && self.leases.iter().flatten().any(|lease|
                 lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
                     && Self::same(self.home, lease.parent) && lease.name() == b"fvwm")
@@ -124,7 +125,7 @@ impl Guard {
         } else if node.kind != Kind::File
             && !(cfg!(fs_development_cc) && Self::same(self.home, parent)
                 && project_name(name) && node.kind == Kind::Directory)
-            && !(cfg!(all(fs_visible_roles, not(fs_development_cc)))
+            && !(cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))))
                 && Self::same(self.home, parent) && name == b"fvwm" && node.kind == Kind::Directory)
         {
             return Err(Error::Denied);
@@ -214,7 +215,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || m.links != 1 && node.kind == Kind::File
             || node.kind == Kind::Directory && Guard::same(self.import_guard.home, parent)
                 && (cfg!(fs_development_cc)
-                    || cfg!(all(fs_visible_roles, not(fs_development_cc))) && name == b"fvwm")
+                    || cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal)))) && name == b"fvwm")
                 && m.node.mode != 0o040700
         {
             return Err(Error::InvalidMetadata);
@@ -251,7 +252,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                 parent.identity() == self.root.identity() && matches!(*name, b"pkg" | b"home")
                     || cfg!(fs_development_cc) && Guard::same(self.import_guard.home, parent)
                         && project_name(name)
-                    || cfg!(all(fs_visible_roles, not(fs_development_cc)))
+                    || cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))))
                         && Guard::same(self.import_guard.home, parent) && *name == b"fvwm"
             }
             Mutation::Create(name) | Mutation::Remove(name) => {
@@ -370,7 +371,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
     ) -> Result<(), Error> {
         let lease = self.import_guard.lease(file)?;
         let maximum = if self.import_guard.personal_directory(lease.parent) {
-            HOME_BYTES - 1
+            4095
         } else if self.import_guard.home_directory(lease.parent) {
             HOME_BYTES
         } else if Guard::same(self.import_guard.package, lease.parent) {
@@ -1002,7 +1003,7 @@ mod development_tests {
     #[test]
     fn personal_directory_requires_the_visible_profile_and_an_exact_home_lease() {
         let (mut owner, admin, _pkg, home) = setup();
-        let selected = cfg!(all(fs_visible_roles, not(fs_development_cc)));
+        let selected = cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))));
         let home_node = owner.handles[owner.open(1, admin.session, home.handle).unwrap()].unwrap().node;
         assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"fvwm")).is_ok(), selected || cfg!(fs_development_cc));
         assert_eq!(owner.import_directory(node(11, 0)), Err(Error::Denied));
@@ -1028,8 +1029,9 @@ mod development_tests {
             Mutation::RemoveDirectory(b"config"), Mutation::Rename(b"config", b"other")] {
             assert_eq!(owner.hash_namespace(held, &operation), Err(Error::Denied));
         }
-        assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"other")), Err(Error::Denied));
-        assert_eq!(owner.import_guard.observe(home_node, b"alias", held), Err(Error::Denied));
+        assert_eq!(owner.hash_namespace(home_node, &Mutation::MakeDirectory(b"other")).is_ok(), cfg!(fs_development_cc));
+        assert_eq!(owner.import_guard.observe(home_node, b"alias", held),
+            Err(if cfg!(fs_development_cc) { Error::InvalidMetadata } else { Error::Denied }));
         assert_eq!(owner.import_guard.observe(held, b"config", Node::new(15, 1, 0, Kind::Directory)), Err(Error::Denied));
         let stale = Node::new(held.object, held.generation + 1, 0, Kind::Directory);
         assert_eq!(owner.hash_lookup(stale, b"config"), Err(Error::Denied));
@@ -1050,7 +1052,7 @@ mod development_tests {
         assert_eq!(owner.hash_namespace(held, &Mutation::Create(b"config")), Err(Error::Denied));
         assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
     }
-    #[cfg(all(fs_visible_roles, not(fs_development_cc), not(fs_installed_root)))]
+    #[cfg(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal)), not(fs_installed_root)))]
     #[test]
     fn personal_config_creation_and_replacement_retain_object_bound_limits() {
         let (mut owner, admin, _pkg, home) = setup();

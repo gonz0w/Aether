@@ -458,9 +458,12 @@ impl<T: Channel> Client<T> {
     pub fn visible_read(&mut self, role: u64, offset: u64, out: &mut [u8; MAX_READ]) -> Result<usize> {
         out.fill(0);
         self.active()?;
-        let image_limit = if cfg!(native_desktop_network) { 9 } else { 7 };
-        if !(1..=image_limit).contains(&role)
-            || !cfg!(native_desktop_network) && role == 7 && offset != 0
+        let image_limit = if cfg!(native_desktop_network) { 9 } else { 6 };
+        let config_role = if cfg!(native_desktop_network) {
+            if cfg!(native_desktop_personal) { 10 } else { 0 }
+        } else { 7 };
+        if !((1..=image_limit).contains(&role) || config_role != 0 && role == config_role)
+            || role == config_role && offset != 0
             || offset >= 5 * 1024 * 1024 || offset % MAX_READ as u64 != 0 {
             return Err(Error::Invalid);
         }

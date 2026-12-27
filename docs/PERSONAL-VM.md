@@ -39,6 +39,14 @@ to both `prepare` and `open`. Use the reviewed host tcp_peer executable
 digest. The ordinary `create` still installs offline. A different or
 missing selection on open fails before the VM claims the disk.
 
+For the combined personal Slate inputs, also pass `--network-slate` to
+`prepare` only. This adds `-Dnative-network-slate=true` to the cold kernel
+and requires the private peer pin. From serial Zsh on a fresh disk,
+write the [personal color rule](NATIVE-DESKTOP.md) before starting
+Desktop. Check its focused title color, both terminals by title, the
+FvwmCommand reply and graphical C build. Return to the same serial shell,
+read back the file and check the package inventory before shutdown.
+
 The private launcher selects strict optical boot to prevent network boot
 fallback. Until the first `AETHER M1 PASS` marker, the launcher records
 up to 16 IPv6 multicast frames from the configured NIC, each at most

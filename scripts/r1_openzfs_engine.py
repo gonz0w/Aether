@@ -15,6 +15,7 @@ import types
 from fs_home_launch import check_frames
 import installed_partition
 from r1_openzfs_overlays import render
+from desktop_selection import network_slate
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / 'scripts'
@@ -102,6 +103,7 @@ def visible_runtime(work, runtime, sdk, tools, run):
 
 def visible_inputs(root, package_pins, *, desktop_network=False):
     """Use the authenticated pkg-mgr snapshot and retain only executable pins."""
+    network_slate(package_pins, desktop_network)
     snapshot = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
     files, images = snapshot['capture'](root.absolute(), *package_pins)
     need(list(images) == ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal'],
@@ -132,6 +134,7 @@ def build(args):
     visible = getattr(args, 'visible_root', None)
     package_pins = getattr(args, 'package_pins', None)
     desktop_network = getattr(args, 'desktop_network', False)
+    desktop_personal = network_slate(package_pins, desktop_network)
     need(type(desktop_network) is bool and (not desktop_network or (
         args.role == 'development-cc' and getattr(args, 'interactive', False)
         and visible is not None and package_pins is not None)),
@@ -360,7 +363,8 @@ def build(args):
                  import_role=import_role, import_inputs=import_files, removal=removal,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
-                 visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False), desktop_network=desktop_network,
+                 visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False),
+                 desktop_network=desktop_network, desktop_personal=desktop_personal,
                  development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
@@ -446,7 +450,7 @@ def build(args):
              and sha(digest_source) == digest_pin and sha(digest_object) == digest_sha
              and visible_manifest.read_bytes() == role_bytes, 'visible inputs changed during build')
         result['visible'] = dict(runtime=runtime_record, origins=package_pins[0], receipt=package_pins[1],
-            snapshot=tree_sha, manifest=sha(visible_manifest), desktop_network=desktop_network, digest_source=digest_pin,
+            snapshot=tree_sha, manifest=sha(visible_manifest), desktop_network=desktop_network, desktop_personal=desktop_personal, digest_source=digest_pin,
             digest_object=digest_sha, zig=tools['zig']['sha256'],
             objcopy=tools['objcopy']['sha256'])
     if development:
