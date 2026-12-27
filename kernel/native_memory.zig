@@ -266,38 +266,23 @@ pub fn Arena(comptime quota: usize) type {
                 live > @min(limits.records, pages.len) or n > @min(limits.records, pages.len) - live or !limits.table_available) return error.Exhausted;
             var start: usize = 0;
             var run: usize = 0;
-            if (quota >= 8192) {
-                const window_end = @min(limits.arena, pages.len);
-                var window: usize = 0;
-                while (window < window_end and run < n) : (window += 8192) {
-                    const low = base + window * page_size;
-                    const size = @min(8192, window_end - window);
-                    var occupied = std.StaticBitSet(8192).initEmpty();
-                    for (pages) |p| {
-                        if (p.address >= low and p.address < low + size * page_size and p.address % page_size == 0)
-                            occupied.set((p.address - low) / page_size);
-                    }
-                    for (0..size) |a| {
-                        if (occupied.isSet(a)) {
-                            run = 0;
-                        } else {
-                            if (run == 0) start = window + a;
-                            run += 1;
-                            if (run == n) break;
-                        }
-                    }
+            // Bound scratch to 1 KiB and avoid rescanning the ledger for each
+            // candidate address even in the fixed-size worker arenas.
+            const window_end = @min(limits.arena, pages.len);
+            var window: usize = 0;
+            while (window < window_end and run < n) : (window += 8192) {
+                const low = base + window * page_size;
+                const size = @min(8192, window_end - window);
+                var occupied = std.StaticBitSet(@min(quota, 8192)).initEmpty();
+                for (pages) |p| {
+                    if (p.address >= low and p.address < low + size * page_size and p.address % page_size == 0)
+                        occupied.set((p.address - low) / page_size);
                 }
-            } else {
-                for (0..@min(limits.arena, pages.len)) |a| {
-                    var occupied = false;
-                    for (pages) |p| if (p.address == base + a * page_size) {
-                        occupied = true;
-                        break;
-                    };
-                    if (occupied) {
+                for (0..size) |a| {
+                    if (occupied.isSet(a)) {
                         run = 0;
                     } else {
-                        if (run == 0) start = a;
+                        if (run == 0) start = window + a;
                         run += 1;
                         if (run == n) break;
                     }
@@ -1041,4 +1026,18 @@ test "wrapped range checks both sides and falls back after a displaced page" {
         try std.testing.expectError(error.Exhausted, A.rangeWithRun(&pages, base, 6 * page_size, 0, 0, &run));
         pages[hole].anonymous = true;
     }
+}
+
+test "fixed arenas choose the first contiguous hole across shuffled reservations" {
+    const Small = Arena(128);
+    var pages = [_]Page{.{}} ** Small.page_count;
+    pages[0] = .{ .address = base + 66 * page_size };
+    pages[127] = Page.reserve(base + 62 * page_size, try flags(3));
+    for (0..62) |i| pages[1 + i] = .{ .address = base + (61 - i) * page_size };
+    const before = pages;
+    const plan = try Small.map(&pages, 3 * page_size, 3, .{});
+    try std.testing.expectEqual(base + 63 * page_size, plan.address);
+    try std.testing.expectError(error.Exhausted, Small.map(&pages, 3 * page_size, 3, .{ .arena = 65 }));
+    try std.testing.expectError(error.Exhausted, Small.map(&pages, 3 * page_size, 3, .{ .fail_after = 2 }));
+    try std.testing.expectEqualDeep(before, pages);
 }
