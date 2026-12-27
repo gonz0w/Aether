@@ -179,7 +179,10 @@ impl<K: AppControl> Runtime<K> {
             let read = self.files(|files| files.visible_read(result.1, result.2, work));
             let count = match read {
                 Ok(n) => n as u64,
-                Err(_) => 0, // Abort the pending peer image without publishing a prefix.
+                Err(_) => {
+                    work.fill(0);
+                    0 // Abort the pending image or config without publishing a prefix.
+                }
             };
             let next = self.ctl(0x2801c, 0xa001, count);
             work.fill(0);

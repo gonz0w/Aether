@@ -871,6 +871,39 @@ the headless session, personal VM pins and launch ABI unchanged.
    terminal, independent shell input, return to serial and clean export.
    Package validation alone does not demonstrate these interactions.
 
+#### Personal Slate selection
+
+Use [Desktop #642](https://github.com/gonz0w/aether-desktop/pull/642)
+with `--personal-config` in addition to the two manager flags above.
+Keep the Origins Slate selection and launch record. Use
+`pkg-mgr/fixtures/desktop-development/installed-visible-personal.json`
+with SHA-256
+`bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50`
+throughout. Only this receipt enables the personal manager protocol.
+The serial owner uses LLVM machine outlining for the visible base
+desktop to retain the 132 KiB code limit and static stack check.
+
+From serial Zsh on a fresh home, after verifying stock Slate, try
+
+```sh
+print -r -- 'Colorset 2 fg #e5edf0, bg #883366' > /home/fvwm/config
+desktop
+```
+
+Redirection replaces existing rules. A user create provisions the
+0700 directory. The filesystem service reads only that user's fixed
+regular file (0400 or 0600, one link, up to 4095 bytes, no NUL).
+Missing or empty input preserves stock Slate. Invalid input or a failed
+read aborts startup before any personal commands run. Use trusted rules
+only. Changes take effect on the next session.
+
+Selector 7 carries one data page per epoch before image staging. The
+service binds it to the provisioned home grant. Byte one marks success,
+followed by the exact file bytes. The visible owner lends this snapshot
+only to the manager through SK operation 18, up to 16 bytes per request.
+It clears the buffer at teardown. No home handle passes to FVWM.
+The six executable selectors and headless arguments stay unchanged.
+
 ### Visible session launch input
 
 [Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns
@@ -1101,7 +1134,11 @@ The visible supervisor uses its existing yield to report bounded X11
 event classes for FVWM and terminal slots 5 and 7. The hexadecimal masks
 use 01 for SetInputFocus, 02 and 04 for button press and release, 08 and
 10 for focus in and out, 20 for the first key press since focus and 40
-for exposure. The fragment count covers all successful peer channel
+for exposure. Only the manager also reports 80 for UngrabPointer,
+100 for GrabPointer, 200 for ReplayPointer and 400 for other AllowEvents.
+These are requests observed in the stream. They do not establish server
+success. The existing 64-row cap applies across both launches.
+The fragment count covers all successful peer channel
 transfers. Compare differences between rows on the peer tick clock.
 The PTY acceptance row is a separate master acknowledgment. Neither
 diagnostic includes key contents. Do not equate peer ticks with host
