@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -27,7 +28,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(repo, archive, work, bounded=False, output=None, real=False, target_tests=False):
+def build(repo, archive, work, bounded=False, output=None, real=False, target_tests=False, faults=False):
     env = dict(PATH=os.environ["PATH"], HOME=str(work), TMPDIR=str(work),
                GOENV="off", GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off",
                GOWORK="off", CGO_ENABLED="0", GOTELEMETRY="off", GOCACHE=str(work / "cache"),
@@ -61,13 +62,25 @@ def build(repo, archive, work, bounded=False, output=None, real=False, target_te
     run(go, "version")
     if output or target_tests:
         from fvwmcommand.target.port import assemble
-        assemble(work, HERE.parent)
+        assemble(work, HERE.parent, faults=faults)
         suite = work / "host"
         (suite / "runtime").mkdir(parents=True)
         (suite / "go.mod").write_text("module aether\n\ngo 1.27.2\n")
-        (suite / "main.go").write_text((work / "main.go").read_text().replace("//go:nosplit", ""))
+        host_source = (work / "main.go").read_text().replace("//go:nosplit", "")
+        if faults:
+            # Execute the actual fixture entry and run() with host startup data.
+            host_source, count = re.subn(r'func startupArgs\(\) int \{.*?\n\}', '''func startupArgs() int {
+                clock = 42
+                args = [4]string{"-f", "/tmp/f", "--request", filesQuery}
+                return runtime.StartupArgc
+            }''', host_source, count=1, flags=re.S)
+            require(count == 1, "host startup replacement")
+            host_source = host_source.replace('\t"unsafe"\n', '')
+        (suite / "main.go").write_text(host_source)
         shutil.copyfile(HERE / "target/host.go.in", suite / "runtime/host.go")
         shutil.copyfile(HERE / "target/command_test.go", suite / "command_test.go")
+        if faults:
+            shutil.copyfile(HERE / "target/faults_test.go.in", suite / "faults_test.go")
         run(go, "test", "-p", "2", "-v", ".", cwd=suite)
         if not output:
             return
@@ -78,6 +91,8 @@ def build(repo, archive, work, bounded=False, output=None, real=False, target_te
         require(not output.exists() and not metadata.exists(), "fresh output required")
         receipt = dict(profile="aether-installed-fvwmcommand-v1", compiler_archive=fit.PIN,
                        desktop=DESKTOP, module=MODULE, patch=sha(patch), checks=[])
+        if faults:
+            receipt["command_faults"] = True
         image = fit.build(work, receipt, command_profile="fvwmcommand")
         receipt["bytes"] = len(image)
         receipt["adapted"] = sha(work / "main.go")
@@ -85,6 +100,8 @@ def build(repo, archive, work, bounded=False, output=None, real=False, target_te
             [HERE / "target/adapter.go", HERE / "target/port.py", HERE / "bounded/exchange.go",
              HERE.parent / "fit.py", *sorted((HERE.parent / "installed").glob("*.*")),
              *sorted((HERE.parent / "freestanding/runtime").glob("*.*"))]}
+        if faults:
+            receipt["sources"]["fvwmcommand/target/faults.go.in"] = sha(HERE / "target/faults.go.in")
         with output.open("xb") as stream:
             stream.write(image)
         output.chmod(0o755)
@@ -159,7 +176,10 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path)
     parser.add_argument("--real", action="store_true")
     parser.add_argument("--target-tests", action="store_true")
+    parser.add_argument("--command-faults", action="store_true")
     args = parser.parse_args()
+    require(not args.command_faults or (args.output and not args.bounded and not args.target_tests),
+            "--command-faults requires a dedicated target output")
     require(not args.real or (args.bounded and not args.output), "--real requires --bounded host mode")
     with tempfile.TemporaryDirectory(prefix="fvwmcommand-") as temp:
-        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve(), args.bounded, args.output, args.real, args.target_tests)
+        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve(), args.bounded, args.output, args.real, args.target_tests, args.command_faults)

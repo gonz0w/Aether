@@ -150,6 +150,12 @@ def main():
                 run(['rustc', *flags, *deps, '--test', '--crate-name=' + name,
                      OWNER / file, '-Clink-arg=' + str(digest), '-o', binary])
                 run([binary, *filters])
+                if file == 'visible_owner.rs':
+                    probe = work / 'command-fault-tests'
+                    run(['rustc', *flags, *deps, '--cfg', 'native_command_faults',
+                         '--test', '--crate-name=' + name, OWNER / file,
+                         '-Clink-arg=' + str(digest), '-o', probe])
+                    run([probe, 'command_'])
         if visible and args.record:
             record = (work / 'manager.bin').read_bytes()
             if len(record) != 512:

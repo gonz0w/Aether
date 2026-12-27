@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package main
+
+import (
+	"aether/runtime"
+	"testing"
+)
+
+func fixtureMain(t *testing.T, pid int64, early bool) (exit int32) {
+	t.Helper()
+	runtime.Input, runtime.Output, runtime.Wire = nil, nil, nil
+	runtime.Closed, runtime.Deny, runtime.Stall = false, false, false
+	runtime.Fixture, runtime.EarlyTimeout = true, early
+	runtime.PID, runtime.Time, runtime.StartupArgc = pid, 0, 4
+	runtime.FixtureWires, runtime.FixtureCloses = nil, 0
+	faultIndex, start, deadline, failed = 0, 0, 0, false
+	client = exchange{}
+	defer func() {
+		runtime.Fixture = false
+		value := recover()
+		code, ok := value.(int32)
+		if !ok { t.Fatalf("fixture returned or panicked unexpectedly: %v", value) }
+		exit = code
+	}()
+	main()
+	t.Fatal("fixture returned without process exit")
+	return 0
+}
+
+func TestFixtureEntrySequence(t *testing.T) {
+	if code := fixtureMain(t, 12, false); code != 1 {
+		t.Fatal("fault generation exit", code)
+	}
+	if faultIndex != 5 || runtime.Time != limitNS || deadline != 0 ||
+		len(runtime.Output) != 0 || runtime.FixtureCloses != 5 || !runtime.Closed {
+		t.Fatal("fault sequence timing or cleanup", faultIndex, runtime.Time, deadline,
+			len(runtime.Output), runtime.FixtureCloses, runtime.Closed)
+	}
+	want := []string{"", modeFrame + filesFrame, modeFrame + filesFrame, modeFrame, modeFrame + filesFrame}
+	if len(runtime.FixtureWires) != len(want) { t.Fatal(runtime.FixtureWires) }
+	for i, wire := range runtime.FixtureWires {
+		if string(wire) != want[i] { t.Fatal(i, string(wire), want[i]) }
+	}
+}
+
+func TestFixtureEntryGenerationTwo(t *testing.T) {
+	if code := fixtureMain(t, 19, false); code != 0 { t.Fatal("generation two exit", code) }
+	if faultIndex != 0 || len(runtime.FixtureWires) != 1 ||
+		string(runtime.FixtureWires[0]) != modeFrame + filesFrame || runtime.FixtureCloses != 1 ||
+		!runtime.Closed || runtime.Time != 0 || deadline != 0 || failed || len(runtime.Output) != 278 {
+		t.Fatal("generation two did not complete one fresh query", faultIndex, runtime.FixtureCloses,
+			runtime.Time, deadline, failed, len(runtime.Output))
+	}
+}
+
+func TestFixtureEntryRejectsEarlyTimeout(t *testing.T) {
+	if code := fixtureMain(t, 12, true); code != 76 { t.Fatal("early timeout accepted", code) }
+	if faultIndex != 4 || runtime.Time != 0 || len(runtime.Output) != 0 || runtime.FixtureCloses != 5 {
+		t.Fatal("early-timeout control did not reach final case", faultIndex, runtime.Time, runtime.FixtureCloses)
+	}
+}
