@@ -37,6 +37,11 @@ const COMMAND_OUTPUT: &[u8] = br#"{
 const MANAGER: usize = 0;
 const MODULE: usize = 1;
 const SEAT: usize = 6;
+#[cfg(native_desktop_network)]
+mod desktop_network;
+#[cfg(native_desktop_network)]
+const SLOTS: [u32; 10] = [1, 2, 3, 4, 5, 7, 8, 9, 10, 11];
+#[cfg(not(native_desktop_network))]
 const SLOTS: [u32; 7] = [1, 2, 3, 4, 5, 7, 8];
 type Result<T> = core::result::Result<T, i64>;
 fn check(ok: bool) -> Result<()> {
@@ -247,7 +252,7 @@ pub struct Runtime<K> {
     kernel: K,
     left: u32,
     polling: u32,
-    peers: [Peer; 7],
+    peers: [Peer; SLOTS.len()],
     streams: State,
     socket: Socket,
     parent: Option<Plan>,
@@ -282,7 +287,7 @@ impl<K: Control> Runtime<K> {
             core::array::from_fn(|i| Some(source(i))),
             [SessionPipe::new(), SessionPipe::new()],
         )?;
-        self.peers = [Peer::default(); 7];
+        self.peers = [Peer::default(); SLOTS.len()];
         self.trace = Default::default();
         self.events = 0;
         self.polling = 0;
@@ -302,7 +307,7 @@ impl<K: Control> Runtime<K> {
             events: 0,
             left: 1_000_000,
             polling: 0,
-            peers: [Peer::default(); 7],
+            peers: [Peer::default(); SLOTS.len()],
             streams: State::new(
                 core::array::from_fn(|i| Some(source(i))),
                 [SessionPipe::new(), SessionPipe::new()],
@@ -783,8 +788,12 @@ impl<K: Control> Runtime<K> {
         };
         #[cfg(native_interactive)]
         let accepted = accepted || ((stopping || i == SEAT) && code > 0 && (1..=3).contains(&kind));
+        #[cfg(native_desktop_network)]
+        let accepted = if i > SEAT && !stopping {
+            desktop_network::normal(i, code, kind)
+        } else { accepted };
         check(accepted)?;
-        if i != SEAT {
+        if i < SEAT {
             self.socket.retire(i);
         }
         if i <= MODULE {
@@ -806,7 +815,7 @@ impl<K: Control> Runtime<K> {
         }
         // Always check termination, even when the FIFO was empty. A write
         // after the snapshot changes the sequence used for compare-and-park.
-        if i == SEAT || empty & (1 << SLOTS[i]) != 0 {
+        if i >= SEAT || empty & (1 << SLOTS[i]) != 0 {
             return Ok(false);
         }
         self.spend()?;
@@ -869,7 +878,7 @@ impl<K: Control> Runtime<K> {
                     self.park(seen.sequence, None)?;
                 }
             }
-            if i != SEAT {
+            if i < SEAT {
                 let p = self.peers[i];
                 let closed = [self.kernel.close(p.read), self.kernel.close(p.write)];
                 check(closed == [0, 0])?;
@@ -937,6 +946,8 @@ impl<K: Control> Runtime<K> {
             for i in [GO_CLIENT, TERMINAL_A, TERMINAL_B] {
                 self.launch(i)?;
             }
+            #[cfg(native_desktop_network)]
+            self.launch_network()?;
             for i in [GO_CLIENT, TERMINAL_A, TERMINAL_B] {
                 self.greet(i)?;
             }
@@ -1023,10 +1034,16 @@ impl<K: Control> Runtime<K> {
         // Give pending producers a turn after withdrawing input. Reaping below
         // accepts completed exits before enforcing stop on remaining workers.
         check(self.kernel.ctl(0x1fffe, 0x5831, u64::from(self.left) << 32).0 == 0)?;
+        #[cfg(native_desktop_network)]
+        let interrupted = self.network_interrupted();
+        #[cfg(native_desktop_network)]
+        self.settle(&[desktop_network::CLIENT, desktop_network::PROTOCOL, desktop_network::DRIVER])?;
         self.settle(&[GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER])?;
         self.checkpoint()?;
         // The kernel checks the matching complete or partial generation set.
         let status = if result.is_err() && reason != 2 { 1 } else { 0 };
+        #[cfg(native_desktop_network)]
+        let status = if interrupted { 1 } else { status };
         Ok(self.kernel.ctl(0x28018, 0xa001, status))
     }
     pub fn run(&mut self, work: &mut [u8; 4096]) -> Result<()> {
@@ -1400,6 +1417,19 @@ mod scheduling {
         }
         assert!(owner.normal_exit(GO_CLIENT));
         assert!(owner.stream(GO_CLIENT, &raw).is_err());
+    }
+    #[cfg(native_desktop_network)]
+    #[test]
+    fn interactive_network_requires_live_receipts_before_withdrawal() {
+        let mut owner = session();
+        for i in desktop_network::DRIVER..=desktop_network::CLIENT {
+            assert!(owner.network_interrupted());
+            owner.peers[i].done = true;
+        }
+        assert!(!owner.network_interrupted());
+        owner.epoch = 2;
+        owner.peers[desktop_network::CLIENT].done = false;
+        assert!(!owner.network_interrupted());
     }
     #[test]
     fn restart_requires_clean_resume_and_preserves_budget() {

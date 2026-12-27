@@ -82,7 +82,7 @@ maintainer. Maintainer confirmation2026-10-19: the boot shell is Zsh; no interim
 RAM-only shell image replaces the persistent target. Aether-userland owns Zsh and
 its TTY/ncurses/startup integration (UL-008/009). Existing dash process/system-shell
 evidence remains useful but cannot qualify interactive Zsh. Snapshot/rollback
-stays post-R1 under the prior decision. Local package media/bundles suffice; networking is not a prerequisite.
+stays post-R1 under the prior decision. Local package media suffice. R1 also requires opt-in networking on the installed desktop. Keep the default boot offline.
 [R1](https://github.com/gonz0w/Aether/issues/5) also requires interactive
 [Aether Desktop](https://github.com/gonz0w/Aether/issues/244) on the boot framebuffer.
 Prioritize the application runtime alongside Go and X.Org while keeping the

@@ -28,6 +28,42 @@ No image enables external networking. [Networking](https://github.com/gonz0w/Aet
 scope, dependencies and evidence. This direction grants no device access,
 kernel ABI, production exposure or resource increase.
 
+## Installed desktop check
+
+The [personal VM](PERSONAL-VM.md#optional-private-network-check) can
+select a seventh private package. Use the pinned offline desktop bundle,
+the frozen Cargo cache and Rust 1.98.0. From the repository root run
+
+```sh
+work="$PWD/userland/build/network583"
+python3 -B scripts/build_desktop_network.py --work "$work"
+CARGO_TARGET_DIR="$work/cargo" cargo +1.98.0 build --frozen --release \
+  --manifest-path userland/experiments/network/Cargo.toml --features demo-link --example tcp_peer
+python3 -B scripts/stage_desktop_network.py "$base" "$work/roles" "$work/visible-pkg" \
+  --sha256 "$driver_pin" "$protocol_pin" "$client_pin"
+zig test kernel/native_desktop_network_tests.zig
+python3 -B tests/test_personal_vm.py
+```
+
+Review the three ELF hashes in receipt.json before staging. The base
+contains manifest.json, payloads.json and visible-bundle. Stage into an
+absent path. Use the resulting manifest and payload pins for the installed
+seed and every visible-root consumer. Add `--desktop-network` to the
+interactive development-cc builds of r1_openzfs_engine.py,
+build-r1-zsh-owner.py and measure-desktop-owner.py and the installed
+check-desktop-program.py controls. Keep the 8 MiB seed cap and 512 MiB VM.
+The private inputs and bounded preparation procedure in the personal VM
+guide still apply.
+
+Only the cold opt-in kernel selects `-Dnative-desktop-network=true`.
+One inherited socket pair links legacy VirtIO to the reviewed peer.
+No host port is opened. The graphical supervisor creates channels 12–15
+for slots 9–11. Only the driver can access the device. The protocol service
+gets both channel pairs and its clock. The check client gets the socket
+protocol only. Normal first-session handback requires exits 45, 42 and
+41 respectively, all workers reclaimed and DMA stopped. Interrupted
+startup uses the serial recovery path and still requires quiescence.
+
 ## Follow a connection
 
 Suppose a client needs one TCP connection to a particular peer. Give it

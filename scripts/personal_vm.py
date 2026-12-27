@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Create a private offline Aether VM once and reopen the same disk."""
+"""Create a private Aether VM once and reopen the same disk."""
 import argparse
 import contextlib
 import fcntl
@@ -151,9 +151,9 @@ def command(home):
                    '-device', 'isa-debugcon,iobase=0x505,chardev=export']
 
 
-def spawn(command, directory):
+def spawn(command, directory, inherited=()):
     return subprocess.Popen(command, cwd=directory, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, start_new_session=True)
+                            stdout=subprocess.PIPE, start_new_session=True, pass_fds=inherited)
 
 
 @contextlib.contextmanager
@@ -173,7 +173,7 @@ def clean_tail(data):
     return bool(match and int(match[1]) == int(match[2]) + 2 == int(match[3]))
 
 
-def console(process, receipt):
+def console(process, receipt, observe=None):
     tail = b''
     started = time.monotonic()
     ready = False
@@ -184,11 +184,15 @@ def console(process, receipt):
         while True:
             check(process.poll() is None, 'QEMU exited before confirmed export')
             now = time.monotonic()
+            if observe is not None:
+                observe()
             check(ready or now - started < 180, 'serial startup timed out')
             if receipt.exists() and receipt.stat().st_size:
                 check(receipt.stat().st_size == 1 and receipt.read_bytes() == b'S',
                       'invalid kernel halt signal')
                 if clean_tail(tail):
+                    if observe is not None:
+                        observe(final=True)
                     return
                 if sent is None:
                     sent = now
@@ -211,6 +215,9 @@ def reopen(args):
     home = args.directory
     with exclusive(home) as fd:
         state = stopped(home)
+        from personal_vm_network import private_link, verify_peer
+        peer_pin = getattr(args, 'private_peer_sha256', None)
+        verify_peer(state['boot'], peer_pin)
         version = subprocess.check_output(['qemu-system-x86_64', '--version'], timeout=10)
         check(version.decode().splitlines()[0] == 'QEMU emulator version ' + vm.LOCK['qemu'],
               'QEMU version differs from boot/dependencies.json')
@@ -219,13 +226,18 @@ def reopen(args):
         shutil.copyfile(home / 'vars-seed.fd', home / 'vars.fd')
         note(f'Opening {home!a} with 1 CPU, 512 MiB, 800x600. Private VNC at display.sock.')
         note('Run desktop from Zsh. Ctrl+] returns to serial. Use exit 0 there to export.')
-        process = spawn(command(home), home)
-        try:
-            console(process, home / 'halt')
-        finally:
-            vm.stop(process)
-            process.stdin.close()
-            process.stdout.close()
+        link = (private_link(command(home), home, spawn, note) if peer_pin is not None
+                else contextlib.nullcontext((spawn(command(home), home), None)))
+        with link as (process, observe):
+            try:
+                if observe is None:
+                    console(process, home / 'halt')
+                else:
+                    console(process, home / 'halt', observe)
+            finally:
+                vm.stop(process)
+                process.stdin.close()
+                process.stdout.close()
         check(process.returncode == 0, 'QEMU did not stop normally')
         for name in ('halt', 'vars.fd', 'display.sock'):
             (home / name).unlink(missing_ok=True)
@@ -259,6 +271,8 @@ def main():
         sub = actions.add_parser(name, help=help_text, allow_abbrev=False)
         sub.add_argument('directory', type=directory)
         sub.set_defaults(handler=handler)
+        if name in ('prepare', 'open'):
+            sub.add_argument('--private-peer-sha256', help='select the reviewed private TCP/UDP peer')
         if name == 'prepare':
             for item in ('seed', 'system', 'peer', 'fixture'):
                 sub.add_argument('--' + item, type=Path, required=True)

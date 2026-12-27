@@ -54,6 +54,12 @@ pub fn command_arguments(record: &mut [u8; ARGUMENT_BYTES]) {
         record,
     );
 }
+#[cfg(native_desktop_network)]
+pub fn network_arguments(index: usize, raw: &mut [u8; ARGUMENT_BYTES]) {
+    let mode: &[u8] = [b"s", b"c", b"u"][index];
+    pack_environment(&[b"n", mode], &[], raw);
+}
+
 fn pack_environment(argv: &[&[u8]], env: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     raw.fill(0);
     put16(raw, 0, argv.len());

@@ -32,10 +32,13 @@ def main():
                         help='probe visible startup recovery after X listens')
     parser.add_argument('--interactive-rescue-probe', action='store_true', help='freeze the second seat and terminals for serial rescue')
     parser.add_argument('--interactive', action='store_true', help='use the approved interactive lifecycle')
+    parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--visible-root', type=Path)
     parser.add_argument('--package-pins', nargs=2)
     args = parser.parse_args()
     visible = args.visible_root is not None
+    if args.desktop_network and (not args.interactive or args.interactive_rescue_probe):
+        parser.error('desktop networking requires the interactive visible session')
     if args.interactive_rescue_probe and not args.interactive:
         parser.error('rescue probe requires interactive lifecycle')
     if args.interactive and (not visible or args.command_faults or args.stop_before_manager_greeting):
@@ -46,7 +49,7 @@ def main():
         parser.error('manager loss probe requires the visible session')
     if visible != bool(args.package_pins):
         parser.error('visible session requires both package pins and the staged root')
-    if visible and any(v for k, v in vars(args).items() if k.startswith('desktop_')):
+    if visible and any(v for k, v in vars(args).items() if k.startswith('desktop_') and k != 'desktop_network'):
         parser.error('visible session excludes separate paths and probes')
     services = args.desktop_xserver is not None
     if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
@@ -71,6 +74,8 @@ def main():
         selected += ('native_desktop_services',)
     if visible:
         selected += ('native_desktop_visible',)
+    if args.desktop_network:
+        selected += ('native_desktop_network',)
     if args.stop_before_manager_greeting:
         selected += ('native_desktop_manager_loss',)
     if args.command_faults:
@@ -112,13 +117,19 @@ def main():
             tree, images = snapshot['capture'](args.visible_root.resolve(strict=True), *args.package_pins)
             if list(images) != ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal']:
                 raise ValueError('expected the six visible roles')
+            if args.desktop_network:
+                for role in ('netdrv', 'netstack', 'netcheck'):
+                    mode, payload = tree['usr/libexec/aether/' + role]
+                    if mode != 0o755:
+                        raise ValueError('non-executable network role')
+                    images[role] = payload
             argv = snapshot['pkg']['visible_manager_arguments'](tree)
             source = work / 'manager.argv'
             source.write_bytes(argv)
             env['AETHER_VISIBLE_ARGV'] = str(source)
             roles = images.items()
         if installed:
-            manifest = bytearray((b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
                 data = path if visible else path.resolve(strict=True).read_bytes()
                 if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
@@ -154,7 +165,12 @@ def main():
             if visible and name == 'owner_runtime':
                 source = owner / 'visible_owner.rs'
             obj = work / f'lib{name}.rlib'
-            run(name, [rust, '--edition=2024', '-Dwarnings', *cfg,
+            # The graphical peer has no filesystem service authority.
+            crate_cfg = cfg
+            if args.desktop_network and name.startswith('filesystem_'):
+                crate_cfg = [item for flag in selected if flag != 'native_desktop_network'
+                             for item in ('--cfg', flag)]
+            run(name, [rust, '--edition=2024', '-Dwarnings', *crate_cfg,
                        '--target=x86_64-unknown-none', '-Cpanic=abort',
                        '-Copt-level=z', '-Cjump-tables=no', '-Ccodegen-units=1',
                        '-Crelocation-model=static', '--crate-type=lib',

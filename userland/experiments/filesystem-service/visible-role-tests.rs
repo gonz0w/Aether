@@ -20,7 +20,7 @@ impl Channel for Wire {
     }
 }
 
-const IMAGES: [(&str, &[u8]); 6] = [
+const IMAGES: [(&str, &[u8]); if cfg!(native_desktop_network) { 9 } else { 6 }] = [
     (
         "usr/local/bin/fvwm3",
         include_bytes!(env!("AETHER_TEST_MANAGER")),
@@ -45,6 +45,12 @@ const IMAGES: [(&str, &[u8]); 6] = [
         "usr/local/bin/aether-terminal",
         include_bytes!(env!("AETHER_TEST_TERMINAL")),
     ),
+    #[cfg(native_desktop_network)]
+    ("usr/libexec/aether/netdrv", include_bytes!(env!("AETHER_TEST_NETDRV"))),
+    #[cfg(native_desktop_network)]
+    ("usr/libexec/aether/netstack", include_bytes!(env!("AETHER_TEST_NETSTACK"))),
+    #[cfg(native_desktop_network)]
+    ("usr/libexec/aether/netcheck", include_bytes!(env!("AETHER_TEST_NETCHECK"))),
 ];
 struct Store {
     tree: Vec<(u64, &'static str, Option<&'static [u8]>)>,
@@ -161,7 +167,7 @@ fn prepared() -> (Owner<Store, Time>, Session, Handle) {
 }
 
 #[test]
-fn six_roles_over_two_grant_af09() {
+fn selected_roles_over_two_grant_af09() {
     let (owner, session, home) = prepared();
     let (a, b) = channel();
     let (c, d) = channel();
@@ -215,6 +221,25 @@ fn reject_short_or_changed_image_before_delegation() {
 }
 
 #[test]
+#[cfg(native_desktop_network)]
+fn missing_network_role_refuses_the_complete_role_set() {
+    let mut store = Store::new();
+    store.tree.pop();
+    let mut owner = Owner::new(store, Time, 91).unwrap();
+    assert_eq!(owner.verify_visible_roles(), Err(Error::Backend(2)));
+    let a = owner.attach(1, Rights::ALL).unwrap();
+    let pkg = owner.lookup(1, a.session, a.root.handle, b"pkg", Rights::ALL).unwrap();
+    let home = owner.lookup(1, a.session, a.root.handle, b"home", Rights::ALL).unwrap();
+    owner.select_hash_root(1, a.session, pkg.handle).unwrap();
+    let g = owner.attach_home(1, a.session, home.handle, 2).unwrap();
+    let mut buf = [55; MAX_READ];
+    for role in [1, 7, 8, 9] {
+        assert_eq!(owner.visible_read(2, g.session, g.root.handle, role, 0, &mut buf), Err(Error::Denied));
+        assert_eq!(buf, [0; MAX_READ]);
+    }
+}
+
+#[test]
 fn refuse_wrong_grants_offsets_roles_and_retired_session() {
     let (mut owner, session, home) = prepared();
     let g = owner.attach_home(1, session, home, 2).unwrap();
@@ -223,7 +248,7 @@ fn refuse_wrong_grants_offsets_roles_and_retired_session() {
         (1, g.root.handle, 1, 0),
         (2, g.home.handle, 1, 0),
         (2, g.root.handle, 0, 0),
-        (2, g.root.handle, 7, 0),
+        (2, g.root.handle, IMAGES.len() as u64 + 1, 0),
         (2, g.root.handle, 1, 1),
         (2, g.root.handle, 5, 8192),
     ] {

@@ -6,6 +6,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+import runpy
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / name) for name in ('scripts', 'pkg-mgr/tests', 'pkg-mgr')]
@@ -17,6 +19,57 @@ import offline_base_test as fixture
 
 
 class InstalledEngine(unittest.TestCase):
+    def test_network_roles_are_bound_to_authenticated_snapshot(self):
+        pkg = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))
+        paths = dict(pkg['PROGRAMS'], goclient='usr/local/bin/FvwmCommand') | pkg['VISIBLE_PROGRAMS']
+        network = {name: 'usr/libexec/aether/' + name for name in ('netdrv', 'netstack', 'netcheck')}
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            bundle = base / 'bundle'; bundle.mkdir()
+            manifest, receipt, stage = base / 'origins.json', base / 'receipt.json', base / 'stage'
+            stage.mkdir()
+            for extra_count in range(4):
+                selected = paths | dict(list(network.items())[:extra_count])
+                items, hashes = [], {}
+                for role, path in selected.items():
+                    data = b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode()
+                    (bundle / role).write_bytes(data)
+                    items.append(dict(input=role, path=path, mode='0755'))
+                    hashes[role] = pkg['digest'](data)
+                argv = 'installed/aether-visible-manager.argv'
+                (bundle / 'installed').mkdir(exist_ok=True)
+                (bundle / argv).write_bytes(pkg['VISIBLE_ARGV_V1'])
+                items.append(dict(input=argv, path=pkg['MANAGER_ARGV'], mode='0644'))
+                hashes[argv] = pkg['digest']((bundle / argv).read_bytes())
+                manifest.write_text(json.dumps(dict(schema='aether-desktop-development-v1',
+                    launch_abi='aether-installed-af-unix-v1', inputs=[], remaining=[], packages=[
+                    dict(name='desktop', version='1.0', depends=[], files=items)])))
+                origin_pin = pkg['digest'](manifest.read_bytes())
+                receipt.write_text(json.dumps(dict(schema='aether-desktop-payloads-v1',
+                    manifest_sha256=origin_pin, files=hashes)))
+                receipt_pin = pkg['digest'](receipt.read_bytes())
+                root = stage / str(extra_count)
+                pkg['stage'](manifest, origin_pin, receipt, receipt_pin, bundle, root)
+                small, identity = engine.visible_inputs(root, (origin_pin, receipt_pin))
+                self.assertEqual((len(small), small[:16]), (352, b'AEDSK003' + bytes(8)))
+                if extra_count != 3:
+                    with self.assertRaisesRegex(ValueError, 'missing from authenticated'):
+                        engine.visible_inputs(root, (origin_pin, receipt_pin), desktop_network=True)
+                    continue
+                full, actual_identity = engine.visible_inputs(root, (origin_pin, receipt_pin), desktop_network=True)
+                self.assertEqual((len(full), full[:16], actual_identity), (520, b'AEDSK005' + bytes(8), identity))
+                self.assertEqual(full[16:352], small[16:])
+                for i, role in enumerate(network):
+                    offset = 352 + i * 56
+                    self.assertEqual(full[offset:offset+8], role.encode().ljust(8, b'\0'))
+                    self.assertEqual(full[offset+16:offset+48], bytes.fromhex(hashes[role]))
+                    self.assertEqual(full[offset+48:offset+56], bytes(8))
+                data = root / 'stage/desktop/usr/libexec/aether/netcheck'
+                data.write_bytes(data.read_bytes() + b'changed')
+                with self.assertRaises(ValueError):
+                    engine.visible_inputs(root, (origin_pin, receipt_pin), desktop_network=True)
+
+
     def test_closed_profile_before_build(self):
         source = fixture.OfflineBase()
         self.addCleanup(source.doCleanups)

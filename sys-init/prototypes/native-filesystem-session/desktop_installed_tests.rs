@@ -237,7 +237,7 @@ fn visible_role_pages_seal_only_complete_matching_images() {
         }
     }
     let terminal = &include_bytes!(env!("AETHER_TEST_TERMINAL"))[..];
-    let images: [(Role, &[u8]); 7] = [
+    let images: &[(Role, &[u8])] = &[
         (Role::Manager, MANAGER),
         (Role::Module, MODULE),
         (Role::XServer, include_bytes!(env!("AETHER_TEST_XSERVER"))),
@@ -245,12 +245,18 @@ fn visible_role_pages_seal_only_complete_matching_images() {
         (Role::Display, include_bytes!(env!("AETHER_TEST_DISPLAY"))),
         (Role::Terminal, terminal),
         (Role::Terminal, terminal),
+        #[cfg(native_desktop_network)]
+        (Role::Driver, include_bytes!(env!("AETHER_TEST_NETDRV"))),
+        #[cfg(native_desktop_network)]
+        (Role::Protocol, include_bytes!(env!("AETHER_TEST_NETSTACK"))),
+        #[cfg(native_desktop_network)]
+        (Role::NetworkClient, include_bytes!(env!("AETHER_TEST_NETCHECK"))),
     ];
-    for (i, (role, bytes)) in images.into_iter().enumerate() {
+    for (i, &(role, bytes)) in images.iter().enumerate() {
         let mut kernel = Kernel::default();
         let mut next = 0;
         let result = stage_pages(Upload(&mut kernel), role, |number, offset, page| {
-            assert_eq!(number, (i + 1).min(6) as u64);
+            assert_eq!(number, (if i < 6 { i + 1 } else { i }) as u64);
             assert_eq!(offset as usize, next);
             let n = (bytes.len() - next).min(page.len());
             page[..n].copy_from_slice(&bytes[next..next + n]);

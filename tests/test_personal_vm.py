@@ -36,6 +36,47 @@ class PersonalVM(unittest.TestCase):
         self.state.write_bytes(app.vm.packed(self.record))
         self.args = SimpleNamespace(directory=self.home)
 
+    def test_network_requires_matching_kit_and_live_binary_before_claim(self):
+        import personal_vm_network as network
+        peer = self.root / 'peer'
+        peer.write_bytes(b'reviewed')
+        pin = app.vm.digest(peer)
+        self.args.private_peer_sha256 = pin
+        with patch.object(network, 'PEER', peer), patch.object(app.pool, 'media'), \
+                patch.object(app, 'spawn') as launch:
+            with self.assertRaises(ValueError):
+                app.reopen(self.args)
+            self.record['boot']['private_peer'] = pin
+            self.state.write_bytes(app.vm.packed(self.record))
+            self.args.private_peer_sha256 = None
+            with self.assertRaises(ValueError):
+                app.reopen(self.args)
+            network.verify_peer(self.record['boot'], pin)
+            peer.write_bytes(b'different')
+            self.args.private_peer_sha256 = pin
+            with self.assertRaises(ValueError):
+                app.reopen(self.args)
+            launch.assert_not_called()
+            self.assertTrue(self.state.exists())
+
+    def test_private_link_has_one_inherited_backend_and_strict_receipts(self):
+        import personal_vm_network as network
+        base = app.command(self.home)
+        command = network.connected(base, 9)
+        self.assertEqual(command[-4:-1], ['-netdev', 'socket,id=private,fd=9', '-device'])
+        self.assertNotIn('-nic', command)
+        self.assertIn('-nic', base)
+        for extra in [['-nic', 'user'], ['-netdev', 'user,id=x'], ['-device', 'virtio-net-pci']]:
+            with self.assertRaises(ValueError):
+                network.connected(base + extra, 9)
+        rows = [b'UDP PASS during TCP, 23 received, 21 sent',
+                b'TCP FIN acknowledged, 48 received, 24 sent, one loss recovered',
+                b'TCP PEER PASS']
+        network.validate_dialogue(rows)
+        for bad in [rows[1:], rows[:-1], rows + rows, rows + [b'extra']]:
+            with self.assertRaises(ValueError):
+                network.validate_dialogue(bad)
+
     def test_compiler_profile_is_separate_from_base_and_make(self):
         from personal_vm_kit import compiler_flags
         self.assertEqual(compiler_flags(b'AENFS014'), ())

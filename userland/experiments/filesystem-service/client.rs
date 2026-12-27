@@ -458,7 +458,7 @@ impl<T: Channel> Client<T> {
     pub fn visible_read(&mut self, role: u64, offset: u64, out: &mut [u8; MAX_READ]) -> Result<usize> {
         out.fill(0);
         self.active()?;
-        if !(1..=6).contains(&role) || offset >= 5 * 1024 * 1024 || offset % MAX_READ as u64 != 0 {
+        if !(1..=if cfg!(native_desktop_network) { 9 } else { 6 }).contains(&role) || offset >= 5 * 1024 * 1024 || offset % MAX_READ as u64 != 0 {
             return Err(Error::Invalid);
         }
         let mut request = self.request(20, role);

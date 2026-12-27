@@ -350,6 +350,8 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
+        if getattr(args, 'desktop_network', False) and name == 'filesystem_client':
+            cfg = [*cfg, 'native_desktop_network']
         if terminal and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -751,6 +753,7 @@ def main():
                         help='report installed record sizes and digests during base development verification')
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
     parser.add_argument('--interactive', action='store_true', help='use the approved interactive desktop lifecycle')
+    parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
@@ -782,6 +785,9 @@ def main():
             if (args.role != expected or args.host_tests or args.installed_settings or args.with_terminal
                     or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
+        if args.desktop_network and not (args.interactive and args.visible_roles
+                and args.role == 'development-cc' and not args.runtime_host_tests):
+            parser.error('--desktop-network requires the interactive visible compiler owner')
         if args.visible_roles and (not args.with_desktop or args.installed_settings):
             parser.error('--visible-roles requires --with-desktop without installed settings')
         if args.with_desktop and (not desktop_profile(args) or not args.with_terminal or args.serial_boot):

@@ -5,6 +5,10 @@
 #[cfg(all(fs_visible_roles, any(not(all(fs_development, fs_home_wire)), fs_installed_root,
     all(fs_development_make, not(all(fs_development_cc, fs_interactive))))))]
 compile_error!("visible roles require base or interactive compiler AF09 development");
+#[cfg(all(native_desktop_network, not(all(fs_visible_roles, fs_development_cc, fs_interactive))))]
+compile_error!("desktop network roles require visible interactive compiler development");
+#[cfg(fs_visible_roles)]
+const VISIBLE_ROLES: usize = if cfg!(native_desktop_network) { 9 } else { 6 };
 #[cfg(fs_visible_roles)]
 #[path = "visible-roles.rs"]
 mod visible_roles;
@@ -398,7 +402,7 @@ pub struct Owner<B: Backend, C: Clock> {
     identity: Option<Identity>,
     backend: Option<B>,
     #[cfg(fs_visible_roles)]
-    visible: Option<[Node; 6]>,
+    visible: Option<[Node; VISIBLE_ROLES]>,
     #[cfg(fs_package_bytecount)]
     package_root: Option<Node>,
     #[cfg(all(fs_package_hash, not(fs_package_query)))]
