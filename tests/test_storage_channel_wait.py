@@ -161,8 +161,9 @@ class StorageWait(unittest.TestCase):
         funcs=funcs.replace('channels[0..channelCount()]','&channels')
         early=block(source,'if (f.rax == 0x24004 and !channelWaitEnabled())')
         operation=block(source,'fn channelOperation(')
-        tail=operation[operation.index('    const selected = ownedChannel'):operation.index('    if (f.r10 != 0 or f.r8 != 0')]
-        tail=tail.replace('const end = selected.lookup(active, f.rdi).?;','const end = selected.lookup(active, f.rdi).?; _=end;')
+        tail=operation[operation.index('    const endpoint = @import("../../native_channel.zig").findEndpoint'):operation.index('    if (f.r10 != 0 or f.r8 != 0')]
+        tail=tail.replace('@import("../../native_channel.zig")','@import("channel")').replace('channels[0..channelCount()]','&channels')
+        tail=tail.replace('const end = endpoint.end;', '')
         funcs+='\n'+block(source,'fn result(')+'\nfn waitEntry(f:*const Frame) *const Frame { const s=&states[active];\n'+early+tail+'\n@panic("wait-only test");}\n'
 
         options=self.out/'options.zig';options.write_text('pub const native_service_channel_wait=true;pub const native_signal_suspend=false;')

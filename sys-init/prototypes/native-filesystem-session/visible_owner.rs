@@ -10,6 +10,8 @@ use owner_control::{Control, Deadline, Observation};
 #[cfg(test)]
 extern crate std;
 mod desktop_socket;
+#[cfg(any(test, native_command_faults))]
+mod command_fault;
 use desktop_socket::{GO_CLIENT, Socket, TERMINAL_A, TERMINAL_B, X_SERVER};
 
 // Private stdout sink for the closed, provider-free session. Consume only
@@ -250,6 +252,8 @@ pub struct Runtime<K> {
     module_eof: bool,
     module_unlinked: bool,
     output_at: usize,
+    #[cfg(native_command_faults)]
+    fault: (usize, command_fault::Fault),
 }
 fn source(i: usize) -> Source {
     Source {
@@ -304,6 +308,8 @@ impl<K: Control> Runtime<K> {
             module_eof: false,
             module_unlinked: false,
             output_at: 0,
+            #[cfg(native_command_faults)]
+            fault: (0, command_fault::Fault::new(0)),
         })
     }
     // The fault bridge only receives bounded counters and a slot, never a frame.
@@ -539,6 +545,18 @@ impl<K: Control> Runtime<K> {
         self.ready(MODULE)
     }
     fn stream(&mut self, i: usize, raw: &[u8; 32]) -> Result<[u8; 32]> {
+        // No output or request from the fixture may escape to the real peer.
+        #[cfg(native_command_faults)]
+        if i == GO_CLIENT && self.epoch == 1 {
+            check(self.socket.current(i, self.peers[i].generation))?;
+            let (case, peer) = &mut self.fault;
+            if peer.finished() {
+                *case += 1;
+                check(*case < command_fault::CASES)?;
+                *peer = command_fault::Fault::new(*case);
+            }
+            return peer.request(raw);
+        }
         let op = word(raw, 0);
         if i == GO_CLIENT && op == 2 {
             let n = word(raw, 12) as usize;
@@ -647,10 +665,19 @@ impl<K: Control> Runtime<K> {
         if code == 0 {
             return Ok(false);
         }
-        check(
-            (stopping && kind == 3 && code == 144)
-                || (kind == 1 && code == 1 && self.normal_exit(i)),
-        )?;
+        let accepted = (stopping && kind == 3 && code == 144)
+            || (kind == 1 && code == 1 && self.normal_exit(i));
+        #[cfg(native_command_faults)]
+        let accepted = if i == GO_CLIENT && self.epoch == 1 {
+            // Status is encoded as exit + 1. The last read can expire
+            // mid-frame. Only terminal process retirement can then close it.
+            let (case, peer) = &self.fault;
+            !stopping && kind == 1 && code == 2 && self.output_at == 0
+                && *case + 1 == command_fault::CASES && (peer.finished() || peer.stalled())
+        } else {
+            accepted
+        };
+        check(accepted)?;
         if i != SEAT {
             self.socket.retire(i);
         }
@@ -741,7 +768,15 @@ impl<K: Control> Runtime<K> {
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
-            progress |= self.poll(i, empty, work)?;
+            match self.poll(i, empty, work) {
+                #[cfg(native_command_faults)]
+                Err(-32 | -5) if i == GO_CLIENT && self.epoch == 1 && self.fault.1.stalled() => {
+                    // Require the terminal receipt now, never retry the frame.
+                    check(self.exited(i, false)?)?;
+                    progress = true;
+                }
+                result => progress |= result?,
+            }
             // Quit closes the display before the manager exits. Once its
             // clean exit is confirmed, retire the masters without waiting
             // for shell input. The serial owner reaps both slave sessions
@@ -839,6 +874,7 @@ mod scheduling {
         yields: usize,
         parks: usize,
         manager: Status,
+        command: Status,
     }
     impl af07_transport::Kernel for Client {
         fn transfer(&mut self, _: u64, bytes: &mut [u8], writing: bool) -> i64 {
@@ -867,6 +903,7 @@ mod scheduling {
         fn ctl(&mut self, op: u64, target: u64, arg: u64) -> Status {
             match op {
                 0x20001 if target == handle(MANAGER) => self.manager,
+                0x20001 if target == handle(GO_CLIENT) => self.command,
                 0x20001 => (0, 1, 0),
                 0x2a000 if arg == 1 => (0, 17, self.empty),
                 0x2a000 => (0, 17, 2),
@@ -919,15 +956,42 @@ mod scheduling {
             yields: 0,
             parks: 0,
             manager: (0, 1, 0),
+            command: (0, 1, 0),
         })
         .unwrap();
         owner.install(X_SERVER, [1, 2, 3, 4]);
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
     }
+    #[cfg(native_command_faults)]
+    #[test]
+    fn command_fault_requires_terminal_receipt_after_final_read() {
+        let mut owner = session();
+        owner.install(GO_CLIENT, [5, 6, 7, 8]);
+        owner.socket.admit(GO_CLIENT, 5).unwrap();
+        owner.kernel.command = (2, 1, 1);
+        assert_eq!(owner.exited(GO_CLIENT, false), Err(-5));
+        let mut stdout = [0; 32];
+        stdout[0] = 2;
+        stdout[4] = 1;
+        stdout[12] = 1;
+        stdout[16] = b'{';
+        assert!(owner.stream(GO_CLIENT, &stdout).is_err());
+        assert_eq!(owner.output_at, 0);
+        owner.fault = (4, command_fault::tests::pending_timeout());
+        for bad in [(1, 1, 1), (144, 1, 3), (75, 1, 1)] {
+            owner.kernel.command = bad;
+            assert_eq!(owner.exited(GO_CLIENT, false), Err(-5));
+            assert!(owner.socket.current(GO_CLIENT, 5));
+        }
+        owner.kernel.command = (2, 1, 1);
+        assert_eq!(owner.exited(GO_CLIENT, false), Ok(true));
+        assert!(!owner.socket.current(GO_CLIENT, 5));
+    }
     #[test]
     fn command_output_is_private_exact_and_complete() {
         let mut owner = session();
+        owner.epoch = 2;
         owner.install(GO_CLIENT, [5, 6, 7, 8]);
         owner.socket.admit(GO_CLIENT, 5).unwrap();
         let mut raw = [0; 32];

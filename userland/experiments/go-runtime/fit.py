@@ -132,7 +132,7 @@ def build(stage, receipt, command_profile=False, ordinary=False, bounded=False):
             shutil.copyfile(HERE / "installed" / origin, stage / target)
     if command_profile == "fvwmcommand":
         from fvwmcommand.target.port import assemble
-        assemble(stage, HERE)
+        assemble(stage, HERE, faults=receipt.get("command_faults", False))
     if command_profile == "terminal":
         (stage / "main.go").write_text(terminal_source((stage / "main.go").read_text()))
     if command_profile == "dual-terminal":

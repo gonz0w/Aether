@@ -26,12 +26,16 @@ def main():
     parser.add_argument('--desktop-entry', choices=('manager', 'module', 'joint'))
     parser.add_argument('--desktop-xserver', type=Path)
     parser.add_argument('--desktop-goclient', type=Path)
-    parser.add_argument('--stop-before-manager-greeting', action='store_true',
+    probes = parser.add_mutually_exclusive_group()
+    probes.add_argument('--command-faults', action='store_true')
+    probes.add_argument('--stop-before-manager-greeting', action='store_true',
                         help='probe visible startup recovery after X listens')
     parser.add_argument('--visible-root', type=Path)
     parser.add_argument('--package-pins', nargs=2)
     args = parser.parse_args()
     visible = args.visible_root is not None
+    if args.command_faults and not visible:
+        parser.error('command faults require the visible session')
     if args.stop_before_manager_greeting and not visible:
         parser.error('manager loss probe requires the visible session')
     if visible != bool(args.package_pins):
@@ -63,6 +67,8 @@ def main():
         selected += ('native_desktop_visible',)
     if args.stop_before_manager_greeting:
         selected += ('native_desktop_manager_loss',)
+    if args.command_faults:
+        selected += ('native_command_faults',)
     cfg = [item for flag in selected for item in ('--cfg', flag)]
     llvm = Path('/opt/homebrew/Cellar/llvm@21/21.1.8/bin')
     tools = {name: {'path': llvm / ('llvm-' + name)} for name in ('nm', 'readelf')}

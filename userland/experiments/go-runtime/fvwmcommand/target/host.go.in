@@ -7,8 +7,19 @@ var Input, Output, Wire []byte
 var Closed, Deny, Stall bool
 var Time int64
 var req, resp []byte
+var Fixture, EarlyTimeout bool
+var PID int64
+var StartupArgc = 4
+var FixtureWires [][]byte
+var FixtureCloses int
+
+const fixtureMode = `{"reply":{"version":1,"id":"readonly","status":"ok","result":{"read_only":true,"subscriptions":[]}}}` + "\n"
+const fixtureFiles = `{"reply":{"version":1,"id":"one","status":"ok","result":{"providers":[],"version":1,"query_only":false,"file_mutation":false,"provider_limit":8}}}` + "\n"
 
 func Call(op, a, b, c, d uintptr) int64 {
+	if op == 0x10027 && a|b|c|d == 0 {
+		return PID
+	}
 	if op != 0x2800f || a != 42 || b|c|d != 0 {
 		panic("wrong clock")
 	}
@@ -54,6 +65,28 @@ func RawWrite(p *byte, n int32) int32 {
 				panic("wrong fd")
 			}
 			Closed = false
+			if Fixture {
+				index := len(FixtureWires)
+				FixtureWires = append(FixtureWires, nil)
+				Deny, Stall = false, false
+				Input = []byte(fixtureMode + fixtureFiles)
+				if PID == 12 {
+					switch index {
+					case 0:
+						Deny, Input = true, nil
+					case 1:
+						Input = []byte(fixtureMode + `{"reply":{"version":1,"id":"other","status":"ok","result":{}}}` + "\n")
+					case 2:
+						Input = []byte(fixtureMode)
+					case 3:
+						Input = []byte(`{"reply":{"version":1,"id":"readonly","status":"ok","result":{"read_only":false}}}` + "\n")
+					case 4:
+						Input, Stall = []byte(fixtureMode), !EarlyTimeout
+					default:
+						panic("unexpected fixture invocation")
+					}
+				}
+			}
 			result = 55
 		case 4:
 			if string(data) != "/tmp/f" {
@@ -65,6 +98,10 @@ func RawWrite(p *byte, n int32) int32 {
 		case 6:
 			result = min(3, count)
 			Wire = append(Wire, data[:result]...)
+			if Fixture {
+				i := len(FixtureWires) - 1
+				FixtureWires[i] = append(FixtureWires[i], data[:result]...)
+			}
 		case 7:
 			result = min(7, count, len(Input))
 			copy(resp[16:], Input[:result])
@@ -77,6 +114,7 @@ func RawWrite(p *byte, n int32) int32 {
 				panic("double close")
 			}
 			Closed = true
+			if Fixture { FixtureCloses++ }
 		default:
 			panic("unknown operation")
 		}

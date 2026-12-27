@@ -49,7 +49,7 @@ def command(module):
             options + parser + run + once).replace('func ', '//go:nosplit\nfunc ')
 
 
-def assemble(stage, root):
+def assemble(stage, root, faults=False):
     base = (root / 'installed/client.go').read_text()
     # Share the checked 32-byte SK codec and authenticated startup validation.
     base = base[:base.index('//go:nosplit\nfunc send(')] + span(
@@ -59,6 +59,9 @@ def assemble(stage, root):
     base = base.replace('if writing {', 'if !withinDeadline() {return false}\n\t\tif writing {')
     shared = (HERE.parent / 'bounded/exchange.go').read_text().split('package main', 1)[1]
     adapter = (HERE / 'adapter.go').read_text().split('package main', 1)[1]
+    if faults:
+        entry = (HERE / 'faults.go.in').read_text().split('package main', 1)[1]
+        adapter = adapter[:adapter.index('//go:nosplit\nfunc main()')] + entry
     text = base + shared + adapter + command(stage / 'module')
     (stage / 'main.go').write_text(text)
 

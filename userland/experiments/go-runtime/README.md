@@ -499,3 +499,25 @@ profile and native acceptance are owned by #416.
 
 The [standalone module experiment](mfl/standalone/README.md) connects Go to the
 full FvwmMFL process and validates two manager-observed windows.
+
+### Native command fault fixture
+
+Use the same inputs as the [visible command](#installed-fvwmcommand-for-the-visible-session)
+and a fresh directory for the dedicated two-session fixture.
+
+```sh
+timeout 300 python3 -Bu "$tool" "$DESKTOP" "$sdk" --command-faults --output zig-out/faults/FvwmCommand
+```
+
+The receipt records `command_faults: true` and hashes the test entry point.
+The same startup checks authenticate slot 4 and its generation before the
+fixture selects the first PID (12). That process calls the generated CLI
+five times on the packed argv. Each call must return 1. The first four
+must finish before six seconds with no transport error. The last must
+take at least six and less than twelve seconds on the granted monotonic
+clock. Status 74, 75 or 76 indicates a failed assertion. The expected
+first process exit is 1. A new process runs the ordinary query in the
+second session and must exit 0.
+
+See [the paired supervisor](../../../docs/NATIVE-DESKTOP.md#command-fault-fixture)
+for the private receipt, stream controls and teardown checks.

@@ -1167,3 +1167,52 @@ Quit check, verify serial status, PID and local state again, and exit 0.
 Require 14 graphical and six host reclaims, four collected descendants
 and clean export from the same boot. This does not cover restart after
 failure or an unbounded interactive session.
+
+### Command fault fixture
+
+Build the [test command](../userland/experiments/go-runtime/README.md#native-command-fault-fixture)
+in a fresh directory. Keep the visible manifest and all other payloads fixed.
+Create a private receipt from the ordinary one in the Aether root.
+
+```sh
+python3 - <<'PYTHON'
+import hashlib, json
+from pathlib import Path
+stage = Path("zig-out/faults")
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+base = Path("pkg-mgr/fixtures/desktop-development/installed-visible.json")
+assert digest(base) == "bd26795d63254d960ad1cb2f4ea73d9b7fce88c7bca9b746cf850fe7e0fc9ae1"
+receipt = json.loads(base.read_bytes())
+command = json.loads((stage / "FvwmCommand.json").read_bytes())
+assert command["command_faults"] and command["sha256"] == digest(stage / "FvwmCommand")
+receipt["files"]["installed/FvwmCommand"] = command["sha256"]
+out = stage / "payloads.json"
+with out.open("x") as f:
+    f.write(json.dumps(receipt, sort_keys=True, indent=2) + "\n")
+print(digest(out))
+PYTHON
+```
+
+Use that receipt and digest throughout bundle, stage, role, seed and cold
+builds. Add `--command-faults` to the visible
+`sys-init/scripts/measure-desktop-owner.py` invocation. The manager loss
+profile is mutually exclusive. The regular package pin excludes the
+fixture. Run `sys-init/scripts/check-desktop-program.py` with the
+visible root and both trial pins to exercise the peer controls.
+
+The first authenticated slot 4 stream goes to a private scripted responder.
+It denies connection to /tmp/f, changes the files reply ID, closes before a
+reply, refuses read-only admission and finally withholds the files reply.
+Each new socket requires the previous close and uses a distinct handle.
+Check the full request, including padding. Reject stdout, stale handles
+and unexpected requests. After the full final query and EAGAIN, expiration
+can interrupt a frame. Require the expected terminal receipt and reclaim
+both channels even when it is unsafe to send a final close.
+
+For a separately reviewed offline 1500/180 seed and cold pair, require
+slot 4 normal exits 1 then 0, each before FVWM Quit. Verify all seven
+desktop reclaims and both graphical shells per session, serial recovery,
+same-disk export and stopped guests. The second command must use the real
+FvwmMFL and match all 278 output bytes. The injected failures exercise the
+client and supervisor. Fault handling inside FvwmMFL remains separate.
