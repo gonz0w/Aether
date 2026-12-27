@@ -84,8 +84,8 @@ def check(record, work, proc, tools, deadline=None):
         ("completion-count", "staged != expected as u64", "false", "malformed_success_or_error_never_publishes_progress", "MUTATION_REPLY_VALIDATION"),
         ("committed-zero-txg", "if state == 1 {", "if state == 1 && txg != 0 {", "write_error_progress_matrix_is_preserved_after_drop", "MUTATION_EXACT_OUTCOME"),
         ("error-retirement", "self.shutdown();", "let _ = ();", "write_error_progress_matrix_is_preserved_after_drop", "MUTATION_CLOSE_RECEIPT"),
-        ("rename-order", "first.iter().chain(second)", "second.iter().chain(first)", "rename_uses_contiguous_510_byte_body_without_internal_padding", "MUTATION_RENAME_CONTIGUOUS"),
-        ("write-authority", "binding.rights & 4 == 0", "false", "local_input_and_rights_errors_are_not_sent_and_keep_client_live", "MUTATION_LOCAL_PREFLIGHT"),
+        ("rename-order", "&[first, second]", "&[second, first]", "rename_uses_contiguous_510_byte_body_without_internal_padding", "MUTATION_RENAME_CONTIGUOUS"),
+        ("write-authority", "binding.rights & 4 == 0\n            || bytes.is_empty()", "bytes.is_empty()", "local_input_and_rights_errors_are_not_sent_and_keep_client_live", "MUTATION_LOCAL_PREFLIGHT"),
         ("namespace-errno", "(!namespace || code >= -4095)", "(!namespace || code >= -i64::from(i32::MAX))", "namespace_error_progress_requires_exact_errno_and_zero_staged", "MUTATION_NAMESPACE_SHAPE"),
     ]
     record["mutation_controls"] = []
