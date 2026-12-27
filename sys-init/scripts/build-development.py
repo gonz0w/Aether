@@ -87,6 +87,8 @@ def main():
     parser.add_argument('--base', type=Path, required=True, help='directory with sdk, runtime and support')
     selection = parser.add_mutually_exclusive_group()
     parser.add_argument('--with-terminal', action='store_true', help='enable framed terminal input and foreground commands')
+    parser.add_argument('--installed-identity', action='store_true',
+                        help='report installed bytecount and wc record sizes and digests on verification')
     selection.add_argument('--services', type=Path, metavar='PLAN',
                            help='bind the serial service plan to the base image')
     selection.add_argument('--engine-restart', action='store_true',
@@ -105,6 +107,9 @@ def main():
     source_set.add_argument('--with-puff', action='store_true',
                             help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
+    if args.installed_identity and (args.with_terminal or args.services or args.engine_restart or args.engine_loss
+                                    or args.with_make or args.with_cc or args.with_package_disk or args.with_make_choices):
+        parser.error('--installed-identity requires the base development image')
     review_args = (args.signatures, args.gpg, args.gpgv)
     if args.candidate_inputs:
         if not (args.with_cc and args.with_terminal and all(review_args)):
@@ -197,6 +202,8 @@ def main():
             '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
         tools_fit = ('--pair-fit', work / 'pair-fit')
     make_args = ('--engine-loss',) if args.engine_loss else ('--engine-restart',) if args.engine_restart else ()
+    if args.installed_identity:
+        make_args += ('--installed-identity',)
     if args.with_terminal:
         make_args += ('--with-terminal',)
     if embedded:

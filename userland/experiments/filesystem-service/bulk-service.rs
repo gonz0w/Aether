@@ -70,7 +70,7 @@ fn data_request<B: Backend, C: Clock>(
         .ok_or(Error::Stale)?;
     let mut reply = message(binding.epoch, 0);
     if word(raw, 1) == 2 {
-        body.fill(0);
+        // Owner::read clears the entire reply before checking the handle.
         let count = owner.read(
             binding.peer,
             binding.attachment.session,

@@ -1072,3 +1072,370 @@ fn whole_boot_rejects_balanced_loss_and_unrepresentable_totals() {
         }
     }
 }
+
+// Synthetic inputs from separate queue and backend observation points.
+// Cap one boot just beyond a complete ring wrap. No native limit changes.
+const HOST_LIMIT: u64 = 65537;
+
+#[derive(Clone, Copy, Debug)]
+struct Binding {
+    key: Key,
+    handoff: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pop {
+    key: Key,
+    slot: u8,
+    queue: u16,
+    ordinal: u64,
+    available: u16,
+    opcode: u32,
+    bytes: u32,
+    retry: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Completion {
+    key: Key,
+    slot: u8,
+    queue: u16,
+    ordinal: u64,
+    result: i32,
+    status: u8,
+    head: u32,
+    length: u32,
+    entry_written: bool,
+    index_written: bool,
+    used: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Boundary {
+    available_advances: u64,
+    used_advances: u64,
+    available: u16,
+    used: u16,
+    exported: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Host {
+    Start(Binding),
+    Decode(Pop),
+    Publish(Completion),
+    Drain(Boundary),
+    Stop(bool),
+}
+
+// Consume exactly one session boot. Invalid input permanently ends this
+// attempt. No partial counts or restart within the stream.
+fn observe(key: Key, mut events: impl Iterator<Item = Host>) -> Option<BootEvidence> {
+    use Host::*;
+    let Start(binding) = events.next()? else {
+        return None;
+    };
+    if binding.key != key || !binding.handoff {
+        return None;
+    }
+    let mut submitted = [0u64; 3];
+    let mut completed = [0u64; 3];
+    let mut position = 0u64;
+    loop {
+        let pop = match events.next()? {
+            Drain(end) => {
+                if position == 0
+                    || !end.exported
+                    || end.available_advances != position
+                    || end.used_advances != position
+                    || end.available != position as u16
+                    || end.used != position as u16
+                    || submitted != completed
+                    || !matches!(events.next(), Some(Stop(true)))
+                    || events.next().is_some()
+                {
+                    return None;
+                }
+                return Some(BootEvidence {
+                    key,
+                    start: 0,
+                    end: position,
+                    counts: completed,
+                    complete: true,
+                });
+            }
+            Decode(pop) => pop,
+            _ => return None,
+        };
+        // This bound also protects every per-kind counter from overflow.
+        if position >= HOST_LIMIT {
+            return None;
+        }
+        position += 1;
+        if pop.key != key
+            || pop.slot != 5
+            || pop.queue != 0
+            || pop.retry
+            || pop.ordinal != position
+            || pop.available != position as u16
+        {
+            return None;
+        }
+        let (kind, length) = match (pop.opcode, pop.bytes) {
+            (0, 512) => (0, 513),
+            (1, 512) => (1, 1),
+            (4, 0) => (2, 1),
+            _ => return None,
+        };
+        submitted[kind] += 1;
+        let Publish(done) = events.next()? else {
+            return None;
+        };
+        if done.key != key
+            || done.slot != 5
+            || done.queue != 0
+            || done.ordinal != position
+            || done.result != 0
+            || done.status != 0
+            || done.head != 0
+            || done.length != length
+            || !done.entry_written
+            || !done.index_written
+            || done.used != position as u16
+        {
+            return None;
+        }
+        completed[kind] += 1;
+    }
+}
+
+fn host_stream(
+    key: Key,
+    ops: impl Iterator<Item = Kind>,
+    advances: u64,
+) -> impl Iterator<Item = Host> {
+    use Host::*;
+    let pairs = ops.enumerate().flat_map(move |(i, kind)| {
+        let ordinal = i as u64 + 1;
+        let (opcode, bytes, length) = match kind {
+            Kind::Read => (0, 512, 513),
+            Kind::Write => (1, 512, 1),
+            Kind::Flush => (4, 0, 1),
+        };
+        [
+            Decode(Pop {
+                key,
+                slot: 5,
+                queue: 0,
+                ordinal,
+                available: ordinal as u16,
+                opcode,
+                bytes,
+                retry: false,
+            }),
+            Publish(Completion {
+                key,
+                slot: 5,
+                queue: 0,
+                ordinal,
+                result: 0,
+                status: 0,
+                head: 0,
+                length,
+                entry_written: true,
+                index_written: true,
+                used: ordinal as u16,
+            }),
+        ]
+    });
+    std::iter::once(Start(Binding { key, handoff: true }))
+        .chain(pairs)
+        .chain([
+            Drain(Boundary {
+                available_advances: advances,
+                used_advances: advances,
+                available: advances as u16,
+                used: advances as u16,
+                exported: true,
+            }),
+            Stop(true),
+        ])
+}
+
+#[test]
+fn host_queue_matches_four_boot_reports() {
+    for (profile, size) in PROFILES {
+        let (mut boots, bytes) = boot_fixture(profile, size);
+        let chunks = size.div_ceil(4096);
+        for boot in &mut boots {
+            let key = boot.key;
+            let (reads, writes, flushes) = match key.boot {
+                1 => (12, 3, 1),
+                2 => (21, 6, 2),
+                3 => (5, (chunks + 2) * 16, chunks + 2),
+                4 => (5 + chunks * 8, 0, 0),
+                _ => unreachable!(),
+            };
+            let ops = std::iter::repeat_n(Kind::Read, reads as usize)
+                .chain(std::iter::repeat_n(Kind::Write, writes as usize))
+                .chain(std::iter::repeat_n(Kind::Flush, flushes as usize))
+                .chain((key.boot >= 3).then_some(Kind::Write));
+            let witness = observe(key, host_stream(key, ops, boot.end)).unwrap();
+            assert_eq!(witness.counts, boot.counts);
+            *boot = witness;
+        }
+        assert!(whole_boot(profile, &boots, &bytes).is_some());
+        // A valid host stream with equal work but the wrong operation mix.
+        let wrong = std::iter::repeat_n(Kind::Read, boots[2].end as usize);
+        boots[2] = observe(boots[2].key, host_stream(boots[2].key, wrong, boots[2].end)).unwrap();
+        assert!(whole_boot(profile, &boots, &bytes).is_none());
+    }
+}
+
+#[test]
+fn host_queue_requires_wide_continuity() {
+    for (profile, size) in PROFILES {
+        let key = boot_fixture(profile, size).0[2].key;
+        let reads = |n| std::iter::repeat_n(Kind::Read, n);
+        let full = observe(key, host_stream(key, reads(65537), 65537)).unwrap();
+        assert_eq!(full.counts, [65537, 0, 0]);
+        // The one remaining pair and both final ring indices still agree.
+        assert!(observe(key, host_stream(key, reads(1), 65537)).is_none());
+        // Retain the first and last pairs but lose everything between.
+        let gap = host_stream(key, reads(65537), 65537)
+            .enumerate()
+            .filter_map(|(i, event)| (!(3..131071).contains(&i)).then_some(event));
+        assert!(observe(key, gap).is_none());
+        assert!(observe(key, host_stream(key, reads(65538), 65538)).is_none());
+        assert!(observe(key, host_stream(key, reads(0), 0)).is_none());
+    }
+}
+
+#[test]
+fn host_queue_rejects_bad_transitions_and_shutdown() {
+    use Host::*;
+    for (profile, size) in PROFILES {
+        let key = boot_fixture(profile, size).0[2].key;
+        for kind in [Kind::Read, Kind::Write, Kind::Flush] {
+            let events: Vec<_> = host_stream(key, [kind].into_iter(), 1).collect();
+            let bad = |v: &[Host]| assert!(observe(key, v.iter().copied()).is_none(), "{v:?}");
+            assert!(observe(key, events.iter().copied()).is_some());
+            for i in 0..events.len() {
+                let mut missing = events.clone();
+                missing.remove(i);
+                bad(&missing);
+                let mut repeated = events.clone();
+                repeated.insert(i, events[i]);
+                bad(&repeated);
+            }
+            let [
+                Start(mut binding),
+                Decode(mut pop),
+                Publish(done),
+                Drain(end),
+                Stop(_),
+            ] = events[..]
+            else {
+                unreachable!()
+            };
+            let mut changed = events.clone();
+            let mut replace = |i, event| {
+                changed[i] = event;
+                bad(&changed);
+                changed[i] = events[i];
+            };
+            replace(
+                0,
+                Start(Binding {
+                    key: Key { boot: 4, ..key },
+                    ..binding
+                }),
+            );
+            binding.handoff = false;
+            replace(0, Start(binding));
+            for wrong in [
+                Pop { slot: 6, ..pop },
+                Pop { queue: 1, ..pop },
+                Pop {
+                    key: Key {
+                        generation: key.generation + 1,
+                        ..key
+                    },
+                    ..pop
+                },
+                Pop {
+                    available: 0,
+                    ..pop
+                },
+                Pop {
+                    ordinal: 65537,
+                    ..pop
+                },
+                Pop { opcode: 5, ..pop },
+                Pop { bytes: 1024, ..pop },
+                Pop { retry: true, ..pop },
+            ] {
+                replace(1, Decode(wrong));
+            }
+            for wrong in [
+                Completion {
+                    key: Key { boot: 4, ..key },
+                    ..done
+                },
+                Completion { slot: 6, ..done },
+                Completion { queue: 1, ..done },
+                Completion { result: -1, ..done },
+                Completion { status: 1, ..done },
+                Completion { head: 1, ..done },
+                Completion { length: 0, ..done },
+                Completion {
+                    entry_written: false,
+                    ..done
+                },
+                Completion {
+                    index_written: false,
+                    ..done
+                },
+                Completion { used: 0, ..done },
+                Completion {
+                    ordinal: 65537,
+                    ..done
+                },
+            ] {
+                replace(2, Publish(wrong));
+            }
+            for wrong in [
+                Boundary {
+                    available: 2,
+                    ..end
+                },
+                Boundary { used: 2, ..end },
+                Boundary {
+                    available_advances: 65537,
+                    ..end
+                },
+                Boundary {
+                    used_advances: 65537,
+                    ..end
+                },
+                Boundary {
+                    exported: false,
+                    ..end
+                },
+            ] {
+                replace(3, Drain(wrong));
+            }
+            replace(4, Stop(false));
+            pop.ordinal += 1;
+            pop.available += 1;
+            bad(&[
+                events[0],
+                events[1],
+                events[2],
+                events[3],
+                Decode(pop),
+                events[4],
+            ]);
+        }
+    }
+}
