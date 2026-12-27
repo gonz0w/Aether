@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -92,6 +93,8 @@ FIRST = (
     *CHECK_PACKAGES,
 )
 GREP = b'/pkg/grep \'GENERATE_STDIO_H_FALSE"]=""\''
+AFTER_IMPORT = FIRST.index(b'pkg import; print "IMPORT $?"\r') + 1
+IDENTITY_FIRST = (*FIRST[:AFTER_IMPORT], b'pkg verify; print "PREVERIFY $?"\r', *FIRST[AFTER_IMPORT:])
 TOOLS = (
     b'pkg verify toybox-dev; print "TV $?"\r',
     b'pkg list toybox-dev; print "TL $?"\r',
@@ -1655,9 +1658,45 @@ def check_combined_failure(raw, transport):
     return observed
 
 
-def package_timing(raw, inputs, stages, times, elapsed):
+def identity_lines(image, report, pins):
+    """Read the two installed identities from a separately pinned base envelope."""
+    iso, envelope, owner, reference = pins
+    require(report['iso_sha256'] == iso and report['envelope_sha256'] == envelope
+            and all(re.fullmatch('[0-9a-f]{64}', pin) for pin in pins), 'wrong identity image')
+    with boot.regular(image / 'envelope.bin').open('rb') as stream:
+        raw = stream.read(16 * 1024 * 1024 + 1)
+    require(64 <= len(raw) <= 16 * 1024 * 1024 and hashlib.sha256(raw).hexdigest() == envelope,
+            'wrong identity envelope')
+    magic, engine, nested, size = struct.unpack_from('<8sIII', raw)
+    start = 64 + engine
+    end = start + nested
+    require(magic == b'AENFS014' and nested >= 192 and end + size == len(raw),
+            'expected base development envelope')
+    tag, shell, copy, helper, code = struct.unpack_from('<8sIIII', raw, start)
+    require(tag == b'AENMX012' and shell == copy == helper and 192 + shell * 3 + code == nested,
+            'wrong nested identity layout')
+    program, data = raw[end - code:end], raw[end:]
+    require(hashlib.sha256(program).hexdigest() == owner and hashlib.sha256(data).hexdigest() == reference
+            and bytes.fromhex(reference) in program, 'wrong identity inputs')
+    rows = development_bundle.development_rows(data, False)
+    lines = {}
+    offset = 0
+    for fields, (label, name) in zip(rows[:2], VERIFY_NAMES.items(), strict=True):
+        offset += development_bundle.HEADER.size
+        length = sum(fields[1:])
+        digest = hashlib.sha256(data[offset:offset + length]).hexdigest()
+        lines[label] = name + f' bytes={length} sha256={digest}'.encode()
+        offset += length
+    return lines
+
+
+VERIFY_NAMES = {b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14'}
+
+
+def package_timing(raw, inputs, stages, times, elapsed, *, identities=None):
     """Measure successful base-package commands and the final stop interval."""
-    require(inputs in (FIRST, INSTALL, COLD) and len(inputs) == len(stages) == len(times),
+    first = IDENTITY_FIRST if identities is not None else FIRST
+    require(inputs in (first, INSTALL, COLD) and len(inputs) == len(stages) == len(times),
             'incomplete package timing')
     prompts = [m.start() for m in re.finditer(re.escape(PROMPT), raw)]
     require(prompts == [stage['prompt_offset'] for stage in stages], 'ambiguous package prompts')
@@ -1666,10 +1705,19 @@ def package_timing(raw, inputs, stages, times, elapsed):
         require(math.isfinite(stamp) and stamp >= previous, 'invalid package timing')
         previous = stamp
 
-    listing = b'bytecount 0.1\nwc 0.8.14' + (b'' if inputs == FIRST else b'\ntoybox-dev 0.8.14')
-    expected = {b'LIST': listing, b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14',
+    listing = b'bytecount 0.1\nwc 0.8.14' + (b'' if inputs == first else b'\ntoybox-dev 0.8.14')
+    expected = {b'LIST': listing, **(identities or VERIFY_NAMES),
                 b'SOURCES': b'2', b'LINES': b'2', b'EMPTY': b'0'}
-    if inputs == FIRST:
+    if identities is not None:
+        if inputs == first:
+            expected[b'PREVERIFY'] = identities[b'VERIFY']
+        text = raw.replace(b'\r', b'')
+        outputs = re.findall(rb'(?m)^verified (?:bytecount|wc)\b.*$', text)
+        statuses = re.findall(rb'(?m)^(?:PREVERIFY|VERIFY|WCVERIFY)\b.*$', text)
+        labels = ([b'PREVERIFY'] if inputs == first else []) + list(VERIFY_NAMES)
+        require(outputs == [expected[label] for label in labels]
+                and statuses == [label + b' 0' for label in labels], 'unexpected installed identity')
+    if inputs == first:
         expected.update({b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14'})
     durations = {}
     for index, (command, stage) in enumerate(zip(inputs, stages)):
@@ -1710,7 +1758,7 @@ def bytecount_seconds(raw, inputs, stages, times):
     return durations
 
 
-def check(raw, mode, transport, make_choice=None, *, role='development'):
+def check(raw, mode, transport, make_choice=None, *, role='development', identities=None):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
@@ -1753,8 +1801,9 @@ def check(raw, mode, transport, make_choice=None, *, role='development'):
     for line in (b'FILES a.c z.c', b'BEGIN\na.c\nz.c\nEND 0'):
         require(text.count(b'\n' + line + b'\n') == 1, f'wrong source list {line!r}')
     listing = b'bytecount 0.1\nwc 0.8.14\n' + (b'' if first else b'toybox-dev 0.8.14\n')
-    for line in expected + [b'verified bytecount 0.1', b'VERIFY 0',
-                            b'verified wc 0.8.14', b'WCVERIFY 0',
+    verified = identities or VERIFY_NAMES
+    for line in expected + [verified[b'VERIFY'], b'VERIFY 0',
+                            verified[b'WCVERIFY'], b'WCVERIFY 0',
                             listing + b'LIST 0']:
         require(b'\n' + line + b'\n' in text, f'missing output {line!r}')
     # Kernel child exit and reclamation records share the UART with Zsh.
@@ -2216,6 +2265,14 @@ def run_selected(args, image, report, configured, role):
     inputs = {**CC_INPUTS, **RECIPE_INPUTS, **TRUNCATE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
               'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
+    pins = getattr(args, 'installed_identity', None)
+    identities = None
+    if pins is not None:
+        require(role == 'development' and configured is None and mode in ('first', 'install', 'cold'),
+                'installed identities require unconfigured base package checks')
+        identities = identity_lines(image, report, pins)
+        if mode == 'first':
+            inputs = IDENTITY_FIRST
     if mode in RECOVERY and mode != 'recovery-damage':
         inputs = recovery_workload.inputs(mode, quoted_source, READ_CLOCK)
         require(sum(map(len, inputs)) < 1900, 'recovery script exceeds input limit')
@@ -2259,9 +2316,9 @@ def run_selected(args, image, report, configured, role):
                     development_bundle.validate_puff_sources(stream.read())
         iso = boot.checked(image / 'image/aether.iso', report['iso_sha256'])
         fw = ROOT / '.deps/firmware'
-        pins = boot.read_json(ROOT / 'boot/dependencies.json')['firmware']
-        code = boot.checked(fw / 'code.fd', pins['code']['unpacked_sha256'])
-        template = boot.checked(fw / 'vars.fd', pins['vars']['unpacked_sha256'])
+        firmware = boot.read_json(ROOT / 'boot/dependencies.json')['firmware']
+        code = boot.checked(fw / 'code.fd', firmware['code']['unpacked_sha256'])
+        template = boot.checked(fw / 'vars.fd', firmware['vars']['unpacked_sha256'])
         qemu = boot.regular(args.qemu.resolve(strict=True))
         version = subprocess.check_output([qemu, '--version'], timeout=5)
         require(version.split()[3] == boot.read_json(ROOT / 'boot/dependencies.json')['qemu'].encode(),
@@ -2283,6 +2340,7 @@ def run_selected(args, image, report, configured, role):
             before = {'sha256': boot.digest(disk)}
         else:
             previous = boot.read_json(state)
+            require(previous.get('installed_identity') == pins, 'installed identity selection changed')
             if mode == 'recovery-cold':
                 require(previous.get('mode') == 'recovery-install'
                         and previous.get('observed', {}).get('make') == 'installed'
@@ -2355,6 +2413,8 @@ def run_selected(args, image, report, configured, role):
                                         sha256=previous['after'])
         if make_pins is not None:
             result['make_choice'] = choice
+        if pins is not None:
+            result['installed_identity'] = pins
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
@@ -2414,10 +2474,11 @@ def run_selected(args, image, report, configured, role):
             record_restart(stage, raw, transport, result, disk, identity)
             variables.unlink()
             return result
-        observed = check(raw, mode, transport, choice)
+        observed = check(raw, mode, transport, choice, identities=identities)
         if prompt_times is not None:
             result['package_prompt_seconds'] = package_timing(
-                raw, inputs, transport['input_stages'], prompt_times, transport['elapsed_seconds'])
+                raw, inputs, transport['input_stages'], prompt_times, transport['elapsed_seconds'],
+                identities=identities)
             result['bytecount_prompt_seconds'] = bytecount_seconds(
                 raw, inputs, transport['input_stages'], prompt_times)
         if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES, *LOCAL_STAGES):
@@ -2440,6 +2501,8 @@ if __name__ == '__main__':
                         help='private sibling seed and independently retained export digest')
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
+    parser.add_argument('--installed-identity', nargs=4, metavar=('ISO', 'ENVELOPE', 'OWNER', 'REFERENCE'),
+                        help='independent SHA-256 pins for instrumented base package checks')
     selected = parser.add_mutually_exclusive_group()
     parser.add_argument('--with-terminal', action='store_true', help='require the framed development terminal image')
     selected.add_argument('--with-cc', action='store_true', help='require an AENFS018 development image')

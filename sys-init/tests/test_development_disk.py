@@ -71,6 +71,30 @@ class DevelopmentDisk(unittest.TestCase):
                 selected = [call.args[0][2].name for call in calls.call_args_list if flag in call.args[0]]
                 self.assertEqual(selected, ['build-r1-zsh-owner.py'] if enabled else [])
 
+    def test_pinned_identity_reader(self):
+        first, second = frame(b'AEDEV001', 1286), frame(b'AEDEVWC1', 666)
+        data = first + second + frame(b'AEDEVGC1', 18652)
+        code = b'owner' + hashlib.sha256(data).digest()
+        members = {'zsh.elf': b'z', 'helper.elf': b'z', 'owner.bin': code, 'boot-data.bin': data}
+        raw = image.pack_envelope('development', b'e', members, None)
+        pins = [hashlib.sha256(value).hexdigest() for value in (b'iso', raw, code, data)]
+        report = dict(iso_sha256=pins[0], envelope_sha256=pins[1])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root / 'envelope.bin'
+            path.write_bytes(raw)
+            lines = runner.identity_lines(root, report, pins)
+            for key, row in ((b'VERIFY', first), (b'WCVERIFY', second)):
+                body = row[64:]
+                suffix = f' bytes={len(body)} sha256={hashlib.sha256(body).hexdigest()}'
+                self.assertTrue(lines[key].endswith(suffix.encode()))
+            for i in range(4):
+                with self.assertRaises(ValueError):
+                    runner.identity_lines(root, report, pins[:i] + ['0' * 64] + pins[i + 1:])
+            path.write_bytes(raw[:-1])
+            with self.assertRaises(ValueError):
+                runner.identity_lines(root, report, pins)
+
     def test_three_rows_in_separate_envelope(self):
         three = frame(b'AEDEV001', 1286) + frame(b'AEDEVWC1', 666) + frame(b'AEDEVGC1', 18652)
         four = three + frame(b'AEDEVMA1', 35151)
