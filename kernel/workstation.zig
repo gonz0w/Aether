@@ -40,6 +40,25 @@ const baseline = .{
     .cc_pages = 120,
     .runner_pages = 76,
 };
+// Reserve the first five application domains for services. Desktop domain
+// six belongs to the supervisor. Only the graphics pool supplies these pairs.
+// Placement never grants a handle or proves that a domain is live.
+const Pair = struct {
+    master: usize,
+    shell: usize,
+    first_channel: usize,
+
+    fn place(index: usize, capacity: Resources) !Pair {
+        if (index >= target.terminals or index >= capacity.ptys) return error.PtyCapacity;
+        const master = roles.owner_slot + 1 + 2 * index;
+        const shell = master + 1;
+        const first = (roles.ordinal(master) - 1) * 2;
+        if (roles.ordinal(shell) > capacity.processes or first + 4 > capacity.channels)
+            return error.InsufficientResources;
+        return .{ .master = master, .shell = shell, .first_channel = first };
+    }
+};
+
 const Kind = enum { terminal, editor, build };
 
 const Resources = struct {
@@ -104,6 +123,7 @@ fn demand(kind: Kind) Resources {
 const Budget = struct {
     capacity: Resources,
     used: Resources = services,
+    pairs: [target.terminals]?Pair = @splat(null),
     builds: usize = 0,
     editors: usize = 0,
 
@@ -136,6 +156,7 @@ const Budget = struct {
         const next = self.used.plus(demand(kind));
         if (next.ptys > self.capacity.ptys) return error.PtyCapacity;
         if (!next.fits(self.capacity)) return error.InsufficientResources;
+        if (kind == .terminal) self.pairs[self.used.ptys] = try Pair.place(self.used.ptys, self.capacity);
         self.used = next;
         if (kind == .build) self.builds += 1;
         if (kind == .editor) self.editors += 1;
@@ -192,6 +213,7 @@ pub fn main(init: std.process.Init) !void {
             .workers_per_process = roles.threadLimit(plan.graphics.processes),
             .display_bytes_in_services = display_bytes,
         },
+        .terminal_pairs = budget.pairs,
         .application_pool_pages = plan.graphics.total,
         .services = services,
         .per_terminal = demand(.terminal),
@@ -280,4 +302,89 @@ test "target includes measured images, stack and TLS space and storage margin" {
     const before = budget;
     try std.testing.expectError(error.InsufficientResources, budget.fill());
     try std.testing.expectEqualDeep(before, budget);
+}
+
+test "a short domain or channel table cannot publish a partial terminal pair" {
+    const plan = try workstationPlan();
+    const full = try Budget.init(&plan.graphics);
+    for ([_]bool{ false, true }) |short_domains| {
+        var budget = full;
+        if (short_domains) budget.capacity.processes = 36 else budget.capacity.channels = 73;
+        for (0..15) |_| try budget.admit(.terminal);
+        const before = budget;
+        try std.testing.expectError(error.InsufficientResources, budget.admit(.terminal));
+        try std.testing.expectEqualDeep(before, budget);
+    }
+}
+
+test "sixteen terminal pairs have private backing and channels outside serial recovery" {
+    const Channel = @import("native_channel.zig").Channel;
+    const Frames = @import("arch/x86_64/desktop_frames.zig").Frames;
+    const plan = try workstationPlan();
+    var budget = try Budget.init(&plan.graphics);
+    try budget.fill();
+    const pool = &plan.graphics;
+    // Bind just the observed startup demand in a compact host ledger.
+    const pages = target.terminals * (baseline.terminal_pages + baseline.zsh_pages);
+    const allocator = std.testing.allocator;
+    const leaves = try allocator.alloc(u64, std.mem.alignForward(usize, pages, 512) * pool.processes);
+    defer allocator.free(leaves);
+    @memset(leaves, 0);
+    var refs: [pages]u16 = @splat(0);
+    var unused: [pages]u32 = undefined;
+    var frames: Frames = .{};
+    frames.init(pages, &unused, &refs, leaves);
+    var channels: [roles.channel_count]Channel = @splat(.{});
+    for (&channels, 0..) |*ch, i| ch.identity = i;
+    const owner = roles.owner_slot;
+    for (budget.pairs) |entry| {
+        const pair = entry.?;
+        for ([_]usize{ pair.master, pair.shell }, 0..) |domain, side| {
+            const count: usize = if (side == 0) baseline.terminal_pages else baseline.zsh_pages;
+            for (0..count) |i| {
+                frames.claim(pool, domain, i);
+                const physical = frames.frame(domain, i);
+                try std.testing.expect(physical < plan.serial.physical or physical >= plan.serial.physical + plan.serial.bytes);
+                try std.testing.expectEqual(1, frames.count(pool, domain, i));
+            }
+            const first = pair.first_channel + 2 * side;
+            for (channels[first..][0..2], 0..) |*ch, end| {
+                try std.testing.expect(ch.createSession(owner) > 0);
+                try std.testing.expect(ch.transfer(owner, ch.cap(1 - end), domain));
+                try std.testing.expectEqual(0, ch.stream.push(@intCast(domain)));
+            }
+        }
+    }
+    try std.testing.expectEqual(0, frames.free);
+    // Retire one session with pending bytes. Siblings retain their own
+    // endpoints, data and pages. A reused domain cannot use the old cap.
+    for (budget.pairs) |entry| {
+        const pair = entry.?;
+        for ([_]usize{ pair.master, pair.shell }, 0..) |domain, side| {
+            const first = pair.first_channel + 2 * side;
+            for (channels[first..][0..2], 0..) |*ch, end| {
+                const old = ch.cap(1 - end);
+                try std.testing.expectEqual(1 - end, ch.lookup(domain, old).?);
+                try std.testing.expect(ch.lookup(if (domain == 7) 8 else 7, old) == null);
+                try std.testing.expectEqual(domain, ch.stream.bytes[0]);
+                ch.closeOwner(domain);
+                ch.closeOwner(owner);
+                try std.testing.expectEqualDeep(@import("byte_stream.zig").Stream{}, ch.stream);
+                try std.testing.expect(ch.createSession(owner) > 0);
+                try std.testing.expect(ch.transfer(owner, ch.cap(1 - end), domain));
+                try std.testing.expect(ch.lookup(domain, old) == null);
+                ch.closeOwner(domain);
+                ch.closeOwner(owner);
+            }
+            const count: usize = if (side == 0) baseline.terminal_pages else baseline.zsh_pages;
+            for (0..count) |i| {
+                try std.testing.expectEqual(1, frames.count(pool, domain, i));
+                frames.release(pool, domain, i);
+                try std.testing.expectEqual(0, frames.entry(domain, i).*);
+            }
+        }
+    }
+    try std.testing.expectEqual(pages, frames.free);
+    for (channels[0..10]) |ch| try std.testing.expectEqual(0, ch.generation);
+    for (channels[74..]) |ch| try std.testing.expectEqual(0, ch.generation);
 }
