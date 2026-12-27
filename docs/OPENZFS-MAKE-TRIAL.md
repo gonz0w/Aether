@@ -471,13 +471,40 @@ late work, and final evidence before backend closure. A forced kill
 cannot supply this evidence. Keep the existing clean halt, capture and
 process cleanup checks.
 
-**Next offline test.** Model one pending request and six checked counters
-with a permanent failure flag. Check an independently observed available
-index against pops and the guest-visible used index against publications
-at drain. Track every advance across wrap. Equal final 16-bit indices
-can hide 65536 omitted requests. Test missing pairs, replay, ignored
-errors, skipped stores and stop failures before proposing instrumentation.
-No existing trace proves all these conditions.
+## Offline host queue tests
+
+For [#555](https://github.com/gonz0w/Aether/issues/555), run the
+[reservation suite](OPENZFS-PACKAGE-SPACE.md#offline-reservation-tests)
+and look for three `host_queue_` tests in the
+[host model](../tests/make_measurement.rs). These tests use synthetic
+observations only. No QEMU process or monitor is involved.
+
+- `matches_four_boot_reports` scripts setup, import and cold traffic for
+  both profiles. Compare the resulting counts with the formulas and the
+  four guest-format records. A different operation mix with the same
+  request total must fail. The script groups operations by kind for
+  counting and makes no claim about native timing or ordering.
+- `requires_wide_continuity` accepts 65537 reads and rejects a missing
+  middle interval or a whole missing wrap. After one or 65537 requests
+  both 16-bit indices read 1. Require separate full-width advance counts
+  for the available and used rings at drain. Neither may be inferred from
+  the number of pairs received.
+- `rejects_bad_transitions_and_shutdown` removes and repeats each step
+  for reads, writes and flushes. Reject a wrong key, slot or queue,
+  a retry, an ignored backend error, skipped entry or index writes,
+  a bad completion, missing export, late traffic or failed stop.
+
+The checker accepts a verified zero handoff, then one decode and one
+publication at a time for slot 5 queue zero. It keeps six counters,
+one pending request and a wide position. It exits on the first failure
+and publishes no partial result. The synthetic limit of 65537 pairs per
+boot bounds all counters and allows one wrap. Only the ring indices wrap.
+Require drain, successful stop and end of input before returning evidence.
+
+The fixture supplies the handoff, advance counts, ordered store evidence
+and clean stop. A real observer still needs independent sources for each.
+Loss shared by the stream and its witnesses can escape detection. These
+tests grant no runtime access and establish no native coverage.
 
 ## Decision gates
 
