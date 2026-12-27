@@ -143,6 +143,48 @@ fn descriptor(index: usize, address: u64, len: u32, flags: u16, next: u16) void 
     std.mem.writeInt(u16, bytes[12..14], flags, .little);
     std.mem.writeInt(u16, bytes[14..16], next, .little);
 }
+
+// One serialized BSP queue, one lifetime per boot. Keep the two observations
+// independent even when no report consumer is linked into the kernel.
+const IoCounts = struct {
+    reads: u64 = 0,
+    writes: u64 = 0,
+    flushes: u64 = 0,
+
+    fn count(self: *volatile IoCounts, kind: u32) void {
+        const value = switch (kind) {
+            0 => &self.reads,
+            1 => &self.writes,
+            4 => &self.flushes,
+            else => unreachable,
+        };
+        value.* +|= 1;
+    }
+};
+
+const PoolCounts = struct {
+    submitted: IoCounts = .{},
+    completed: IoCounts = .{},
+
+    // Only sample between requests. Reserve saturation as invalid evidence
+    // and require both the operation sum and payload byte count to fit.
+    fn drained(self: *const PoolCounts) ?IoCounts {
+        const done = self.completed;
+        if (!std.meta.eql(self.submitted, done)) return null;
+        const sectors = std.math.add(u64, done.reads, done.writes) catch return null;
+        const max = std.math.maxInt(u64);
+        if (sectors > max / 512 or done.flushes >= max - sectors) return null;
+        return done;
+    }
+};
+
+var pool_counts: PoolCounts = .{};
+
+inline fn publishRequest(kind: u32, comptime measure: bool) void {
+    q16(avail + 2).* = sequence +% 1;
+    if (measure) pool_counts.submitted.count(kind);
+}
+
 fn request(kind: u32, sector: u64) error{OutOfRange}!void {
     if (kind != 4 and sector >= capacity) return error.OutOfRange;
     std.mem.writeInt(u32, header[0..4], kind, .little);
@@ -154,7 +196,7 @@ fn request(kind: u32, sector: u64) error{OutOfRange}!void {
     descriptor(2, phys(&status), 1, 2, 0);
     q16(avail + 4 + 2 * @as(usize, sequence % size)).* = 0;
     barrier();
-    q16(avail + 2).* = sequence +% 1;
+    publishRequest(kind, disk_profile);
     barrier();
     write16(port + 16, 0);
     var remaining: usize = 10_000_000;
@@ -169,13 +211,14 @@ fn request(kind: u32, sector: u64) error{OutOfRange}!void {
 }
 
 // Called after the DMA barrier, before readSector can copy any data.
-fn finishRequest(kind: u32, result: *volatile u8, comptime check_length: bool) error{ InvalidCompletion, DeviceFailed, InvalidLength }!void {
+fn finishRequest(kind: u32, result: *volatile u8, comptime measure: bool) error{ InvalidCompletion, DeviceFailed, InvalidLength }!void {
     const entry = used + 4 + 8 * @as(usize, sequence % size);
     if (q16(used + 2).* != sequence +% 1 or q32(entry).* != 0) return error.InvalidCompletion;
     if (result.* != 0) return error.DeviceFailed;
     // Only device-written bytes count: data on reads, plus status on all three.
-    if (check_length and q32(entry + 4).* != (if (kind == 0) @as(u32, 513) else 1))
+    if (measure and q32(entry + 4).* != (if (kind == 0) @as(u32, 513) else 1))
         return error.InvalidLength;
+    if (measure) pool_counts.completed.count(kind);
     sequence +%= 1;
 }
 
@@ -379,6 +422,7 @@ pub fn readPackage(destination: []u8) bool {
 
 test "pool completion checks the current used entry before advancing" {
     defer {
+        pool_counts = .{};
         size = 0;
         used = 0;
         sequence = 0;
@@ -419,5 +463,87 @@ test "pool completion checks the current used entry before advancing" {
                 try std.testing.expectEqual(before +% 1, sequence);
             }
         }
+    }
+}
+
+test "pool counts publication separately from validated completion across ring wrap" {
+    defer {
+        pool_counts = .{};
+        size = 0;
+        avail = 0;
+        used = 0;
+        sequence = 0;
+        status = 0;
+        @memset(&queue, 0);
+    }
+    size = 4;
+    avail = 64;
+    used = 4096;
+    sequence = 65535;
+    pool_counts = .{ .submitted = .{ .reads = 65535 }, .completed = .{ .reads = 65535 } };
+    const totals = [_]IoCounts{
+        .{ .reads = 65536 },
+        .{ .reads = 65536, .writes = 1 },
+        .{ .reads = 65536, .writes = 1, .flushes = 1 },
+    };
+    for ([_]u32{ 0, 1, 4 }, totals) |kind, expected| {
+        const before = pool_counts.completed;
+        const entry = used + 4 + 8 * @as(usize, sequence % size);
+        publishRequest(kind, true);
+        try std.testing.expectEqual(expected, pool_counts.submitted);
+        try std.testing.expectEqual(sequence +% 1, q16(avail + 2).*);
+        try std.testing.expectEqual(before, pool_counts.completed);
+        try std.testing.expect(pool_counts.drained() == null);
+
+        q16(used + 2).* = sequence;
+        try std.testing.expectError(error.InvalidCompletion, finishRequest(kind, &status, true));
+        q16(used + 2).* = sequence +% 1;
+        q32(entry).* = 1;
+        try std.testing.expectError(error.InvalidCompletion, finishRequest(kind, &status, true));
+        q32(entry).* = 0;
+        status = 1;
+        try std.testing.expectError(error.DeviceFailed, finishRequest(kind, &status, true));
+        status = 0;
+        q32(entry + 4).* = 0;
+        try std.testing.expectError(error.InvalidLength, finishRequest(kind, &status, true));
+        try std.testing.expectEqual(before, pool_counts.completed);
+        try std.testing.expect(pool_counts.drained() == null);
+
+        q32(entry + 4).* = if (kind == 0) 513 else 1;
+        try finishRequest(kind, &status, true);
+        try std.testing.expectEqual(expected, pool_counts.drained().?);
+    }
+    const expected = totals[2];
+    publishRequest(0, false);
+    q16(used + 2).* = sequence +% 1;
+    try finishRequest(0, &status, false);
+    try std.testing.expectEqual(expected, pool_counts.drained().?);
+}
+
+test "pool saturated counts cannot certify drain" {
+    const last = std.math.maxInt(u64) / 512;
+    var boundary = PoolCounts{ .submitted = .{ .reads = last }, .completed = .{ .reads = last } };
+    try std.testing.expect(boundary.drained() != null);
+    boundary.submitted.writes = 1;
+    boundary.completed.writes = 1;
+    try std.testing.expect(boundary.drained() == null);
+    boundary.submitted = .{ .reads = 1 };
+    boundary.completed = .{ .writes = 1 };
+    try std.testing.expect(boundary.drained() == null);
+
+    for ([_]u32{ 0, 1, 4 }) |kind| {
+        var counts = PoolCounts{};
+        const max = std.math.maxInt(u64);
+        switch (kind) {
+            0 => counts.submitted.reads = max - 1,
+            1 => counts.submitted.writes = max - 1,
+            4 => counts.submitted.flushes = max - 1,
+            else => unreachable,
+        }
+        counts.submitted.count(kind);
+        counts.completed = counts.submitted;
+        try std.testing.expect(counts.drained() == null);
+        counts.submitted.count(kind);
+        try std.testing.expectEqual(counts.completed, counts.submitted);
     }
 }
