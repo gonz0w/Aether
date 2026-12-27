@@ -222,6 +222,78 @@ The size projection uses the existing reference builder's record lengths
 only. Never publish that record for this build. No package is staged or
 registered. Stop and retain partial evidence on failure.
 
+## Register standalone wc in a disposable root
+
+Use `python3 -B tests/origins_wc_stage_test.py` for synthetic controls.
+For an approved rehearsal, supply the retained link trial and the digest
+of link.json recorded independently at review. Use an absent child of a
+separate owned 0700 directory. Keep paths physical and stable, use only
+letters, digits, dots, hyphens and underscores in path components, and
+allow one writer. Reserve 16 MiB. Each host command has 60 seconds.
+
+```sh
+python3 -E -B -S tests/origins_wc_stage.py "$trial" "$parent/root" --pin "$link_sha256"
+```
+
+The pin identifies an already reviewed link, including its header receipt,
+ordered inputs and command log hashes. Never take it from untrusted media.
+This step checks the builder and provider against this checkout and reads
+only link/wc.stripped.elf from the fixed payload location. It does not
+repeat the compiler or loader checks. The v2 record names the actual link
+fixture and binds the link and header receipt digests. Evidence stays
+advisory. The draft phase still stops before linking.
+
+The recipe declares /usr. This development selection explicitly maps
+it to /usr/local under ROOT/stage/wc to match the existing development
+bundle. The only files are usr/local/bin/wc (0755) and
+usr/local/share/licenses/wc/LICENSE (0644). No alias under usr/bin is
+allowed. The [development reader](../development.rs) requires a 666-byte
+notice and at most 102400 bytes including the 64-byte header and all six
+members. The fixture calculates this size with its own record without
+emitting media.
+
+Require exit 0 and inspect the reported record digest, frame size and
+sorted owners. The fixture checks registration, compares state/packages/wc.tsv
+byte for byte, verifies the stage and requires exactly the two wc ownership
+rows. On failure retain the private root as incomplete and never reuse it.
+No real prefix, existing package database or guest is changed.
+
+## Rehearse the complete standalone wc handoff
+
+Run `python3 -B tests/origins_wc_handoff_test.py` for synthetic controls.
+For one separately approved offline trial use the [extraction inputs](#extract-standalone-wc-offline),
+[generator host](#verify-the-standalone-wc-generators), [guarded SDK and tools lock](#link-standalone-wc-offline)
+and [private root rules](#register-standalone-wc-in-a-disposable-root).
+Use short, physical paths and an absent destination. Reserve 656 MiB for
+generation (128), linking (512) and the remaining inputs and state (16).
+The checks measure logical bytes between steps and do not enforce a disk quota.
+
+```sh
+python3 -E -B -S tests/origins_wc_handoff.py --approved-handoff-trial \
+    "$origins" "$archive" "$sdk" "$lock" "$parent/trial"
+```
+
+The command freezes just the pinned inputs. Make loads the reviewed
+package.mk.in through mk/pkg.mk with explicit ORIGINS_PACKAGE_DIR and
+LOCAL_SOURCE. A 60-second query checks package identity, /usr prefix,
+archive, source metadata and phase paths. Trusted Make runs outside the
+tool sandbox. Never substitute an unreviewed recipe.
+
+The owner fixture invokes the recipe's configure and build phases.
+Only the documented pre-link stop with validated headers and exactly
+APPLET(wc) permits continuation. pkg-mgr supplies verified extraction,
+a clean second source tree for linking, host ELF checks and private
+registration. The draft's generic make package path stays blocked.
+Fresh in-process receipt digests connect the stages. They establish
+continuity within this trial and confer no independent trust.
+
+Require exit 0 and stdout matching trial/handoff.json. Inspect make.json, make.stdout and make.stderr for the query, status
+and observed bindings, including on failure. Check
+generation/headers.json, native/link.json and root/state/packages/wc.tsv
+against the report and inspect diagnostics. Preserve any partial output
+privately. Never resume a failed directory. This rehearsal neither runs
+the target nor authorizes a guest, installation or publication.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate
