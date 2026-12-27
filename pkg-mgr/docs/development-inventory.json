@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "origins-wc-headers",
+      "sources": ["tests/origins_wc_headers.py", "tests/origins_wc_headers_test.py", "tests/wc-headers.sb"],
+      "references": ["docs/ORIGINS-CHOICES.md", "../userland/experiments/toybox-reference/README.md"],
+      "tests": ["tests/origins_wc_headers_test.py"],
+      "oracle": "Bind the host generators and target SDK, six headers and exactly one wc applet.",
+      "gap": "Synthetic controls by default. An approved host trial ends before wc compilation or installation."
+    },
+    {
       "id": "origins-wc-extract",
       "sources": ["tests/origins_wc.py", "tests/origins_wc_test.py", "mk/verify-metadata.sh"],
       "references": ["docs/ORIGINS-CHOICES.md", "docs/BUILD-FIXTURE.md"],
@@ -386,6 +394,20 @@
     "recipes/bytecount/bytecount.c: unchanged userland-owned source; preserve origin and style"
   ],
   "coverage_cases": [
+    {
+      "id": "ORIGINS-WC-HEADERS",
+      "surface": "origins-wc-headers",
+      "owner": "pkg-mgr maintainer",
+      "family": "host generation",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_wc_headers_test.py",
+      "anchor": "def test_headers(",
+      "clauses": ["#586 wc generator binding"],
+      "oracle": "Reject missing, changed and extra headers.",
+      "forbidden": "Accept a changed generated selection or infer link authority.",
+      "limits": "Synthetic bytes. Real Toybox generation requires separate approval."
+    },
     {
       "id": "ORIGINS-WC-TREE",
       "surface": "origins-wc-extract",

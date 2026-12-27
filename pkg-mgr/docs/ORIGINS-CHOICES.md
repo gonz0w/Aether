@@ -137,6 +137,57 @@ Start again with an absent destination. This is an offline host check
 under a trusted caller. It grants no source admission, sandbox guarantee,
 SDK binding, generator execution, link, stage or installation authority.
 
+## Verify the standalone wc generators
+
+This opt-in fixture executes held upstream code. Obtain approval for
+each isolated development trial. Run the synthetic controls without
+source archives, SDK or execution approval.
+
+```sh
+python3 -B tests/origins_wc_headers_test.py
+```
+
+Use the [extraction inputs](#extract-standalone-wc-offline) above, a new
+private parent and the guarded Aether SDK directory containing sdk.json
+and stage/usr. Use short physical paths with letters, digits, dots,
+hyphens and underscores. Reserve 128 MiB. The reviewed Apple Silicon host
+needs the pinned system shells and sandbox-exec, Xcode host SDK, LLVM and
+LLD 21.1.8, and GNU sed 4.10. The command checks selected tool bytes and
+the complete target stage. It relies on trusted host utilities, system
+libraries, host SDK and stable paths. No host dependency closure is claimed.
+
+```sh
+sdk=/absolute/path/to/guarded-sdk
+python3 -E -B -S tests/origins_wc_headers.py --approved-host-trial \
+    "$origins" "$archive" "$sdk" "$parent/generation"
+```
+
+The flag acknowledges prior authorization. It grants none. A fresh
+extraction precedes the unpatched configure and build phases. The
+[sandbox profile](../tests/wc-headers.sb) denies network access and
+limits file writes to the extracted source, private temporary directory
+and device streams. It is specific to this host trial. A missing sandbox
+stops the command. Each subprocess group for generation and dispatch has
+a 180-second deadline and a 4 MiB per-file limit.
+
+HOSTCC builds kconfig and mkflags for the host. CC uses the guarded
+target headers and startup objects for preprocessing and optional library
+probes. NOBUILD stops Toybox before applet compilation. Expect the pinned
+recipe to exit 2 at its blocked native link message. A separate target
+preprocessor pass must emit only APPLET(wc). The fixture checks config.h,
+newtoys.h, flags.h, globals.h, tags.h and help.h against the
+[#586 development reference](https://github.com/gonz0w/Aether/issues/586).
+Only the first timestamp comment is omitted from the configuration
+comparison. The receipt retains the full configuration hash.
+
+Require exit 0 and stdout matching generation/headers.json. Inspect
+configure, build and table process records and diagnostics in generation/.
+The reference run retained host linker cache write denials. It selected
+no optional probe libraries. Do not infer target library availability.
+Retain failures and partial files without resuming them. Never run the
+generated build.sh. This evidence covers header generation only. It does
+not authorize source admission, wc linking, installation or execution.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate
