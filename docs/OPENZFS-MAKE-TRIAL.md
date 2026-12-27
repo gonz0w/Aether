@@ -376,6 +376,109 @@ Only then compare the independent counts with both triples on all four
 boots of each session. Even agreement would measure virtual device work.
 It cannot establish physical durability or assign shared costs to Make.
 
+## QEMU 11.1.1 source review
+
+**Keep both profiles on hold.** For [#546](https://github.com/gonz0w/Aether/issues/546),
+the best host comparison is one decoded request paired with one published
+used entry. QEMU's existing totals can cross-check that comparison.
+They cannot independently establish the interval or successful publication.
+
+The [release archive](https://download.qemu.org/qemu-11.1.1.tar.xz)
+matched the source digest in the installed 11.1.1 Homebrew formula.
+Verify the local archive before reading members. Stop on a mismatch.
+
+```sh
+echo '079ffbff8a7111bbc89022107cbabf3bbfd614d5fc9d7cc675991196aca12482  qemu-11.1.1.tar.xz' | shasum -a 256 -c - || exit 1
+tar -xOf qemu-11.1.1.tar.xz qemu-11.1.1/VERSION
+tar -xOf qemu-11.1.1.tar.xz qemu-11.1.1/hw/block/virtio-blk.c | nl -ba
+```
+
+Expect `11.1.1`. Substitute the paths below under the same archive prefix.
+This checks release source against a local pin. It does not prove how
+the installed binary was built. No guest or monitor was used.
+
+### Identify the interval
+
+For every boot in [both sessions](#two-independent-sessions), follow
+`hw/virtio/virtio-blk-pci.c` (`virtio_blk_pci_realize`) to the child block
+device. In `hw/block/virtio-blk.c`, `virtio_blk_device_realize` selects
+the backend and creates queues. Bind the actual PCI function 05.0, child,
+backend named `work`, verified pool file and queue zero together. Exclude
+06.0 even when its sector sizes match. Reject a changed binding.
+
+The [legacy driver](../kernel/arch/x86_64/block.zig) negotiates only
+the flush feature for this pool. Follow `virtio_ioport_write` in
+`hw/virtio/virtio-pci.c` through status reset, queue selection, page
+frame and driver-ready status. A reset invokes `virtio_bus_reset`
+in `hw/virtio/virtio-bus.c` and `virtio_reset` in `hw/virtio/virtio.c`.
+The block reset drains the backend and can discard queued retries.
+It provides no fresh backend accounting baseline. Firmware can also
+configure the device. Require an independently verified handoff to
+the pinned kernel and its queue before the first request. Status 7
+alone cannot identify that handoff. Reject any subsequent reset.
+
+### Pair requests and completions
+
+Follow these points in `hw/block/virtio-blk.c` and `hw/virtio/virtio.c`.
+
+1. Track each fresh `virtqueue_split_pop` through `virtio_blk_get_request`.
+   Check the original type in `virtio_blk_handle_request` before flag
+   masking. Accept only 0, 1 and 4 with the driver's exact descriptor
+   layout. Count a valid read or write after range validation and before
+   buffering, and a flush at `virtio_blk_handle_flush` before dispatch.
+   The existing read/write trace precedes range validation. Invalidate
+   malformed pops, detached requests and unknown operations.
+2. Capture the raw result in `virtio_blk_rw_complete` or
+   `virtio_blk_flush_complete` before error policy. Require zero.
+   `virtio_blk_handle_rw_error` can report failure, stop and enqueue,
+   or ignore an error and allow OK status. The unchanged drive defaults
+   report reads and stop writes on ENOSPC, reporting other write errors.
+   Flush uses write policy. See `blockdev.c` (`blockdev_init`),
+   `hw/block/block.c` (`blkconf_apply_backend_options`) and
+   `block/block-backend.c` (`blk_get_error_action`). Reject retries.
+   `virtio_blk_dma_restart_bh` can decode again without a fresh pop.
+3. `virtio_blk_req_complete` traces before storing status and calling
+   `virtqueue_push`. Require OK status and a matching head zero with
+   used length 513 for reads or 1 for writes and flushes. Verify the
+   actual split-ring entry write in `vring_used_write` and the subsequent
+   index store in `vring_used_idx_set` after the write barrier. The
+   `virtqueue_flush` trace precedes that store. Missing caches can skip
+   guest writes while the local index advances. Reject skipped writes,
+   disabled queues and unexpected index changes. Only the ring index
+   may wrap. Publication still needs comparison with guest consumption.
+
+### Check the totals and final boundary
+
+In `submit_requests`, merging N requests adds N minus one to the merged
+counter. The completion loop follows `mr_next` and accounts each original
+request. Two successful merged sector writes therefore add two write
+operations, 1024 bytes and one merge. Adding the merge again gives a
+false third write. Any such overlap contradicts this serialized driver.
+
+In `block/accounting.c`, `block_account_one_io` counts completed bytes
+and operations separately from failures. Invalid requests have their
+own counters. In `block/qapi.c`, inspect the backend branch of
+`qmp_query_blockstats` and `bdrv_query_blk_stats` for `work`.
+Do not sum backing nodes. A successful flush accounts zero payload
+bytes and one operation. In `block/io.c`, `bdrv_co_flush` can skip
+a layer's disk flush when the write generation is unchanged.
+
+On orderly teardown, `qemu_cleanup` in `system/runstate.c` calls
+`vm_shutdown` without checking its result. In `system/cpus.c`,
+`do_vm_stop` drains and flushes backends. This host flush is outside
+the guest request count. Require a checked stop result, no pending or
+late work, and final evidence before backend closure. A forced kill
+cannot supply this evidence. Keep the existing clean halt, capture and
+process cleanup checks.
+
+**Next offline test.** Model one pending request and six checked counters
+with a permanent failure flag. Check an independently observed available
+index against pops and the guest-visible used index against publications
+at drain. Track every advance across wrap. Equal final 16-bit indices
+can hide 65536 omitted requests. Test missing pairs, replay, ignored
+errors, skipped stores and stop failures before proposing instrumentation.
+No existing trace proves all these conditions.
+
 ## Decision gates
 
 - **Before scheduling**, bind source and observer revisions, OpenZFS pin,
