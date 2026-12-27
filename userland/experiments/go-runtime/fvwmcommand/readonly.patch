@@ -1,0 +1,33 @@
+--- a/cmd/fvwmcommand/main.go
++++ b/cmd/fvwmcommand/main.go
+@@ -23,0 +24,6 @@
++
++// The owner assigns this single service. No UID or environment discovery.
++// The host test links a private temporary Unix listener in its place.
++var endpoint = "/tmp/f"
++
++const filesQuery = `{"version":1,"id":"one","method":"query","resource":"files"}`
+@@ -224,0 +231,6 @@
++	if !(len(args) == 1 && args[0] == "--version") &&
++		!(len(args) == 4 && args[0] == "-f" && args[1] == "/tmp/f" &&
++			args[2] == "--request" && args[3] == filesQuery) {
++		fmt.Fprintln(diagnostic, "FvwmCommand: request not permitted")
++		return 1
++	}
+@@ -239 +251 @@
+-	if err := execute(o, input, output, getenv); err != nil {
++	if err := requestOnce(o, output, getenv); err != nil {
+--- a/cmd/fvwmcommand/request.go
++++ b/cmd/fvwmcommand/request.go
+@@ -14 +13,0 @@
+-	"os"
+@@ -20 +19 @@
+-	reply, err := transport.Request(context.Background(), socketPath(o.socket, getenv, os.Getuid()), o.request)
++	reply, err := transport.Query(context.Background(), endpoint, o.request)
+--- a/transport/request.go
++++ b/transport/request.go
+@@ -131,2 +131,2 @@
+-				(details.ID != nil && *details.ID != expectedID) || (details.Status != "ok" && details.Status != "error") ||
+-				details.ID == nil && details.Status != "error" {
++				details.ID == nil || *details.ID != expectedID ||
++				(details.Status != "ok" && details.Status != "error") {

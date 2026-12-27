@@ -186,6 +186,141 @@ mark worklist and cleared slot reuse. Real stack switching and timing
 require the guest. This subset has no general GOOS, standard library,
 channels, growing stacks or a complete desktop helper.
 
+## FvwmCommand read-only port (#416)
+
+The [host check](fvwmcommand/check.py) builds Desktop's real
+`bin/FvwmPrompt/cmd/fvwmcommand` from
+[1713b24d](https://github.com/gonz0w/aether-desktop/commit/1713b24d9823d2b412b92d6dcb8b96f3977ed19c).
+Supply a local Desktop Git repository containing the commit. The check
+uses its pinned module tree, including vendor, independent of checkout
+changes. Use the Go 1.27.2 archive described below on the development Mac.
+Run from the system root with local Unix sockets available.
+
+```sh
+timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py \
+  "$DESKTOP" .deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+```
+
+The [source patch](fvwmcommand/readonly.patch) preserves the upstream
+GPL-2.0-or-later terms. It restricts the executable to these two forms.
+
+```sh
+FvwmCommand --version
+FvwmCommand -f /tmp/f --request '{"version":1,"id":"one","method":"query","resource":"files"}'
+```
+
+The command selects Desktop's Query instead of Request. Require a matching
+ID even on refusals. The first request sets read-only mode. Only a positive,
+correlated admission releases the files query on the same connection.
+No UID, environment search or arbitrary command selects a service. The
+test links a private temporary host socket in place of the assigned service
+path. The responder checks both frames, denial, fragmented and unrelated
+records, the six-second deadline, wrong and missing IDs, early close,
+exact formatted stdout, status, EOF and fresh invocation. Separately, the
+sys-init socket tests deny the X server access to the live module listener.
+The kernel parser checks the actual 512-byte sys-init argument record and
+rejects truncation. The ordinary 31-byte argument route cannot carry this query.
+
+### Stock SDK comparison
+
+These are host checks. No native executable is installed or run.
+The pinned SDK rejects `GOOS=aether GOARCH=amd64`. The existing freestanding
+profile supplies its own runtime without the standard library graph for
+JSON, Unix networking, contexts, channels and deadlines. For size comparison
+the check links a stripped cgo-free stock amd64 ELF at 0x201000 and requires
+Aether's application loader to reject it. It measured 3,199,100 bytes and
+851 pages including startup, above 1,572,864 bytes and 384 pages. The
+comparison image lacks mapped TLS and still requires Linux system calls.
+### Installed FvwmCommand for the visible session
+
+Use the same desktop repository and Go archive as above. Desktop main at
+[0de2c525](https://github.com/gonz0w/aether-desktop/commit/0de2c525a108e2b24cd3cf9560930f1efab27d88)
+has the same FvwmPrompt module tree as 1713b24d. The command version names
+the CLI source revision. Run from the Aether root with a fresh output path.
+
+```sh
+tool=userland/experiments/go-runtime/fvwmcommand/check.py
+sdk=.deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+timeout 300 python3 -Bu "$tool" --bounded --real "$DESKTOP" "$sdk"
+timeout 300 python3 -Bu "$tool" "$DESKTOP" "$sdk" --output zig-out/installed/FvwmCommand
+```
+
+The [host control](fvwmcommand/real/README.md) links actual local FvwmMFL
+dispatch from the selected source. A separate connection attempts an action
+after admission. The command never has an action option. Other controls
+corrupt the ID, end the stream or withhold a real reply. Require EOF and
+reaping before the next invocation. Only an installed check exercises the
+full module and its event loop.
+
+The [port](fvwmcommand/target/port.py) specializes Desktop's options, parse,
+run and requestOnce after applying the allowlist. It retains the option
+consumption loop and dispatch for the two supported forms. It substitutes
+bounded scalar parsing, exact option names, boolean error returns and a
+sorted four-space JSON writer for standard library facilities. The build
+runs that generated code with host trap replacements, including short
+progress, denial, early close, wrong ID, timeout and reuse. Use
+`--target-tests` instead of `--output FILE` to run just those controls.
+The target uses the same loader, static stack inspection, Go heap, single
+thread and TLS as the installed probe. The receipt includes the source
+and adapted program digests. Keep Desktop COPYING with the packaged command.
+
+The installed reader is synchronous. It checks the inherited thread clock
+with 0x2800f under one six-second absolute deadline. It reads at most 16 bytes
+per SK receive, retaining any following record bytes, and bounds repeated
+EAGAIN. A completed exchange closes the private socket before writing output.
+After uncertain frame progress, process retirement owns cleanup. No background
+reader, timeout thread or retry survives a return. The visible owner verifies
+all 278 bytes of stdout against the provider-free result before accepting
+exit zero. No user-controlled bytes are sent to the serial console.
+
+This profile handles empty subscriptions and provider lists. It rejects
+nonempty arrays and does not cover active providers, generic socket paths,
+or the other eleven planned Go programs. The four-program headless probe
+remains separate.
+
+### Bounded command runtime (#414)
+
+The optional profile shares [the exchange](fvwmcommand/bounded/exchange.go)
+between the patched Desktop CLI and the freestanding Go worker. The host
+build replaces the call to transport.Query and removes compiler stack
+directives. Desktop still owns parsing, formatting and exit status.
+Use the same pinned inputs as above.
+
+```sh
+g=userland/experiments/go-runtime
+sdk=.deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+timeout 300 python3 -Bu "$g/fvwmcommand/check.py" --bounded "$DESKTOP" "$sdk"
+timeout 180 python3 -B -O -m unittest discover -s "$g" -p 'test_*[it].py' -v
+timeout 300 python3 -B -O "$g/guest.py" --bounded --prepare "$sdk"
+```
+
+Each invocation admits only the fixed files request. One reader processes
+up to 32 LF-terminated records of at most 4096 bytes each, including LF.
+JSON objects allow four levels, 24 fields total, unescaped printable ASCII
+strings, integers, booleans, empty arrays and null. Duplicate names, uppercase key bytes,
+unsupported encodings and ambiguous IDs fail closed. Integers stay in decimal
+text. Unknown events cannot grant admission. A single six-second deadline
+covers both requests. The host uses a private Unix socket with close and join.
+The native worker receives only its supervisor's private input and output.
+Its cooperative reader parks on empty input and its watchdog cancels it.
+The scheduler drains both tasks before the worker can finish.
+
+Use the diskless review and one-attempt procedure below with output directory
+`zig-out/go-command-414`. After independent review of that specific digest
+and with execution authority, run once.
+
+```sh
+python3 -B -O "$g/guest.py" --bounded --boot "${REVIEWED_DIGEST:?}"
+```
+
+A supervisor byte selects a 50 ms parent deadline with admission withheld
+on launch one, then the normal deadline with reordered fields, unsolicited
+events and exact integer 9007199254740993 on launch two. Require cancellation
+before the first join, no files query on timeout, exact frames and final
+worker output, stale handle refusal and two reclaims. This checks a runtime
+slice. The guest does not launch Desktop, resolve a pathname or run the CLI.
+
+
 ## Desktop helper framing
 
 [helper.go](freestanding/helper.go) adapts sendLine and its write-progress

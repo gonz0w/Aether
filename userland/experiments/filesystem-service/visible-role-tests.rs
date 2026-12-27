@@ -34,7 +34,7 @@ const IMAGES: [(&str, &[u8]); 6] = [
         include_bytes!(env!("AETHER_TEST_XSERVER")),
     ),
     (
-        "usr/libexec/aether/go-command-client",
+        "usr/local/bin/FvwmCommand",
         include_bytes!(env!("AETHER_TEST_GOCLIENT")),
     ),
     (

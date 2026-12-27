@@ -40,6 +40,20 @@ fn put16(raw: &mut [u8; ARGUMENT_BYTES], at: usize, value: usize) {
 pub fn pack(argv: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     pack_environment(argv, ENV, raw);
 }
+/// The visible Go role has one command and one private service.
+pub fn command_arguments(record: &mut [u8; ARGUMENT_BYTES]) {
+    let query = br#"{"version":1,"id":"one","method":"query","resource":"files"}"#;
+    pack(
+        &[
+            b"/usr/local/bin/FvwmCommand",
+            b"-f",
+            b"/tmp/f",
+            b"--request",
+            query,
+        ],
+        record,
+    );
+}
 fn pack_environment(argv: &[&[u8]], env: &[&[u8]], raw: &mut [u8; ARGUMENT_BYTES]) {
     raw.fill(0);
     put16(raw, 0, argv.len());

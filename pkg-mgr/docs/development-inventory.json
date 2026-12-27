@@ -4,6 +4,14 @@
   "owner": "pkg-mgr maintainer",
   "surfaces": [
     {
+      "id": "desktop-installed-selection",
+      "sources": ["tools/desktop-development.py", "tools/desktop-snapshot.py", "fixtures/desktop-development/bundle.py"],
+      "references": ["../docs/NATIVE-DESKTOP.md", "../userland/experiments/go-runtime/README.md"],
+      "tests": ["tests/desktop_development_test.py"],
+      "oracle": "Capture pinned package state with the visible FvwmCommand path and a matching build receipt while preserving the headless probe.",
+      "gap": "Host staging establishes package custody. Native activation and command behavior need separate reviewed evidence."
+    },
+    {
       "id": "origins-make-install",
       "sources": ["origins_make_install.py", "origins_make.py", "tests/origins_make_install_test.py"],
       "references": ["docs/ORIGINS-CHOICES.md", "docs/PACKAGE-STATE.md"],

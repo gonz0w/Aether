@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"time"
+)
+
+type stream struct{ net.Conn }
+
+func (s *stream) send(frame string) bool {
+	n, err := s.Write([]byte(frame))
+	return err == nil && n == len(frame)
+}
+func (s *stream) read(p *byte) int {
+	var b [1]byte
+	n, _ := s.Read(b[:])
+	*p = b[0]
+	return n
+}
+
+func boundedQuery(parent context.Context, path, text string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, limitNS)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if err != nil {
+		return nil, errors.New("unable to connect to FvwmMFL")
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err = conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	var x exchange
+	done := make(chan int, 1)
+	go func() { done <- x.run(&stream{conn}, text) }()
+	var state int
+	select {
+	case state = <-done:
+	case <-ctx.Done():
+		conn.Close()
+		<-done
+		return nil, ctx.Err()
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if !time.Now().Before(deadline) {
+		return nil, context.DeadlineExceeded
+	}
+	switch state {
+	case complete:
+		return []byte(x.line), nil
+	case refused:
+		return nil, errors.New("FvwmMFL refused read-only admission")
+	case disconnected:
+		return nil, errors.New("MFL disconnected before the request reply")
+	default:
+		return nil, errors.New("invalid or mismatched request reply")
+	}
+}

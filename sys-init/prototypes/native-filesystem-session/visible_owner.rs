@@ -12,6 +12,24 @@ extern crate std;
 mod desktop_socket;
 use desktop_socket::{GO_CLIENT, Socket, TERMINAL_A, TERMINAL_B, X_SERVER};
 
+// Private stdout sink for the closed, provider-free session. Consume only
+// the precise sorted CLI result. No peer receives a serial write capability.
+const COMMAND_OUTPUT: &[u8] = br#"{
+    "reply": {
+        "id": "one",
+        "result": {
+            "file_mutation": false,
+            "provider_limit": 8,
+            "providers": [],
+            "query_only": false,
+            "version": 1
+        },
+        "status": "ok",
+        "version": 1
+    }
+}
+"#;
+
 const MANAGER: usize = 0;
 const MODULE: usize = 1;
 const SEAT: usize = 6;
@@ -231,6 +249,7 @@ pub struct Runtime<K> {
     parent: Option<Plan>,
     module_eof: bool,
     module_unlinked: bool,
+    output_at: usize,
 }
 fn source(i: usize) -> Source {
     Source {
@@ -262,6 +281,7 @@ impl<K: Control> Runtime<K> {
         self.parent = None;
         self.module_eof = false;
         self.module_unlinked = false;
+        self.output_at = 0;
         self.epoch = 2;
         work.fill(0);
         Ok(())
@@ -283,6 +303,7 @@ impl<K: Control> Runtime<K> {
             parent: None,
             module_eof: false,
             module_unlinked: false,
+            output_at: 0,
         })
     }
     // The fault bridge only receives bounded counters and a slot, never a frame.
@@ -368,7 +389,7 @@ impl<K: Control> Runtime<K> {
                 Role::XServer
             }
             GO_CLIENT => {
-                desktop_exec::pack(&[b"/usr/libexec/aether/go-command-client"], &mut args);
+                desktop_exec::command_arguments(&mut args);
                 Role::GoClient
             }
             TERMINAL_A | TERMINAL_B => {
@@ -519,6 +540,15 @@ impl<K: Control> Runtime<K> {
     }
     fn stream(&mut self, i: usize, raw: &[u8; 32]) -> Result<[u8; 32]> {
         let op = word(raw, 0);
+        if i == GO_CLIENT && op == 2 {
+            let n = word(raw, 12) as usize;
+            check(self.socket.current(i, self.peers[i].generation)
+                && word(raw, 4) == 1 && word(raw, 8) == 0 && (1..=16).contains(&n)
+                && raw[16+n..].iter().all(|b| *b == 0)
+                && COMMAND_OUTPUT.get(self.output_at..self.output_at+n) == Some(&raw[16..16+n]))?;
+            self.output_at += n;
+            return Ok(status(n as i32));
+        }
         if op == 0x534b {
             if i >= X_SERVER {
                 check(self.socket.current(i, self.peers[i].generation))?;
@@ -596,7 +626,8 @@ impl<K: Control> Runtime<K> {
     }
     fn normal_exit(&self, i: usize) -> bool {
         match i {
-            GO_CLIENT | TERMINAL_A | TERMINAL_B => true,
+            GO_CLIENT => self.output_at == COMMAND_OUTPUT.len(),
+            TERMINAL_A | TERMINAL_B => true,
             MANAGER | MODULE => {
                 self.socket.committed
                     && self.peers[GO_CLIENT].done
@@ -893,6 +924,28 @@ mod scheduling {
         owner.install(X_SERVER, [1, 2, 3, 4]);
         owner.socket.admit(X_SERVER, 1).unwrap();
         owner
+    }
+    #[test]
+    fn command_output_is_private_exact_and_complete() {
+        let mut owner = session();
+        owner.install(GO_CLIENT, [5, 6, 7, 8]);
+        owner.socket.admit(GO_CLIENT, 5).unwrap();
+        let mut raw = [0; 32];
+        raw[0] = 2;
+        raw[4] = 1;
+        raw[12] = 1;
+        assert!(owner.stream(GO_CLIENT, &raw).is_err());
+        raw[16] = b'{';
+        assert!(owner.stream(X_SERVER, &raw).is_err());
+        assert!(!owner.normal_exit(GO_CLIENT));
+        for chunk in COMMAND_OUTPUT.chunks(16) {
+            raw[12] = chunk.len() as u8;
+            raw[16..].fill(0);
+            raw[16..16 + chunk.len()].copy_from_slice(chunk);
+            assert_eq!(owner.stream(GO_CLIENT, &raw), Ok(status(chunk.len() as i32)));
+        }
+        assert!(owner.normal_exit(GO_CLIENT));
+        assert!(owner.stream(GO_CLIENT, &raw).is_err());
     }
     #[test]
     fn restart_requires_clean_resume_and_preserves_budget() {

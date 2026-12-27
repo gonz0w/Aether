@@ -7,7 +7,7 @@ const ROLES: [(&[u8], &[u8]); 6] = [
     (b"manager\0", b"usr/local/bin/fvwm3"),
     (b"module\0\0", b"usr/local/libexec/fvwm3/1.1.6/FvwmMFL"),
     (b"xserver\0", b"usr/libexec/aether/Xvfb"),
-    (b"goclient", b"usr/libexec/aether/go-command-client"),
+    (b"goclient", b"usr/local/bin/FvwmCommand"),
     (b"display\0", b"usr/libexec/aether/aether-display"),
     (b"terminal", b"usr/local/bin/aether-terminal"),
 ];

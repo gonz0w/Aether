@@ -60,7 +60,12 @@ static void frame(void)
 {
 #ifdef DESKTOP_INSTALLED
     if (body) {
-        const u8 names[][64] = {"fvwm3", "FvwmMFL", "Xvfb", "go-command-client",
+        const u8 names[][64] = {"fvwm3", "FvwmMFL", "Xvfb",
+#ifdef DISPLAY_BYTES
+                                "FvwmCommand",
+#else
+                                "go-command-client",
+#endif
                                 "aether-display", "aether-terminal"};
         const u64 sizes[] = {MANAGER_BYTES, MODULE_BYTES,
 #ifdef XSERVER_BYTES
@@ -122,7 +127,11 @@ static void frame(void)
 #ifdef DESKTOP_INSTALLED
     case 1:
         assert(command[3] == 1 && command[4] == 2);
-        assert(command[5] == ((unsigned[]){5, 7, 4, 17, 14, 15})[file_step / 2]);
+#ifdef DISPLAY_BYTES
+        assert(command[5] == ((unsigned[]){5, 7, 4, 11, 14, 15})[file_step / 2]);
+#else
+        assert(command[5] == ((unsigned[]){5, 7, 4, 17})[file_step / 2]);
+#endif
         body = 1;
         break;
     case 3:

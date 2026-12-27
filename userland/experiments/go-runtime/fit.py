@@ -47,7 +47,7 @@ def bind_tls(raw, address, entry=0x201000):
     return data
 
 
-def inspect_code(symbols, code):
+def inspect_code(symbols, code, bounded=False):
     text = set(re.findall(r"^TEXT (\S+)\(SB\)", code, re.M))
     allowed = {
         "_aether_start", "go:textfipsstart", "go:textfipsend", "main.main", "main.exercise",
@@ -61,6 +61,11 @@ def inspect_code(symbols, code):
         "memequal64", "memequal128", "panicBounds", "panicdivide", "trampoline",
         "read1.abi0", "yield.abi0", "write1.abi0", "exit.abi0", "readClock.abi0", "waitClock.abi0",
         "swap.abi0", "stackPointer.abi0", "trampolinePC.abi0", "globals.abi0"))
+    if bounded:
+        allowed.difference_update(("main.sendRequest", "main.receive"))
+        allowed.update("main." + name for name in (
+            "reader", "watchdog", "(*stream).send", "(*stream).read", "(*exchange).run",
+            "(*document).classify", "(*document).decode", "scalar"))
     check(text == allowed, f"unexpected executable closure: {text ^ allowed}")
     check(not re.search(r"SYSCALL|SYSENTER|morestack", code), "unexpected runtime dependency")
     check(re.findall(r"\bINT (\S+)", code) == ["$0x81"] * 7 + ["$0x3"] * 2, "unexpected traps")
@@ -71,7 +76,7 @@ def inspect_code(symbols, code):
                         "CALL runtime.mallocgcSmallScanNoHeaderSC2(SB)", "CALL runtime.GC(SB)",
                         "CALL main.exercise(SB)", "CALL runtime.swap.abi0(SB)"):
         check(instruction in code, "missing " + instruction)
-    check(code.count("CALL runtime.newproc(SB)") == 2, "missing compiler goroutine starts")
+    check(code.count("CALL runtime.newproc(SB)") == (4 if bounded else 2), "missing compiler goroutine starts")
     # This is a closed, nonrecursive program. Even summing all frame
     # reservations and saved BPs/return addresses fits a single 8 KiB stack.
     frames = re.findall(r"\bSUBQ \$(0x[0-9a-f]+), SP", code)
@@ -85,7 +90,8 @@ def inspect_code(symbols, code):
     return int(match[1], 16), int(start[1], 16)
 
 
-def build(stage, receipt, command_profile=False, ordinary=False):
+def build(stage, receipt, command_profile=False, ordinary=False, bounded=False):
+    check(not bounded or not (ordinary or command_profile), "mixed worker profiles")
     check(not (command_profile and ordinary), "ordinary runner cannot select command authority")
     go = stage / "go/bin/go"
     env = dict(PATH=os.environ["PATH"], HOME=str(stage), GOROOT=str(stage / "go"),
@@ -109,15 +115,24 @@ def build(stage, receipt, command_profile=False, ordinary=False):
     shutil.copyfile(sources / "main.go", stage / "main.go")
     for name in ("command.go", "exercise.go", "helper.go", "helper_exercise.go"):
         shutil.copyfile(sources / name, stage / name)
+    if bounded:
+        port = HERE / "fvwmcommand"
+        query, = [line[1:] for line in (port / "readonly.patch").read_text().splitlines()
+                  if line.startswith("+const filesQuery = ")]
+        (stage / "command.go").write_text((port / "bounded/native.go").read_text() + "\n" + query + "\n")
+        shutil.copyfile(port / "bounded/exchange.go", stage / "exchange.go")
     if ordinary:
         for name in ("entry.s", "sys.s"):
             shutil.copyfile(HERE / "ordinary" / name, stage / name)
-    if command_profile and command_profile != "installed":
+    if command_profile and command_profile not in ("installed", "fvwmcommand"):
         for origin, target in (("client.go", "main.go"), ("entry.s", "entry.s"), ("sys.s", "sys.s"), ("stream.go", "stream.go")):
             shutil.copyfile(HERE / "mfl" / (("standalone" if command_profile in ("terminal", "dual-terminal") else command_profile) + "/client.go" if command_profile in ("live", "standalone", "terminal", "dual-terminal") and origin == "client.go" else origin), stage / target)
-    if command_profile == "installed":
+    if command_profile in ("installed", "fvwmcommand"):
         for origin, target in (("client.go", "main.go"), ("entry.s", "entry.s"), ("sys.s", "sys.s"), ("stream.go", "stream.go")):
             shutil.copyfile(HERE / "installed" / origin, stage / target)
+    if command_profile == "fvwmcommand":
+        from fvwmcommand.target.port import assemble
+        assemble(stage, HERE)
     if command_profile == "terminal":
         (stage / "main.go").write_text(terminal_source((stage / "main.go").read_text()))
     if command_profile == "dual-terminal":
@@ -134,10 +149,10 @@ def build(stage, receipt, command_profile=False, ordinary=False):
     imports = "packagefile runtime=runtime.a\n"
     (stage / "imports").write_text(imports + "importmap aether/runtime=runtime\n")
     (stage / "linkimports").write_text(imports)
-    run(go, "tool", "compile", *trim, "-p", "main", "-importcfg", "imports", "-o", "main.a", "-wb=false", *(["main.go"] if command_profile else ["main.go", "exercise.go", "helper.go", "helper_exercise.go", "command.go"]))
+    run(go, "tool", "compile", *trim, "-p", "main", "-importcfg", "imports", "-o", "main.a", "-wb=false", *(["main.go"] if command_profile else ["main.go", "exercise.go", "helper.go", "helper_exercise.go", "command.go"]), *(["exchange.go"] if bounded else []))
     run(go, "tool", "link", "-importcfg", "linkimports", "-E", "_aether_start", "-T", "0x201000",
         "-B", "none", "-buildid=", "-w", "-o", "raw", "main.a")
-    inspector = inspect_code
+    inspector = (lambda symbols, code: inspect_code(symbols, code, True)) if bounded else inspect_code
     if ordinary:
         import ordinary_build
         inspector = ordinary_build.inspect_code
@@ -147,9 +162,11 @@ def build(stage, receipt, command_profile=False, ordinary=False):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         inspector = (lambda symbols, code: module.code(symbols, code, ("main.windowEvent", "main.windowPair", "main.receiveBanner"))) if command_profile in ("standalone", "terminal", "dual-terminal") else (lambda symbols, code: module.code(symbols, code, ("main.windowEvent",))) if command_profile == "live" else module.code
-    if command_profile == "installed":
+    if command_profile in ("installed", "fvwmcommand"):
         from installed.build import inspect_code as installed_inspect
         inspector = installed_inspect
+    if command_profile == "fvwmcommand":
+        from fvwmcommand.target.port import inspect_code as inspector
     symbols = run(go, "tool", "nm", "-size", "raw")
     tls, entry = inspector(symbols, run(go, "tool", "objdump", "raw"))
     image = bind_tls((stage / "raw").read_bytes(), tls, entry)
@@ -161,7 +178,8 @@ def build(stage, receipt, command_profile=False, ordinary=False):
                             "-Mnative_elf=" + str(ROOT / "kernel/native_elf.zig"))
     check("Go: " in receipt["loader"], "no admission result")
 
-    if command_profile:
+    if command_profile or bounded:
+        receipt.setdefault("host", "separate host controls")
         return bytes(image)
 
     # Compile the program and allocator again with only the two I/O calls replaced.
@@ -178,7 +196,7 @@ def build(stage, receipt, command_profile=False, ordinary=False):
     return bytes(image)
 
 
-def main(archive):
+def main(archive, bounded=False):
     output = HERE / "build"
     output.mkdir(exist_ok=True)
     result = {"checks": [], "compiler_archive": PIN}
@@ -192,7 +210,7 @@ def main(archive):
                     source.seek(0)
                     with tarfile.open(fileobj=source, mode="r:gz") as sdk:
                         sdk.extractall(stage, filter="data")
-                image = build(stage, result)
+                image = build(stage, result, bounded=bounded)
             print(result["loader"], result["host"], result["sha256"])
             return image
         except Exception as error:

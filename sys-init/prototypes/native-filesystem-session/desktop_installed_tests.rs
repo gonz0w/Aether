@@ -223,10 +223,18 @@ fn trusted_owner_can_stage_after_admission_without_reopening_bootstrap() {
 fn visible_role_pages_seal_only_complete_matching_images() {
     struct Upload<'a>(&'a mut Kernel);
     impl Staging for Upload<'_> {
-        fn begin(&mut self, size: u64) -> i64 { self.0.begin(size) }
-        fn append(&mut self, g: u64, at: u64, data: &[u8]) -> i64 { self.0.append(g, at, data) }
-        fn seal(&mut self, g: u64) -> i64 { self.0.seal(g) }
-        fn revoke(&mut self, g: u64) -> i64 { self.0.revoke(g) }
+        fn begin(&mut self, size: u64) -> i64 {
+            self.0.begin(size)
+        }
+        fn append(&mut self, g: u64, at: u64, data: &[u8]) -> i64 {
+            self.0.append(g, at, data)
+        }
+        fn seal(&mut self, g: u64) -> i64 {
+            self.0.seal(g)
+        }
+        fn revoke(&mut self, g: u64) -> i64 {
+            self.0.revoke(g)
+        }
     }
     let terminal = &include_bytes!(env!("AETHER_TEST_TERMINAL"))[..];
     let images: [(Role, &[u8]); 7] = [
@@ -265,7 +273,14 @@ fn visible_role_pages_seal_only_complete_matching_images() {
             }
             n as i64
         });
-        assert_eq!(result, Err(match bad { -32 => -32, 4096 => -8, _ => -5 }));
+        assert_eq!(
+            result,
+            Err(match bad {
+                -32 => -32,
+                4096 => -8,
+                _ => -5,
+            })
+        );
         assert!(kernel.revoked && !kernel.sealed);
     }
 }

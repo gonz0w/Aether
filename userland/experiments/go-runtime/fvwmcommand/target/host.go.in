@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package runtime
+
+import "encoding/binary"
+
+var Input, Output, Wire []byte
+var Closed, Deny, Stall bool
+var Time int64
+var req, resp []byte
+
+func Call(op, a, b, c, d uintptr) int64 {
+	if op != 0x2800f || a != 42 || b|c|d != 0 {
+		panic("wrong clock")
+	}
+	return Time
+}
+func Channels(r, w uintptr) {}
+func Yield()                { Time += 1_000_000 }
+func Exit(n int32)          { panic(n) }
+func RawRead(p *byte, n int32) int32 {
+	if n <= 0 || len(resp) == 0 {
+		panic("read without reply")
+	}
+	*p = resp[0]
+	resp = resp[1:]
+	return 1
+}
+func RawWrite(p *byte, n int32) int32 {
+	if len(resp) > 0 || n <= 0 {
+		panic("overlapping RPC")
+	}
+	req = append(req, *p)
+	if len(req) < 32 {
+		return 1
+	}
+	word := binary.LittleEndian.Uint32
+	op, handle, count := word(req[4:]), word(req[8:]), int(word(req[12:]))
+	resp = make([]byte, 32)
+	if count > 16 {
+		panic("oversize")
+	}
+	data := req[16 : 16+count]
+	result := 0
+	if word(req) == 2 && handle == 0 && op == 1 {
+		Output = append(Output, data...)
+		result = count
+	} else {
+		if word(req) != 0x534b || (op != 1 && handle != 55) {
+			panic("wrong socket")
+		}
+		switch op {
+		case 1:
+			if handle != 16 || count != 1 {
+				panic("wrong fd")
+			}
+			Closed = false
+			result = 55
+		case 4:
+			if string(data) != "/tmp/f" {
+				panic("wrong path")
+			}
+			if Deny {
+				result = -13
+			}
+		case 6:
+			result = min(3, count)
+			Wire = append(Wire, data[:result]...)
+		case 7:
+			result = min(7, count, len(Input))
+			copy(resp[16:], Input[:result])
+			Input = Input[result:]
+			if result == 0 && Stall {
+				result = -11
+			}
+		case 8:
+			if Closed {
+				panic("double close")
+			}
+			Closed = true
+		default:
+			panic("unknown operation")
+		}
+	}
+	binary.LittleEndian.PutUint32(resp, uint32(result))
+	req = nil
+	return 1
+}

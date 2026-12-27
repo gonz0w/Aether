@@ -85,7 +85,13 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
         #[cfg(native_desktop_services)]
         Role::XServer => b"Xvfb",
         #[cfg(native_desktop_services)]
-        Role::GoClient => b"go-command-client",
+        Role::GoClient => {
+            if cfg!(native_desktop_visible) {
+                b"FvwmCommand"
+            } else {
+                b"go-command-client"
+            }
+        }
         #[cfg(native_desktop_visible)]
         Role::Display => b"aether-display",
         #[cfg(native_desktop_visible)]

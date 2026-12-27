@@ -15,13 +15,20 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import fit
 
-def inspect_code(symbols, code):
+def inspect_code(symbols, code, fvwm=False):
     names = set(re.findall(r'^TEXT (\S+)\(SB\)', code, re.M))
     allowed = {'_aether_start', 'go:textfipsstart', 'go:textfipsend'}
     allowed.update('main.' + n for n in ('main','word','put','move','exchange','send','line','validate'))
     allowed.update('runtime.'+n for n in ('allocate','mallocgc','newobject','makeslice','slicebytetostring','stringtoslicebyte','memmove','memequal','memequal8','memequal64','memequal128','memequal_varlen','panicBounds','panicdivide','GC','scan','sweep','panicunsafestringlen','panicunsafestringnilptr','panicunsafeslicelen','panicunsafeslicenilptr','read1.abi0','write1.abi0','yield.abi0','exit.abi0','call.abi0','globals.abi0','stackPointer.abi0'))
+    if fvwm:
+        allowed -= {"main.exchange", "main.send", "main.line"}
+        allowed.update("main." + n for n in (
+            "startupArgs", "rpc", "(*document).classify", "(*document).decode", "scalar",
+            "(*exchange).run", "(*stream).send", "(*stream).read", "query",
+            "run", "parse", "requestOnce", "output", "render", "statusError",
+            "withinDeadline", "before", "now"))
     fit.check(names <= allowed, 'unexpected installed code '+str(names-allowed))
-    fit.check({'main.main','main.exchange','main.validate','runtime.call.abi0'} <= names, 'missing installed control')
+    fit.check({'main.main','main.rpc' if fvwm else 'main.exchange','main.validate','runtime.call.abi0'} <= names, 'missing installed control')
     fit.check(not re.search(r'SYSCALL|SYSENTER|morestack|runtime.newproc|runtime.readClock',code),'unexpected dependency')
     fit.check(len(re.findall(r'\bINT \$0x81',code)) == 6,'unexpected trap count')
     body=code.split('TEXT runtime.call.abi0(SB)',1)[1].split('TEXT ',1)[0]

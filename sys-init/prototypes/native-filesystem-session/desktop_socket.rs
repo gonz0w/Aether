@@ -720,6 +720,10 @@ mod tests {
         assert_eq!(code(call(&mut s, MODULE, 2, module, b"/tmp/X0", 7)), -13);
         assert_eq!(code(call(&mut s, MODULE, 2, module, b"/tmp/f", 6)), 0);
         assert_eq!(code(call(&mut s, MODULE, 3, module, b"", 1)), 0);
+        // The command service is live. Neither the X server nor the
+        // accepted X11 descriptor can confer a command connection.
+        assert_eq!(code(call(&mut s, X_SERVER, 4, server, b"/tmp/f", 6)), -13);
+        assert_eq!(code(call(&mut s, X_SERVER, 4, x, b"/tmp/f", 6)), -13);
         assert_eq!(code(call(&mut s, GO_CLIENT, 4, go, b"/tmp/f", 6)), 0);
         let command = code(call(&mut s, MODULE, 5, module, b"", 17)) as u32;
         #[cfg(not(native_desktop_visible))]
