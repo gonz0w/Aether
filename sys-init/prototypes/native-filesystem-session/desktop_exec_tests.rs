@@ -777,16 +777,7 @@ fn terminal_launch_uses_one_literal_name_and_the_display_environment() {
 fn command_client_query_preserves_the_full_argument() {
     let query = br#"{"version":1,"id":"one","method":"query","resource":"files"}"#;
     let mut record = [0; ARGUMENT_BYTES];
-    pack(
-        &[
-            b"/usr/local/bin/FvwmCommand",
-            b"-f",
-            b"/tmp/f",
-            b"--request",
-            query,
-        ],
-        &mut record,
-    );
+    command_arguments(&mut record);
     let at = 128 + usize::from(u16::from_le_bytes([record[24], record[25]]));
     assert_eq!(&record[at..at + 60], query);
     assert_eq!(record[at + 60], 0);

@@ -2,6 +2,7 @@
 """Collect the reviewed #246 local payloads without running or installing them."""
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import runpy
 import tarfile
@@ -22,6 +23,14 @@ def member(archive, name, digest):
             return tar.extractfile(info).read()
 
 
+def command_receipt(path):
+    build = json.loads(pkg['regular'](path.with_suffix('.json')))
+    if (build.get('profile') != 'aether-installed-fvwmcommand-v1' or
+            build.get('sha256') != pkg['digest'](pkg['regular'](path)) or
+            build.get('bytes') != path.stat().st_size):
+        raise ValueError('FvwmCommand build receipt mismatch')
+
+
 def collect(args):
     receipt, _ = pkg['load'](args.payload_receipt, args.receipt_sha256)
     manifest, _ = pkg['load'](args.manifest, receipt['manifest_sha256'])
@@ -29,6 +38,8 @@ def collect(args):
     visible = 'display' in pkg['program_paths'](owners)
     if visible != (args.display is not None) or visible != (args.terminal is not None):
         raise ValueError('display and terminal must match the selection')
+    if visible:
+        command_receipt(args.go)
     archives = {row['archive']: row['sha256'] for row in manifest['inputs']}
     host = manifest['host_compiler']
     direct = {
@@ -36,7 +47,8 @@ def collect(args):
         'installed/aether-terminal': args.terminal,
         'installed/aether-visible-manager.argv': args.manifest.parent / 'installed/aether-visible-manager.argv',
         'installed/Xvfb': args.xserver,
-        'installed/go-command-client': args.go,
+        ('installed/FvwmCommand' if visible else 'installed/go-command-client'): args.go,
+        'notices/go-command-client/COPYING.desktop': args.licenses / 'aether-desktop/COPYING',
         'installed/fvwm3': args.pair / 'stage' / pkg['PROGRAMS']['manager'],
         'installed/FvwmMFL': args.pair / 'stage' / pkg['PROGRAMS']['module'],
         'notices/aether/cJSON-LICENSE.txt': args.pair / 'cJSON-LICENSE.txt',

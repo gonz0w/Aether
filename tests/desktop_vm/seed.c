@@ -72,7 +72,12 @@ static void check_installed(u64 writer, u64 reader, u64 epoch)
 #endif
     u8 names[][64] = {"fvwm3", "FvwmMFL",
 #ifdef XSERVER_BYTES
-                      "Xvfb", "go-command-client",
+                      "Xvfb",
+#ifdef DISPLAY_BYTES
+                      "FvwmCommand",
+#else
+                      "go-command-client",
+#endif
 #ifdef DISPLAY_BYTES
                       "aether-display", "aether-terminal",
 #endif

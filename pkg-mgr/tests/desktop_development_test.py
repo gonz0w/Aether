@@ -64,6 +64,49 @@ class Development(unittest.TestCase):
         with self.assertRaises(ValueError):
             consumer.installed_programs(self.root, *pins)
 
+    def test_visible_selection_uses_installed_fvwmcommand(self):
+        paths = dict(consumer.PROGRAMS, goclient='usr/local/bin/FvwmCommand')
+        paths.update(consumer.VISIBLE_PROGRAMS)
+        owners = dict.fromkeys(paths.values(), 'client')
+        self.assertEqual(consumer.program_paths(owners), paths)
+        with self.assertRaisesRegex(ValueError, 'obsolete command probe'):
+            consumer.program_paths(owners | {consumer.PROGRAMS['goclient']: 'old'})
+        self.data['launch_abi'] = 'aether-installed-af-unix-v1'
+        items = self.data['packages'][0]['files']
+        for role, path in paths.items():
+            items.append(dict(input=role, path=path, mode='0755'))
+            (self.bundle / role).write_bytes(b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode())
+        argv = 'installed/aether-visible-manager.argv'
+        items.append(dict(input=argv, path='usr/local/share/fvwm3/aether-visible-manager.argv', mode='0644'))
+        (self.bundle / 'installed').mkdir()
+        (self.bundle / argv).write_bytes(b'/usr/local/bin/fvwm3\n')
+        self.pin()
+        self.payload['files'].update({name: consumer.digest((self.bundle / name).read_bytes())
+                                      for name in [*paths, argv]})
+        self.pin_receipt()
+        self.stage()
+        files = consumer.installed_programs(self.root, self.manifest_sha, self.receipt_sha)
+        self.assertEqual(list(files), list(paths))
+        capture = runpy.run_path(str(SOURCE.with_name('desktop-snapshot.py')))['capture']
+        tree, captured = capture(self.root, self.manifest_sha, self.receipt_sha)
+        self.assertEqual(tree['usr/local/bin/FvwmCommand'], (0o755, files['goclient']))
+        self.assertEqual(captured, files)
+
+    def test_fvwmcommand_build_receipt_matches_actual_image(self):
+        verify = runpy.run_path(str(SOURCE.parents[1] / 'fixtures/desktop-development/bundle.py'))['command_receipt']
+        image = self.directory / 'FvwmCommand'
+        image.write_bytes(b'actual bounded Go image')
+        record = dict(profile='aether-installed-fvwmcommand-v1', bytes=image.stat().st_size,
+                      sha256=consumer.digest(image.read_bytes()))
+        image.with_suffix('.json').write_text(json.dumps(record))
+        verify(image)
+        for changed in (dict(record, profile='aether-installed-af-unix-v1'),
+                        dict(record, bytes=record['bytes'] + 1),
+                        dict(record, sha256='0' * 64)):
+            image.with_suffix('.json').write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, 'build receipt mismatch'):
+                verify(image)
+
     def test_installed_snapshot_requires_canonical_records(self):
         capture = runpy.run_path(str(SOURCE.with_name('desktop-snapshot.py')))['capture']
         self.data['launch_abi'] = 'aether-installed-af-unix-v1'

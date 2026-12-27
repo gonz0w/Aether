@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -26,7 +27,7 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def build(repo, archive, work, bounded=False):
+def build(repo, archive, work, bounded=False, output=None, real=False, target_tests=False):
     env = dict(PATH=os.environ["PATH"], HOME=str(work), TMPDIR=str(work),
                GOENV="off", GOTOOLCHAIN="local", GOPROXY="off", GOSUMDB="off",
                GOWORK="off", CGO_ENABLED="0", GOTELEMETRY="off", GOCACHE=str(work / "cache"),
@@ -58,6 +59,39 @@ def build(repo, archive, work, bounded=False):
             sdk.extractall(work, filter="data")
     go = work / "go/bin/go"
     run(go, "version")
+    if output or target_tests:
+        from fvwmcommand.target.port import assemble
+        assemble(work, HERE.parent)
+        suite = work / "host"
+        (suite / "runtime").mkdir(parents=True)
+        (suite / "go.mod").write_text("module aether\n\ngo 1.27.2\n")
+        (suite / "main.go").write_text((work / "main.go").read_text().replace("//go:nosplit", ""))
+        shutil.copyfile(HERE / "target/host.go.in", suite / "runtime/host.go")
+        shutil.copyfile(HERE / "target/command_test.go", suite / "command_test.go")
+        run(go, "test", "-p", "2", "-v", ".", cwd=suite)
+        if not output:
+            return
+    if output:
+        import json
+        output.parent.mkdir(parents=True, exist_ok=True)
+        metadata = output.with_suffix(".json")
+        require(not output.exists() and not metadata.exists(), "fresh output required")
+        receipt = dict(profile="aether-installed-fvwmcommand-v1", compiler_archive=fit.PIN,
+                       desktop=DESKTOP, module=MODULE, patch=sha(patch), checks=[])
+        image = fit.build(work, receipt, command_profile="fvwmcommand")
+        receipt["bytes"] = len(image)
+        receipt["adapted"] = sha(work / "main.go")
+        receipt["sources"] = {str(p.relative_to(HERE.parent)): sha(p) for p in
+            [HERE / "target/adapter.go", HERE / "target/port.py", HERE / "bounded/exchange.go",
+             HERE.parent / "fit.py", *sorted((HERE.parent / "installed").glob("*.*")),
+             *sorted((HERE.parent / "freestanding/runtime").glob("*.*"))]}
+        with output.open("xb") as stream:
+            stream.write(image)
+        output.chmod(0o755)
+        with metadata.open("x") as stream:
+            json.dump(receipt, stream, indent=2)
+        print(receipt["loader"], receipt["sha256"])
+        return
     flags = ["-p", "2", "-mod=vendor", "-trimpath", "-buildvcs=false"]
     run(go, "test", *flags, "-run", "^TestQuery", "-v", "./transport", cwd=module)
     command = "./cmd/fvwmcommand"
@@ -78,7 +112,12 @@ def build(repo, archive, work, bounded=False):
         path = Path(private) / "f"
         run(go, "build", *flags, "-ldflags", stamp + " -X main.endpoint=" + str(path),
             "-o", client, command, cwd=module)
-        check(client, path, VERSION)
+        if real:
+            from real import control
+            library = control.prepare(repo, work / "real")
+            control.check(client, path, VERSION, library)
+        else:
+            check(client, path, VERSION)
 
     if bounded:
         return
@@ -117,6 +156,10 @@ if __name__ == "__main__":
     parser.add_argument("desktop", type=Path)
     parser.add_argument("sdk", type=Path)
     parser.add_argument("--bounded", action="store_true")
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--real", action="store_true")
+    parser.add_argument("--target-tests", action="store_true")
     args = parser.parse_args()
+    require(not args.real or (args.bounded and not args.output), "--real requires --bounded host mode")
     with tempfile.TemporaryDirectory(prefix="fvwmcommand-") as temp:
-        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve(), args.bounded)
+        build(args.desktop.resolve(), args.sdk.resolve(), Path(temp).resolve(), args.bounded, args.output, args.real, args.target_tests)

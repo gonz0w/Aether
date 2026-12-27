@@ -828,10 +828,10 @@
       "reference": "userland/experiments/go-runtime/README.md",
       "owner": "Aether-userland",
       "budget_seconds": 300,
-      "command": "Run timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py DESKTOP GO_ARCHIVE with the documented pins. Add --bounded for the shared exchange and CLI socket controls only.",
+      "command": "Run timeout 300 python3 -Bu userland/experiments/go-runtime/fvwmcommand/check.py DESKTOP GO_ARCHIVE with the documented pins. Add --bounded for the shared exchange, --bounded --real for the Desktop dispatcher, --target-tests for generated source controls or --output FILE for the installed command and receipt.",
       "invariants": "Offline pinned module, private host socket, only version and the exact files query. No native execution or extra grants.",
       "oracle": "Require read-only admission and correlated replies, exact stdout and status, refusal, timeout, EOF, reinvocation, X11 separation, full packed argv and rejection of the stock comparison ELF.",
-      "gaps": "No Aether Go standard library port, target image admission, guest or other helper qualification."
+      "gaps": "The installed target adds loader admission. Host controls do not qualify the full module event loop or other helpers."
     },
     {
       "id": "AT-GO-GUEST",

@@ -793,7 +793,7 @@ branch again. Keep the Aether terminal, Origins manifest and launch ABI
 under their own checks.
 
 The current visible receipt records the manager and module built from
-[Desktop 85dd0ee4](https://github.com/gonz0w/aether-desktop/commit/85dd0ee4feb62e31ffeb21be8a365387d90ac51e).
+[Desktop 0de2c525](https://github.com/gonz0w/aether-desktop/commit/0de2c525a108e2b24cd3cf9560930f1efab27d88).
 Use this revision for replay of that receipt only.
 
 The installed four-program profile remains the headless control. To check a
@@ -811,6 +811,27 @@ selection and pkg-mgr receipt for the additional programs, a separate session
 owner, kernel admission and revocation, and a reviewed guest check for both
 windows, shell input, recovery and cold export. The four-program fixture
 cannot provide that evidence.
+
+### Visible command client
+
+The visible selection replaces only the slot 4 probe with
+[installed FvwmCommand](../userland/experiments/go-runtime/README.md#installed-fvwmcommand-for-the-visible-session).
+Pass `--go zig-out/installed/FvwmCommand` alongside its sibling JSON receipt.
+Use the Origins visible manifest with digest
+`d4a2835b2d0eae06dbe3dbb9d98ba472b7bf7102400db21203a26c5bea9c6778`
+and payload receipt
+`bd26795d63254d960ad1cb2f4ea73d9b7fce88c7bca9b746cf850fe7e0fc9ae1`.
+There are 130 payloads including the Desktop license for the Go command.
+Desktop's stage verifier must select `installed/FvwmCommand` at
+`/usr/local/bin/FvwmCommand` in the go-command-client package.
+
+Sys-init packs argv with the literal endpoint and the entire files query.
+The same epoch and channel checks apply to the authenticated private output
+stream. Write frames use operation 2, selector 1, zero offset and at most
+16 bytes. The owner compares each chunk at its current cursor and requires
+the exact full reply before accepting a normal exit. Restart resets this
+cursor only after confirmed settlement. The slot cannot use X11 or write
+arbitrary serial output. Socket operations retain their separate SK frame.
 
 ### Visible session launch input
 

@@ -135,7 +135,15 @@ impl Control for Mock {
         let (name, base, target) = match slot {
             0 => ("/usr/local/bin/fvwm3", 200, 1),
             3 => ("/usr/libexec/aether/Xvfb", 400, 3),
-            4 => ("/usr/libexec/aether/go-command-client", 500, 4),
+            4 => (
+                if cfg!(native_desktop_visible) {
+                    "/usr/local/bin/FvwmCommand"
+                } else {
+                    "/usr/libexec/aether/go-command-client"
+                },
+                500,
+                4,
+            ),
             _ => panic!("wrong destination"),
         };
         assert_eq!(&args[128..128 + name.len()], name.as_bytes());

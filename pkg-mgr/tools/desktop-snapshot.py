@@ -30,7 +30,7 @@ def _capture(root, manifest_sha, receipt_sha, *, staged):
     require(manifest.get('launch_abi') == 'aether-installed-af-unix-v1', 'installed ABI required')
     packages, _, owners = pkg['plan'](manifest, receipt)
     require(len(owners) + 4 * len(packages) + 4 <= MAX_FILES, 'desktop file count')
-    require(set(pkg['PROGRAMS'].values()) <= owners.keys(), 'incomplete desktop')
+    require(set(pkg['program_paths'](owners).values()) <= owners.keys(), 'incomplete desktop')
     pins = manifest_sha, receipt_sha
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(scratch).resolve()

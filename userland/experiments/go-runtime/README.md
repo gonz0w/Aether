@@ -221,7 +221,7 @@ sys-init socket tests deny the X server access to the live module listener.
 The kernel parser checks the actual 512-byte sys-init argument record and
 rejects truncation. The ordinary 31-byte argument route cannot carry this query.
 
-### Native gap
+### Stock SDK comparison
 
 These are host checks. No native executable is installed or run.
 The pinned SDK rejects `GOOS=aether GOARCH=amd64`. The existing freestanding
@@ -231,9 +231,52 @@ the check links a stripped cgo-free stock amd64 ELF at 0x201000 and requires
 Aether's application loader to reject it. It measured 3,199,100 bytes and
 851 pages including startup, above 1,572,864 bytes and 384 pages. The
 comparison image lacks mapped TLS and still requires Linux system calls.
-The complete command still needs native argument, output and desktop stream bindings.
-The installed Go probe, graphical launch policy and eleven other planned
-Go programs are unchanged. No evidence for these programs comes from this check.
+### Installed FvwmCommand for the visible session
+
+Use the same desktop repository and Go archive as above. Desktop main at
+[0de2c525](https://github.com/gonz0w/aether-desktop/commit/0de2c525a108e2b24cd3cf9560930f1efab27d88)
+has the same FvwmPrompt module tree as 1713b24d. The command version names
+the CLI source revision. Run from the Aether root with a fresh output path.
+
+```sh
+tool=userland/experiments/go-runtime/fvwmcommand/check.py
+sdk=.deps/go-bootstrap/go1.27.2.darwin-arm64.tar.gz
+timeout 300 python3 -Bu "$tool" --bounded --real "$DESKTOP" "$sdk"
+timeout 300 python3 -Bu "$tool" "$DESKTOP" "$sdk" --output zig-out/installed/FvwmCommand
+```
+
+The [host control](fvwmcommand/real/README.md) links actual local FvwmMFL
+dispatch from the selected source. A separate connection attempts an action
+after admission. The command never has an action option. Other controls
+corrupt the ID, end the stream or withhold a real reply. Require EOF and
+reaping before the next invocation. Only an installed check exercises the
+full module and its event loop.
+
+The [port](fvwmcommand/target/port.py) specializes Desktop's options, parse,
+run and requestOnce after applying the allowlist. It retains the option
+consumption loop and dispatch for the two supported forms. It substitutes
+bounded scalar parsing, exact option names, boolean error returns and a
+sorted four-space JSON writer for standard library facilities. The build
+runs that generated code with host trap replacements, including short
+progress, denial, early close, wrong ID, timeout and reuse. Use
+`--target-tests` instead of `--output FILE` to run just those controls.
+The target uses the same loader, static stack inspection, Go heap, single
+thread and TLS as the installed probe. The receipt includes the source
+and adapted program digests. Keep Desktop COPYING with the packaged command.
+
+The installed reader is synchronous. It checks the inherited thread clock
+with 0x2800f under one six-second absolute deadline. It reads at most 16 bytes
+per SK receive, retaining any following record bytes, and bounds repeated
+EAGAIN. A completed exchange closes the private socket before writing output.
+After uncertain frame progress, process retirement owns cleanup. No background
+reader, timeout thread or retry survives a return. The visible owner verifies
+all 278 bytes of stdout against the provider-free result before accepting
+exit zero. No user-controlled bytes are sent to the serial console.
+
+This profile handles empty subscriptions and provider lists. It rejects
+nonempty arrays and does not cover active providers, generic socket paths,
+or the other eleven planned Go programs. The four-program headless probe
+remains separate.
 
 ### Bounded command runtime (#414)
 
@@ -254,7 +297,7 @@ timeout 300 python3 -B -O "$g/guest.py" --bounded --prepare "$sdk"
 Each invocation admits only the fixed files request. One reader processes
 up to 32 LF-terminated records of at most 4096 bytes each, including LF.
 JSON objects allow four levels, 24 fields total, unescaped printable ASCII
-strings, integers, booleans and null. Duplicate names, uppercase key bytes,
+strings, integers, booleans, empty arrays and null. Duplicate names, uppercase key bytes,
 unsupported encodings and ambiguous IDs fail closed. Integers stay in decimal
 text. Unknown events cannot grant admission. A single six-second deadline
 covers both requests. The host uses a private Unix socket with close and join.

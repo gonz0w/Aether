@@ -3,7 +3,7 @@ package main
 
 // Closed MFL subset. Scalars retain their wire spelling, including large integers.
 // Objects have at most 24 fields in total and four levels including the root.
-// Reject escapes, non-ASCII, arrays and fractional numbers rather than interpreting
+// Reject escapes, non-ASCII, nonempty arrays and fractional numbers rather than interpreting
 // a second spelling of a field or identifier differently from the CLI.
 type document struct {
 	parent     [25]int
@@ -37,6 +37,10 @@ func quoted(s string, i int) int {
 
 //go:nosplit
 func scalar(s string, i int) int {
+	// FvwmMFL always includes subscriptions and the list of files providers.
+	if len(s)-i >= 2 && s[i:i+2] == "[]" {
+		return i + 2
+	}
 	if s[i] == '"' {
 		return quoted(s, i)
 	}

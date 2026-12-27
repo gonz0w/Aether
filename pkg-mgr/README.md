@@ -55,6 +55,13 @@ helper in a private build root.
 - [Component history](.planning/STATE.md): dated evidence summaries.
 - [September 5 review](docs/REVIEW-2026-09-05.md): findings and planning migration.
 
+The visible desktop selection installs the bounded Go command at
+`/usr/local/bin/FvwmCommand`. The collector requires its adjacent JSON build
+receipt to identify `aether-installed-fvwmcommand-v1` and match the image size
+and SHA-256. Origins supplies its exact payload pin and both Go and Desktop
+license notices. The four-program headless selection retains its existing probe.
+Package staging grants no service activation authority.
+
 ## Run the current checks
 
 Select affected checks under root [DEVELOPMENT](../docs/DEVELOPMENT.md). When the

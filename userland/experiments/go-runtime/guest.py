@@ -19,7 +19,7 @@ ROOT = fit.ROOT
 OUT = ROOT / "zig-out/go-guest-414"
 SUPERVISOR = ROOT / "sys-init/prototypes/native-supervisor"
 BOUNDED = False
-COMMAND_WORKER = "f8800b454f0bad02e51bb1d62833987f04d511a926dd7eed0867a1c68616a7ce"
+COMMAND_WORKER = "dfbd3facf60c3a5c09927bce1974043265b73fa01040113a7bea90dcefb68f6d"
 WORKER = "6f81243ce06da136c8415680fdb85ac756f78c427f28bad3f46003e3bd670100"
 sys.path.insert(0, str(ROOT / "scripts"))
 import deps

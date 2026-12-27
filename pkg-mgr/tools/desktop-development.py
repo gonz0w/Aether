@@ -219,7 +219,8 @@ def program_paths(paths):
     extra = set(VISIBLE_PROGRAMS.values())
     if extra.intersection(paths):
         require(extra.issubset(paths), 'incomplete visible desktop')
-        return PROGRAMS | VISIBLE_PROGRAMS
+        require(PROGRAMS['goclient'] not in paths, 'obsolete command probe in visible desktop')
+        return PROGRAMS | {'goclient': 'usr/local/bin/FvwmCommand'} | VISIBLE_PROGRAMS
     return PROGRAMS
 
 
@@ -232,9 +233,9 @@ def installed_programs(root, manifest_sha, receipt_sha):
     require(manifest.get('launch_abi') == 'aether-installed-af-unix-v1',
             'installed desktop ABI required')
     packages, _, owners = plan(manifest, receipt)
-    require(set(PROGRAMS.values()) <= owners.keys(), 'missing installed desktop program')
-    argv = 'usr/local/share/fvwm3/aether-visible-manager.argv'
     paths = program_paths(owners)
+    require(set(paths.values()) <= owners.keys(), 'missing installed desktop program')
+    argv = 'usr/local/share/fvwm3/aether-visible-manager.argv'
     if 'display' in paths:
         require(owners.get(argv) == owners[PROGRAMS['manager']], 'missing manager launch input')
         item = next(f for f in packages[owners[argv]]['files'] if f['path'] == argv)
