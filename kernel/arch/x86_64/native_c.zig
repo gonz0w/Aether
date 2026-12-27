@@ -478,11 +478,11 @@ fn traceFocus(report: u64) void {
             visible_epoch, left, total_ticks, peer_fragments,
         }) catch unreachable);
     }
-    if (flags == 0 or focus_rows >= 64 or flags & ~@as(u64, 0x7f7f7f) != 0) return;
+    if (flags == 0 or focus_rows >= 64 or flags & ~@as(u64, 0x077f7fff) != 0) return;
     focus_rows += 1;
     var note: [112]u8 = undefined;
     serial.write(std.fmt.bufPrint(&note, "NATIVE X11 tick={d} wm={x} slot5={x} slot7={x} fragments={d}\n", .{
-        total_ticks, flags & 127, (flags >> 8) & 127, (flags >> 16) & 127, peer_fragments,
+        total_ticks, (flags & 255) | ((flags >> 16) & 0x700), (flags >> 8) & 127, (flags >> 16) & 127, peer_fragments,
     }) catch unreachable);
 }
 

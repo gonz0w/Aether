@@ -1134,7 +1134,11 @@ The visible supervisor uses its existing yield to report bounded X11
 event classes for FVWM and terminal slots 5 and 7. The hexadecimal masks
 use 01 for SetInputFocus, 02 and 04 for button press and release, 08 and
 10 for focus in and out, 20 for the first key press since focus and 40
-for exposure. The fragment count covers all successful peer channel
+for exposure. Only the manager also reports 80 for UngrabPointer,
+100 for GrabPointer, 200 for ReplayPointer and 400 for other AllowEvents.
+These are requests observed in the stream. They do not establish server
+success. The existing 64-row cap applies across both launches.
+The fragment count covers all successful peer channel
 transfers. Compare differences between rows on the peer tick clock.
 The PTY acceptance row is a separate master acknowledgment. Neither
 diagnostic includes key contents. Do not equate peer ticks with host

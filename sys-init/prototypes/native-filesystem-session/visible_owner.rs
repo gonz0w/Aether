@@ -77,13 +77,14 @@ struct Peer {
     done: bool,
 }
 // Passive framing for the pinned little-endian X11 connections. Only
-// lengths and opcodes survive a fragment, never key details or payloads.
+// lengths and request/event classes survive a fragment, never key details or payloads.
 #[derive(Default)]
 struct Framing {
     setup: bool,
     offset: usize,
     skip: usize,
     kind: u8,
+    replay: bool,
     length: usize,
 }
 impl Framing {
@@ -114,6 +115,9 @@ impl Framing {
                 }
                 self.skip = self.length;
             } else if request {
+                if i == 1 {
+                    self.replay = self.kind == 35 && byte == 2;
+                }
                 if i == 2 {
                     self.length = byte as usize;
                 }
@@ -123,9 +127,14 @@ impl Framing {
                 self.length |= (byte as usize) << 8;
                 // BIG-REQUESTS are outside this diagnostic.
                 self.skip = (4 * self.length).checked_sub(4).unwrap_or(usize::MAX);
-                if self.kind == 42 && self.length == 3 {
-                    flags |= 1;
-                }
+                flags |= match (self.kind, self.length) {
+                    (42, 3) => 1,
+                    (27, 2) => 0x80,              // UngrabPointer
+                    (26, 6) => 0x100,             // GrabPointer
+                    (35, 2) if self.replay => 0x200,
+                    (35, 2) => 0x400,             // Other AllowEvents
+                    _ => 0,
+                };
             } else {
                 let start = if self.setup { 4 } else { 6 };
                 if i >= start {
@@ -204,6 +213,26 @@ impl XTrace {
                 flags
             }
             _ => 0,
+        }
+    }
+}
+
+#[test]
+fn fragmented_pointer_requests() {
+    for width in 1..=16 {
+        let mut tx = Framing::default();
+        let mut request = [0; 68];
+        request[0] = b'l';
+        request[12..16].copy_from_slice(&[26, 1, 6, 0]);
+        request[16..20].copy_from_slice(&[42, 0, 3, 0]); // inside grab
+        request[36..40].copy_from_slice(&[35, 2, 2, 0]);
+        request[44..48].copy_from_slice(&[35, 0, 2, 0]);
+        request[52..56].copy_from_slice(&[27, 0, 2, 0]);
+        request[60..64].copy_from_slice(&[27, 0, 1, 0]); // malformed
+        for (range, expected) in [(0..36, 0x100), (36..44, 0x200),
+            (44..52, 0x400), (52..60, 0x80), (60..68, 0)] {
+            assert_eq!(request[range].chunks(width)
+                .fold(0, |flags, bytes| flags | tx.feed(true, bytes)), expected);
         }
     }
 }
@@ -880,7 +909,13 @@ impl<K: Control> Runtime<K> {
                 .iter()
                 .position(|&role| role == i)
             {
-                self.events |= self.trace[index].reply(work, &out) << (8 * index);
+                let flags = self.trace[index].reply(work, &out);
+                // Keep manager pointer requests separate from both terminal lanes.
+                self.events |= if index == 0 {
+                    (flags & 0xff) | ((flags & 0x700) << 16)
+                } else {
+                    (flags & 0x7f) << (8 * index)
+                };
             }
         }
         work.fill(0);
