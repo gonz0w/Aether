@@ -634,6 +634,15 @@ the session's current `export.json` before starting the next boot.
   next prompt. This includes serial transfer, shell and child cleanup.
   Both runs must print 6 and RUN 0 for the six bytes of `abcdef`.
   Keep the repeat separate because wc commands run between calls.
+- `package_prompt_seconds` records the same prompt-to-prompt interval
+  for each successful base package operation. On first boot, `IMPORT`
+  and `WCIMPORT` measure bytecount and wc installation. All three
+  stages record `LIST`, `VERIFY` (bytecount), `WCVERIFY` and the three
+  wc inputs `SOURCES`, `LINES` and `EMPTY`. Each result must occur in
+  its own command interval. The `exit_to_stop` value starts at the
+  prompt for `exit 0` and ends after transport cleanup. Other commands,
+  including refusals and toybox-dev installation, are outside these
+  measurements. Do not use their sum as the total.
 - `transport.elapsed_seconds` includes host stop and capture cleanup.
   Disk hashing and receipt publication happen later. None of these
   observations measures guest CPU time.

@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import importlib
 import io
+import math
 import os
 from pathlib import Path
 import re
@@ -1654,6 +1655,44 @@ def check_combined_failure(raw, transport):
     return observed
 
 
+def package_timing(raw, inputs, stages, times, elapsed):
+    """Measure successful base-package commands and the final stop interval."""
+    require(inputs in (FIRST, INSTALL, COLD) and len(inputs) == len(stages) == len(times),
+            'incomplete package timing')
+    prompts = [m.start() for m in re.finditer(re.escape(PROMPT), raw)]
+    require(prompts == [stage['prompt_offset'] for stage in stages], 'ambiguous package prompts')
+    previous = 0
+    for stamp in (*times, elapsed):
+        require(math.isfinite(stamp) and stamp >= previous, 'invalid package timing')
+        previous = stamp
+
+    listing = b'bytecount 0.1\nwc 0.8.14' + (b'' if inputs == FIRST else b'\ntoybox-dev 0.8.14')
+    expected = {b'LIST': listing, b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14',
+                b'SOURCES': b'2', b'LINES': b'2', b'EMPTY': b'0'}
+    if inputs == FIRST:
+        expected.update({b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14'})
+    durations = {}
+    for index, (command, stage) in enumerate(zip(inputs, stages)):
+        start = stage['uart_offset']
+        end = prompts[index + 1] if index + 1 < len(prompts) else len(raw)
+        require(prompts[index] + len(PROMPT) <= start <= end
+                and stage['accepted_bytes'] == stage['input_bytes'] == len(command),
+                'incomplete package input')
+        marker = re.search(rb'print "([A-Z]+) \$\?"\r$', command)
+        if not marker or marker[1] not in expected:
+            continue
+        label = marker[1]
+        output = raw[start:end].replace(b'\r', b'')
+        pattern = (rb'(?m)^' + re.escape(expected[label]) +
+                   rb'\n(?:NATIVE (?:terminal|CLEANUP) [^\n]*\n)*' + label + rb' 0\n')
+        require(len(re.findall(pattern, output)) == 1 and label.decode() not in durations,
+                f'invalid package interval {label!r}')
+        durations[label.decode()] = times[index + 1] - times[index]
+    require(len(durations) == len(expected), 'missing package timing')
+    durations['exit_to_stop'] = elapsed - times[-1]
+    return durations
+
+
 def bytecount_seconds(raw, inputs, stages, times):
     """Attribute both checked outputs to their own prompt intervals."""
     require(len(times) == len(stages) == len(inputs), 'incomplete prompt timing')
@@ -2377,6 +2416,8 @@ def run_selected(args, image, report, configured, role):
             return result
         observed = check(raw, mode, transport, choice)
         if prompt_times is not None:
+            result['package_prompt_seconds'] = package_timing(
+                raw, inputs, transport['input_stages'], prompt_times, transport['elapsed_seconds'])
             result['bytecount_prompt_seconds'] = bytecount_seconds(
                 raw, inputs, transport['input_stages'], prompt_times)
         if mode in (*TRUNCATE_INPUTS, *RUNNER_STAGES, *LOCAL_STAGES):
