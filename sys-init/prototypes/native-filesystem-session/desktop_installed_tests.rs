@@ -179,7 +179,7 @@ fn selected_entry_matches_kernel_query_argument_layout() {
                 b"FVWMMFL_SOCKET_PATH=/tmp/f",
             ];
             let mut expected = [0u8; 512];
-            expected[0] = if cfg!(native_desktop_visible) { 7 } else { 5 };
+            expected[0] = argv.len() as u8;
             expected[2] = 3;
             expected[6] = 1;
             let mut used = 0u16;

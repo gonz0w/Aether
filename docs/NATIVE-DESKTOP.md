@@ -839,6 +839,38 @@ the exact full reply before accepting a normal exit. Restart resets this
 cursor only after confirmed settlement. The slot cannot use X11 or write
 arbitrary serial output. Socket operations retain their separate SK frame.
 
+### Two-terminal Slate development session
+
+For [#246](https://github.com/gonz0w/Aether/issues/246) use the
+[Desktop Slate manager](https://github.com/gonz0w/aether-desktop/blob/563e0a220ae6faac5cd05d46c9ec9d6bb7598bbf/tools/maintenance/AETHER-PACKAGING.md#build-and-verify-the-slate-manager)
+and [Origins selection](https://github.com/gonz0w/Aether-origins/blob/7d57ee8094c4cc9bf81fc1e7993af4e73614f042/packages/desktop/README.md#slate-window-decoration-candidate).
+Keep the previous 130-file profile for replay. This selection leaves
+the headless session, personal VM pins and launch ABI unchanged.
+
+1. Build the manager and FvwmMFL together with `--slate` and
+   `--process-sources`. The process client cannot open arbitrary absolute
+   paths. The manager reads an immutable copy of the approved fragment
+   for this exact path. A rule change requires a new manager and receipt.
+2. Use the visible bundle and stage commands with the same six programs,
+   `packages/inputs/aether-desktop-installed-visible-slate.json` from Origins
+   and `pkg-mgr/fixtures/desktop-development/installed-visible-slate.json`
+   from Aether. Their respective SHA-256 digests are
+   `04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98`
+   and `6a67337e352586f007b6194e5a07af2eb571853ded618b31cd48550b6aa1c1d2`.
+3. Require 131 files. The manager owns the argument file and
+   `/usr/local/share/fvwm3/aether-decorations.fvwm` at mode 0644.
+   The ninth argument reads that file after placement and click focus.
+   Run the supervisor check below with these pins. Use the linked Desktop
+   verifier directly with `--slate` for both stage and record checks.
+   The older verifier patch applies only to the original profile.
+4. Check the exact 512-byte record against
+   `02251d9d6d192fb26e8d6c2e958aa108ad5b6f3b33cdc94ac597d10e47cf6fa5`.
+   Confirm the seed and cold engine agree on the snapshot including
+   package state. A new guest requires fresh reviewed inputs and media.
+   Check both title bars and borders before and after focusing each
+   terminal, independent shell input, return to serial and clean export.
+   Package validation alone does not demonstrate these interactions.
+
 ### Visible session launch input
 
 [Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns
