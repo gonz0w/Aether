@@ -87,6 +87,10 @@ static void terminal_byte(struct terminal *t, unsigned char b)
 }
 /* X.Org's development keymap maps set-1 scan codes to scan+8.
  * Fixed US layout, ASCII only, no terminal escape-key claims. */
+static int move_gesture(unsigned button, unsigned state)
+{
+    return button == 1 && state == (4 | 1); /* Ctrl+Shift+left */
+}
 enum window_action { SEND_KEY, REQUEST_SIZE, AT_LIMIT, CLOSE_WINDOW };
 static enum window_action window_action(const struct terminal *t, unsigned key,
                                         unsigned state, unsigned geometry[2])
