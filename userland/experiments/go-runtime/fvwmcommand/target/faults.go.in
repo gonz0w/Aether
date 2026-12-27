@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: BSD-2-Clause
+package main
+
+// Keep loop state out of the freestanding nosplit call chain.
+var faultIndex int
+var start int64
+
+// Fixture only. startupArgs authenticates slot 4 and its two possible PIDs.
+// Each run opens its own stream. Reuse the decoder and the same heap so
+// leftover state or an uncertain transfer cannot silently start a new run.
+//go:nosplit
+func main() {
+	if startupArgs() != 4 {
+		runtime.Exit(70)
+	}
+	if runtime.Call(0x10027, 0, 0, 0, 0) == 12 {
+		for ; faultIndex < 5; faultIndex++ {
+			start = now()
+			if run(args[:]) != 1 {
+				runtime.Exit(74)
+			}
+			end := now()
+			if start < 0 || end < start || deadline != 0 {
+				runtime.Exit(74)
+			}
+			if faultIndex < 4 {
+				if failed || end-start >= limitNS {
+					runtime.Exit(75)
+				}
+			} else if end-start < limitNS || end-start >= 2*limitNS {
+				runtime.Exit(76)
+			}
+		}
+		// At expiry the last SK frame may be in flight. query never
+		// retries an uncertain transfer. Exit retires the whole channel.
+		runtime.Exit(1)
+	}
+	runtime.Exit(int32(run(args[:])))
+}
