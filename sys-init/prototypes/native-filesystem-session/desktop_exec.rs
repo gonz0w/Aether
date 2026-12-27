@@ -134,9 +134,32 @@ pub fn entry_arguments(module: bool, raw: &mut [u8; ARGUMENT_BYTES]) {
 /// compile time, with no shell expansion or file access in the supervisor.
 #[cfg(native_desktop_visible)]
 pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
-    const ARGV: [&[u8]; 7] = {
+    const fn same(left: &[u8], right: &[u8]) -> bool {
+        if left.len() != right.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < left.len() {
+            if left[i] != right[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+    const V1: &[u8] = b"/usr/local/bin/fvwm3\n-d\n:0\n-c\nModulePath /usr/local/libexec/fvwm3/1.1.6\n-c\nStyle * TileCascadePlacement, ClickToFocus\n";
+    const V2: &[u8] = b"/usr/local/bin/fvwm3\n-d\n:0\n-c\nModulePath /usr/local/libexec/fvwm3/1.1.6\n-c\nStyle * TileCascadePlacement, ClickToFocus\n-c\nRead /usr/local/share/fvwm3/aether-decorations.fvwm\n";
+    // Both installed selections are closed. A modified command cannot become
+    // supervisor launch authority through an otherwise well-formed input.
+    const COUNT: usize = if same(include_bytes!(env!("AETHER_VISIBLE_ARGV")), V1) {
+        7
+    } else {
+        assert!(same(include_bytes!(env!("AETHER_VISIBLE_ARGV")), V2));
+        9
+    };
+    const ARGV: [&[u8]; COUNT] = {
         let mut bytes: &[u8] = include_bytes!(env!("AETHER_VISIBLE_ARGV"));
-        let mut args: [&[u8]; 7] = [&[]; 7];
+        let mut args: [&[u8]; COUNT] = [&[]; COUNT];
         let mut i = 0;
         let mut used = 0;
         while i < args.len() {

@@ -301,6 +301,28 @@ fn host_exports_actual_validated_launch_records() {
 }
 
 #[test]
+#[cfg(native_desktop_visible)]
+fn visible_manager_record_matches_the_closed_selection() {
+    let input = include_bytes!(env!("AETHER_VISIBLE_ARGV"));
+    let argv: std::vec::Vec<_> = input.split(|byte| *byte == b'\n')
+        .filter(|arg| !arg.is_empty()).collect();
+    assert!(matches!(argv.len(), 7 | 9));
+    let mut record = [0xa5; ARGUMENT_BYTES];
+    manager_arguments(&mut record);
+    assert_eq!(record[0] as usize, argv.len());
+    assert_eq!(record[2], 3);
+    for (i, arg) in argv.iter().enumerate() {
+        let offset = u16::from_le_bytes([record[16 + i * 2], record[17 + i * 2]]) as usize;
+        assert_eq!(&record[128 + offset..128 + offset + arg.len()], *arg);
+        assert_eq!(record[128 + offset + arg.len()], 0);
+    }
+    if argv.len() == 9 {
+        assert_eq!(argv[7], b"-c");
+        assert_eq!(argv[8], b"Read /usr/local/share/fvwm3/aether-decorations.fvwm");
+    }
+}
+
+#[test]
 fn descriptor_indices_are_independent_of_source_selectors() {
     let (mut state, parent, mut child) = fixture();
     child.bindings[12] = child.bindings[4];

@@ -34,7 +34,8 @@ def command_receipt(path):
 def collect(args):
     receipt, _ = pkg['load'](args.payload_receipt, args.receipt_sha256)
     manifest, _ = pkg['load'](args.manifest, receipt['manifest_sha256'])
-    _, _, owners = pkg['plan'](manifest, receipt)
+    packages, _, owners = pkg['plan'](manifest, receipt)
+    launch = pkg['manager_launch_inputs'](packages, owners, receipt)
     visible = 'display' in pkg['program_paths'](owners)
     if visible != (args.display is not None) or visible != (args.terminal is not None):
         raise ValueError('display and terminal must match the selection')
@@ -45,7 +46,6 @@ def collect(args):
     direct = {
         'installed/aether-display': args.display,
         'installed/aether-terminal': args.terminal,
-        'installed/aether-visible-manager.argv': args.manifest.parent / 'installed/aether-visible-manager.argv',
         'installed/Xvfb': args.xserver,
         ('installed/FvwmCommand' if visible else 'installed/go-command-client'): args.go,
         'notices/go-command-client/COPYING.desktop': args.licenses / 'aether-desktop/COPYING',
@@ -56,6 +56,7 @@ def collect(args):
         'notices/aether/COPYRIGHT.musl': args.sdk / 'COPYRIGHT.musl',
         'notices/aether/LICENSE': HERE.parents[2] / 'LICENSE',
     }
+    direct.update({name: args.manifest.parent / name for name in launch})
     payloads = {}
     for name, pin in receipt['files'].items():
         if name.startswith('notices/fvwm/'):

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Exercise the real manifest/state tools with compact synthetic payloads."""
 import importlib.util
+import copy
 import json
 import runpy
 from pathlib import Path
@@ -64,7 +65,7 @@ class Development(unittest.TestCase):
         with self.assertRaises(ValueError):
             consumer.installed_programs(self.root, *pins)
 
-    def test_visible_selection_uses_installed_fvwmcommand(self):
+    def visible_selection(self, slate=False):
         paths = dict(consumer.PROGRAMS, goclient='usr/local/bin/FvwmCommand')
         paths.update(consumer.VISIBLE_PROGRAMS)
         owners = dict.fromkeys(paths.values(), 'client')
@@ -76,14 +77,25 @@ class Development(unittest.TestCase):
         for role, path in paths.items():
             items.append(dict(input=role, path=path, mode='0755'))
             (self.bundle / role).write_bytes(b'\x7fELF\x02\x01\x01' + bytes(11) + b'\x3e\0' + role.encode())
-        argv = 'installed/aether-visible-manager.argv'
+        argv = ('installed/aether-slate-manager.argv' if slate else
+                'installed/aether-visible-manager.argv')
         items.append(dict(input=argv, path='usr/local/share/fvwm3/aether-visible-manager.argv', mode='0644'))
         (self.bundle / 'installed').mkdir()
-        (self.bundle / argv).write_bytes(b'/usr/local/bin/fvwm3\n')
+        (self.bundle / argv).write_bytes(consumer.VISIBLE_ARGV_V2 if slate else
+                                       consumer.VISIBLE_ARGV_V1)
+        if slate:
+            items.append(dict(input='installed/aether-decorations.fvwm',
+                              path=consumer.DECORATIONS, mode='0644'))
         self.pin()
         self.payload['files'].update({name: consumer.digest((self.bundle / name).read_bytes())
                                       for name in [*paths, argv]})
+        if slate:
+            self.payload['files'].update(consumer.SLATE_PINS)
         self.pin_receipt()
+        return paths
+
+    def test_visible_selection_uses_installed_fvwmcommand(self):
+        paths = self.visible_selection()
         self.stage()
         files = consumer.installed_programs(self.root, self.manifest_sha, self.receipt_sha)
         self.assertEqual(list(files), list(paths))
@@ -91,6 +103,56 @@ class Development(unittest.TestCase):
         tree, captured = capture(self.root, self.manifest_sha, self.receipt_sha)
         self.assertEqual(tree['usr/local/bin/FvwmCommand'], (0o755, files['goclient']))
         self.assertEqual(captured, files)
+        self.assertEqual(consumer.visible_manager_arguments(tree),
+                         consumer.VISIBLE_ARGV_V1)
+
+    def test_slate_selection_requires_paired_manager_owned_pinned_inputs(self):
+        self.visible_selection(slate=True)
+        packages, _, owners = consumer.plan(self.data, self.payload)
+        self.assertEqual(consumer.manager_launch_inputs(packages, owners, self.payload), {
+            'installed/aether-slate-manager.argv': consumer.MANAGER_ARGV,
+            'installed/aether-decorations.fvwm': consumer.DECORATIONS})
+        original = copy.deepcopy(self.data)
+        for change in ('missing', 'owner', 'mode', 'path', 'input', 'old-argv'):
+            with self.subTest(change=change):
+                self.data = copy.deepcopy(original)
+                items = self.data['packages'][0]['files']
+                decoration = next(f for f in items if f['path'] == consumer.DECORATIONS)
+                if change == 'missing':
+                    items.remove(decoration)
+                elif change == 'owner':
+                    items.remove(decoration)
+                    self.data['packages'][1]['files'].append(decoration)
+                elif change == 'mode':
+                    decoration['mode'] = '0755'
+                elif change == 'path':
+                    decoration['path'] += '.other'
+                elif change == 'input':
+                    decoration['input'] = 'base'
+                else:
+                    next(f for f in items if f['path'] == consumer.MANAGER_ARGV)['input'] = (
+                        'installed/aether-visible-manager.argv')
+                with self.assertRaises(ValueError):
+                    consumer.plan(self.data, self.payload)
+        self.data = original
+        for name in consumer.SLATE_PINS:
+            with self.subTest(pin=name):
+                payload = copy.deepcopy(self.payload)
+                payload['files'][name] = '0' * 64
+                with self.assertRaisesRegex(ValueError, 'input pin mismatch'):
+                    consumer.plan(self.data, payload)
+
+    def test_visible_argument_bytes_reject_extra_commands_and_unpaired_slate(self):
+        old = {consumer.MANAGER_ARGV: (0o644, consumer.VISIBLE_ARGV_V1)}
+        self.assertEqual(consumer.visible_manager_arguments(old), consumer.VISIBLE_ARGV_V1)
+        for value in (consumer.VISIBLE_ARGV_V1 + b'-c\nExec anything\n',
+                      consumer.VISIBLE_ARGV_V2, b'/usr/local/bin/fvwm3\n'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                consumer.visible_manager_arguments({consumer.MANAGER_ARGV: (0o644, value)})
+        with self.assertRaisesRegex(ValueError, 'manager decorations'):
+            consumer.visible_manager_arguments({
+                consumer.MANAGER_ARGV: (0o644, consumer.VISIBLE_ARGV_V2),
+                consumer.DECORATIONS: (0o644, b'substituted decorations')})
 
     def test_fvwmcommand_build_receipt_matches_actual_image(self):
         verify = runpy.run_path(str(SOURCE.parents[1] / 'fixtures/desktop-development/bundle.py'))['command_receipt']

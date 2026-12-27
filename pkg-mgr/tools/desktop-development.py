@@ -11,6 +11,17 @@ import stat
 import subprocess
 
 PKG = Path(__file__).resolve().parents[1]
+MANAGER_ARGV = 'usr/local/share/fvwm3/aether-visible-manager.argv'
+DECORATIONS = 'usr/local/share/fvwm3/aether-decorations.fvwm'
+VISIBLE_ARGV_V1 = (b'/usr/local/bin/fvwm3\n-d\n:0\n-c\n'
+                   b'ModulePath /usr/local/libexec/fvwm3/1.1.6\n-c\n'
+                   b'Style * TileCascadePlacement, ClickToFocus\n')
+VISIBLE_ARGV_V2 = (VISIBLE_ARGV_V1 +
+                   b'-c\nRead /usr/local/share/fvwm3/aether-decorations.fvwm\n')
+SLATE_PINS = {
+    'installed/aether-slate-manager.argv': '77b3385079ceec9a9e2b2e9562597bbc62fcaf11f3694f258d5578f26fde1bfd',
+    'installed/aether-decorations.fvwm': '428410f40b3e999109386ee14a99e93e8f273718fa4a1206d7adfbd81b5dfac3',
+}
 
 
 def require(ok, message):
@@ -61,6 +72,51 @@ def load(path, expected):
     return json.loads(data, object_pairs_hook=unique), data
 
 
+def manager_launch_inputs(packages, owners, receipt):
+    """Select one exact manager-owned launch input set for installed sessions."""
+    if 'usr/libexec/aether/aether-display' not in owners:
+        require(MANAGER_ARGV not in owners and DECORATIONS not in owners,
+                'unexpected manager launch input')
+        return {}
+    manager = owners.get('usr/local/bin/fvwm3')
+    require(manager is not None and owners.get(MANAGER_ARGV) == manager,
+            'missing manager launch input')
+    items = {item['path']: item for item in packages[manager]['files']}
+    item = items[MANAGER_ARGV]
+    slate = item['input'] == 'installed/aether-slate-manager.argv'
+    expected = {MANAGER_ARGV: 'installed/aether-slate-manager.argv' if slate
+                else 'installed/aether-visible-manager.argv'}
+    if slate:
+        expected[DECORATIONS] = 'installed/aether-decorations.fvwm'
+    else:
+        require(DECORATIONS not in owners, 'unpaired manager decorations')
+    for path, source in expected.items():
+        require(owners.get(path) == manager and path in items and
+                items[path]['input'] == source and items[path]['mode'] == '0644',
+                'invalid manager launch input')
+        pin = SLATE_PINS[source] if slate else digest(VISIBLE_ARGV_V1)
+        require(receipt['files'][source] == pin, 'manager launch input pin mismatch')
+    launch_sources = {'installed/aether-visible-manager.argv', *SLATE_PINS}
+    actual = {(item['input'], item['path']) for package in packages.values()
+              for item in package['files'] if item['input'] in launch_sources}
+    require(actual == {(source, path) for path, source in expected.items()},
+            'unexpected manager launch input')
+    return {source: path for path, source in expected.items()}
+
+
+def visible_manager_arguments(files):
+    """Use the verified package's literal v1 or Slate v2 launch record."""
+    mode, argv = files[MANAGER_ARGV]
+    slate = DECORATIONS in files
+    require(mode == 0o644 and argv == (VISIBLE_ARGV_V2 if slate else VISIBLE_ARGV_V1),
+            'invalid packaged manager arguments')
+    if slate:
+        mode, data = files[DECORATIONS]
+        require(mode == 0o644 and digest(data) == SLATE_PINS['installed/aether-decorations.fvwm'],
+                'invalid packaged manager decorations')
+    return argv
+
+
 def plan(manifest, receipt):
     require(manifest.get('schema') == 'aether-desktop-development-v1', 'manifest schema')
     require(receipt.get('schema') == 'aether-desktop-payloads-v1', 'receipt schema')
@@ -104,6 +160,8 @@ def plan(manifest, receipt):
         ordered.append(name)
     for name in selected:
         visit(name)
+    if manifest.get('launch_abi') == 'aether-installed-af-unix-v1':
+        manager_launch_inputs(selected, owners, receipt)
     return selected, ordered, owners
 
 
@@ -235,14 +293,7 @@ def installed_programs(root, manifest_sha, receipt_sha):
     packages, _, owners = plan(manifest, receipt)
     paths = program_paths(owners)
     require(set(paths.values()) <= owners.keys(), 'missing installed desktop program')
-    argv = 'usr/local/share/fvwm3/aether-visible-manager.argv'
-    if 'display' in paths:
-        require(owners.get(argv) == owners[PROGRAMS['manager']], 'missing manager launch input')
-        item = next(f for f in packages[owners[argv]]['files'] if f['path'] == argv)
-        require(item['mode'] == '0644' and item['input'] == 'installed/aether-visible-manager.argv',
-                'invalid manager launch input')
-    else:
-        require(argv not in owners, 'unexpected manager launch input')
+    manager_launch_inputs(packages, owners, receipt)
     run('sh', PKG / 'mk/state.sh', 'verify', root)
     actual = run('sh', PKG / 'mk/state.sh', 'owners', root)
     require(actual.splitlines() == sorted(f'{p}\t{n}' for p, n in owners.items()),

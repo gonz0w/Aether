@@ -75,9 +75,7 @@ def main():
             tree, images = snapshot['capture'](args.visible_root.resolve(strict=True), *args.package_pins)
             if list(images) != ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal']:
                 raise ValueError('expected the six visible roles')
-            mode, argv = tree['usr/local/share/fvwm3/aether-visible-manager.argv']
-            if mode != 0o644 or len(argv) > 384 or not argv.startswith(b'/usr/local/bin/fvwm3\n'):
-                raise ValueError('invalid packaged manager arguments')
+            argv = snapshot['pkg']['visible_manager_arguments'](tree)
             source = work / 'manager.argv'
             source.write_bytes(argv)
             env['AETHER_VISIBLE_ARGV'] = str(source)

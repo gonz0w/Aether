@@ -10,6 +10,7 @@ remain with the caller for the joined kernel host check (remove after review).
 import argparse
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import tempfile
@@ -84,6 +85,20 @@ def main():
              "-I", str(consumer), *[str(consumer / (u + ".c")) for u in units],
              str(source / "desktop_startup_test.c"), "-o", str(work / "startup-test")])
         run([str(work / "startup-test"), str(records / "module-startup.bin")])
+        launch = runpy.run_path(str(root / 'pkg-mgr/tools/desktop-development.py'))
+        for version in ('V1', 'V2'):
+            argv = work / ('visible-' + version + '.argv')
+            argv.write_bytes(launch['VISIBLE_ARGV_' + version])
+            env['AETHER_VISIBLE_ARGV'] = str(argv)
+            binary = work / ('visible-' + version)
+            command = [rustc, *common, *deps, '--cfg', 'native_desktop_visible',
+                       '--cfg', 'native_desktop_installed', '--cfg', 'native_desktop_services',
+                       '--test', str(source / 'desktop_exec.rs'), '-o', str(binary)]
+            run(command)
+            run([str(binary), '--test-threads=1'])
+            if version == 'V2':
+                argv.write_bytes(launch['VISIBLE_ARGV_V2'].replace(b'Read ', b'Exec ', 1))
+                run(command, expected=1)
         print("PASS: desktop exec host checks; no native execution or runtime selection")
 
 
