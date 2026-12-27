@@ -879,7 +879,8 @@ Keep the Origins Slate selection and launch record. Use
 `pkg-mgr/fixtures/desktop-development/installed-visible-personal.json`
 with SHA-256
 `bacfdaa79c35907633a5b4a2ac19e01b0f5c77ca51cd4cf91f5c2e2d506ffd50`
-throughout. Only this receipt enables the personal manager protocol.
+for the offline profile. The [private network profile](NETWORKING.md#installed-desktop-check)
+derives a separate pinned selection from that same input.
 The serial owner uses LLVM machine outlining for the visible base
 desktop to retain the 132 KiB code limit and static stack check.
 
@@ -897,7 +898,10 @@ Missing or empty input preserves stock Slate. Invalid input or a failed
 read aborts startup before any personal commands run. Use trusted rules
 only. Changes take effect on the next session.
 
-Selector 7 carries one data page per epoch before image staging. The
+Offline selector 7 carries one data page per epoch before image staging.
+The combined personal network profile reserves selectors 7–9 for the
+three network images and uses selector 10 for this page at offset zero.
+The original private network profile admits no configuration page. The
 service binds it to the provisioned home grant. Byte one marks success,
 followed by the exact file bytes. The visible owner lends this snapshot
 only to the manager through SK operation 18, up to 16 bytes per request.

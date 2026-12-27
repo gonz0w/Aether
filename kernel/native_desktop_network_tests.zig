@@ -57,3 +57,15 @@ test "reserved factory never reuses retired endpoints" {
     try std.testing.expectEqual(@as(i64, -28), n.create(&channels, 6).status);
     try std.testing.expectEqual(@as(i64, -28), n.create(channels[0..15], 6).status);
 }
+
+test "configuration loan is disjoint from images and precedes manager admission" {
+    for (0..12) |selector| {
+        try std.testing.expectEqual(selector == 7, n.configPage(false, false, selector, 0, false, false, false));
+        try std.testing.expect(!n.configPage(true, false, selector, 0, false, false, false));
+        try std.testing.expectEqual(selector == 10, n.configPage(true, true, selector, 0, false, false, false));
+    }
+    try std.testing.expect(!n.configPage(true, true, 10, 4096, false, false, false));
+    try std.testing.expect(!n.configPage(true, true, 10, 0, true, false, false));
+    try std.testing.expect(!n.configPage(true, true, 10, 0, false, true, false));
+    try std.testing.expect(!n.configPage(true, true, 10, 0, false, false, true));
+}

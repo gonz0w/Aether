@@ -792,11 +792,14 @@ fn visible_namespace_keeps_network_images_and_personal_config_distinct() {
     };
     let mut expected = Vec::new();
     let network = cfg!(native_desktop_network);
+    let personal = cfg!(all(native_desktop_network, native_desktop_personal));
     for (role, offset, reserved, phase, allowed) in [
         (0u64, 0u64, 0u64, 8, false),
         (7, 4096, 0, 8, network), (7, 1, 0, 8, false),
         (8, 0, 0, 8, network), (9, 5 * 1024 * 1024 - 4096, 0, 8, network),
-        (9, 5 * 1024 * 1024, 0, 8, false), (10, 0, 0, 8, false),
+        (9, 5 * 1024 * 1024, 0, 8, false), (10, 0, 0, 8, personal),
+        (10, 4096, 0, 8, false), (10, 1, 0, 8, false),
+        (10, 0, 1, 8, false), (10, 0, 0, 4, false), (11, 0, 0, 8, false),
         (7, 0, 1, 8, false), (7, 0, 0, 4, false),
         (6, 4096, 0, 8, true), (7, 0, 0, 8, true),
     ] {
@@ -811,5 +814,5 @@ fn visible_namespace_keeps_network_images_and_personal_config_distinct() {
         assert_eq!(trace.borrow().desktop_bytes, expected);
     }
     io.disarm();
-    assert_eq!(count, if network { 5 } else { 2 });
+    assert_eq!(count, if personal { 6 } else if network { 5 } else { 2 });
 }

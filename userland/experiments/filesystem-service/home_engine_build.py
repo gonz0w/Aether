@@ -194,7 +194,7 @@ def validate_visible_manifest(path, *, desktop_network=False):
     return data
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False, desktop_network=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False, desktop_network=False, desktop_personal=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -220,6 +220,8 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         raise ValueError('installed root excludes development-make')
     if installed:
         profile = (*profile, 'fs_installed_root')
+    if type(desktop_personal) is not bool or desktop_personal and not desktop_network:
+        raise ValueError('personal desktop requires networking')
     if type(desktop_network) is not bool or desktop_network and not (
             development and development_make and development_cc and interactive
             and not installed and visible_manifest is not None):
@@ -232,6 +234,8 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         profile = (*profile, 'fs_visible_roles')
         if desktop_network:
             profile = (*profile, 'native_desktop_network')
+        if desktop_personal:
+            profile = (*profile, 'native_desktop_personal')
     if interactive:
         if (not development or visible_manifest is None
                 or development_make and not development_cc or installed):

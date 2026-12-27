@@ -55,6 +55,13 @@ def compiler_flags(magic):
     return ()
 
 
+def network_flags(peer_pin, slate):
+    if slate:
+        check(peer_pin is not None, 'network Slate requires an explicit private peer')
+        return ('native-desktop-network', 'native-network-slate')
+    return ('native-desktop-network',) if peer_pin is not None else ()
+
+
 def prepare(args):
     kit = args.directory
     vm.verify()
@@ -64,6 +71,7 @@ def prepare(args):
           'desktop input set differs from the reviewed digest')
     check(vm.digest(args.fixture) == FIXTURE_SHA256, 'unexpected OpenZFS archive')
     peer_pin = getattr(args, 'private_peer_sha256', None)
+    network = network_flags(peer_pin, getattr(args, 'network_slate', False))
     if peer_pin is not None:
         from personal_vm_network import verify_peer
         with args.system.open('rb') as system:
@@ -90,8 +98,7 @@ def prepare(args):
              'native-personal-vm')
     with (cold / 'native-c.bin').open('rb') as system:
         flags += compiler_flags(system.read(8))
-    if peer_pin is not None:
-        flags += ('native-desktop-network',)
+    flags += network
     vm.run_build(['zig', 'build', '-j2', '--prefix', str(cold / 'install'), '-Dsmp=false',
                   f'-Dnative-c-image={cold / "native-c.bin"}',
                   f'-Dnative-visible-owner={cold / "owner.bin"}',

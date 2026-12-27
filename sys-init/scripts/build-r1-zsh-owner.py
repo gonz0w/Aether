@@ -211,6 +211,19 @@ def desktop_profile(args):
         and not args.candidate_wc)
 
 
+def desktop_role_flags(args, name, cfg):
+    # The combined serial file store also provisions the personal home path.
+    personal = getattr(args, 'network_slate', False)
+    if name not in ('filesystem_client', 'native_app_runtime') and not (
+            personal and name == 'filesystem_readonly'):
+        return cfg
+    if getattr(args, 'desktop_network', False):
+        cfg = [*cfg, 'native_desktop_network']
+    if personal:
+        cfg = [*cfg, 'native_desktop_personal']
+    return cfg
+
+
 def build(args, *, installed=None):
     if installed is not None and args.role != 'development':
         raise ValueError('installed build requires the original three-row service')
@@ -350,8 +363,7 @@ def build(args, *, installed=None):
                 '-Ccodegen-units=1', '-Cjump-tables=no', '-Ldependency=' + str(work),
                 f'--remap-path-prefix={work}=/build/aether/owner',
                 f'--remap-path-prefix={ROOT}=/src/aether']
-        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
-            cfg = [*cfg, 'native_desktop_network']
+        cfg = desktop_role_flags(args, name, cfg)
         if terminal and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -567,8 +579,7 @@ def check_hash_runtime(args):
                            installed=args.installed_settings is not None, visible=args.visible_roles,
                            installed_identity=args.installed_identity))
     for name, source, edition, cfg, dependencies in rows:
-        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
-            cfg = [*cfg, 'native_desktop_network']
+        cfg = desktop_role_flags(args, name, cfg)
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -607,8 +618,7 @@ def check_hash_runtime(args):
     for name in selections:
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
-        if getattr(args, 'desktop_network', False) and name in ('filesystem_client', 'native_app_runtime'):
-            cfg = [*cfg, 'native_desktop_network']
+        cfg = desktop_role_flags(args, name, cfg)
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -760,6 +770,7 @@ def main():
     parser.add_argument('--candidate-wc', action='store_true', help='require the combined candidate wc bundle')
     parser.add_argument('--interactive', action='store_true', help='use the approved interactive desktop lifecycle')
     parser.add_argument('--desktop-network', action='store_true')
+    parser.add_argument('--network-slate', action='store_true', help='select the matched personal Slate configuration relay')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
@@ -791,6 +802,8 @@ def main():
             if (args.role != expected or args.host_tests or args.installed_settings or args.with_terminal
                     or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
+        if args.network_slate and not args.desktop_network:
+            parser.error('--network-slate requires --desktop-network')
         if args.desktop_network and not (args.interactive and args.visible_roles
                 and args.role == 'development-cc'):
             parser.error('--desktop-network requires the interactive visible compiler owner')

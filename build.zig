@@ -99,7 +99,10 @@ pub fn build(b: *std.Build) void {
     const desktop_network = b.option(bool, "native-desktop-network", "Explicit private networking in the installed two-terminal desktop") orelse false;
     if (desktop_network and (!personal or !development_cc or !interactive or rescue_probe or visible_owner == null))
         @panic("desktop networking requires the production interactive compiler personal VM");
+    const network_slate = b.option(bool, "native-network-slate", "Personal Slate configuration on the private network desktop") orelse false;
+    if (network_slate and !desktop_network) @panic("network Slate requires desktop networking");
     options.addOption(bool, "native_desktop_network", desktop_network);
+    options.addOption(bool, "native_network_slate", network_slate);
     options.addOption(bool, "native_personal_vm", personal);
     options.addOption(bool, "native_interactive", interactive);
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
@@ -510,6 +513,7 @@ pub fn build(b: *std.Build) void {
         profile.addOption(bool, "interactive", interactive);
         profile.addOption(bool, "rescue_probe", rescue_probe);
         profile.addOption(bool, "network", desktop_network);
+        profile.addOption(bool, "network_slate", network_slate);
         const peer_options = b.createModule(.{ .root_source_file = b.path("kernel/visible_options.zig") });
         peer_options.addOptions("profile", profile);
         peer.root_module.addImport("build_options", peer_options);

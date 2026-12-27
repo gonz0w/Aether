@@ -724,8 +724,9 @@ impl<K: Control> Channel for Namespace<K> {
             let visible = cfg!(fs_visible_roles) && op == 20 && self.import_phase == 8
                 && q(40) | q(48) | q(56) == 0
                 && if cfg!(native_desktop_network) {
-                    (1..=9).contains(&q(24)) && q(32) < 5 * 1024 * 1024
-                        && q(32) % 4096 == 0
+                    ((1..=9).contains(&q(24)) && q(32) < 5 * 1024 * 1024
+                        && q(32) % 4096 == 0)
+                        || (cfg!(native_desktop_personal) && q(24) == 10 && q(32) == 0)
                 } else {
                     match q(24) {
                         1..=6 => q(32) < 5 * 1024 * 1024 && q(32) % 4096 == 0,

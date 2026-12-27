@@ -277,6 +277,8 @@ def main():
         if name in ('prepare', 'open'):
             sub.add_argument('--private-peer-sha256', help='select the reviewed private TCP/UDP peer')
         if name == 'prepare':
+            sub.add_argument('--network-slate', action='store_true',
+                             help='use the personal Slate private network image')
             for item in ('seed', 'system', 'peer', 'fixture'):
                 sub.add_argument('--' + item, type=Path, required=True)
         if name == 'create':

@@ -19,6 +19,15 @@ import offline_base_test as fixture
 
 
 class InstalledEngine(unittest.TestCase):
+    def test_personal_network_selection_rejects_missing_flag_or_mixed_pins(self):
+        from desktop_selection import NETWORK_SLATE
+        missing = ROOT / 'does-not-exist-personal-network-input'
+        for pins, network in [(NETWORK_SLATE, False), (NETWORK_SLATE[:1], True),
+                              ((NETWORK_SLATE[0], '0' * 64), True),
+                              (('0' * 64, NETWORK_SLATE[1]), True)]:
+            with self.subTest(pins=pins, network=network), self.assertRaisesRegex(ValueError, 'matching pins and networking'):
+                engine.visible_inputs(missing, pins, desktop_network=network)
+
     def test_network_roles_are_bound_to_authenticated_snapshot(self):
         pkg = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))
         paths = dict(pkg['PROGRAMS'], goclient='usr/local/bin/FvwmCommand') | pkg['VISIBLE_PROGRAMS']

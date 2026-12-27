@@ -19,6 +19,26 @@ CLEAN = (b'\nNATIVE CLEANUP v=1 slot=0 generation=1 phase=7 selected=10 pages=16
          b'NATIVE init halted ticks=21000 idle=100 reclaimed=4\nAETHER NATIVE BLOCK PASS\n')
 
 
+class SlateSelection(unittest.TestCase):
+    def test_network_slate_requires_the_complete_package_and_peer(self):
+        from desktop_selection import NETWORK_SLATE, network_slate
+        from personal_vm_kit import network_flags
+        manifest, receipt = NETWORK_SLATE
+        self.assertTrue(network_slate(NETWORK_SLATE, True))
+        for pins in [(manifest, 'other'), ('other', receipt), (receipt, manifest), (manifest,)]:
+            with self.assertRaises(ValueError):
+                network_slate(pins, True)
+        with self.assertRaises(ValueError):
+            network_slate(NETWORK_SLATE, False)
+        self.assertFalse(network_slate(('old', 'pair'), True))
+        self.assertFalse(network_slate(None, False))
+        with self.assertRaises(ValueError):
+            network_flags(None, True)
+        self.assertEqual(network_flags(None, False), ())
+        self.assertEqual(network_flags('pin', False), ('native-desktop-network',))
+        self.assertEqual(network_flags('pin', True), ('native-desktop-network', 'native-network-slate'))
+
+
 class PersonalVM(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
