@@ -9,6 +9,12 @@ int main(void)
         struct terminal t;
         unsigned after;
     } box = {0};
+    assert(move_gesture(1, 5));
+    assert(!move_gesture(1, 0));
+    assert(!move_gesture(1, 1));
+    assert(!move_gesture(1, 4));
+    assert(!move_gesture(1, 13));
+    assert(!move_gesture(2, 5));
     box.before = 0x1234;
     box.after = 0x5678;
     struct terminal *t = &box.t;

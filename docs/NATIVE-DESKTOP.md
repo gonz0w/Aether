@@ -793,7 +793,7 @@ branch again. Keep the Aether terminal, Origins manifest and launch ABI
 under their own checks.
 
 The current visible receipt records the manager and module built from
-[Desktop 73d75c11](https://github.com/gonz0w/aether-desktop/commit/73d75c11314e6e7332643fd2c3929e15df953014).
+[Desktop 85dd0ee4](https://github.com/gonz0w/aether-desktop/commit/85dd0ee4feb62e31ffeb21be8a365387d90ac51e).
 Use this revision for replay of that receipt only.
 
 The installed four-program profile remains the headless control. To check a
@@ -971,6 +971,16 @@ before sending the remaining text and Return. A previously echoed command
 or a pointer position alone cannot satisfy this check. The original cold
 deadline covers all input and rendering. Run
 `python3 -B -m unittest discover -s tests -p test_desktop_vm.py -k VisibleFocus`.
+
+For the #246 drag check, capture both titles and prompts with the lower
+frame raised. Hold Ctrl+Shift and left-drag inside its client from (160, 120)
+to (176, 120). Release the button before the modifiers. Require two captures
+with the same displacement from `moved_lower`, both prompts and the moved
+cursor. Use that displacement for the lower grid and title in `enter`.
+Verify separate `echo blue` and `echo red` replies and fresh prompts on the
+lower and upper grids respectively, matching first PTY admissions to the
+original titles. Open the root menu at (315, 110) and verify Quit, serial
+shell identity and export within the same cold deadline.
 
 The visible peer supervisor selects dispatch observation with `0x2a000`,
 grant `0xe002`, RSI 1 and other arguments zero. It receives the event

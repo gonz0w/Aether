@@ -716,6 +716,11 @@ X ConfigureNotify updates the grid and the dimensions reported to the
 PTY. Ctrl+Shift+W closes that frontend, including a live shell session.
 These shortcuts consume their keypress locally.
 
+To move a focused terminal, hold Ctrl+Shift and drag with the left mouse
+button inside the client. The terminal releases its pointer grab and sends
+`_NET_WM_MOVERESIZE` to FVWM, which tracks the pointer until release.
+Ordinary clicks remain available for focus.
+
 From the system root, use a fresh work directory for `D` and run
 
 ```sh
