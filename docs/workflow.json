@@ -380,6 +380,16 @@
       "manual": "excluded-internal",
       "reason": "Independent read-only OpenZFS observer for private removal trials and the frozen development candidate documented in sys-init/docs/R1-CANDIDATE.md."
     },
+    "scripts/build_desktop_network.py": {
+      "reference": "docs/NETWORKING.md",
+      "manual": "excluded-internal",
+      "reason": "Private installed desktop worker preparation."
+    },
+    "scripts/stage_desktop_network.py": {
+      "reference": "docs/NETWORKING.md",
+      "manual": "excluded-internal",
+      "reason": "Private installed desktop worker preparation."
+    },
     "scripts/personal_vm.py": {
       "reference": "docs/PERSONAL-VM.md",
       "manual": "excluded-internal",
@@ -657,6 +667,16 @@
       "invariants": "Use the runtime scatter planner, protect serial recovery and preserve worker capacity as RAM grows. No guest or disk access.",
       "oracle": "Admit sixteen terminals, an editor and two builds. Reject another terminal, short channel or process tables, exhausted pipes and a full worker table without changing live allocations. Verify isolated PTY and pipe traffic, cleanup, stale refusal and serial recovery controls.",
       "gaps": "Guest SMP, display, session scaling, storage and measured workload peaks remain open."
+    },
+    {
+      "id": "AT-DESKTOP-NETWORK",
+      "reference": "docs/NETWORKING.md",
+      "owner": "kernel, sys-init and userland",
+      "budget_seconds": 1920,
+      "command": "Use the installed desktop check and personal VM guide. After review create once offline and open once with --private-peer-sha256.",
+      "invariants": "One CPU, 512 MiB, one fresh disk, private socket pair, no external route or retry.",
+      "oracle": "Peer TCP and UDP receipts, exits 45/42/41, graphical C build and run, serial recovery, DMA retirement and clean export.",
+      "gaps": "Requires private inputs. No general network service, DNS or online packages."
     },
     {
       "id": "AT-PERSONAL-VM",

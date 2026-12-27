@@ -723,10 +723,15 @@ impl<K: Control> Channel for Namespace<K> {
                 && frame[24..].iter().all(|&byte| byte == 0);
             let visible = cfg!(fs_visible_roles) && op == 20 && self.import_phase == 8
                 && q(40) | q(48) | q(56) == 0
-                && match q(24) {
-                    1..=6 => q(32) < 5 * 1024 * 1024 && q(32) % 4096 == 0,
-                    7 => q(32) == 0, // Single configuration page, never an image.
-                    _ => false,
+                && if cfg!(native_desktop_network) {
+                    (1..=9).contains(&q(24)) && q(32) < 5 * 1024 * 1024
+                        && q(32) % 4096 == 0
+                } else {
+                    match q(24) {
+                        1..=6 => q(32) < 5 * 1024 * 1024 && q(32) % 4096 == 0,
+                        7 => q(32) == 0, // Single configuration page, never an image.
+                        _ => false,
+                    }
                 };
             let truncate = op == 19
                 && cfg!(all(native_development, native_package_import, not(native_installed)))

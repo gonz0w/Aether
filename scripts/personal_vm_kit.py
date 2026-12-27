@@ -63,6 +63,13 @@ def prepare(args):
     check(hashlib.sha256(vm.packed(inputs)).hexdigest() == args.sha256,
           'desktop input set differs from the reviewed digest')
     check(vm.digest(args.fixture) == FIXTURE_SHA256, 'unexpected OpenZFS archive')
+    peer_pin = getattr(args, 'private_peer_sha256', None)
+    if peer_pin is not None:
+        from personal_vm_network import verify_peer
+        with args.system.open('rb') as system:
+            check('native-development-cc' in compiler_flags(system.read(8)),
+                  'networking requires the compiler desktop')
+        verify_peer({'private_peer': peer_pin}, peer_pin)
     kit.mkdir(mode=0o700)
     seed, cold = kit / 'seed', kit / 'cold'
     seed.mkdir()
@@ -83,6 +90,8 @@ def prepare(args):
              'native-personal-vm')
     with (cold / 'native-c.bin').open('rb') as system:
         flags += compiler_flags(system.read(8))
+    if peer_pin is not None:
+        flags += ('native-desktop-network',)
     vm.run_build(['zig', 'build', '-j2', '--prefix', str(cold / 'install'), '-Dsmp=false',
                   f'-Dnative-c-image={cold / "native-c.bin"}',
                   f'-Dnative-visible-owner={cold / "owner.bin"}',
@@ -95,6 +104,8 @@ def prepare(args):
     (cold / 'candidate.json').write_bytes(vm.packed(record))
     spec = dict(version=1, seed=writer, cold=vm.digest(cold / 'candidate.json'),
                 inputs=inputs, mapped=span)
+    if peer_pin is not None:
+        spec['private_peer'] = peer_pin
     (kit / 'kit.json').write_bytes(vm.packed(spec))
     pin = vm.digest(kit / 'kit.json')
     validate(kit, pin)
@@ -109,4 +120,7 @@ def validate(kit, pin):
           'wrong kit or fixture')
     vm.validate(kit / 'seed', spec['seed'], 'package-seed', installed=True)
     desktop = vm.validate(kit / 'cold', spec['cold'], 'visible')
-    return spec['seed'], {name: desktop['files'][name] for name in BOOT}
+    boot = {name: desktop['files'][name] for name in BOOT}
+    if 'private_peer' in spec:
+        boot['private_peer'] = spec['private_peer']
+    return spec['seed'], boot

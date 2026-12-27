@@ -2,14 +2,20 @@
 //! Private AF09 bootstrap. No new directory handles or path-bearing messages.
 use super::*;
 
-const MANIFEST: &[u8; 352] = include_bytes!(env!("AETHER_DESKTOP_MANIFEST"));
-const ROLES: [(&[u8], &[u8]); 6] = [
+const MANIFEST: &[u8; 16 + VISIBLE_ROLES * 56] = include_bytes!(env!("AETHER_DESKTOP_MANIFEST"));
+const ROLES: [(&[u8], &[u8]); VISIBLE_ROLES] = [
     (b"manager\0", b"usr/local/bin/fvwm3"),
     (b"module\0\0", b"usr/local/libexec/fvwm3/1.1.6/FvwmMFL"),
     (b"xserver\0", b"usr/libexec/aether/Xvfb"),
     (b"goclient", b"usr/local/bin/FvwmCommand"),
     (b"display\0", b"usr/libexec/aether/aether-display"),
     (b"terminal", b"usr/local/bin/aether-terminal"),
+    #[cfg(native_desktop_network)]
+    (b"netdrv\0\0", b"usr/libexec/aether/netdrv"),
+    #[cfg(native_desktop_network)]
+    (b"netstack", b"usr/libexec/aether/netstack"),
+    #[cfg(native_desktop_network)]
+    (b"netcheck", b"usr/libexec/aether/netcheck"),
 ];
 
 fn resolve<B: Backend>(backend: &mut B, root: Node, path: &[u8]) -> Result<Node, Error> {
@@ -111,18 +117,20 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             Err(error) => { out.fill(0); Err(error) }
         }
     }
-    /// Before delegation, bind all six generations atomically. Neither delegated
+    /// Before delegation, bind every selected generation atomically. Neither delegated
     /// tree has a mutation path to usr. Shutdown consumes the backing view.
     pub fn verify_visible_roles(&mut self) -> Result<(), Error> {
         self.active()?;
         if self.visible.is_some()
             || self.next_serial != 1
-            || &MANIFEST[..16] != b"AEDSK003\0\0\0\0\0\0\0\0"
+            || &MANIFEST[..16] != if cfg!(native_desktop_network) {
+                b"AEDSK005\0\0\0\0\0\0\0\0"
+            } else { b"AEDSK003\0\0\0\0\0\0\0\0" }
         {
             return Err(Error::Denied);
         }
         let backend = self.backend.as_mut().ok_or(Error::Closed)?;
-        let mut nodes = [self.root; 6];
+        let mut nodes = [self.root; VISIBLE_ROLES];
         for (i, (tag, path)) in ROLES.iter().enumerate() {
             let at = 16 + i * 56;
             let row = &MANIFEST[at..at + 56];
@@ -154,7 +162,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let held = self.handles[slot].ok_or(Error::Stale)?;
         if self.query_directories[0].map(Node::identity) != Some(held.node.identity())
             || !held.rights.contains(Rights::READ)
-            || !(1..=6).contains(&role)
+            || !(1..=VISIBLE_ROLES as u64).contains(&role)
         {
             return Err(Error::Denied);
         }

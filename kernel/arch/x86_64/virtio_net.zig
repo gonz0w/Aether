@@ -283,6 +283,10 @@ pub fn stoppedWithRx() bool {
     return lifetime.phase == .cleaned and queues[0].pending and !queues[1].pending;
 }
 
+// No queue was exposed, or confirmed shutdown cleared every DMA byte.
+pub fn quiescent() bool {
+    return lifetime.phase == .cold or cleaned();
+}
 pub fn cleaned() bool {
     if (lifetime.phase != .cleaned) return false;
     for (&dma) |*byte| {

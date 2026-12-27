@@ -15,10 +15,13 @@ ROOT = Path(__file__).resolve().parents[2]
 OWNER = ROOT / 'sys-init/prototypes/native-filesystem-session'
 
 
-def check_visible_provider(work, digest, run):
+def check_visible_provider(work, digest, run, network):
     source = ROOT / 'userland/experiments/filesystem-service'
     engine = runpy.run_path(str(source / 'home_engine_build.py'))
-    profile = engine['select_profile'](False, False, False, False, False, 0, development=True)
+    profile = engine['select_profile'](False, False, False, False, False, 0, development=True,
+        development_make=network, development_cc=network)
+    if network:
+        profile += ('fs_interactive', 'native_desktop_network')
     flags = ['--edition=2021', *engine['LINTS'], '-Ldependency=' + str(work)]
     for name in (*profile, 'fs_visible_roles'):
         flags.extend(['--cfg', name])
@@ -51,7 +54,10 @@ def main():
     parser.add_argument('--visible-root', type=Path, help='pkg-mgr root for a visible session')
     parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
     parser.add_argument('--record', type=Path, help='export the visible manager record for Desktop verification')
+    parser.add_argument('--desktop-network', action='store_true')
     args = parser.parse_args()
+    if args.desktop_network and not args.visible_root:
+        parser.error('network controls require installed package inputs')
     services = args.desktop_xserver is not None
     if services != (args.desktop_goclient is not None) or (services and not args.desktop_manager):
         parser.error('all four installed programs required for services')
@@ -81,6 +87,12 @@ def main():
             tree, images = snapshot['capture'](args.visible_root.resolve(strict=True), *args.package_pins)
             if list(images) != ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal']:
                 raise ValueError('expected the six visible roles')
+            if args.desktop_network:
+                for name in ('netdrv', 'netstack', 'netcheck'):
+                    mode, raw = tree['usr/libexec/aether/' + name]
+                    if mode != 0o755:
+                        raise ValueError('expected an executable network role')
+                    images[name] = raw
             argv = snapshot['pkg']['visible_manager_arguments'](tree)
             source = work / 'manager.argv'
             source.write_bytes(argv)
@@ -93,7 +105,7 @@ def main():
                 roles.append((role, image))
             services = True
         if installed:
-            manifest = bytearray((b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
                 data = path.resolve(strict=True).read_bytes()
                 manifest.extend(role.encode().ljust(8,b'\0') + len(data).to_bytes(8,'little') + hashlib.sha256(data).digest() + bytes(8))
@@ -130,11 +142,13 @@ def main():
             env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS='80')
             provider = work / 'provider'
             provider.mkdir()
-            check_visible_provider(provider, digest, run)
+            check_visible_provider(provider, digest, run, args.desktop_network)
             del env['AETHER_PACKAGE_IMPORT_PHASE'], env['AETHER_PACKAGE_HASH_SEED_MUTATIONS']
         for name, source in config['crates'](ROOT, program=True):
             if name == 'owner_runtime':
                 continue
+            if args.desktop_network and name == 'abi29_dispatch_core':
+                flags += ['--cfg', 'native_desktop_network', '--cfg', 'native_interactive']
             output = work / ('lib' + name + '.rlib')
             run(['rustc', *flags, *deps, '--crate-type=lib', '--crate-name=' + name,
                  source, '-o', output])
@@ -158,6 +172,9 @@ def main():
                 binary = work / (name + '-tests')
                 run(['rustc', *flags, *deps, '--test', '--crate-name=' + name,
                      OWNER / file, '-Clink-arg=' + str(digest), '-o', binary])
+                if args.desktop_network and file == 'visible_owner.rs':
+                    run([binary, 'desktop_network::', 'interactive_'])
+                    continue
                 run([binary, *filters])
                 if file == 'visible_owner.rs':
                     probe = work / 'command-fault-tests'

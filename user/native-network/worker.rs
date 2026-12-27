@@ -5,8 +5,15 @@
 
 use core::arch::{asm, global_asm};
 
+#[cfg(desktop_network)]
+mod desktop_startup;
 #[cfg(virtio_net)]
 mod virtio;
+
+#[cfg(virtio_net)]
+const fn channel(index: u64, endpoint: u64) -> u64 {
+    0xd1000100 | ((index + if cfg!(desktop_network) { 12 } else { 0 }) << 16) | endpoint
+}
 
 global_asm!(
     ".section .text.entry,\"ax\"",
@@ -62,6 +69,7 @@ struct Startup {
     seed: u64,
 }
 
+#[cfg(not(desktop_network))]
 fn startup(stack: *const u64) -> Startup {
     // The kernel supplies an immutable startup record in the sixteen-page main
     // stack. Validate its fixed address and bounded argc/env/aux layout before
@@ -110,6 +118,35 @@ fn startup(stack: *const u64) -> Startup {
             ))]
             seed: u64::from_le_bytes(*(random as *const [u8; 8])),
         }
+    }
+}
+
+#[cfg(desktop_network)]
+fn startup(stack: *const u64) -> Startup {
+    check(stack as u64 == desktop_startup::STACK, 181);
+    let mode = if cfg!(service) {
+        b's'
+    } else if cfg!(socket_client) {
+        b'u'
+    } else {
+        b'c'
+    };
+    // The kernel maps this fixed stack and data page before the image starts.
+    // Validate the complete bounded record before reading entropy.
+    let decoded = unsafe {
+        desktop_startup::decode(
+            &*(stack as *const [u64; 64]),
+            &*(desktop_startup::STRINGS as *const [u8; 4]),
+            mode,
+        )
+    }
+    .unwrap_or_else(|_| exit(181));
+    Startup {
+        mode: decoded.mode,
+        reader: decoded.reader,
+        writer: decoded.writer,
+        #[cfg(all(tcp_link, not(service), not(socket_client)))]
+        seed: unsafe { u64::from_le_bytes(*(desktop_startup::RANDOM as *const [u8; 8])) },
     }
 }
 

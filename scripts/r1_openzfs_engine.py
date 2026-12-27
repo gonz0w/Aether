@@ -100,13 +100,25 @@ def visible_runtime(work, runtime, sdk, tools, run):
                        object=sha(obj), archive=sha(archive), engine_pages=16384, workers=82)
 
 
-def visible_inputs(root, package_pins):
+def visible_inputs(root, package_pins, *, desktop_network=False):
     """Use the authenticated pkg-mgr snapshot and retain only executable pins."""
     snapshot = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
     files, images = snapshot['capture'](root.absolute(), *package_pins)
     need(list(images) == ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal'],
          'expected the six installed visible roles')
-    roles = bytearray(b'AEDSK003' + bytes(8))
+    if desktop_network:
+        extra = {}
+        for name in ('netdrv', 'netstack', 'netcheck'):
+            path = 'usr/libexec/aether/' + name
+            need(path in files and files[path][0] == 0o755,
+                 'network role missing from authenticated executable package payload')
+            image = files[path][1]
+            need(image.startswith(b'\x7fELF\x02\x01\x01') and image[18:20] == b'\x3e\0'
+                 and image not in images.values() and image not in extra.values(),
+                 'invalid network role executable')
+            extra[name] = image
+        images = dict(images, **extra)
+    roles = bytearray((b'AEDSK005' if desktop_network else b'AEDSK003') + bytes(8))
     for name, data in images.items():
         need(0 < len(data) <= 5 * 1024 * 1024, 'visible program exceeds image limit')
         roles.extend(name.encode('ascii').ljust(8, b'\0') + len(data).to_bytes(8, 'little')
@@ -119,12 +131,17 @@ def build(args):
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     visible = getattr(args, 'visible_root', None)
     package_pins = getattr(args, 'package_pins', None)
+    desktop_network = getattr(args, 'desktop_network', False)
+    need(type(desktop_network) is bool and (not desktop_network or (
+        args.role == 'development-cc' and getattr(args, 'interactive', False)
+        and visible is not None and package_pins is not None)),
+        'desktop network requires visible interactive compiler development')
     need((visible is None) == (package_pins is None) and
          (visible is None or args.role == 'development' or
           args.role == 'development-cc' and getattr(args, 'interactive', False)),
          'visible selection requires base or interactive compiler development, a staged root and both pins')
     if visible is not None:
-        role_bytes, tree_sha = visible_inputs(visible, package_pins)
+        role_bytes, tree_sha = visible_inputs(visible, package_pins, desktop_network=desktop_network)
     need(not getattr(args, 'interactive', False) or visible is not None, 'interactive requires visible development inputs')
     root_role = args.role in ('root-create', 'root-read')
     installed = args.role == 'installed'
@@ -343,7 +360,7 @@ def build(args):
                  import_role=import_role, import_inputs=import_files, removal=removal,
                  import_pins=import_pins if import_role is not None else None,
                  development=development, development_make=development_make, installed=installed,
-                 visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False),
+                 visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False), desktop_network=desktop_network,
                  development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
@@ -429,7 +446,7 @@ def build(args):
              and sha(digest_source) == digest_pin and sha(digest_object) == digest_sha
              and visible_manifest.read_bytes() == role_bytes, 'visible inputs changed during build')
         result['visible'] = dict(runtime=runtime_record, origins=package_pins[0], receipt=package_pins[1],
-            snapshot=tree_sha, manifest=sha(visible_manifest), digest_source=digest_pin,
+            snapshot=tree_sha, manifest=sha(visible_manifest), desktop_network=desktop_network, digest_source=digest_pin,
             digest_object=digest_sha, zig=tools['zig']['sha256'],
             objcopy=tools['objcopy']['sha256'])
     if development:
@@ -454,6 +471,7 @@ def main():
     parser.add_argument('--candidate-musl', action='store_true', help='require the corrected compiler SDK')
     parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--interactive', action='store_true', help='select the approved interactive lifetime')
+    parser.add_argument('--desktop-network', action='store_true', help='select three authenticated desktop network roles')
     parser.add_argument('--visible-root', type=Path, help='verified visible pkg-mgr stage for development')
     parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
     parser.add_argument('--removal-request', type=Path)

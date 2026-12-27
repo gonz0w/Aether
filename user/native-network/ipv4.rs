@@ -87,7 +87,7 @@ fn receive_frame(input: &mut Input) -> [u8; FRAME_BYTES] {
 
 #[cfg(service)]
 pub(super) fn driver(start: &Startup, input: &mut Input) {
-    for cap in [start.reader, 0xe001, 0xd1010101] {
+    for cap in [start.reader, 0xe001, super::super::channel(1, 1)] {
         check(call(0x25000, cap, 0, 0) == -13, 153);
     }
     initialize(start);

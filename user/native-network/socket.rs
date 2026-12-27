@@ -7,18 +7,18 @@ use super::ipv4::put;
 use super::{Input, close, exit};
 use super::{SERVICE_READER, Startup, call, check, denied};
 
-pub(super) const REQUEST_READER: u64 = 0xd1020101;
+pub(super) const REQUEST_READER: u64 = super::super::channel(2, 1);
 #[cfg(socket_client)]
-const REQUEST_WRITER: u64 = 0xd1020102;
+const REQUEST_WRITER: u64 = super::super::channel(2, 2);
 #[cfg(socket_client)]
-const REPLY_READER: u64 = 0xd1030101;
-pub(super) const REPLY_WRITER: u64 = 0xd1030102;
+const REPLY_READER: u64 = super::super::channel(3, 1);
+pub(super) const REPLY_WRITER: u64 = super::super::channel(3, 2);
 #[cfg(socket_client)]
-const DRIVER_WRITER: u64 = 0xd1000102;
+const DRIVER_WRITER: u64 = super::super::channel(0, 2);
 #[cfg(socket_client)]
-const PROTOCOL_READER: u64 = 0xd1010101;
+const PROTOCOL_READER: u64 = super::super::channel(1, 1);
 #[cfg(socket_client)]
-const PROTOCOL_WRITER: u64 = 0xd1010102;
+const PROTOCOL_WRITER: u64 = super::super::channel(1, 2);
 
 pub(super) fn record(cap: u64, bytes: [u8; 32]) {
     put(cap, bytes[..16].try_into().unwrap());

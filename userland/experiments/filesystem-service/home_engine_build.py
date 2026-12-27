@@ -179,7 +179,22 @@ def validate_symbols(service, launch):
         raise ValueError('AF09 old service/launch symbol')
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False):
+def validate_visible_manifest(path, *, desktop_network=False):
+    data = path.read_bytes()
+    tags = [b'manager\0', b'module\0\0', b'xserver\0', b'goclient', b'display\0', b'terminal']
+    if desktop_network:
+        tags.extend([b'netdrv\0\0', b'netstack', b'netcheck'])
+    magic = b'AEDSK005' if desktop_network else b'AEDSK003'
+    if len(data) != 16 + len(tags) * 56 or data[:16] != magic + bytes(8):
+        raise ValueError('visible manifest selection does not match the profile')
+    for i, tag in enumerate(tags):
+        row = data[16 + i * 56:16 + (i + 1) * 56]
+        if row[:8] != tag or row[48:] != bytes(8) or not 0 < int.from_bytes(row[8:16], 'little') <= 5 * 1024 * 1024:
+            raise ValueError('visible manifest role row is invalid')
+    return data
+
+
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False, desktop_network=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -205,11 +220,18 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         raise ValueError('installed root excludes development-make')
     if installed:
         profile = (*profile, 'fs_installed_root')
+    if type(desktop_network) is not bool or desktop_network and not (
+            development and development_make and development_cc and interactive
+            and not installed and visible_manifest is not None):
+        raise ValueError('desktop network requires visible interactive compiler development')
     if visible_manifest is not None:
         if (not development or development_make and not (development_cc and interactive)
-                or installed or visible_manifest.stat().st_size != 352):
-            raise ValueError('visible roles require base or interactive compiler development and six pins')
+                or installed or visible_manifest.stat().st_size != (520 if desktop_network else 352)):
+            raise ValueError('visible roles require base or interactive compiler development and matched visible pins')
+        validate_visible_manifest(visible_manifest, desktop_network=desktop_network)
         profile = (*profile, 'fs_visible_roles')
+        if desktop_network:
+            profile = (*profile, 'native_desktop_network')
     if interactive:
         if (not development or visible_manifest is None
                 or development_make and not development_cc or installed):
