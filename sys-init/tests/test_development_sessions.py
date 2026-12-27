@@ -337,5 +337,67 @@ class BytecountTimingTests(unittest.TestCase):
                                             *stages[1:]], times)
 
 
+class PackageTimingTests(unittest.TestCase):
+    def session(self, inputs):
+        outputs = {
+            b'IMPORT': b'installed bytecount 0.1', b'WCIMPORT': b'installed wc 0.8.14',
+            b'VERIFY': b'verified bytecount 0.1', b'WCVERIFY': b'verified wc 0.8.14',
+            b'SOURCES': b'2', b'LINES': b'2', b'EMPTY': b'0', b'RUN': b'6',
+        }
+        outputs[b'LIST'] = b'bytecount 0.1\nwc 0.8.14'
+        if inputs != development.FIRST:
+            outputs[b'LIST'] += b'\ntoybox-dev 0.8.14'
+        raw, stages, times = bytearray(), [], []
+        for i, command in enumerate(inputs):
+            times.append(i * i + 1)
+            start = len(raw)
+            raw.extend(serial.PROMPT)
+            stages.append(dict(prompt_offset=start, uart_offset=len(raw),
+                               input_bytes=len(command), accepted_bytes=len(command)))
+            raw.extend(command + b'\n')
+            for label, value in outputs.items():
+                if command.endswith(b'print "' + label + b' $?"\r'):
+                    raw.extend(value + b'\r\n')
+                    if label in (b'SOURCES', b'LINES', b'EMPTY', b'RUN'):
+                        raw.extend(b'NATIVE terminal slot=2\nNATIVE CLEANUP v=1\n')
+                    raw.extend(label + b' 0\r\n')
+        return raw, inputs, stages, times, times[-1] + 0.75
+
+    def test_package_windows(self):
+        for inputs in (development.FIRST, development.INSTALL, development.COLD):
+            with self.subTest(first=inputs[0]):
+                timing = development.package_timing(*self.session(inputs))
+                expected = {'LIST', 'VERIFY', 'WCVERIFY', 'LINES', 'EMPTY', 'SOURCES'}
+                if inputs == development.FIRST:
+                    expected.update(('IMPORT', 'WCIMPORT'))
+                self.assertEqual(set(timing), expected | {'exit_to_stop'})
+                for label in expected:
+                    index, = [i for i, cmd in enumerate(inputs)
+                              if cmd.endswith(b'print "' + label.encode() + b' $?"\r')]
+                    self.assertEqual(timing[label], 2 * index + 1)
+                self.assertEqual(timing['exit_to_stop'], 0.75)
+
+    def test_bad_package_windows(self):
+        raw, inputs, stages, times, end = self.session(development.FIRST)
+        measure = development.package_timing
+        for bad in (times[:-1], [1, 0, *times[2:]], [float('nan'), *times[1:]]):
+            with self.assertRaises(ValueError):
+                measure(raw, inputs, stages, bad, end)
+        for stop in (times[-1] - 1, float('inf')):
+            with self.assertRaises(ValueError):
+                measure(raw, inputs, stages, times, stop)
+        for old, new in ((b'WCIMPORT 0', b'WCIMPORT 1'), (b'verified wc', b'verified xx'),
+                         (b'LIST 0', b'LIST 1'),
+                         (b'LINES 0', b'EMPTY 0'), (b'0\r\nNATIVE terminal', b'9\r\nNATIVE terminal')):
+            with self.subTest(marker=old), self.assertRaises(ValueError):
+                measure(raw.replace(old, new), inputs, stages, times, end)
+        moved = raw.replace(b'WCVERIFY 0', b'          ')
+        with self.assertRaises(ValueError):
+            measure(moved + b'\nWCVERIFY 0\n', inputs, stages, times, end)
+        for change in (dict(accepted_bytes=0), dict(uart_offset=len(raw)), dict(prompt_offset=1)):
+            with self.assertRaises(ValueError):
+                measure(raw, inputs, [dict(stages[0], **change), *stages[1:]], times, end)
+
+
 if __name__ == '__main__':
     unittest.main()
