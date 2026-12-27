@@ -822,8 +822,13 @@ Use the Origins visible manifest with digest
 and payload receipt
 `bd26795d63254d960ad1cb2f4ea73d9b7fce88c7bca9b746cf850fe7e0fc9ae1`.
 There are 130 payloads including the Desktop license for the Go command.
-Desktop's stage verifier must select `installed/FvwmCommand` at
-`/usr/local/bin/FvwmCommand` in the go-command-client package.
+The separate Origins change keeps the go-command-client package and
+changes its first member to `installed/FvwmCommand` at
+`usr/local/bin/FvwmCommand`. It appends a mode 0644 member
+`notices/go-command-client/COPYING.desktop` at
+`usr/share/licenses/go-command-client/COPYING.desktop` after LICENSE.go.
+The collector uses the same Desktop COPYING as the manager. The previous
+129-file manifest does not match the new receipt.
 
 Sys-init packs argv with the literal endpoint and the entire files query.
 The same epoch and channel checks apply to the authenticated private output
@@ -852,6 +857,32 @@ python3 -B sys-init/scripts/check-desktop-program.py --visible-root "$PKG_ROOT" 
   --package-pins "$ORIGINS_SHA256" "$RECEIPT_SHA256" --record "$RECORD"
 ```
 
+Desktop 0de2c525's host verifier still expects the headless probe. Use
+the [GPL-2.0-or-later verifier patch](../userland/experiments/go-runtime/fvwmcommand/target/desktop-stage.patch)
+only for a private copy of that verifier and its test. Keep the runtime
+checkout untouched. From the Aether root set SOURCE to the clean pinned
+Desktop checkout, PAIR to its built candidate directory, and use absolute
+paths for PKG_ROOT and RECORD. Use the two visible digests above.
+
+```sh
+set -eu
+test "$(git -C "$SOURCE" rev-parse HEAD)" = 0de2c525a108e2b24cd3cf9560930f1efab27d88
+git -C "$SOURCE" diff --exit-code HEAD -- tools/maintenance
+patch_file="$PWD/userland/experiments/go-runtime/fvwmcommand/target/desktop-stage.patch"
+scratch=$(mktemp -d)
+tools=tools/maintenance
+mkdir -p "$scratch/$tools/tests"
+cp "$SOURCE/$tools/aether_package.py" "$scratch/$tools/"
+cp "$SOURCE/$tools/tests/test_aether_stage.py" "$scratch/$tools/tests/"
+(cd "$scratch" && git apply --no-index "$patch_file")
+export PYTHONPATH="$SOURCE/$tools"
+python3 -B "$scratch/$tools/aether_package.py" verify-visible-stage \
+  --candidate "$PAIR" --stage-root "$PKG_ROOT" \
+  --manifest-sha256 "$ORIGINS_SHA256" --payload-sha256 "$RECEIPT_SHA256"
+python3 -B "$scratch/$tools/aether_package.py" verify-visible-argv --record "$RECORD"
+```
+
+Remove the temporary verifier directory after checking the output.
 The check captures both the six binaries and the manager's mode 0644
 argument file from verified package state. Sys-init encodes the seven literal
 arguments into the kernel's 512-byte record. No shell parses the file.

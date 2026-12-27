@@ -1,0 +1,26 @@
+--- a/tools/maintenance/aether_package.py
++++ b/tools/maintenance/aether_package.py
+@@ -641,8 +641,8 @@
+         evidence / 'payloads.json', payload_sha256)
+     expected = {
+         'installed/Xvfb': ('xvfb-aether', '/usr/libexec/aether/Xvfb'),
+-        'installed/go-command-client': (
+-            'go-command-client', '/usr/libexec/aether/go-command-client'),
++        'installed/FvwmCommand': (
++            'go-command-client', '/usr/local/bin/FvwmCommand'),
+         'installed/aether-display': ('aether-display', '/usr/libexec/aether/aether-display'),
+         'installed/aether-terminal': ('aether-terminal', '/usr/local/bin/aether-terminal'),
+     }
+--- a/tools/maintenance/tests/test_aether_stage.py
++++ b/tools/maintenance/tests/test_aether_stage.py
+@@ -370,8 +370,8 @@
+         'installed/fvwm3': ('aether-desktop', 'usr/local/bin/fvwm3'),
+         'installed/FvwmMFL': ('fvwm-mfl', 'usr/local/libexec/fvwm3/1.1.6/FvwmMFL'),
+         'installed/Xvfb': ('xvfb-aether', 'usr/libexec/aether/Xvfb'),
+-        'installed/go-command-client': ('go-command-client',
+-                                        'usr/libexec/aether/go-command-client'),
++        'installed/FvwmCommand': ('go-command-client',
++                                        'usr/local/bin/FvwmCommand'),
+         'installed/aether-display': ('aether-display', 'usr/libexec/aether/aether-display'),
+         'installed/aether-terminal': ('aether-terminal', 'usr/local/bin/aether-terminal'),
+     }
