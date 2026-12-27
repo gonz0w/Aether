@@ -449,7 +449,13 @@ pub(crate) fn run_bound<B: Backend, C: Clock, T: Channel>(
                     return Stop::ReplyLost(code);
                 }
             }
-            body.fill(0);
+            // The body starts clean. Read success can dirty only the requested
+            // prefix, and close never borrows the body. Keep full error cleanup.
+            match opcode {
+                2 if word(&reply, 1) == 0 => body[..length].fill(0),
+                3 => {}
+                _ => body.fill(0),
+            }
             if word(&reply, 1) != 0 && word(&reply, 6) != 0 {
                 return Stop::Retired;
             }

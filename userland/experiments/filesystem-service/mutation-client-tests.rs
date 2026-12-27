@@ -389,8 +389,8 @@ fn malformed_success_or_error_never_publishes_progress() {
 
 #[test]
 fn exact_write_body_lengths_and_success_bounds() {
-    for count in [1, 64, 65, 4096] {
-        let bytes = vec![0x5a; count];
+    for count in 1..=4096 {
+        let bytes: Vec<u8> = (0..count).map(|i| (i % 251 + 1) as u8).collect();
         let (mut c, h, seen) = prepared(Ok(completion(0, 13, count as u64, 2)), true);
         assert_eq!(
             c.write(h, 0, &bytes),
