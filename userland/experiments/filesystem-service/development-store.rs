@@ -3,6 +3,19 @@
 use super::*;
 #[cfg(all(fs_development_desktop, any(fs_development_make, fs_development_cc)))]
 compile_error!("desktop file selection requires the base development profile");
+#[cfg(all(
+    fs_installed_identity,
+    any(
+        fs_candidate_wc,
+        fs_installed_root,
+        fs_development_terminal,
+        all(fs_development_cc, target_os = "none"),
+        fs_development_desktop,
+        fs_development_disk,
+        all(fs_development_make, not(fs_development_cc)),
+    )
+))]
+compile_error!("installed identity requires base development or the development-cc host fixture");
 #[path = "../../../pkg-mgr/development.rs"]
 mod package;
 pub use package::{Caches, Package, Payload};
@@ -123,6 +136,61 @@ impl Leaf {
         self.len = name.len() as u8;
     }
 }
+#[cfg(fs_installed_identity)]
+fn identity_index(node: u8) -> Option<usize> {
+    match node {
+        VERIFY => Some(0),
+        WC_VERIFY => Some(1),
+        _ => None,
+    }
+}
+#[cfg(fs_installed_identity)]
+#[derive(Clone, Copy)]
+struct InstalledIdentity {
+    bytes: [u8; 128],
+    len: u8,
+}
+#[cfg(fs_installed_identity)]
+impl InstalledIdentity {
+    const EMPTY: Self = Self {
+        bytes: [0; 128],
+        len: 0,
+    };
+    fn record(&mut self, node: u8, length: usize, digest: [u8; 32]) {
+        let prefix = contents(node);
+        let mut at = prefix.len() - 1;
+        self.bytes[..at].copy_from_slice(&prefix[..at]);
+        self.bytes[at..at + 7].copy_from_slice(b" bytes=");
+        at += 7;
+        let mut decimal = [0; 20];
+        let mut start = decimal.len();
+        let mut value = length;
+        loop {
+            start -= 1;
+            decimal[start] = b'0' + (value % 10) as u8;
+            value /= 10;
+            if value == 0 {
+                break;
+            }
+        }
+        let digits = &decimal[start..];
+        self.bytes[at..at + digits.len()].copy_from_slice(digits);
+        at += digits.len();
+        self.bytes[at..at + 8].copy_from_slice(b" sha256=");
+        at += 8;
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in digest {
+            self.bytes[at] = HEX[usize::from(byte >> 4)];
+            self.bytes[at + 1] = HEX[usize::from(byte & 15)];
+            at += 2;
+        }
+        self.bytes[at] = b'\n';
+        self.len = (at + 1) as u8;
+    }
+    fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
+}
 pub struct Source<T: Channel> {
     pub client: Client<T>,
     pub ready: bool,
@@ -137,6 +205,8 @@ pub struct Source<T: Channel> {
     listing_len: usize,
     install_next: Option<(Package, usize)>,
     install_published: bool,
+    #[cfg(fs_installed_identity)]
+    identities: [InstalledIdentity; 2],
     #[cfg(fs_development_choices)]
     make_verified: Option<u8>,
 }
@@ -425,6 +495,8 @@ impl<T: Channel> Source<T> {
             core::ptr::addr_of_mut!((*p).listing_len).write(0);
             core::ptr::addr_of_mut!((*p).install_next).write(None);
             core::ptr::addr_of_mut!((*p).install_published).write(false);
+            #[cfg(fs_installed_identity)]
+            core::ptr::addr_of_mut!((*p).identities).write([InstalledIdentity::EMPTY; 2]);
             #[cfg(fs_development_choices)]
             core::ptr::addr_of_mut!((*p).make_verified).write(None);
         }
@@ -557,6 +629,10 @@ impl<T: Channel> Source<T> {
         &mut self.leaves[(node - BASE) as usize]
     }
     fn file_bytes(&self, node: u8) -> &[u8] {
+        #[cfg(fs_installed_identity)]
+        if let Some(index) = identity_index(node) {
+            return self.identities[index].as_bytes();
+        }
         #[cfg(fs_development_choices)]
         if node == MAKE_VERIFY {
             return self.make_verification();
@@ -916,6 +992,16 @@ impl<T: Channel> Source<T> {
                         TOOLS_VERIFY | TOOLS_LIST => Package::ToyboxDev,
                         _ => Package::Bytecount,
                     };
+                    #[cfg(fs_installed_identity)]
+                    if let Some(index) = identity_index(node) {
+                        // An older open must not expose success from a failed reread.
+                        self.identities[index] = InstalledIdentity::EMPTY;
+                        let (length, digest) = self.installed_identity(package).map_err(error)?;
+                        self.identities[index].record(node, length, digest);
+                    } else {
+                        self.verify(package).map_err(error)?;
+                    }
+                    #[cfg(not(fs_installed_identity))]
                     self.verify(package).map_err(error)?;
                 }
                 ALL_LIST => {
@@ -1212,6 +1298,9 @@ mod development_metadata_tests {
         lookup: bool,
         create: bool,
         writing: Option<(u64, usize, usize, usize)>,
+        reads: Vec<(usize, usize)>,
+        fail: Option<(u64, i64)>,
+        short: bool,
     }
     #[cfg(fs_development_cc)]
     impl Packages {
@@ -1275,8 +1364,17 @@ mod development_metadata_tests {
                     2 => {
                         let bytes = self.records[index].as_ref().unwrap();
                         let offset = word(request, 4) as usize;
-                        let count =
+                        self.reads.push((index, offset));
+                        if let Some((2, code)) = self.fail {
+                            put(&mut raw, 1, code as u64);
+                            replies.push_back(raw);
+                            return true;
+                        }
+                        let mut count =
                             (word(request, 5) as usize).min(bytes.len().saturating_sub(offset));
+                        if self.short && count != 0 {
+                            count -= 1;
+                        }
                         put(&mut raw, 5, count as u64);
                         replies.push_back(raw);
                         for chunk in bytes[offset..offset + count].chunks(64) {
@@ -1288,6 +1386,9 @@ mod development_metadata_tests {
                     }
                     3 => {
                         self.held.remove(at);
+                        if let Some((3, code)) = self.fail {
+                            put(&mut raw, 1, code as u64);
+                        }
                     }
                     5 => {
                         let count = word(request, 5) as usize;
@@ -1579,6 +1680,8 @@ mod development_metadata_tests {
             listing_len: 0,
             install_next: None,
             install_published: false,
+            #[cfg(fs_installed_identity)]
+            identities: [InstalledIdentity::EMPTY; 2],
             #[cfg(fs_development_choices)]
             make_verified: None,
         };
@@ -1851,6 +1954,9 @@ mod development_metadata_tests {
             lookup: false,
             create: false,
             writing: None,
+            reads: vec![],
+            fail: None,
+            short: false,
         });
         let bc_args = command_arguments(&[b"bytecount", b"--decimal"]);
         let (mut files, b, fd) = owner(source);
@@ -1961,6 +2067,162 @@ mod development_metadata_tests {
             packages.records[2].as_deref(),
             Some(b"bc-record".as_slice())
         );
+    }
+
+    #[cfg(fs_development_cc)]
+    fn identity_source() -> (Source<Wire>, Rc<RefCell<Disk>>) {
+        static WC: [u8; 4097] = [0x57; 4097];
+        static BC: [u8; 8193] = [0x42; 8193];
+        let (mut source, disk) = source();
+        // Both final pages contain only installed metadata and notices.
+        source.payload.image = &BC[..8192];
+        source.payload.installed = &BC;
+        source.payload.wc_image = &WC[..4096];
+        source.payload.wc_installed = &WC;
+        disk.borrow_mut().packages = Some(Packages {
+            records: [None, Some(WC.to_vec()), Some(BC.to_vec())],
+            held: vec![],
+            lookup: false,
+            create: false,
+            writing: None,
+            reads: vec![],
+            fail: None,
+            short: false,
+        });
+        (source, disk)
+    }
+
+    #[cfg(fs_development_cc)]
+    #[test]
+    fn explicit_verification_reads_both_full_records_and_reports_exact_identity() {
+        let (mut source, disk) = identity_source();
+        let bc = source.open(PM, b"/dev/pkg/verify", 1, 0).unwrap();
+        let wc = source.open(PM, b"/dev/pkg/wc/verify", 1, 0).unwrap();
+        let expected: [&[u8]; 2] = if cfg!(fs_installed_identity) {
+            [
+                b"verified bytecount 0.1 bytes=8193 sha256=ce2e42a898f25bb0513d442e2ce23b262d6dec6485d4091694ffbaa5d77c78a5\n",
+                b"verified wc 0.8.14 bytes=4097 sha256=265d0d8149b511d084f3b510bf6e4b48e3c838cc93b669d2c55add5d96d56f1d\n",
+            ]
+        } else {
+            [b"verified bytecount 0.1\n", b"verified wc 0.8.14\n"]
+        };
+        let mut out = [0; 4096];
+        for (handle, expected) in [(bc, expected[0]), (wc, expected[1])] {
+            assert_eq!(source.size(handle), Ok(expected.len() as u64));
+            assert_eq!(
+                word(&source.raw_metadata(handle.node, None).unwrap(), 0),
+                expected.len() as u64
+            );
+            // Read each virtual result in pieces, after both verification opens.
+            assert_eq!(source.read(handle, 0, 13, &mut out), Ok(13));
+            assert_eq!(&out[..13], &expected[..13]);
+            assert_eq!(
+                source.read(handle, 13, 4096, &mut out),
+                Ok(expected.len() - 13)
+            );
+            assert_eq!(&out[..expected.len() - 13], &expected[13..]);
+            assert_eq!(
+                source.read(handle, expected.len() as u64, 4096, &mut out),
+                Ok(0)
+            );
+            source.close(handle).unwrap();
+        }
+        let disk = disk.borrow();
+        let packages = disk.packages.as_ref().unwrap();
+        assert_eq!(
+            packages.reads,
+            [(2, 0), (2, 4096), (2, 8192), (1, 0), (1, 4096)]
+        );
+        assert!(packages.held.is_empty());
+        assert!(packages.records[0].is_none());
+        assert!(disk.operations.is_empty());
+    }
+
+    #[cfg(all(fs_development_cc, fs_installed_identity))]
+    #[test]
+    fn failed_verification_clears_only_its_result_and_never_reports_partial_identity() {
+        #[derive(Clone, Copy, Debug)]
+        enum Fault {
+            Payload,
+            Metadata,
+            Read,
+            Short,
+            Close,
+            Size,
+            Missing,
+        }
+        use Fault::*;
+        let bc = b"/dev/pkg/verify".as_slice();
+        let wc = b"/dev/pkg/wc/verify".as_slice();
+        for (node, index, path, other_path) in [(VERIFY, 2, bc, wc), (WC_VERIFY, 1, wc, bc)] {
+            for failure in [Payload, Metadata, Read, Short, Close, Size, Missing] {
+                let (mut source, disk) = identity_source();
+                let previous = source.open(PM, path, 1, 0).unwrap();
+                let other = source.open(PM, other_path, 1, 0).unwrap();
+                let other_result = source.file_bytes(other.node).to_vec();
+                {
+                    let mut disk = disk.borrow_mut();
+                    let packages = disk.packages.as_mut().unwrap();
+                    let record = &mut packages.records[index];
+                    match failure {
+                        Payload => record.as_mut().unwrap()[0] ^= 1,
+                        Metadata => *record.as_mut().unwrap().last_mut().unwrap() ^= 1,
+                        Read => packages.fail = Some((2, -5)),
+                        Short => packages.short = true,
+                        Close => packages.fail = Some((3, -13)),
+                        Size => {
+                            record.as_mut().unwrap().pop();
+                        }
+                        Missing => *record = None,
+                    }
+                }
+                let expected = match failure {
+                    Read | Short => -5,
+                    Close => -13,
+                    Missing => -2,
+                    Payload | Metadata | Size => -8,
+                };
+                assert!(
+                    matches!(source.open(PM, path, 1, 0), Err(code) if code == expected),
+                    "{failure:?}"
+                );
+                assert!(source.file_bytes(node).is_empty());
+                assert_eq!(source.size(previous), Ok(0));
+                assert_eq!(source.file_bytes(other.node), other_result);
+                let mut out = [0; 4096];
+                assert_eq!(source.read(previous, 0, 4096, &mut out), Ok(0));
+                let disk = disk.borrow();
+                let held = &disk.packages.as_ref().unwrap().held;
+                // A remote EIO retires the channel before a close can be sent.
+                // Local cleanup alone cannot establish server-side reclamation.
+                let fatal = matches!(failure, Read | Close);
+                assert_eq!(source.client.cleanup(), fatal.then_some([0; 2]));
+                assert_eq!(disk.closed, usize::from(fatal));
+                if matches!(failure, Read) {
+                    assert_eq!(held.as_slice(), &[(disk.next - 1, index)]);
+                } else {
+                    assert!(held.is_empty(), "{failure:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(all(fs_development_cc, fs_installed_identity))]
+    #[test]
+    fn listings_and_package_loads_do_not_publish_or_replace_verification_identity() {
+        let (mut source, disk) = identity_source();
+        assert!(source.file_bytes(VERIFY).is_empty());
+        assert!(source.file_bytes(WC_VERIFY).is_empty());
+        source.open(PM, b"/dev/pkg/bytecount/list", 1, 0).unwrap();
+        source.open(PM, b"/dev/pkg/wc/list", 1, 0).unwrap();
+        assert!(source.file_bytes(VERIFY).is_empty());
+        assert!(source.file_bytes(WC_VERIFY).is_empty());
+        source.open(PM, b"/dev/pkg/verify", 1, 0).unwrap();
+        let result = source.file_bytes(VERIFY).to_vec();
+        source.verify(Package::Wc).unwrap();
+        assert_eq!(source.file_bytes(VERIFY), result);
+        assert!(source.file_bytes(WC_VERIFY).is_empty());
+        assert!(disk.borrow().packages.as_ref().unwrap().held.is_empty());
     }
 
     #[cfg(fs_development_cc)]
