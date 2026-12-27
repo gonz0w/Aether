@@ -319,9 +319,11 @@ DIGEST`. The host loader passed for the real binaries in cached and staged
 modes. Use the process build from [Desktop #507](https://github.com/gonz0w/aether-desktop/pull/507)
 and the desktop runtime built with `--desktop`. The desktop mapping calls
 read the current memory capability from auxv before pthread initialization
-and after the child rebind. The initial desktop process can query console
-metadata with musl `fstat` on descriptors 0 through 2 after startup and
-before its first request. Later descriptor changes belong to the client and
+and after the child rebind. FVWM checks its three reserved streams with
+`reopen_fd()`. In each session only the manager matching the current
+desktop epoch can query console metadata with musl `fstat` on descriptors
+0 through 2 after consuming its greeting and before its first request.
+Both channel capabilities must still match their live endpoints. Later descriptor changes belong to the client and
 Owner. General descriptor metadata remains open.
 
 Only the private installed probe uses a 180-second deadline per guest and
@@ -791,7 +793,7 @@ branch again. Keep the Aether terminal, Origins manifest and launch ABI
 under their own checks.
 
 The current visible receipt records the manager and module built from
-[Desktop 299906d8](https://github.com/gonz0w/aether-desktop/commit/299906d8b3fceb211baf8048250afafa4fcb6361).
+[Desktop 73d75c11](https://github.com/gonz0w/aether-desktop/commit/73d75c11314e6e7332643fd2c3929e15df953014).
 Use this revision for replay of that receipt only.
 
 The installed four-program profile remains the headless control. To check a
@@ -970,10 +972,23 @@ or a pointer position alone cannot satisfy this check. The original cold
 deadline covers all input and rendering. Run
 `python3 -B -m unittest discover -s tests -p test_desktop_vm.py -k VisibleFocus`.
 
+The visible peer supervisor selects dispatch observation with `0x2a000`,
+grant `0xe002`, RSI 1 and other arguments zero. It receives the event
+sequence in RDX and an empty-channel mask in R8, sampled together with
+interrupts masked. The ordinary RSI 0 observation still returns ticks.
+A set bit for worker slot N skips just the speculative request read.
+It requires an open, empty FIFO, the supervisor as reader and the worker
+as writer with its current reply capability. All exit checks still run.
+An arrival after the observation changes the sequence, so an idle park
+cannot sleep through it. Transfers still require the original endpoint.
+
 The graphical supervisor yields after a productive scan so woken clients
 can use their replies before another sweep. It charges that yield to the
 same million-credit budget. Idle scans still park against the observation
-taken before scanning. The visible program check above covers both paths
+taken before scanning. The supervisor retains the same balance across
+restart. It reports remaining credits in the high 32 bits of the existing
+focus yield. The kernel traces the first productive yield per session
+and each new lower 100,000-credit band. The visible program check covers both paths
 and refusal on exhaustion. A failed runtime retains the terminal UD2.
 For this supervisor only, RAX 0x50545946 identifies a failure with the
 signed error in RDI, remaining credits in RSI and current poll slot in RDX
@@ -1014,7 +1029,7 @@ must have a confirmed forced stop. Any other probe outcome fails closed.
 Within the existing 1500-tick drain, require stops with detail 143 and
 phase 7 reclamation of slots 1, 8 and 3 in order. Sys-init closes both
 retained channel ends for each connected child and checks stale handles.
-Only this first-generation set can return 1 during image transfer, before
+Only these three roles in the current generation can return 1 before
 either graphical shell exists. Both this path and the seven-child
 successful return require a retired seat with cleared mappings, empty
 ownerless channels, no live children, no staged image and all frames back.
@@ -1052,4 +1067,41 @@ owner collects both graphical shells before returning status 0. Check the
 original PID and shell-local variable, run a new serial command, then
 exit 0. Expect four host reclaims including the serial shell and filesystem
 engine, two collected descendants, zero cleanup errors and clean export.
-This uses the reviewed 1500/180 profile. Graphics stays retired until reboot.
+
+### Restart from the original serial Zsh
+
+The visible development profile allows one more foreground call after
+successful retirement. A failed startup or a second handback is final.
+The host checks that the original shell and engine are still bound and
+all descendants are gone. The peer resumes the existing supervisor only
+on that call. It keeps its region, budget and the kernel's cumulative
+clock, process, image and channel counters. Local socket numbers advance
+across the reset. Reinitializing the controller drains queued PS/2 bytes
+before the new seat gets its token and the shared scanout gets epoch 2.
+Disabled ports can hide queued bytes. Drain once with both ports disabled
+and again after enabling them, sharing the original 64-byte cutoff.
+Each drain also checks for an empty output buffer.
+The warm seat trace reports both counts only after checking the source
+and value of the keyboard ACK and both mouse ACKs. Exercise the queued
+key release with `zig test kernel/native_desktop_devices.zig -O ReleaseSafe`.
+
+The visible kernel and peer use ReleaseSafe to fit two launches within
+the existing time budget with safety checks enabled. The seed and other
+profiles keep their original build modes. Check the linked footprint and
+the single read-only supervisor copy before a reviewed 1500/180 pair.
+
+After the first live serial check, queue a printable key on the graphical
+keyboard. Run `desktop` again in that same shell. Require generation 2
+for all seven workers and both graphical shells, two new prompts, and
+no accepted PTY input before deliberate typing. Check stale process,
+channel and seat tokens against the replacements. With both titles exposed, bind `Aether Terminal`
+to PTY slot 5 and `Aether Terminal 2` to slot 7. Either may be lower.
+Reject missing or duplicate titles. Recheck the selected title on raise
+and first echo. Require the first accepted keys in the order established
+by those titles before sending each command tail. In the lower and upper
+terminals respectively, run `echo blue` and `echo red`. Check the first
+key echo, output and next prompt in each window. Repeat the rendered
+Quit check, verify serial status, PID and local state again, and exit 0.
+Require 14 graphical and six host reclaims, four collected descendants
+and clean export from the same boot. This does not cover restart after
+failure or an unbounded interactive session.

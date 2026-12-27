@@ -567,6 +567,82 @@ fn dual_partial_start_returns_failure_only_after_the_first_shell_is_settled() {
 
 #[cfg(native_development_desktop)]
 #[test]
+fn development_dual_rejects_retired_master_metadata_before_new_shells() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace), payload()).unwrap();
+    for closed in 1..=3 {
+        assert_eq!(r.begin_dual(40 | (24 << 16) | (closed << 33)), Err(-5));
+        assert!(!r.dual.active);
+    }
+    r.begin_dual(40 | (24 << 16)).unwrap();
+    assert_eq!(r.begin_dual(40 | (24 << 16)), Err(-16));
+}
+
+#[cfg(native_development_desktop)]
+#[test]
+fn development_dual_reopens_with_fresh_shells_modes_and_empty_queues() {
+    let trace = Rc::new(RefCell::new(Trace {
+        desktop_result: Some((3, 0, 40 | (24 << 16))),
+        ..Trace::default()
+    }));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    let root = Identity::admitted(1, 1, 0xb0000102).unwrap();
+    r.tree.root(root, 1).unwrap();
+    r.peers[0].ends[3] = End { cap: 0xd1000102, owned: true, ..End::EMPTY };
+    let who = serial_tty::Caller { identity: root.handle, generation: 1 };
+    let (mut terminal, refs) = serial_tty::Terminal::admit(root.handle, who,
+        [serial_tty::Rights::READ.union(serial_tty::Rights::MODE), serial_tty::Rights::WRITE, serial_tty::Rights::WRITE],
+        serial_tty::Mode::IMMEDIATE).unwrap();
+    let state = tty_mode::State::admit(&mut terminal, &refs, who).unwrap();
+    let mode = terminal.mode_state(who, &refs.stdin).unwrap();
+    r.tty = Some((terminal, refs, who, state));
+    let mut old = [None; 2];
+    for epoch in 1..=2 {
+        r.begin_dual(40 | (24 << 16)).unwrap();
+        r.tree.graphical = true;
+        for index in 0..2 {
+            let generation = r.allocate_map().unwrap();
+            let id = r.tree.graphical_root(index + 1, generation).unwrap();
+            assert_eq!(id.epoch, epoch);
+            r.open_graphical_tty(index, id).unwrap();
+            r.swap_graphical(index);
+            let (terminal, refs, who, _) = r.tty.as_ref().unwrap();
+            if let Some((prior, prior_refs, prior_who)) = old[index] {
+                assert_ne!(id.handle, prior);
+                assert!(terminal.mode_state(prior_who, &prior_refs).is_err());
+            }
+            old[index] = Some((id.handle, refs.stdin, *who));
+            assert_eq!(r.console.pty.len, 0);
+            assert_eq!(r.console.read(&mut [0]), -11);
+            assert_eq!(r.console.pty.write(b"old-output"), 10);
+            r.swap_graphical(index);
+            trace.borrow_mut().pty_result = Some((3, b'q' as u64 + 1,
+                40 | (24 << 16) | ((index as u64) << 32)));
+            assert_eq!(r.poll_dual(), Ok(true));
+            // Model the kernel's confirmed terminal and all four settlement
+            // receipts. finish_dual must reap before reuse can occur.
+            r.tree.terminal(id, (144, 0, 3)).unwrap();
+            for kind in [Settlement::Streams, Settlement::Files, Settlement::Endpoints, Settlement::NativeReclaim] {
+                r.tree.settled(id, kind, 0).unwrap();
+            }
+        }
+        trace.borrow_mut().desktop_bytes.clear();
+        assert_eq!(r.finish_dual((0, 0, 0)), Ok(true));
+        assert!(!r.dual.active);
+        assert!(r.tree.at(1).is_none() && r.tree.at(2).is_none());
+        assert_eq!(r.console.read(&mut [0]), -11);
+        assert_eq!(r.id(0).unwrap(), root);
+        let (terminal, refs, who, _) = r.tty.as_ref().unwrap();
+        assert_eq!(terminal.mode_state(*who, &refs.stdin).unwrap(), mode);
+        assert_eq!(word(&trace.borrow().desktop_bytes, 8), 0);
+    }
+    assert_eq!(r.tree.counts(), Ok((4, 4)));
+}
+
+#[cfg(native_development_desktop)]
+#[test]
 fn dual_master_dispatch_routes_bytes_only_to_the_selected_tty() {
     let trace = Rc::new(RefCell::new(Trace::default()));
     let mut slot = Box::new(MaybeUninit::uninit());

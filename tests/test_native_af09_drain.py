@@ -387,6 +387,7 @@ class NativeAf09Drain(unittest.TestCase):
         functions+=r"""
 const visible_host=false;
 const visible_peer=false;
+const visible_epoch:u64=1;
 var peer_fragments:u64=0;
 fn retireSeat(_:usize)void{unreachable;}
 const Console=struct{fn modeProbe(_:[2]u64,_:usize,_:u64,_:bool)bool{return false;}};

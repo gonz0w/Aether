@@ -265,7 +265,7 @@ impl<K: AppControl> Runtime<K> {
     pub(super) fn begin_dual(&mut self, info: u64) -> Result<(), i64> {
         let (current, size, closed) = Dual::dimensions(info)?;
         if self.dual.active { return Err(-16); }
-        let _ = closed; // Every following rendezvous reports the retained mask.
+        if closed != 0 { return Err(-5); }
         self.dual = Dual::NEW;
         self.dual.active = true;
         self.dual.current = current;

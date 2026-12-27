@@ -98,6 +98,15 @@ int main(void)
             assert(!aefd_terminal_identity(raw, memory, pid, 9, &id));
             raw[at] ^= 1;
         }
+        raw[36] = raw[44] = 2;
+        raw[40] = 16;
+        assert(!aefd_terminal_identity(raw, memory, pid, 9, &id));
+        long next_pid = i ? 0x100107 : 20;
+        assert(!aefd_terminal_identity(raw, memory, next_pid, 16, &id));
+        assert(aefd_terminal_identity(raw, memory + 256, next_pid, 16, &id));
+        assert(id.slot == role && id.epoch == 2 && id.shell_generation == 2);
+        raw[44] = 1;
+        assert(!aefd_terminal_identity(raw, memory + 256, next_pid, 16, &id));
         char *args[] = {names[i], NULL};
         run(1, args);
         assert(main_calls == 1 && ready_calls == 1 && !restore_calls && exit_status == 42);

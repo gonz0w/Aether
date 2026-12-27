@@ -65,6 +65,15 @@ pub struct Socket {
     inherited: bool,
 }
 impl Socket {
+    #[cfg(native_desktop_visible)]
+    pub fn restart(&mut self) -> Result<(), i32> {
+        if self.ends.iter().any(|e| e.state != FREE) {
+            return Err(-16);
+        }
+        let sequence = self.sequence;
+        *self = Self { sequence, ..Self::default() };
+        Ok(())
+    }
     // Only trusted image selection can assign these roles. The wire format
     // contains no operation for registering a service or choosing a slot.
     pub fn admit(&mut self, role: usize, generation: u64) -> Result<(), i32> {
@@ -524,6 +533,23 @@ mod tests {
                 .unwrap();
             code(call(s, r, 1, fd as u32, b"", 0)) as u32
         }
+    }
+    #[test]
+    #[cfg(native_desktop_visible)]
+    fn restart_requires_closed_ends_and_never_reuses_socket_handles() {
+        let mut s = Socket::default();
+        let old = socket(&mut s, MANAGER);
+        assert_eq!(s.restart(), Err(-16));
+        s.retire(MANAGER);
+        s.restart().unwrap();
+        let fresh = socket(&mut s, MANAGER);
+        assert!(fresh > old);
+        assert_eq!(code(call(&mut s, MANAGER, 8, old, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, MANAGER, 8, fresh, b"", 0)), 0);
+        assert!(!s.current(X_SERVER, 1));
+        s.admit(X_SERVER, 2).unwrap();
+        assert!(s.current(X_SERVER, 2));
+        assert!(!s.current(X_SERVER, 1));
     }
     #[test]
     #[cfg(not(native_desktop_visible))]

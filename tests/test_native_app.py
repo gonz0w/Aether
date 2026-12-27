@@ -80,6 +80,7 @@ fn processSlot(slot:usize)bool{return FsRoles.process(slot);}fn threadedSlot(slo
 fn lifetimeLimit()u64{return 15;}fn channelCount()usize{return 12;}
 fn result(s:*State,value:i64)void{response=value;s.execution.frame.rax=@bitCast(value);}
 const visible_peer=false;
+const visible_epoch:u64=1;
 const visible_host=false;
 const handoff=enum{fresh, terminal}.fresh;
 var graphical_roots=[2]u64{0,0};

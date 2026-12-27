@@ -15,9 +15,11 @@ ELF parser. It writes the executable and a JSON receipt with source hashes,
 compiler identity and host results. It never executes the target ELF.
 
 The startup record is exactly 304 bytes, AEFDB001 with an empty descriptor map.
-The program checks its slot 4 identity, first generation, actual PID 12 and
-parent PID 9, memory capability and channel generation against the inherited
-input capability. It publishes readiness only after validation. It exchanges
+The program checks its slot 4 identity for session epochs 1 and 2. The actual
+PID must be 12 or 19 and the manager parent PID must be 9 or 16 for the matching
+epoch. It checks the memory capability and channel generation against the
+inherited input capability. Old session identities and channels are rejected.
+It publishes readiness only after validation. It exchanges
 SK messages on its own descriptor channels, connects to /tmp/f, reads the
 FvwmMFL banner, selects read-only mode and queries the connection. It verifies
 that a settings action is denied and a duplicate JSON field is rejected, then

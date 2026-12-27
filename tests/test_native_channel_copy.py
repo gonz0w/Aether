@@ -39,6 +39,8 @@ fn channelInterrupted(_: *State) bool {return false;}
 fn traceStorageChannelWait(_:usize,_:[]const u8,_:i64) void {}
 fn rotate() void {check(committed and response>0 and published>0,"CHANNEL_HANDOFF_COMMITTED");rotations+=1;if(scheduled)active=1-active;}
 const visible_peer=false;
+const visible_epoch:u64=1;
+const visible_host=false;
 var peer_fragments:u64=0;
 fn resumeFrame(_:bool)*const Frame{unreachable;}
 fn select() *const Frame {return &returned;}

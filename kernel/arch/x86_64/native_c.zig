@@ -447,6 +447,9 @@ const VisibleBoot = @import("../../limine.zig");
 const Console = @import("../../native_desktop_console.zig");
 const role_page = 0x2801c;
 var handoff: Console.Handoff = .fresh;
+// Host and peer each advance once, on the same synchronous entry. Slot
+// and channel generations, clocks and reclaim counts remain cumulative.
+var visible_epoch: u64 = 1;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
 var masters: [2]Console.Pty = @splat(.{});
@@ -456,7 +459,19 @@ var peer_fragments: u64 = 0;
 
 // The visible supervisor reports event classes on its existing yield.
 // No client data or arbitrary register values reach serial.
-fn traceFocus(flags: u64) void {
+var budget_band: u64 = 11;
+var budget_epoch: u64 = 0;
+fn traceFocus(report: u64) void {
+    const left = report >> 32;
+    const flags = report & 0xffffffff;
+    if (left <= 1_000_000 and (budget_epoch != visible_epoch or left / 100_000 < budget_band)) {
+        budget_epoch = visible_epoch;
+        budget_band = left / 100_000;
+        var row: [128]u8 = undefined;
+        serial.write(std.fmt.bufPrint(&row, "NATIVE desktop budget epoch={d} remaining={d} ticks={d} fragments={d}\n", .{
+            visible_epoch, left, total_ticks, peer_fragments,
+        }) catch unreachable);
+    }
     if (flags == 0 or focus_rows >= 64 or flags & ~@as(u64, 0x7f7f7f) != 0) return;
     focus_rows += 1;
     var note: [112]u8 = undefined;
@@ -548,7 +563,17 @@ fn hostOperation(f: *const Frame) *const Frame {
     if (!visibleOwner(f) or f.rdx | f.r10 | f.r8 | f.r9 != 0) return denyVisible(-13);
     switch (f.rax) {
         Console.operation => {
-            if (handoff != .fresh or f.rsi != 0 or !hashRootValid() or console_recipient != null or console_closed) return denyVisible(-13);
+            if (f.rsi != 0 or !hashRootValid() or console_recipient != null or console_closed) return denyVisible(-13);
+            if (handoff == .restartable) {
+                // Handback precedes host cleanup. Only the original serial
+                // root and engine may still be admitted at the next call.
+                for (states[2..workerCount()]) |*worker| if (worker.admitted) return denyVisible(-16);
+                if (visible_epoch != 1 or lookup(graphical_roots[0]) != null or lookup(graphical_roots[1]) != null)
+                    return denyVisible(-13);
+                graphical_roots = .{ 0, 0 };
+                graphical_probed = .{ false, false };
+                visible_epoch = 2;
+            } else if (handoff != .fresh) return denyVisible(-13);
         },
         role_page => {
             if (handoff != .file or f.rsi > loan.len) return denyVisible(-13);
@@ -584,7 +609,7 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
         },
         0 => {
             require(f.rax == Console.slave and graphical_roots[0] != 0 and graphical_roots[1] != 0);
-            handoff = .retired;
+            handoff = if (visible_epoch == 1) .restartable else .retired;
         },
         else => unreachable,
     }
@@ -601,9 +626,16 @@ fn peerOperation(f: *const Frame) *const Frame {
     if (f.rax == Console.master) {
         const caller = &states[active];
         if ((active != 5 and active != 7) or !caller.admitted or caller.terminal or caller.on_child or
-            caller.generation != 1) return denyVisible(-13);
-        if (handoff == .file and states[5].admitted and states[7].admitted and staged.size == 0)
+            caller.generation != visible_epoch) return denyVisible(-13);
+        if (handoff == .file and states[5].admitted and states[7].admitted and staged.size == 0) {
+            if (visible_epoch == 2) {
+                for ([_]usize{ 1, 2, 3, 4, 5, 7, 8 }) |slot| {
+                    require(states[slot].generation == 2 and lookup(0xb0000100 | (slot + 1)) == null);
+                }
+                require(!SeatDevices.authorized(8, states[8].generation, true, SeatDevices.token));
+            }
             handoff = .terminal;
+        }
         if (handoff != .terminal) return denyVisible(-13);
         const index: usize = @intFromBool(active == 7);
         const master = &masters[index];
@@ -612,7 +644,7 @@ fn peerOperation(f: *const Frame) *const Frame {
         var meta = f.rdx | (index << 32);
         inline for (.{ 5, 7 }, 0..) |slot, i| {
             const other = &states[slot];
-            if (other.generation == 1 and (!other.admitted or other.terminal)) meta |= @as(u64, 1) << (33 + i);
+            if (other.generation == visible_epoch and (!other.admitted or other.terminal)) meta |= @as(u64, 1) << (33 + i);
         }
         return visible_exchange(3, if (master.accepted) f.rsi else 0, meta);
     }
@@ -634,7 +666,7 @@ fn peerOperation(f: *const Frame) *const Frame {
     var generations: [roles.len]u64 = undefined;
     for (roles, 0..) |slot, i| generations[i] = states[slot].generation;
     if (!Console.canRetire(f.rsi, handoff, reclaimed, generations)) return denyVisible(-16);
-    handoff = .retired;
+    handoff = if (f.rsi == 0 and visible_epoch == 1) .restartable else .retired;
     return visible_exchange(f.rsi, 0, 0);
 }
 
@@ -645,7 +677,20 @@ pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
     const f = &s.context().frame;
     switch (op) {
         Console.operation => {
-            require(handoff == .fresh and active == supervisorSlot());
+            require(active == supervisorSlot());
+            if (handoff == .restartable) {
+                require(visible_epoch == 1 and visibleOwner(f) and f.rax == Console.operation and
+                    f.rsi == 0 and seatClean() and restartChannelsClosed());
+                visible_epoch = 2;
+                seat_lifetime = .{};
+                masters = @splat(.{});
+                startup_traces = @splat(.{});
+                first_input = .{ false, false };
+                @memset(page, 0);
+                f.rax = visible_epoch;
+                f.rdx = 0;
+                f.r8 = 0;
+            } else require(handoff == .fresh);
             handoff = .file;
         },
         role_page => {
@@ -725,25 +770,35 @@ pub fn captureSeat(fb: @import("../../limine.zig").Framebuffer, hhdm: u64, map: 
     require(visible_peer and !seat_captured);
     seat_grant = SeatDevices.capture(fb, hhdm, map) catch @panic("visible framebuffer rejected");
     var io = SeatIO{};
-    SeatDevices.initialize(&io) catch @panic("visible input controller rejected");
+    _ = SeatDevices.initialize(&io) catch @panic("visible input controller rejected");
     seat_captured = true;
 }
 fn bindSeat(s: *State, slot: usize) void {
-    require(visible_peer and seat_captured and (slot == 3 or slot == 8) and s.generation == 1);
+    require(visible_peer and seat_captured and (slot == 3 or slot == 8) and s.generation == visible_epoch);
     const peer: usize = if (slot == 3) 0 else 1;
     const first = !seat_lifetime.admitted[0] and !seat_lifetime.admitted[1];
     require(seat_lifetime.admit(peer) and s.pd[SeatScanout.address / memory.leaf_span] == 0);
     if (first) {
+        if (visible_epoch == 2) {
+            // Drain input accumulated while serial owned the foreground.
+            var io = SeatIO{};
+            const drain = SeatDevices.initialize(&io) catch @panic("visible input reinitialization rejected");
+            // Report only counts and verified command replies, never input bytes.
+            var note: [96]u8 = undefined;
+            serial.write(std.fmt.bufPrint(&note, "NATIVE PS2 disabled={d} enabled={d} keyboard=ack mouse=ack,ack\n", .{
+                drain.disabled, drain.enabled,
+            }) catch unreachable);
+        }
         var selected: [SeatScanout.pages]u64 = undefined;
         for (&selected, 0..) |*frame, i| frame.* = phys(&seat_pixels[i]);
         SeatScanout.mapping(selected, &seat_scanout_tables[0], &seat_scanout_tables[1]) catch @panic("visible scanout rejected");
-        std.mem.writeInt(u32, seat_pixels[0][4..8], 1, .little);
+        std.mem.writeInt(u32, seat_pixels[0][4..8], @intCast(visible_epoch), .little);
     }
     s.pd[SeatScanout.address / memory.leaf_span] = phys(&seat_scanout_tables[peer]) | 7;
     if (slot == 8) {
         SeatDevices.mapping(seat_grant, s.pd[SeatDevices.address / memory.leaf_span] != 0, &seat_device_table) catch @panic("visible seat mapping rejected");
         s.pd[SeatDevices.address / memory.leaf_span] = phys(&seat_device_table) | 7;
-        s.context().frame.r13 = SeatDevices.token;
+        s.context().frame.r13 = SeatDevices.seatToken(s.generation);
     }
 }
 fn retireSeat(slot: usize) void {
@@ -1098,8 +1153,8 @@ const State = struct {
                 3, 4, 5, 7, 8 => @intCast(f.rdx),
                 else => return null,
             };
-            if (slot >= workerCount() or states[slot].generation != 0 or states[slot].admitted) return null;
-            if (slot != 1 and (!states[1].admitted or states[1].terminal or states[1].generation != 1)) return null;
+            if (slot >= workerCount() or states[slot].generation != visible_epoch - 1 or states[slot].admitted) return null;
+            if (slot != 1 and (!states[1].admitted or states[1].terminal or states[1].generation != visible_epoch)) return null;
             return slot;
         }
         if (f.rdx == 0) return desktopDestination();
@@ -2084,6 +2139,17 @@ pub fn exception(frame: *const Frame) *const Frame {
     if (visible_host and (frame.rax == Console.operation or frame.rax == role_page or frame.rax == Console.slave))
         return hostOperation(frame);
     if (visible_peer) {
+        // Private dispatch observation. Snapshot the same sequence as the
+        // ordinary clock observation, with empty request hints in place of
+        // ticks. Interrupts stay masked until both fields are captured.
+        if (frame.rax == 0x2a000 and frame.rsi == 1) {
+            if (active != supervisorSlot() or s.on_child or frame.rdi != 0xe002) return denyVisible(-13);
+            if (frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0) return denyVisible(-22);
+            result(s, 0);
+            s.context().frame.rdx = sustained_events.sequence;
+            s.context().frame.r8 = Console.emptyRequests(channels[0..channelCount()], &states, active);
+            return select();
+        }
         if (frame.rax == 0x28016) return seatInput(frame);
         if (frame.rax == Console.operation or frame.rax == role_page or frame.rax == Console.master)
             return peerOperation(frame);
@@ -2316,13 +2382,14 @@ pub fn exception(frame: *const Frame) *const Frame {
     return select();
 }
 
-// The first desktop startup hands out three console streams. Once the
+// Each desktop startup hands the current manager three console streams.
+// The epoch stays at one outside the visible restart path. Once the
 // client starts a request (including close or replacement), the Owner and
 // client table alone know the descriptor mapping. Never infer it from an fd.
 fn desktopConsoleStat(slot: usize, fd: u64, address: usize) i64 {
     if (slot != 1) return -38;
     const s = &states[slot];
-    if (!s.admitted or s.terminal or !s.ready or s.generation != 1 or s.image_commit.sequence != 0) return -38;
+    if (!s.admitted or s.terminal or !s.ready or s.generation != visible_epoch or s.image_commit.sequence != 0) return -38;
     const reader = ownedChannel(slot, s.channel_cap) orelse return -38;
     const writer = ownedChannel(slot, s.channel_reply_cap) orelse return -38;
     if (reader == writer or reader.lookup(slot, s.channel_cap) != 0 or writer.lookup(slot, s.channel_reply_cap) != 1 or
@@ -4823,7 +4890,7 @@ fn copyOperation(f: *const Frame) *const Frame {
         return select();
     }
     const source = &states[from];
-    if (visible_peer and (from != 1 or destination != 2 or source.generation != 1 or states[2].generation != 0)) {
+    if (visible_peer and (from != 1 or destination != 2 or source.generation != visible_epoch or states[2].generation != visible_epoch - 1)) {
         result(caller, -13);
         return select();
     }
@@ -4993,7 +5060,7 @@ fn execOperation(f: *const Frame) *const Frame {
         return select();
     };
     const s = &states[slot];
-    if (visible_peer and (slot != 2 or s.generation != 1 or
+    if (visible_peer and (slot != 2 or s.generation != visible_epoch or
         (f.rax == 0x23007 and (!State.runtimeImage(f.rdx) or s.image_commit.sequence != 0))))
     {
         result(caller, -13);
@@ -5864,9 +5931,16 @@ fn channelOperation(f: *const Frame) *const Frame {
             result(s, if (busy) -16 else -28);
             return select();
         };
+        // Probe the retired endpoints with the same owner after rebinding,
+        // when a generation error would otherwise authorize the old handle.
+        const replacement = (visible_host or visible_peer) and visible_epoch == 2 and selected.generation != 0;
+        const prior = if (replacement) [2]u64{ selected.cap(0), selected.cap(1) } else undefined;
         const r = if (cc_development and range.first == 0) selected.createDevelopmentCc(active) else if (importEnabled() and range.first == 0) selected.createImport(active) else if (sustained) selected.createSustained(active) else if (pipeline_session and (!combined_profile or range.first == 0)) selected.createSession(active) else selected.create(active);
         result(s, r);
         if (r >= 0) {
+            if (replacement) {
+                for (prior) |old| require(ownedChannel(active, old) == null);
+            }
             s.context().frame.rdx = selected.cap(1);
             publishSustained();
         }
