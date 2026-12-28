@@ -1532,7 +1532,7 @@ peer and network supervisor flags exclusive to the opt-in profile.
 
 ### One pinned manager Restart diagnostic
 
-Aether #246 with Desktop #18 and #52. For host evaluation only, use
+Aether #246 with Desktop #18 and #52. For the offline diagnostic, use
 Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
@@ -1545,7 +1545,18 @@ Use `--pinned-restart` with the offline visible invocations of
 `build-r1-zsh-owner.py` with both terminal and desktop and visible roles.
 The first two reject a mismatched receipt or missing switch. Select
 `-Dnative-desktop-restart=true` only for the companion offline kernel.
-The default remains off. For client controls, run the following from
+The default remains off.
+
+Only this diagnostic allows the supervisor to read the pinned manager
+and module images (roles 1 and 2) while the serial shell and exactly two
+graphical shells hold their file views. Both graphical views must still
+be shells. An extra child, a pending operation, an outstanding ticket,
+a retired file service or an unready source blocks the read. Neither
+shell receives a file handle. The kernel still checks the handoff phase
+and the image loader still verifies the selected size and digest.
+Ordinary launches retain the existing root-only read path.
+
+For client controls, run the following from
 `userland/experiments/filesystem-service` with a fresh output directory.
 
 ```sh

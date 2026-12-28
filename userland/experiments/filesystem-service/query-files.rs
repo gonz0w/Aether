@@ -578,6 +578,21 @@ impl<T: Channel> Files<T> {
     // Supervisor-only loan. No process FILE operation routes here.
     #[cfg(fs_visible_roles)]
     pub fn visible_read(&mut self, role: u64, offset: u64, work: &mut [u8; 4096]) -> Result<usize, Error> {
+        #[cfg(native_desktop_restart)]
+        {
+            // Check the exact set of views in one pass. Only the two pinned
+            // images may be read with both graphical shells still present.
+            let last = if matches!(role, 1 | 2) && self.graphical[1] && self.graphical[2]
+                && self.shell[..3] == [true; 3] { 2 } else { 0 };
+            if self.retired || !self.descriptions.source.ready || self.ticket.is_some()
+                || self.views.iter().enumerate().any(|(i, v)| {
+                    self.pending[i] || v.is_some() != (i <= last)
+                })
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        #[cfg(not(native_desktop_restart))]
         if self.retired || !self.descriptions.source.ready || self.views[0].is_none()
             || self.views[1..].iter().any(Option::is_some) || self.pending.iter().any(|p| *p)
             || self.ticket.is_some()
