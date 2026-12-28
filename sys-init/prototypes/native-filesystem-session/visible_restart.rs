@@ -5,9 +5,22 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 enum Phase { Live, Writing, Sealed, Draining, Reading, Loaded, Ready, Done }
 
+// Ordered wire values shared with kernel/native_desktop_restart.zig.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(super) enum ModuleStep { Waiting, Stage, Exec, Receipt, Publish, Startup, Greeting, Ready }
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Reason { Dispatch, Deadline, Park, Peer, Complete }
+
 pub(super) struct Restart {
+    pub(super) step: ModuleStep,
+    reason: Reason,
+    park_status: Option<i64>,
     phase: Phase,
     pub(super) renewed: bool,
     manager: Option<[u64; 4]>,
@@ -23,12 +36,29 @@ pub(super) struct Restart {
 
 impl Restart {
     pub(super) fn new() -> Self {
-        Self { phase: Phase::Live, renewed: false, manager: None, module: None,
+        Self { step: ModuleStep::Waiting, reason: Reason::Dispatch, park_status: None,
+               phase: Phase::Live, renewed: false, manager: None, module: None,
                image: 0, head: [0; 1024], len: 0, at: 0, deadline: 0 }
     }
 
     pub(super) fn pending(&self) -> bool {
         !matches!(self.phase, Phase::Live | Phase::Done)
+    }
+
+    pub(super) fn park_failure(&mut self, status: i64) {
+        self.reason = Reason::Park;
+        self.park_status = Some(status);
+    }
+
+    fn report(&self, slot: u32, status: i64) -> u64 {
+        let status = self.park_status.unwrap_or(status);
+        let number = match status {
+            -4095..=-1 => (-status) as u64,
+            0 if matches!(self.reason, Reason::Complete) => 0,
+            _ => 4096,
+        };
+        self.deadline | (self.phase as u64) << 16 | (self.step as u64) << 20
+            | u64::from(slot) << 24 | (self.reason as u64) << 28 | number << 32
     }
 
     pub(super) fn wipe(&mut self) {
@@ -85,6 +115,13 @@ impl Restart {
 }
 
 impl<K: Control> Runtime<K> {
+    // Only after the outcome is decided. Never replace a dispatch error
+    // with a reporting error or use a fresh clock read to infer its cause.
+    pub(super) fn report_restart(&mut self, status: i64) {
+        let word = self.restart.report(self.polling, status);
+        let _ = self.kernel.ctl(0x1fffe, 0x5253, word);
+    }
+
     fn continuing(&self) -> bool {
         [X_SERVER, SEAT, TERMINAL_A, TERMINAL_B].iter().all(|&i|
             self.peers[i].generation != 0 && !self.peers[i].done)
@@ -176,10 +213,19 @@ impl<K: Control> Runtime<K> {
     #[inline(never)]
     pub(super) fn drive_restart(&mut self) -> Result<bool> {
         if !self.restart.pending() { return Ok(false); }
-        check(self.continuing() && self.observe()?.tick < self.restart.deadline)?;
+        if !self.continuing() {
+            self.restart.reason = Reason::Peer;
+            return Err(-5);
+        }
+        if self.observe()?.tick >= self.restart.deadline {
+            self.restart.reason = Reason::Deadline;
+            return Err(-5);
+        }
         if self.restart.phase == Phase::Ready && self.socket.committed
             && self.socket.listening(MODULE) && !self.peers[MODULE].done {
             self.restart.phase = Phase::Done;
+            self.restart.reason = Reason::Complete;
+            self.report_restart(0);
             return Ok(true);
         }
         if self.restart.phase != Phase::Draining || !self.peers[MODULE].done
@@ -217,6 +263,26 @@ impl<K: Control> Runtime<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outcome_preserves_park_status_and_distinguishes_deadline() {
+        let mut state = Restart::new();
+        state.deadline = 5000;
+        state.phase = Phase::Ready;
+        state.step = ModuleStep::Ready;
+        assert_eq!(state.report(2, -5), 0x0005_0276_1388);
+        assert_eq!(state.report(2, i64::MIN), 0x1000_0276_1388);
+        state.reason = Reason::Deadline;
+        assert_eq!(state.report(0, -5), 0x0005_1076_1388);
+        state.park_failure(-110);
+        assert_eq!(state.report(0, -5), 0x006e_2076_1388);
+        let mut done = Restart::new();
+        done.phase = Phase::Done;
+        done.deadline = 5000;
+        done.step = ModuleStep::Ready;
+        done.reason = Reason::Complete;
+        assert_eq!(done.report(0, 0), 0x4077_1388);
+    }
 
     fn frame(op: u32, at: u32, count: u32) -> [u8; 32] {
         let mut bytes = [0; 32];
@@ -283,6 +349,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct Trap {
         operations: std::vec::Vec<(u64, u64)>,
+        report: Option<u64>,
+        tick: u64,
         bad_receipt: bool,
         published: bool,
         startup: std::vec::Vec<u8>,
@@ -304,7 +372,11 @@ mod tests {
         fn ctl(&mut self, op: u64, handle: u64, arg: u64) -> owner_control::Status {
             self.operations.push((op, handle));
             match op {
-                0x2a000 => (0, 1, 1),
+                0x2a000 => (0, 1, self.tick),
+                0x1fffe if handle == 0x5253 => {
+                    assert!(self.report.replace(arg).is_none());
+                    (-5, 0, 0) // reporting cannot prevent containment
+                }
                 0x23004 => (23, 0, 0),
                 0x20001 if self.operations.contains(&(0x20002, handle)) => (-9, 0, 0),
                 0x20001 if self.operations.contains(&(0x20007, handle)) => (144, 0, 3),
@@ -350,9 +422,29 @@ mod tests {
     }
 
     #[test]
+    fn exact_deadline_reports_before_cleanup_without_extending_it() {
+        let mut owner = Runtime::new(Trap { tick: 4999, ..Trap::default() }).unwrap();
+        for i in [X_SERVER, SEAT, TERMINAL_A, TERMINAL_B] {
+            owner.peers[i].generation = 1;
+        }
+        owner.restart.phase = Phase::Reading;
+        owner.restart.step = ModuleStep::Greeting;
+        owner.restart.deadline = 5000;
+        assert_eq!(owner.drive_restart(), Ok(false));
+        assert!(owner.kernel.report.is_none());
+        owner.kernel.tick = 5000;
+        let error = owner.drive_restart().unwrap_err();
+        assert_eq!(error, -5);
+        owner.report_restart(error);
+        assert_eq!(owner.kernel.report, Some(0x0005_1064_1388));
+        assert_eq!(owner.restart.deadline, 5000);
+        assert!(owner.restart.pending());
+    }
+
+    #[test]
     fn handoff_requires_confirmation_and_never_replays() {
         for bad_receipt in [true, false] {
-            let mut owner = Runtime::new(Trap { bad_receipt, ..Trap::default() }).unwrap();
+            let mut owner = Runtime::new(Trap { bad_receipt, tick: 1, ..Trap::default() }).unwrap();
             for i in 0..SEAT {
                 let n = 100 + i as u64 * 4;
                 owner.install(i, [n, n+1, n+2, n+3]);
