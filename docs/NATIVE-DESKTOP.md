@@ -969,14 +969,18 @@ up to sixteen desktops and expects a page-aligned virtual canvas.
 For the separate activation selection, build with `--ewmh-activation` and
 use `pkg-mgr/fixtures/desktop-development/installed-visible-xcb-activation.json`
 with the same Origins manifest. The activation receipt SHA-256 is
-`9d2a164aebab47496bd6313e7e25cb29eb0bb3d3fb490e7a52ebdcbeeffb927c`.
-Use both pins for bundle, stage and supervisor checks. After both prompts
-appear, focus each terminal in turn and press F8 without modifiers. Each
-terminal uses its existing XCB connection and displays fifteen swatches.
-The first ten record the property and geometry checks above before the
-activation requests.
+`17d18e0830477ac5a7ae50232805c011add7273ddeaa18715d3e2b6ffa250022`.
+This standalone selection pairs the manager and FvwmMFL built from Desktop
+`f1e6b5b1bd719be3b79728f9e711139c8c7cc616` with the activation terminal.
+That manager includes the embedded ConfigFvwmDefaults from Desktop #671.
+The same nine manager arguments remain in use. The earlier stock package
+and selections retain their existing pins. Use both activation pins for
+bundle, stage and supervisor checks. After both prompts appear, focus each
+terminal in turn and press F8 without modifiers. Each terminal uses its
+existing XCB connection and displays nineteen swatches. The first ten
+record the property and geometry checks above before the activation requests.
 
-The final five swatches record, in order, a timed application request
+The next five swatches record, in order, a timed application request
 activating the other terminal, refusal of an older application request
 back to the observing terminal, acceptance of an older pager request back,
 and zero-time application requests to the other terminal and back. Each
@@ -986,6 +990,26 @@ sequence at its first failure. Later swatches stay pink when they were not
 reached. Successful completion returns focus to the observing terminal.
 These checks cover this two-terminal fixture and do not establish behavior
 for every timestamp, client, configuration or EWMH protocol.
+
+The four squares after the fifteen checks encode a diagnostic status as
+bits 0 through 3 from left to right. Green represents one and pink zero.
+Code zero means the request sequence completed. Codes 1 through 8 identify
+the key guard, precondition, send error, transport error, focus mismatch,
+publication failure or mismatch, convergence failure, and stale-request
+check failure respectively. For focus and publication comparisons, the
+observer checks both values together. A disagreement can identify which
+side did not match. If neither matched, or matching did not remain stable,
+the observer reports convergence failure. The completed request swatches
+identify the last stage reached. Status codes describe the bounded
+observation and do not by themselves establish the underlying cause.
+
+Use [the activation reader](../tests/desktop_vm/activation.py) to decode
+the nineteen results from each terminal. A click to recover an obscured
+marker disqualifies the run. After serial completion and VM stop, record
+the outcome and bind the changed disk to the result before reporting any
+diagnostic mismatch. An export receipt can accompany a failed check.
+Run the host controls with
+`python3 -B -m unittest discover -s tests -p test_desktop_activation.py`.
 
 The scripted host test needs XCB headers and the XCB library. From the
 repository root, set `XCB_INCLUDE` and `XCB_LIB` to their directories,

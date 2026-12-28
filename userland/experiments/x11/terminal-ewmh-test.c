@@ -23,8 +23,9 @@ static enum fault fault;
 enum activation_fault { ACT_OK, TIMED_IGNORED, STALE_ACCEPTED, STALE_LATE,
                         PAGER_IGNORED, ZERO_OTHER_IGNORED, ZERO_SELF_IGNORED,
                         PUBLICATION_ONLY, FOCUS_ONLY, POLL_FAILED, FLUSH_FAILED,
-                        BAD_ACTIVE, CONNECTION_FAILED, NO_FOCUS, BAD_TITLE };
+                        BAD_ACTIVE, CONNECTION_FAILED, NO_FOCUS, BAD_TITLE, SEND_FAILED, UNSTABLE };
 static enum activation_fault activation_fault;
+static unsigned activation_failure;
 static unsigned activation_running, offers, ticks, title_replaced;
 static xcb_window_t input = SECOND, publication = SECOND, pending;
 #endif
@@ -293,7 +294,7 @@ xcb_void_cookie_t xcb_change_property(xcb_connection_t *c, uint8_t mode,
     return (xcb_void_cookie_t){1};
 }
 
-xcb_void_cookie_t xcb_send_event(xcb_connection_t *c, uint8_t propagate,
+xcb_void_cookie_t xcb_send_event_checked(xcb_connection_t *c, uint8_t propagate,
     xcb_window_t destination, uint32_t mask, const char *data)
 {
     (void)c;
@@ -324,6 +325,14 @@ xcb_void_cookie_t xcb_send_event(xcb_connection_t *c, uint8_t propagate,
     return (xcb_void_cookie_t){1};
 }
 
+xcb_generic_error_t *xcb_request_check(xcb_connection_t *c,
+                                        xcb_void_cookie_t cookie)
+{
+    (void)c;
+    assert(cookie.sequence == 1);
+    return activation_fault == SEND_FAILED ? calloc(1, sizeof(xcb_generic_error_t)) : NULL;
+}
+
 int xcb_flush(xcb_connection_t *c)
 {
     (void)c;
@@ -350,6 +359,9 @@ int poll(struct pollfd *fds, nfds_t count, int timeout)
             publication = pending;
         pending = XCB_NONE;
     }
+    if (offers == 1 && ticks >= 4 && activation_fault == UNSTABLE) {
+        input = publication = ticks % 3 == 1 ? FIRST : SECOND;
+    }
     return 0;
 }
 
@@ -359,7 +371,7 @@ static unsigned activation_case(enum activation_fault problem)
     offers = ticks = title_replaced = 0;
     input = publication = SECOND;
     pending = XCB_NONE;
-    return ewmh_activation(NULL, ROOT, SECOND, 100);
+    return ewmh_activation(NULL, ROOT, SECOND, 100, &activation_failure);
 }
 #endif
 
@@ -380,28 +392,60 @@ int main(void)
     geometry_fault = 0;
     activation_running = 1;
     assert(activation_case(ACT_OK) == 31744 && offers == 5);
-    assert(input == SECOND && publication == SECOND);
+    assert(input == SECOND && publication == SECOND && !activation_failure);
     assert(activation_case(TIMED_IGNORED) == 0 && ticks == 64);
+    assert(activation_failure == EWMH_CONVERGENCE);
     assert(activation_case(STALE_ACCEPTED) == 1024);
+    assert(activation_failure == EWMH_STALE);
     assert(activation_case(STALE_LATE) == 1024 && ticks == 16);
+    assert(activation_failure == EWMH_STALE);
     assert(activation_case(PAGER_IGNORED) == 3072 && ticks == 64);
+    assert(activation_failure == EWMH_CONVERGENCE);
     assert(activation_case(ZERO_OTHER_IGNORED) == 7168 && ticks == 64);
+    assert(activation_failure == EWMH_CONVERGENCE);
     assert(activation_case(ZERO_SELF_IGNORED) == 15360 && ticks == 64);
+    assert(activation_failure == EWMH_CONVERGENCE);
     assert(activation_case(PUBLICATION_ONLY) == 0);
+    assert(activation_failure == EWMH_FOCUS);
     assert(activation_case(FOCUS_ONLY) == 0);
+    assert(activation_failure == EWMH_PUBLICATION);
     assert(activation_case(POLL_FAILED) == 0);
+    assert(activation_failure == EWMH_TRANSPORT);
     assert(activation_case(FLUSH_FAILED) == 0);
+    assert(activation_failure == EWMH_TRANSPORT);
     assert(activation_case(BAD_ACTIVE) == 0);
+    assert(activation_failure == EWMH_PUBLICATION);
     assert(activation_case(CONNECTION_FAILED) == 0);
+    assert(activation_failure == EWMH_TRANSPORT);
     assert(activation_case(NO_FOCUS) == 0);
+    assert(activation_failure == EWMH_TRANSPORT);
     assert(activation_case(BAD_TITLE) == 0 && !title_replaced && !offers);
-    assert(ewmh_activation(NULL, ROOT, SECOND, 0) == 0);
-    assert(ewmh_activation(NULL, ROOT, SECOND, 1) == 0);
-    assert(ewmh_activation(NULL, ROOT, ROOT, 100) == 0);
+    assert(activation_failure == EWMH_PRECONDITION);
+    assert(activation_case(SEND_FAILED) == 0 && activation_failure == EWMH_SEND);
+    assert(activation_case(UNSTABLE) == 0 && activation_failure == EWMH_CONVERGENCE);
+    assert(ewmh_activation(NULL, ROOT, SECOND, 0, &activation_failure) == 0);
+    assert(activation_failure == EWMH_PRECONDITION);
+    assert(ewmh_activation(NULL, ROOT, SECOND, 1, &activation_failure) == 0);
+    assert(ewmh_activation(NULL, ROOT, ROOT, 100, &activation_failure) == 0);
     activation_fault = ACT_OK;
     input = publication = SECOND;
+    xcb_key_press_event_t key = {
+        .response_type = XCB_KEY_PRESS, .event = SECOND, .root = ROOT,
+        .same_screen = 1};
+    assert(ewmh_key_guard(&key, ROOT, SECOND) == EWMH_OK);
+    key.response_type |= 128;
+    assert(ewmh_key_guard(&key, ROOT, SECOND) == EWMH_KEY);
+    key.response_type = XCB_KEY_PRESS;
+    key.event = FIRST;
+    assert(ewmh_key_guard(&key, ROOT, SECOND) == EWMH_KEY);
+    key.event = SECOND;
+    key.root = WM;
+    assert(ewmh_key_guard(&key, ROOT, SECOND) == EWMH_KEY);
+    key.root = ROOT;
+    key.same_screen = 0;
+    assert(ewmh_key_guard(&key, ROOT, SECOND) == EWMH_KEY);
     fault = DUPLICATE;
-    assert(ewmh_activation(NULL, ROOT, SECOND, 100) == 0);
+    assert(ewmh_activation(NULL, ROOT, SECOND, 100, &activation_failure) == 0);
 #endif
     return 0;
 }

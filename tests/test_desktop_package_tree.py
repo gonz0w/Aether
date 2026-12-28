@@ -17,11 +17,19 @@ class PersonalSlate(unittest.TestCase):
         stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
         key = 'installed/aether-terminal'
         original = stock['files'].pop(key)
-        for suffix in ('diagnostic', 'geometry', 'activation'):
+        for suffix in ('diagnostic', 'geometry'):
             path = fixtures / f'installed-visible-xcb-{suffix}.json'
             probe = json.loads(path.read_bytes())
             self.assertNotEqual(original, probe['files'].pop(key))
             self.assertEqual(stock, probe)
+
+    def test_activation_uses_the_defaults_pair_and_diagnostic_terminal(self):
+        fixtures = Path(__file__).resolve().parents[1] / 'pkg-mgr/fixtures/desktop-development'
+        stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
+        probe = json.loads((fixtures / 'installed-visible-xcb-activation.json').read_bytes())
+        for key in ('installed/fvwm3', 'installed/FvwmMFL', 'installed/aether-terminal'):
+            self.assertNotEqual(stock['files'].pop(key), probe['files'].pop(key))
+        self.assertEqual(stock, probe)
 
     def test_only_reviewed_offline_pairs_select_personal_rules(self):
         root = Path(__file__).resolve().parents[1]
