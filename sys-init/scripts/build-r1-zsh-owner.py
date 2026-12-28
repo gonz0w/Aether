@@ -212,6 +212,8 @@ def desktop_profile(args):
 
 
 def desktop_role_flags(args, name, cfg):
+    if getattr(args, 'pinned_restart', False) and name in ('native_app_runtime', 'filesystem_readonly'):
+        cfg = [*cfg, 'native_desktop_restart']
     # The combined serial file store also provisions the personal home path.
     personal = getattr(args, 'network_slate', False) or getattr(args, 'offline_slate', False)
     if name not in ('filesystem_client', 'native_app_runtime') and not (
@@ -380,8 +382,6 @@ def build(args, *, installed=None):
             cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
             cfg = [*cfg, 'native_package_removal']
-        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
-            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         for option in cfg:
@@ -596,8 +596,6 @@ def check_hash_runtime(args):
         output = work / ('lib' + name + '.rlib')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--crate-name=' + name, '--crate-type=rlib']
-        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
-            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         for option in cfg:
@@ -632,8 +630,6 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
             if args.installed_settings and name == 'native_app_runtime':
                 cfg.append('native_base_development')
-        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
-            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         binary = work / (name + '-tests')
