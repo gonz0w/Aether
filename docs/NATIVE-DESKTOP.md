@@ -1451,3 +1451,35 @@ active color as above. After clicking a terminal, move the pointer into
 the other client without clicking. Verify the next command stays with the
 clicked title. Click the other terminal and repeat in reverse. Check the
 personal color, serial recovery and clean export on the same disk.
+
+### One personal startup plan for offline and opt-in networking
+
+Use the fixed bundle above as `BASE/visible-bundle`, the unchanged Slate
+Origins input as `BASE/manifest.json` and the fixed offline defaults
+receipt as `BASE/payloads.json`. The paired command derives two manifests
+locally. Both pin Desktop `f1e6b5b` and the exact bytes of
+[the personal plan](../pkg-mgr/fixtures/desktop-development/personal-slate-plan.json).
+The plan covers the six programs, two configuration inputs and nine
+arguments. The complete receipts also bind all 123 notices. The personal
+configuration under /home remains writable and loads after the defaults.
+
+Use fresh, distinct output roots and the three reviewed role digests in
+netdrv, netstack, netcheck order.
+
+```sh
+python3 -B scripts/stage_desktop_network.py "$BASE" "$ROLES" "$NETWORK" \
+  --network-slate --offline-root "$OFFLINE" \
+  --sha256 "$NETDRV_SHA" "$NETSTACK_SHA" "$NETCHECK_SHA"
+python3 -B -m unittest discover -s tests -p test_installed_engine.py
+```
+
+Use the roots only after success. Each root records its own manifest and
+receipt hashes in `desktop-evidence/result.json`. Match these against
+`PLANNED_OFFLINE` or `PLANNED_NETWORK` in
+[scripts/desktop_selection.py](../scripts/desktop_selection.py) before
+using the corresponding build procedure. The command reconstructs both
+package snapshots and compares all 131 shared payloads, including modes.
+Only the three executables under /usr/libexec/aether are added. Package
+state and evidence differ because the network profile has a seventh
+package. The offline selection requires no NIC at boot. Keep the private
+peer and network supervisor flags exclusive to the opt-in profile.

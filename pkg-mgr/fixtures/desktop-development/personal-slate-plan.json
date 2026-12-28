@@ -1,0 +1,57 @@
+{
+  "argv": [
+    "/usr/local/bin/fvwm3",
+    "-d",
+    ":0",
+    "-c",
+    "ModulePath /usr/local/libexec/fvwm3/1.1.6",
+    "-c",
+    "Style * TileCascadePlacement, ClickToFocus",
+    "-c",
+    "Read /usr/local/share/fvwm3/aether-decorations.fvwm"
+  ],
+  "commit": "f1e6b5b1bd719be3b79728f9e711139c8c7cc616",
+  "files": {
+    "/usr/libexec/aether/Xvfb": {
+      "mode": "0755",
+      "owner": "xvfb-aether",
+      "sha256": "a33d708aa38e4bf23bab7573f6ca7f526facbc059aa11f41597a1c0bc259abbd"
+    },
+    "/usr/libexec/aether/aether-display": {
+      "mode": "0755",
+      "owner": "aether-display",
+      "sha256": "fb5431c57c0ccc13917151b9096ebea09ee994bcdf21808e689995235e7e0e7d"
+    },
+    "/usr/local/bin/FvwmCommand": {
+      "mode": "0755",
+      "owner": "go-command-client",
+      "sha256": "5e507933885d7719aa3fe4baa0898cc9269216caac4cdc43a8b5e7d272f9e150"
+    },
+    "/usr/local/bin/aether-terminal": {
+      "mode": "0755",
+      "owner": "aether-terminal",
+      "sha256": "3dc6fe3762cac7a9268d82edfd254557884a79d8ed9c123b09ee50e4acc20f19"
+    },
+    "/usr/local/bin/fvwm3": {
+      "mode": "0755",
+      "owner": "aether-desktop",
+      "sha256": "640b35162ac87205de17cb036918c519fb72473f1ab791161f20e692fb55dfcc"
+    },
+    "/usr/local/libexec/fvwm3/1.1.6/FvwmMFL": {
+      "mode": "0755",
+      "owner": "fvwm-mfl",
+      "sha256": "f408c1c22c39baace374a59e5547dbbf044d663dd15a0f880d5821c9b5ca879c"
+    },
+    "/usr/local/share/fvwm3/aether-decorations.fvwm": {
+      "mode": "0644",
+      "owner": "aether-desktop",
+      "sha256": "428410f40b3e999109386ee14a99e93e8f273718fa4a1206d7adfbd81b5dfac3"
+    },
+    "/usr/local/share/fvwm3/aether-visible-manager.argv": {
+      "mode": "0644",
+      "owner": "aether-desktop",
+      "sha256": "77b3385079ceec9a9e2b2e9562597bbc62fcaf11f3694f258d5578f26fde1bfd"
+    }
+  },
+  "schema": "aether-personal-slate-v1"
+}

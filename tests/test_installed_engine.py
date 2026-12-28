@@ -19,6 +19,39 @@ import offline_base_test as fixture
 
 
 class InstalledEngine(unittest.TestCase):
+    def test_personal_slate_plan_and_pins(self):
+        from desktop_selection import PLANNED_OFFLINE, PLANNED_NETWORK, offline_slate, network_slate
+        from stage_desktop_network import personal_plan
+        plan = personal_plan()
+        self.assertEqual(len(plan['argv']), 9)
+        self.assertIn('ClickToFocus', plan['argv'][6])
+        fixed = ROOT / 'pkg-mgr/fixtures/desktop-development/installed-visible-personal-r1-defaults.json'
+        files = json.loads(fixed.read_bytes())['files']
+        self.assertEqual(sorted(item['sha256'] for item in plan['files'].values()),
+                         sorted(v for k, v in files.items() if k.startswith('installed/')))
+        for select, pins, net in [(offline_slate, PLANNED_OFFLINE, False),
+                                  (network_slate, PLANNED_NETWORK, True)]:
+            self.assertTrue(select(pins, net))
+            for bad, mode in [(pins, not net), (pins[:1], net), (pins[1:], net),
+                              ((PLANNED_NETWORK[0], PLANNED_OFFLINE[1]), net)]:
+                with self.assertRaises(ValueError):
+                    select(bad, mode)
+
+    def test_personal_delta_checks_bytes_modes_and_exact_membership(self):
+        from stage_desktop_network import verify_delta
+        offline = {'usr/' + str(i): (0o644, b'x') for i in range(131)}
+        roles = {'usr/libexec/aether/' + name: (0o755, name.encode())
+                 for name in ('netdrv', 'netstack', 'netcheck')}
+        network = offline | roles
+        verify_delta(offline, network, roles)
+        for change in [{'usr/1': (0o755, b'x')}, {'usr/1': (0o644, b'y')},
+                       {'usr/extra': (0o644, b'x')}, {'usr/libexec/aether/netdrv': (0o755, b'x')}]:
+            with self.assertRaises(ValueError):
+                verify_delta(offline, network | change, roles)
+        for path in ('usr/2', 'usr/libexec/aether/netcheck'):
+            with self.assertRaises(ValueError):
+                verify_delta(offline, {k: v for k, v in network.items() if k != path}, roles)
+
     def test_offline_r1_changes_only_the_seat_and_refuses_network(self):
         from desktop_selection import OFFLINE_SLATE_R1, offline_slate
         fixtures = ROOT / 'pkg-mgr/fixtures/desktop-development'
