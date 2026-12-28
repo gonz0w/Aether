@@ -952,12 +952,26 @@ The bounded observer requires exactly two clients and rejects malformed
 or oversized replies. It does not cover every EWMH protocol or establish
 a guest result by itself.
 
+For the separate geometry selection, build the terminal with
+`--ewmh-geometry` and use
+`pkg-mgr/fixtures/desktop-development/installed-visible-xcb-geometry.json`
+with the same Origins manifest. The geometry receipt SHA-256 is
+`3ee60ca95af2ec11654ee76685c2a6a612cf947fa791869b95d5dc4d53111877`.
+Use both pins for bundle, stage and supervisor checks. Focus each
+terminal and press F8 as above.
+The marker is followed by ten swatches. The first six have the meanings
+above. The remaining four check the desktop count and current desktop,
+the desktop geometry and viewport bounds, the work area, and the frame
+extents against X server geometry and translated coordinates. The work
+area check applies to this fixture without struts. The observer accepts
+up to sixteen desktops and expects a page-aligned virtual canvas.
+
 The scripted host test needs XCB headers and the XCB library. From the
 repository root, set `XCB_INCLUDE` and `XCB_LIB` to their directories,
 then run the test.
 
 ```sh
-clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+clang -DAETHER_EWMH_GEOMETRY -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
   userland/experiments/x11/terminal-ewmh-test.c \
   -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-ewmh-test
 /tmp/aether-terminal-ewmh-test
