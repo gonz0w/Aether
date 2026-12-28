@@ -474,6 +474,8 @@ impl<K: Control> Runtime<K> {
             Some(Deadline::after(0, self.restart.deadline)?)
         } else { deadline };
         let result = self.kernel.park_events(sequence, deadline).0;
+        #[cfg(native_desktop_restart)]
+        if self.restart.pending() && result < 0 { return Err(result); }
         #[cfg(not(native_interactive))]
         return check(result == 0);
         #[cfg(native_interactive)]

@@ -361,7 +361,10 @@ mod tests {
                 _ => unreachable!(),
             }
         }
-        fn park_events(&mut self, _: u64, _: Option<Deadline>) -> owner_control::Status { unreachable!() }
+        fn park_events(&mut self, seq: u64, deadline: Option<Deadline>) -> owner_control::Status {
+            assert_eq!((seq, deadline.unwrap().get()), (17, 3001));
+            (-110, 0, 0)
+        }
         fn engine(&mut self, _: u64, _: u64) -> i64 { unreachable!() }
         fn delegate(&mut self, _: u64, _: &[u64; 3]) -> i64 { unreachable!() }
         fn launch(&mut self, _: &[u8; 272], _: u64, _: u64) -> i64 { unreachable!() }
@@ -452,6 +455,7 @@ mod tests {
                 owner.socket.exec();
                 owner.kernel.tick = 1501;
                 assert_eq!(owner.drive_restart(), Ok(false));
+                assert_eq!(owner.park(17, None), Err(-110));
                 owner.kernel.tick = 3001;
                 assert_eq!(owner.drive_restart(), Err(-110));
                 assert_eq!(owner.restart.deadline, 3001);
