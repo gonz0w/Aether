@@ -84,7 +84,7 @@ def main():
         parser.error('supply both installed executables')
     installed = visible or args.desktop_manager is not None
     config = runpy.run_path(str(Path(__file__).with_name('check-desktop-owner.py')))
-    restart_pair = tuple(args.package_pins or ()) == config['RESTART_PINS']
+    restart_pair = tuple(args.package_pins or ()) in config['RESTART_SELECTIONS']
     if args.pinned_restart != restart_pair or (args.pinned_restart and
             (not visible or args.desktop_network or getattr(args, 'interactive', False)
              or getattr(args, 'command_faults', False)
@@ -143,6 +143,8 @@ def main():
                 flags += ['--cfg', 'native_desktop_personal']
         if args.pinned_restart:
             flags += ['--cfg', 'native_desktop_restart']
+            if tuple(args.package_pins) != config['RESTART_PINS']:
+                flags += ['--cfg', 'native_desktop_order']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):

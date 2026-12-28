@@ -6,15 +6,18 @@
 #include <string.h>
 #include <xcb/xcb.h>
 #include "terminal-ewmh.h"
+#ifdef AETHER_EWMH_RESTART
+#include "terminal-restart.h"
+#endif
 
 enum { ROOT = 10, WM, FIRST, SECOND, FRAME_A, FRAME_B };
-enum { CHECK = 101, NAME, UTF8, SUPPORTED, LIST, STACK, ACTIVE, COUNT, CURRENT, GEOMETRY, VIEWPORT, WORKAREA, EXTENTS };
+enum { CHECK = 101, NAME, UTF8, SUPPORTED, LIST, STACK, ACTIVE, COUNT, CURRENT, GEOMETRY, VIEWPORT, WORKAREA, EXTENTS, MAP_ORDER };
 static const char *const names[] = {
     "_NET_SUPPORTING_WM_CHECK", "_NET_WM_NAME", "UTF8_STRING",
     "_NET_SUPPORTED", "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING",
     "_NET_ACTIVE_WINDOW", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP",
     "_NET_DESKTOP_GEOMETRY", "_NET_DESKTOP_VIEWPORT", "_NET_WORKAREA",
-    "_NET_FRAME_EXTENTS"
+    "_NET_FRAME_EXTENTS", "_AETHER_RESTART_MAP_ORDER"
 };
 enum fault { OK, SELF_LINK, WRONG_NAME, ABSENT, DUPLICATE, REVERSED, FOCUS,
              TRUNCATED, WRONG_FORMAT, BAD_PARENT, WRONG_TYPE, SHORT_REPLY, NO_REPLY };
@@ -37,7 +40,11 @@ xcb_intern_atom_cookie_t xcb_intern_atom(xcb_connection_t *c, uint8_t only,
                                         uint16_t size, const char *name)
 {
     (void)c;
+#ifdef AETHER_EWMH_RESTART
+    assert(only || (size == 25 && !memcmp(name, "_AETHER_RESTART_MAP_ORDER", 25)));
+#else
     assert(only);
+#endif
     if (size == 7 && !memcmp(name, "WM_NAME", 7))
         return (xcb_intern_atom_cookie_t){XCB_ATOM_WM_NAME};
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; ++i)
@@ -92,6 +99,7 @@ xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c,
         r->value_len = fault == ABSENT ? 4 : 5;
         memcpy(words, (uint32_t[]){SUPPORTED, LIST, STACK, CHECK, ACTIVE}, 20);
         break;
+    case MAP_ORDER:
     case LIST:
     case STACK:
         r->value_len = 2;
@@ -106,13 +114,21 @@ xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c,
                 r->format = 8;
             if (fault == WRONG_TYPE)
                 r->type = XCB_ATOM_CARDINAL;
+#ifdef AETHER_EWMH_RESTART
+        } else if ((prop == STACK && fault != REVERSED) ||
+                   (prop == MAP_ORDER && fault == REVERSED)) {
+#else
         } else if (fault == REVERSED) {
+#endif
             words[0] = SECOND;
             words[1] = FIRST;
         }
         break;
     case ACTIVE:
         words[0] = SECOND;
+#ifdef AETHER_EWMH_RESTART
+        words[0] = fault == FOCUS ? SECOND : FIRST;
+#endif
 #ifdef AETHER_EWMH_ACTIVATION
         if (activation_running) {
             words[0] = publication;
@@ -191,7 +207,11 @@ xcb_query_tree_reply_t *xcb_query_tree_reply(xcb_connection_t *c,
     switch (cookie.sequence) {
     case ROOT:
         r->length = r->children_len = 3;
+#ifdef AETHER_EWMH_RESTART
+        memcpy(r + 1, (uint32_t[]){FRAME_B, WM, FRAME_A}, 12);
+#else
         memcpy(r + 1, (uint32_t[]){FRAME_A, WM, FRAME_B}, 12);
+#endif
         break;
     case FIRST:
         r->parent = FRAME_A;
@@ -222,6 +242,9 @@ xcb_get_input_focus_reply_t *xcb_get_input_focus_reply(xcb_connection_t *c,
 #endif
     xcb_get_input_focus_reply_t *r = calloc(1, sizeof *r);
     r->focus = fault == FOCUS ? FIRST : SECOND;
+#ifdef AETHER_EWMH_RESTART
+    r->focus = fault == FOCUS ? SECOND : FIRST;
+#endif
 #ifdef AETHER_EWMH_ACTIVATION
     if (activation_running)
         r->focus = input;
@@ -375,6 +398,9 @@ static unsigned activation_case(enum activation_fault problem)
 }
 #endif
 
+#ifdef AETHER_EWMH_RESTART
+#define main ewmh_base_tests
+#endif
 int main(void)
 {
     assert(ewmh_snapshot(NULL, ROOT, SECOND) == 63);
@@ -449,3 +475,191 @@ int main(void)
 #endif
     return 0;
 }
+
+#ifdef AETHER_EWMH_RESTART
+#undef main
+static unsigned request_step, watch_failed, hidden;
+xcb_void_cookie_t xcb_grab_server(xcb_connection_t *c)
+{
+    (void)c;
+    assert(request_step++ == 0);
+    return (xcb_void_cookie_t){1};
+}
+xcb_void_cookie_t xcb_change_property(xcb_connection_t *c, uint8_t mode,
+    xcb_window_t w, xcb_atom_t property, xcb_atom_t type, uint8_t format,
+    uint32_t length, const void *data)
+{
+    (void)c;
+    assert(request_step++ == 1 && mode == XCB_PROP_MODE_APPEND && w == ROOT);
+    assert(property == MAP_ORDER && type == XCB_ATOM_WINDOW && format == 32 &&
+           length == 1 && *(const uint32_t *)data == FIRST);
+    return (xcb_void_cookie_t){1};
+}
+xcb_void_cookie_t xcb_map_window(xcb_connection_t *c, xcb_window_t w)
+{
+    (void)c;
+    assert(request_step++ == 2 && w == FIRST);
+    return (xcb_void_cookie_t){1};
+}
+xcb_void_cookie_t xcb_ungrab_server(xcb_connection_t *c)
+{
+    (void)c;
+    assert(request_step++ == 3);
+    return (xcb_void_cookie_t){1};
+}
+xcb_void_cookie_t xcb_change_window_attributes_checked(xcb_connection_t *c,
+    xcb_window_t w, uint32_t mask, const void *data)
+{
+    (void)c;
+    assert(w == WM && mask == XCB_CW_EVENT_MASK &&
+           *(const uint32_t *)data == XCB_EVENT_MASK_STRUCTURE_NOTIFY);
+    return (xcb_void_cookie_t){1};
+}
+xcb_generic_error_t *xcb_request_check(xcb_connection_t *c, xcb_void_cookie_t cookie)
+{
+    (void)c;
+    assert(cookie.sequence == 1);
+    return watch_failed ? calloc(1, sizeof(xcb_generic_error_t)) : NULL;
+}
+xcb_get_window_attributes_cookie_t xcb_get_window_attributes(xcb_connection_t *c,
+    xcb_window_t w)
+{
+    (void)c;
+    assert(w == FIRST || w == SECOND);
+    return (xcb_get_window_attributes_cookie_t){w};
+}
+xcb_get_window_attributes_reply_t *xcb_get_window_attributes_reply(xcb_connection_t *c,
+    xcb_get_window_attributes_cookie_t cookie, xcb_generic_error_t **error)
+{
+    (void)c;
+    (void)cookie;
+    (void)error;
+    xcb_get_window_attributes_reply_t *r = calloc(1, sizeof *r);
+    r->map_state = hidden ? XCB_MAP_STATE_UNMAPPED : XCB_MAP_STATE_VIEWABLE;
+    return r;
+}
+static xcb_key_press_event_t restart_key = {
+    .response_type = XCB_KEY_PRESS, .root = ROOT,
+    .event = FIRST, .same_screen = 1};
+static void restart_reset(void)
+{
+    memset(&restart_observer, 0, sizeof restart_observer);
+    fault = OK;
+    watch_failed = hidden = 0;
+}
+static uint32_t decode_xid(unsigned phase, unsigned index)
+{
+    uint32_t high = restart_color(phase, index * 2);
+    uint32_t low = restart_color(phase, index * 2 + 1);
+    unsigned channel = low & 255;
+    assert(low == channel * 0x010101u);
+    return (high << 8) | channel;
+}
+static void captured(unsigned phase)
+{
+    const uint32_t expected[] = {FIRST, SECOND, FIRST, SECOND, SECOND, FIRST};
+    for (unsigned i = 0; i < 6; ++i)
+        assert(decode_xid(phase, i) == expected[i]);
+    assert(restart_color(phase, 12) == 0x020202);
+}
+static void destroyed(void)
+{
+    xcb_destroy_notify_event_t event = {
+        .response_type = XCB_DESTROY_NOTIFY, .event = WM, .window = WM};
+    assert(restart_destroy(&event));
+}
+int main(void)
+{
+    for (unsigned bits = 0; bits < 256; ++bits) {
+        unsigned char row[8];
+        for (unsigned x = 0; x < 8; ++x)
+            row[x] = (bits >> x) & 1;
+        unsigned cleared = 0, painted = 0;
+        for (unsigned x = 0; x < 8; ++x) {
+            if (!row[x])
+                continue;
+            unsigned run = dirty_run(row + x, 8 - x);
+            assert(run && x + run <= 8);
+            cleared |= ((1u << run) - 1) << x;
+            x += run - 1;
+        }
+        for (unsigned x = 0; x < 5; ++x) {
+            if (!(bits & (16u >> x)))
+                continue;
+            unsigned run = ink_run(bits, x);
+            assert(run && x + run <= 5);
+            painted |= ((1u << run) - 1) << (5 - x - run);
+            x += run - 1;
+        }
+        assert(cleared == bits && painted == (bits & 31));
+    }
+    xcb_map_notify_event_t map = {
+        .response_type = XCB_MAP_NOTIFY, .event = FIRST, .window = FIRST};
+    assert(restart_initial_map(&map, FIRST, 0));
+    assert(!restart_initial_map(&map, FIRST, 1));
+    assert(!restart_initial_map(&map, SECOND, 0));
+    map.response_type |= 128;
+    assert(!restart_initial_map(&map, FIRST, 0));
+    restart_reset();
+    restart_focus(NULL, FIRST);
+    assert(restart_focus_color() == 0x36ce71);
+    restart_observer.destroyed = 1;
+    assert(restart_focus_color() == 0x63b7bb);
+    fault = FOCUS;
+    restart_focus(NULL, FIRST);
+    assert(restart_focus_color() == 0xe03576);
+    restart_reset();
+    assert(restart_map(NULL, ROOT, FIRST) && request_step == 4);
+    restart_reset();
+    assert(restart_color(0, 0) == 0 && restart_color(1, 0) == 0);
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
+    captured(0);
+    assert(restart_color(1, 0) == 0);
+    destroyed();
+    /* The successor deliberately reuses WM's numeric XID. Destruction is
+     * still independently required and the new live self-reference checked. */
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 65535);
+    assert(restart_observer.phase == 2);
+    captured(0);
+    captured(1);
+    restart_observer.captured[1][0] = 0xfedcba98;
+    assert(decode_xid(1, 0) == 0xfedcba98);
+    assert(decode_xid(0, 0) == FIRST);
+    for (enum fault bad = SELF_LINK; bad <= NO_REPLY; ++bad) {
+        restart_reset();
+        assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
+        destroyed();
+        fault = bad;
+        assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 65535);
+    }
+    restart_reset();
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 65535);
+    restart_reset();
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
+    destroyed();
+    destroyed();
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 65535);
+    restart_reset();
+    fault = DUPLICATE;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    assert(decode_xid(0, 0) == FIRST && decode_xid(0, 2) == SECOND);
+    restart_reset();
+    fault = TRUNCATED;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    assert(restart_color(0, 12) == 0x020002);
+    restart_reset();
+    hidden = 1;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    restart_reset();
+    watch_failed = 1;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    restart_reset();
+    restart_key.response_type |= 128;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    restart_key.response_type = XCB_KEY_PRESS;
+    restart_reset();
+    assert(restart_snapshot(NULL, ROOT, SECOND, &restart_key) != 255);
+    return 0;
+}
+#endif

@@ -8,6 +8,12 @@ use super::*;
 #[repr(u8)]
 enum Phase { Live, Writing, Sealed, Draining, Reading, Loaded, Ready, Done }
 
+// Numeric tags for the private, supervisor-only yield trace.
+#[repr(u8)]
+pub(super) enum Event {
+    Reserved, Published, Loaded, ModuleExec, ModuleGreeting, ModuleReady,
+    Listener, ManagerReady, Done, Failed,
+}
 // Ordered wire values shared with kernel/native_desktop_restart.zig.
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -22,6 +28,16 @@ pub(super) struct Restart {
     reason: Reason,
     park_status: Option<i64>,
     phase: Phase,
+    #[cfg(native_desktop_order)]
+    pub(super) resumed: Option<Observation>,
+    #[cfg(native_desktop_order)]
+    costs: [[u32; 5]; SEAT],
+    #[cfg(native_desktop_order)]
+    start: u32,
+    #[cfg(native_desktop_order)]
+    stage: u8,
+    #[cfg(native_desktop_order)]
+    pub(super) kind: usize,
     pub(super) renewed: bool,
     manager: Option<[u64; 4]>,
     pub(super) module: Option<[u64; 4]>,
@@ -34,11 +50,38 @@ pub(super) struct Restart {
     pub(super) deadline: u64,
 }
 
+fn handoff_deadline(now: u64) -> Option<u64> {
+    now.checked_add(if cfg!(native_desktop_order) { 3000 } else { 1500 }).filter(|end| *end < 18_000)
+}
+
 impl Restart {
     pub(super) fn new() -> Self {
-        Self { step: ModuleStep::Waiting, reason: Reason::Dispatch, park_status: None,
+        Self {
+               #[cfg(native_desktop_order)] resumed: None,
+               #[cfg(native_desktop_order)] costs: [[0; 5]; SEAT],
+               #[cfg(native_desktop_order)] start: 1_000_000,
+               #[cfg(native_desktop_order)] stage: 0,
+               #[cfg(native_desktop_order)] kind: 4,
+               step: ModuleStep::Waiting, reason: Reason::Dispatch, park_status: None,
                phase: Phase::Live, renewed: false, manager: None, module: None,
                image: 0, head: [0; 1024], len: 0, at: 0, deadline: 0 }
+    }
+
+    // Charge actual operation deltas, not an estimate from fragment counts.
+    #[cfg(native_desktop_order)]
+    pub(super) fn charge(&mut self, peer: usize, cost: u32) {
+        if peer < SEAT { self.costs[peer][self.kind] += cost; }
+    }
+
+    #[cfg(native_desktop_order)]
+    pub(super) fn classify(&mut self, raw: &[u8], reply: &[u8]) {
+        self.kind = match (word(raw, 0), word(raw, 4), word(reply, 0) as i32) {
+            (_, _, -11) => 3,
+            (0x534b, 6, _) => 0,
+            (0x534b, 7, _) => 1,
+            (0x534b, 9 | 10, _) => 2,
+            _ => 4,
+        };
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -115,9 +158,57 @@ impl Restart {
 }
 
 impl<K: Control> Runtime<K> {
+    #[inline(never)]
+    pub(super) fn trace_restart(&mut self, event: Event, error: i64) -> Result<()> {
+        self.spend()?;
+        if !cfg!(native_desktop_order) { return Ok(()); }
+        let report = self.restart.deadline | ((self.restart.phase as u64) << 16)
+            | ((event as u64) << 20) | (u64::from(self.polling) << 24)
+            | ((error as u64) << 32);
+        check(self.kernel.ctl(0x1fffe, 0x5254, report).0 == 0)
+    }
+
+    // Four disjoint windows. Attribute non-poll work (including trace
+    // yields from the preceding window) to the supervisor, not a client.
+    #[cfg(native_desktop_order)]
+    #[inline(never)]
+    pub(super) fn report_costs(&mut self, quitting: bool) -> Result<()> {
+        let stage = match self.restart.stage {
+            0 if self.restart.pending() => 0,
+            1 if self.restart.phase == Phase::Done => 1,
+            2 if quitting => 3,
+            2 if self.restart.start - self.left >= 100_000 => 2,
+            3 if quitting => 3,
+            _ => return Ok(()),
+        };
+        let left = self.left;
+        let mut overhead = self.restart.start - left;
+        for i in 0..SEAT {
+            for kind in 0..5 {
+                let cost = core::mem::take(&mut self.restart.costs[i][kind]);
+                overhead = overhead.checked_sub(cost).ok_or(-5)?;
+                self.cost_row(stage, SLOTS[i], kind as u64, cost, left)?;
+            }
+        }
+        self.cost_row(stage, 0, 5, overhead, left)?;
+        self.restart.stage = stage as u8 + 1;
+        self.restart.start = left;
+        Ok(())
+    }
+
+    #[cfg(native_desktop_order)]
+    fn cost_row(&mut self, stage: u64, slot: u32, kind: u64, cost: u32, left: u32) -> Result<()> {
+        if cost == 0 { return Ok(()); }
+        self.spend()?;
+        let report = stage << 48 | u64::from(slot) << 44 | kind << 40
+            | u64::from(cost) << 20 | u64::from(left);
+        check(self.kernel.ctl(0x1fffe, 0x5350, report).0 == 0)
+    }
+
     // Only after the outcome is decided. Never replace a dispatch error
     // with a reporting error or use a fresh clock read to infer its cause.
     pub(super) fn report_restart(&mut self, status: i64) {
+        if cfg!(native_desktop_order) { return; }
         let word = self.restart.report(self.polling, status);
         let _ = self.kernel.ctl(0x1fffe, 0x5253, word);
     }
@@ -172,7 +263,7 @@ impl<K: Control> Runtime<K> {
             return Ok(false);
         }
         let now = self.observe()?.tick;
-        if now >= 16500 { return Ok(false); }
+        let Some(deadline) = handoff_deadline(now) else { return Ok(false); };
         let admission: Result<()> = (|| {
             self.restart.manager = Some(self.pair()?);
             self.restart.module = Some(self.pair()?);
@@ -183,8 +274,9 @@ impl<K: Control> Runtime<K> {
             self.release_reservation()?;
             return Ok(false);
         }
-        self.restart.deadline = now + 1500;
+        self.restart.deadline = deadline;
         self.restart.phase = Phase::Writing;
+        self.trace_restart(Event::Reserved, 0)?;
         Ok(true)
     }
 
@@ -206,7 +298,18 @@ impl<K: Control> Runtime<K> {
                 self.restart.phase = Phase::Draining;
                 Ok(None)
             }
-            _ => Ok(Some(self.restart.transfer(raw, tail)?)),
+            _ => {
+                let phase = self.restart.phase;
+                let out = self.restart.transfer(raw, tail)?;
+                if phase != self.restart.phase {
+                    match self.restart.phase {
+                        Phase::Loaded => self.trace_restart(Event::Loaded, 0)?,
+                        Phase::Ready => self.trace_restart(Event::ManagerReady, 0)?,
+                        _ => {}
+                    }
+                }
+                Ok(Some(out))
+            }
         }
     }
 
@@ -219,10 +322,11 @@ impl<K: Control> Runtime<K> {
         }
         if self.observe()?.tick >= self.restart.deadline {
             self.restart.reason = Reason::Deadline;
-            return Err(-5);
+            return Err(if cfg!(native_desktop_order) { -110 } else { -5 });
         }
         if self.restart.phase == Phase::Ready && self.socket.committed
             && self.socket.listening(MODULE) && !self.peers[MODULE].done {
+            self.trace_restart(Event::Done, 0)?;
             self.restart.phase = Phase::Done;
             self.restart.reason = Reason::Complete;
             self.report_restart(0);
@@ -255,6 +359,7 @@ impl<K: Control> Runtime<K> {
         check(self.kernel.desktop_image(0x2300f, image, &[], 0) == 0)?;
         self.trace[0] = XTrace::default();
         self.restart.phase = Phase::Reading;
+        self.trace_restart(Event::Published, 0)?;
         self.greet(MANAGER)?;
         Ok(true)
     }
@@ -346,9 +451,24 @@ mod tests {
         assert_eq!(state.phase, Phase::Writing);
     }
 
+    #[test]
+    fn bounded_handoff_keeps_the_session_limit() {
+        if !cfg!(native_desktop_order) {
+            assert_eq!(handoff_deadline(16499), Some(17999));
+            assert_eq!(handoff_deadline(16500), None);
+            return;
+        }
+        assert_eq!(handoff_deadline(3600), Some(6600));
+        assert_eq!(handoff_deadline(14999), Some(17999));
+        for tick in [15000, 18000, u64::MAX] {
+            assert_eq!(handoff_deadline(tick), None);
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Trap {
         operations: std::vec::Vec<(u64, u64)>,
+        costs: std::vec::Vec<u64>,
         report: Option<u64>,
         tick: u64,
         bad_receipt: bool,
@@ -373,6 +493,11 @@ mod tests {
             self.operations.push((op, handle));
             match op {
                 0x2a000 => (0, 1, self.tick),
+                0x1fffe if handle == 0x5350 => {
+                    self.costs.push(arg);
+                    (0, 0, 0)
+                }
+                0x1fffe if handle == 0x5254 => (0, 0, 0),
                 0x1fffe if handle == 0x5253 => {
                     assert!(self.report.replace(arg).is_none());
                     (-5, 0, 0) // reporting cannot prevent containment
@@ -386,7 +511,10 @@ mod tests {
                 _ => unreachable!(),
             }
         }
-        fn park_events(&mut self, _: u64, _: Option<Deadline>) -> owner_control::Status { unreachable!() }
+        fn park_events(&mut self, seq: u64, deadline: Option<Deadline>) -> owner_control::Status {
+            assert_eq!((seq, deadline.unwrap().get()), (17, 3001));
+            (-110, 0, 0)
+        }
         fn engine(&mut self, _: u64, _: u64) -> i64 { unreachable!() }
         fn delegate(&mut self, _: u64, _: &[u64; 3]) -> i64 { unreachable!() }
         fn launch(&mut self, _: &[u8; 272], _: u64, _: u64) -> i64 { unreachable!() }
@@ -421,6 +549,52 @@ mod tests {
         }
     }
 
+    #[test]
+    #[cfg(native_desktop_order)]
+    fn spend_windows_partition_actual_charges_including_paid_trace_rows() {
+        let mut owner = Runtime::new(Trap::default()).unwrap();
+        for (role, op, result, kind) in [
+            (MANAGER, 6, 16, 0), (X_SERVER, 7, 16, 1), (MODULE, 10, 1, 2),
+            (TERMINAL_A, 9, 0, 2), (TERMINAL_B, 7, -11, 3), (GO_CLIENT, 4, 0, 4),
+        ] {
+            let mut request = frame(op, 0, 16);
+            request[..4].copy_from_slice(&0x534bu32.to_le_bytes());
+            owner.restart.classify(&request, &status(result));
+            assert_eq!(owner.restart.kind, kind);
+            owner.restart.charge(role, 4);
+            owner.left -= 4;
+        }
+        owner.left -= 7;
+        owner.restart.phase = Phase::Writing;
+        owner.report_costs(false).unwrap();
+        owner.report_costs(false).unwrap();
+        assert_eq!(owner.kernel.costs.len(), 7);
+        assert_eq!(owner.left, 1_000_000 - 31 - 7);
+        let cost = |n: u64| (n >> 20) & 0xfffff;
+        assert_eq!(owner.kernel.costs.iter().copied().map(cost).sum::<u64>(), 31);
+        assert_eq!(owner.kernel.costs[5] >> 44, 7);
+        owner.restart.phase = Phase::Done;
+        owner.report_costs(false).unwrap();
+        assert_eq!(cost(owner.kernel.costs[7]), 7);
+        owner.left -= 100_000;
+        owner.report_costs(false).unwrap();
+        owner.report_costs(true).unwrap();
+        assert_eq!(owner.kernel.costs[8] >> 48, 2);
+        assert_eq!(owner.kernel.costs[9] >> 48, 3);
+        assert_eq!(cost(owner.kernel.costs[9]), 1);
+    }
+
+    #[test]
+    #[cfg(native_desktop_order)]
+    fn tracing_cannot_borrow_operations_after_exhaustion() {
+        let mut owner = Runtime::new(Trap::default()).unwrap();
+        owner.restart.phase = Phase::Writing;
+        owner.left = 0;
+        assert_eq!(owner.report_costs(false), Err(-110));
+        assert!(owner.kernel.costs.is_empty());
+    }
+
+    #[cfg(not(native_desktop_order))]
     #[test]
     fn exact_deadline_reports_before_cleanup_without_extending_it() {
         let mut owner = Runtime::new(Trap { tick: 4999, ..Trap::default() }).unwrap();
@@ -469,7 +643,7 @@ mod tests {
             owner.socket.retire(MODULE);
             owner.restart.phase = Phase::Sealed;
             owner.restart.image = 42;
-            owner.restart.deadline = 1501;
+            owner.restart.deadline = handoff_deadline(1).unwrap();
             owner.restart.manager = Some([31, 32, 33, 34]);
             owner.restart.module = Some([35, 36, 37, 38]);
             let mut tail = [0; 3072];
@@ -492,6 +666,23 @@ mod tests {
                     assert_eq!(owner.peers[i].generation, 100 + i as u64 * 4);
                 }
                 assert_eq!(owner.restart.phase, Phase::Reading);
+                // Admission and manager readiness alone do not finish Restart.
+                owner.restart.phase = Phase::Ready;
+                owner.socket.exec();
+                if !cfg!(native_desktop_order) {
+                    owner.kernel.tick = 1500;
+                    assert_eq!(owner.drive_restart(), Ok(false));
+                    owner.kernel.tick = 1501;
+                    assert_eq!(owner.drive_restart(), Err(-5));
+                    assert_eq!(owner.kernel.operations.iter().filter(|e| e.0 == 0x23010).count(), 1);
+                    continue;
+                }
+                owner.kernel.tick = 1501;
+                assert_eq!(owner.drive_restart(), Ok(false));
+                assert_eq!(owner.park(17, None), Err(-110));
+                owner.kernel.tick = 3001;
+                assert_eq!(owner.drive_restart(), Err(-110));
+                assert_eq!(owner.restart.deadline, 3001);
             }
             assert_eq!(owner.kernel.operations.iter().filter(|e| e.0 == 0x23010).count(), 1);
         }

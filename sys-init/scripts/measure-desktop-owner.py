@@ -77,7 +77,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
-    restart_pair = tuple(args.package_pins or ()) == config['RESTART_PINS']
+    restart_pair = tuple(args.package_pins or ()) in config['RESTART_SELECTIONS']
     if args.pinned_restart != restart_pair or (args.pinned_restart and
             (not visible or args.desktop_network or getattr(args, 'interactive', False)
              or getattr(args, 'command_faults', False)
@@ -94,6 +94,8 @@ def main():
         selected += ('native_desktop_network',)
     if args.pinned_restart:
         selected += ('native_desktop_restart',)
+        if tuple(args.package_pins) != config['RESTART_PINS']:
+            selected += ('native_desktop_order',)
     if args.stop_before_manager_greeting:
         selected += ('native_desktop_manager_loss',)
     if args.command_faults:

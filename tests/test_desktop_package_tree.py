@@ -45,6 +45,20 @@ class PersonalSlate(unittest.TestCase):
             self.assertNotEqual(restart['files'].pop(name), previous['files'].pop(name))
         self.assertEqual(restart, previous)
 
+    def test_restart_order_only_replaces_manager_pair_and_terminal(self):
+        root = Path(__file__).resolve().parents[1]
+        fixtures = root / 'pkg-mgr/fixtures/desktop-development'
+        owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+        data = (fixtures / 'installed-visible-restart-order.json').read_bytes()
+        probe = json.loads(data)
+        pins = (probe['manifest_sha256'], hashlib.sha256(data).hexdigest())
+        self.assertEqual(owner['RESTART_SELECTIONS'], {owner['RESTART_PINS'], pins})
+        self.assertNotIn(pins, owner['PERSONAL_SLATE_PINS'])
+        old = json.loads((fixtures / 'installed-visible-pinned-restart.json').read_bytes())
+        for key in ('installed/aether-terminal', 'installed/fvwm3', 'installed/FvwmMFL'):
+            self.assertNotEqual(probe['files'].pop(key), old['files'].pop(key))
+        self.assertEqual(probe, old)
+
     def test_only_reviewed_offline_pairs_select_personal_rules(self):
         root = Path(__file__).resolve().parents[1]
         owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))

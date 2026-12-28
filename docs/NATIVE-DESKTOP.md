@@ -1579,8 +1579,38 @@ final frame and freezes. Only the supervisor may submit 0x23010 with
 the manager handle, sealed grant, freeze sequence, original 512 launch
 bytes and two fresh endpoints. The kernel checks the original image and
 arguments together. Require the exact receipt before and after publication.
-The replacement retains its PID. Its module receives generation 2 while
-the desktop stays in epoch 1. The owner continues serving X and both
+The replacement retains its PID and nonzero freeze receipt. Only the
+published pinned replacement in epoch 1 can use that receipt for the
+same three console metadata queries as the initial manager. Both live
+endpoints, readiness, a consumed greeting and no prior outgoing request
+are still required. The diagnostic reports at most three replacement
+`fstat` descriptor numbers and results on serial. Require 0, 1 and 2
+in order with result 0. Check the host router with
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
+```
+
+The separate order diagnostic has one absolute 3,000-tick deadline from
+reservation, including image staging. Refuse to start if that deadline
+would reach the 18,000-tick session limit. Progress cannot extend it.
+The independent 1,500-tick cleanup limit is unchanged.
+
+Only the order supervisor reports these handoff events through its
+yield (selector 0x5254). Serial rows give the event, current tick,
+absolute deadline, phase, polling slot and status. Phases 0 through 7
+denote live, writing, sealed, draining, reading, loaded, ready and done.
+A failed dispatch reports the error before containment when budget
+remains. The kernel accepts at most 12 rows. No payloads are reported.
+
+The module receives generation 2 while the desktop stays in epoch 1.
+Require publication, record consumption, module exec, greeting and
+native readiness. Listener creation and the manager's readiness reply
+must both occur before completion. The latter confirms window capture.
+Application readiness cannot be inferred from image admission alone.
+The owner continues serving X and both
 terminal connections, retires only old manager and module sockets and
 clears the private record after the successor confirms loading. Normal
 Quit after renewal requires eight peer reclaims. Failed handoff uses the
@@ -1632,7 +1662,7 @@ literal expansion on the same single-monitor topology generation.
 Variable expansion, nested commands, first launch and normal command
 dispatch retain their usual paths. No handoff limit changes.
 
-The offline diagnostic reports one `NATIVE restart` line when handoff
+The original pinned profile retains its 1,500-tick handoff and reports one `NATIVE restart` line when handoff
 completes or a pending dispatch fails, before cleanup. Only the visible
 supervisor in epoch 1 with a valid manager pin uses yield tag `0x5253`.
 A missing line proves neither success nor expiry. The kernel samples
@@ -1658,3 +1688,106 @@ The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the
 frozen inputs and offline guest procedure before any guest run.
+
+### Pinned Restart dispatch and spending
+
+In the offline order diagnostic only, productive scans use the supervisor
+yield selector `0x5832` with the same focus report. When the supervisor
+resumes, the kernel returns the same event sequence and FIFO mask as
+the private dispatch observation. Sampling on return includes producer
+writes during the yield. Consume the pair once before the next scan.
+Initial scans and scans after park still request a separate observation.
+The supervisor refuses a saved observation at zero credit. For ten busy
+single-request scans the host control spends 51 operations instead of
+60, including ten yields and forty transfers. FIFO fragments stay at
+16 bytes. Idle and terminal status checks remain mandatory.
+
+The supervisor charges actual poll deltas to the selected peer.
+Selector `0x5350` emits nonzero `NATIVE spend` rows. Each row costs a
+yield. Bits 0–19 carry the balance at the boundary, 20–39 the cost,
+40–43 the class, 44–47 the slot and 48–49 the interval. Upper bits
+must be zero. At most 124 rows are accepted. Intervals end after
+reservation (0), completed handoff (1), the first 100,000 operations
+of repaint (2, omitted for earlier Quit) and manager exit (3).
+Socket writes, reads and readiness are classes 0, 1 and 2. Replies
+returning EAGAIN take class 3 instead. Other peer work, including
+control frames, takes class 4. Class 5 in slot zero accounts for the
+rest, including preceding trace yields. The last trace and cleanup
+still consume credit after the final boundary. Use
+`desktop_vm.restart.check_spending` on the cold serial log to compare
+every closed interval with its balance change. Peer attribution
+describes the client being serviced, not the origin of its traffic.
+
+The diagnostic terminal combines adjacent dirty cells on one line and
+contiguous ink pixels within one glyph row. No clean cell or gap is
+filled. The scripted XCB test checks all eight-cell masks and all
+five-pixel glyph rows.
+
+### Installed Restart observation
+
+For the separate order check, rebuild the pinned Slate manager and module
+with independent mapping order and build the diagnostic terminal using `terminal.py --ewmh-restart` with the
+same SDK and descriptor archive. Use
+[the order receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-restart-order.json)
+and the same offline Restart switches above. Exercise
+`terminal-ewmh-test.c` with `-DAETHER_EWMH_RESTART` and run
+`python3 -B -m unittest discover -s tests -p test_desktop_restart.py`.
+
+Check all 13 image loads. After the initial 11, require a second
+slot 1 load in generation 1 after slot 2 reclamation and before manager
+publication, then slot 2 in generation 2. The manager retains its PID.
+Reject missing, extra or reordered loads.
+
+The offline run at Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
+operations before recapture, 254,155 in recapture and 188,024 through
+repaint and Quit. The remaining 242,381 credits precede final reporting
+and cleanup. The original host check expected 12 loads and failed after
+shutdown. The corrected observer passed on the retained serial log and
+frames. The integrated pins include later FVWM tracing and have separate
+host coverage. This result applies only to the original guest inputs.
+
+The two diagnostic terminals serialize their initial XID append and map
+requests on the private X server. The observer compares this order with
+the FVWM client list. Store different shell values in both PTYs. Raise
+the first client A over B, send F8 to A and inspect the strip at client
+offset (4,130). Each square is 8 pixels wide at a 10-pixel pitch.
+Require purple, eight green, eight red and amber. Check the B,A stack
+against the root frame tree, both live XIDs, the supporting window,
+active window and input focus. F8 subscribes to the original supporting
+window's destruction. The probe does not initiate a focus change.
+
+Only the first real MapNotify for each diagnostic client requests focus.
+Reparenting during Restart may map both clients again. Neither client
+should take focus from the other on remap. The diagnostic coalesces map
+and focus events in each batch and queries GetInputFocus. It samples
+again on destruction of the original supporting window. The 4×4 square
+at client offset (200,130) records green for focus before destruction,
+teal for focus after it and red for no confirmed focus. An idle terminal
+waits 40 ms between polls while input and pending work keep the 1 ms
+interval. The shared operation count and all deadlines stay fixed.
+
+Before each F8 and when reading its result, require
+`desktop_vm.restart.focus_ready` alongside the active upper frame and
+matching title. Require the lower square red. Reject any F8 strip on
+the lower client. The key event, actual X focus and published active
+window must also agree in the snapshot.
+Within the existing frame wait, require `xid_row_ready` for the current
+phase before accepting a passing strip. The last count cell can still
+be unpainted when the strip is already visible. Send F8 only once per phase.
+Decode the six XIDs (map, published list and stack) and three counts
+from client rows 142 and 150 with `desktop_vm.restart.read_xids`.
+Require two clients, publication in map order and reverse stacking
+at each observation. Compare both rows across Restart with `check_xids`.
+
+Send F9 once. Require retirement of the original module and admission
+of generation 2 in the same desktop epoch. Verify the restored stack
+before changing focus. If focus needs restoring, recheck the unchanged
+stack on a second frame before clicking the already topmost A. Wait for
+confirmed server focus before repeating F8 on A. Require purple and 17 green
+squares, including the phase marker. The stored XIDs must match and
+exactly one destruction of the previous supporting window must have
+been observed, even if its numeric ID is reused. Read the saved values
+from both shells by title. Activate the rendered Quit item only after
+it is stable. Require the same serial Zsh PID and shell value, eight
+peer and four serial-side reclaims, and a clean stopped disk export.
+The diagnostic is separate from both personal plan selections.
