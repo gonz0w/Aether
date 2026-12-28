@@ -160,6 +160,10 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "backing_alias", backing_alias);
     options.addOption(bool, "backing_test", backing_test != null);
     options.addOption(@TypeOf(backing_mode), "backing_mode", backing_mode);
+    const edu = b.option(bool, "edu-test", "Q35-only isolated EDU DMA and MSI experiment") orelse false;
+    if (edu and (smp or release_artifact or native_c_image != null or block_test != null or entropy_test != null or backing_test != null))
+        @panic("EDU requires isolated non-release -Dsmp=false");
+    options.addOption(bool, "edu_test", edu);
     options.addOption(bool, "block_test", block_test != null);
     options.addOption(bool, "block_verify", if (block_test) |mode| std.mem.eql(u8, mode, "verify") else false);
     options.addOption(bool, "native_c_test", native_c_image != null);
@@ -492,7 +496,8 @@ pub fn build(b: *std.Build) void {
             .unwind_tables = .none,
         }),
     });
-    if (block_test == null and entropy_test == null and (backing_test == null or backing_alias)) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/protection.S"));
+    if (edu) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/edu.S"));
+    if (!edu and block_test == null and entropy_test == null and (backing_test == null or backing_alias)) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/protection.S"));
     if (smp) kernel.root_module.addAssemblyFile(b.path("kernel/arch/x86_64/smp.S"));
     if (visible_owner) |path| {
         kernel.root_module.addAnonymousImport("peer.bin", .{ .root_source_file = .{ .cwd_relative = path } });

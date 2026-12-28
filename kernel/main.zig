@@ -63,6 +63,7 @@ export fn _start() callconv(.c) noreturn {
     const mr: *volatile limine.Request(limine.ModuleResponse) = &module_request;
     const hhdm = hr.response orelse @panic("missing HHDM");
     const address = ar.response orelse @panic("missing executable address");
+    if (@import("build_options").edu_test) @import("arch/x86_64/edu.zig").experiment(hhdm.offset, address.physical_base, address.virtual_base);
     if (@import("build_options").backing_test) @import("arch/x86_64/backing_probe.zig").experiment(hhdm.offset, memory, address.physical_base, address.virtual_base, @enumFromInt(@intFromEnum(@import("build_options").backing_mode)));
     if (@import("build_options").entropy_test) @import("arch/x86_64/entropy.zig").experiment(address.physical_base, address.virtual_base, @enumFromInt(@intFromEnum(@import("build_options").entropy_mode)));
     if (@import("build_options").block_test) @import("arch/x86_64/block.zig").experiment(address.physical_base, address.virtual_base, @import("build_options").block_verify);
