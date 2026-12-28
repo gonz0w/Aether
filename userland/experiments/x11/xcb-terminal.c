@@ -10,6 +10,9 @@
 #include <xcb/xcb.h>
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #include "terminal-ewmh.h"
+#ifdef AETHER_EWMH_RESTART
+#include "terminal-restart.h"
+#endif
 static unsigned diagnostic_seen, diagnostic_bits;
 #endif
 
@@ -79,7 +82,9 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     rect[0] = (xcb_rectangle_t){terminal.x * 6 + 2, terminal.y * 9 + 9, 5, 1};
     rectangles(c, w, gc, 0xd9bf73, rect, 1);
 #ifdef AETHER_EWMH_DIAGNOSTIC
-#ifdef AETHER_EWMH_ACTIVATION
+#ifdef AETHER_EWMH_RESTART
+    const unsigned swatches = 18;
+#elif defined(AETHER_EWMH_ACTIVATION)
     const unsigned swatches = 20;
 #elif defined(AETHER_EWMH_GEOMETRY)
     const unsigned swatches = 11;
@@ -91,6 +96,10 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
             rect[0] = (xcb_rectangle_t){4 + 10 * i, 130, 8, 8};
             uint32_t color = i == 0 ? 0x9546ef :
                 diagnostic_bits & (1u << (i - 1)) ? 0x36ce71 : 0xe03576;
+#ifdef AETHER_EWMH_RESTART
+            if (i == 17)
+                color = restart_observer.phase == 2 ? 0x36ce71 : 0xd9bf73;
+#endif
             rectangles(c, w, gc, color, rect, 1);
         }
 #endif
@@ -150,7 +159,12 @@ int main(int argc, char **argv)
                         32, 1, &close);
     xcb_gcontext_t gc = xcb_generate_id(c);
     xcb_create_gc(c, gc, w, 0, NULL);
+#ifdef AETHER_EWMH_RESTART
+    if (!restart_map(c, s->root, w))
+        return 124;
+#else
     xcb_map_window(c, w);
+#endif
     xcb_flush(c);
     terminal_size(&terminal, 42, 17);
     unsigned mapped = 0, ready = 0, redraw = 1;
@@ -199,6 +213,11 @@ int main(int argc, char **argv)
                 xcb_key_press_event_t *e = (void *)event;
 #ifdef AETHER_EWMH_DIAGNOSTIC
                 if (e->detail == 74 && !e->state) {
+#ifdef AETHER_EWMH_RESTART
+                    diagnostic_bits = restart_snapshot(c, s->root, w, e);
+                    diagnostic_seen = 1;
+                    redraw = 1;
+#else
                     if (!diagnostic_seen) {
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY
@@ -214,6 +233,7 @@ int main(int argc, char **argv)
                         diagnostic_seen = 1;
                         redraw = 1;
                     }
+#endif
                     free(event);
                     continue;
                 }
@@ -249,6 +269,12 @@ int main(int argc, char **argv)
                     goto done;
                 }
             } else if (type == XCB_DESTROY_NOTIFY) {
+#ifdef AETHER_EWMH_RESTART
+                if (restart_destroy((xcb_destroy_notify_event_t *)event)) {
+                    free(event);
+                    continue;
+                }
+#endif
                 free(event);
                 goto done;
             }

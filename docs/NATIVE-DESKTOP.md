@@ -1584,3 +1584,34 @@ The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the
 frozen inputs and offline guest procedure before any guest run.
+
+### Installed Restart observation
+
+For the separate order check, build the same two programs and replace
+only the diagnostic terminal using `terminal.py --ewmh-restart` with the
+same SDK and descriptor archive. Use
+[the order receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-restart-order.json)
+and the same offline Restart switches above. Exercise
+`terminal-ewmh-test.c` with `-DAETHER_EWMH_RESTART` and run
+`python3 -B -m unittest discover -s tests -p test_desktop_restart.py`.
+
+The two diagnostic terminals serialize their initial XID append and map
+requests on the private X server. The observer compares this order with
+the FVWM client list. Store different shell values in both PTYs. Raise
+the first client A over B, send F8 to A and inspect the strip at client
+offset (4,130). Each square is 8 pixels wide at a 10-pixel pitch.
+Require purple, eight green, eight red and amber. Check the B,A stack
+against the root frame tree, both live XIDs, the supporting window,
+active window and input focus. F8 subscribes to the original supporting
+window's destruction. The probe does not initiate a focus change.
+
+Send F9 once. Require retirement of the original module and admission
+of generation 2 in the same desktop epoch. Verify the restored stack
+before changing focus. Repeat F8 on A. Require purple and 17 green
+squares, including the phase marker. The stored XIDs must match and
+exactly one destruction of the previous supporting window must have
+been observed, even if its numeric ID is reused. Read the saved values
+from both shells by title. Activate the rendered Quit item only after
+it is stable. Require the same serial Zsh PID and shell value, eight
+peer and four serial-side reclaims, and a clean stopped disk export.
+The diagnostic is separate from both personal plan selections.
