@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`1515c1dac03644eaead0a2e4cf9ad045d6675c2baf8f86af60f665675f82e1c2`.
+`89cc0c0180743ed63cb2e9ae1a9202fe205d742b386d2e32b0378e749e28ee34`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1608,19 +1608,21 @@ yield itself can affect timing. It never extends the handoff deadline.
 | Steps | Milestones |
 | --- | --- |
 | 1–2 | Record validated, then window state load returned |
-| 3–4 | Enter defaults, reach the FvwmMFL command |
-| 5–6 | Parse the FvwmMFL token, reach fork |
-| 7–8 | Return in parent, finish closing child pipe ends |
-| 9–10 | Begin nonblocking setup, finish module registration |
-| 11–13 | Reach DefaultFont, menu style and TitleStyle commands |
-| 14–16 | Reach LoadDefaultConfig definition, root menu and bindings |
-| 17–18 | Reach ConfigFvwmDefaults read, return from defaults |
+| 3–4 | Enter defaults, reach the ConfigFvwmDefaults Read command |
+| 5–6 | Enter the opened stream, return from expose handling |
+| 7–10 | Path, functions, styles and bindings at lines 11, 23, 51 and 65 |
+| 11–13 | Menu keys, navigation and cursor motion at lines 90, 111 and 130 |
+| 14–16 | Next, Tab and mouse bindings at lines 151, 171 and 211 |
+| 17–18 | Finish stream processing, return from defaults |
 | 19–20 | Before confirmation and after its successful reply |
 
-Use this map only with the receipt above. Later configured launches
-cannot repeat earlier steps. Command markers precede dispatch and do
-not establish success. The last step follows the supervisor's acceptance of the manager
-request and can appear after the supervisor outcome.
+Use this map only with the receipt above. Steps 7–16 mark the physical
+start of a parsed command before dispatch in the top-level defaults
+stream. No text is emitted. Later reads cannot repeat earlier steps.
+Step 17 follows line buffer cleanup even on a stream error. It precedes
+file close, read context cleanup and menu binding finalization. The last
+step follows the supervisor's acceptance of the manager request and can
+appear after the supervisor outcome.
 
 The offline diagnostic reports one `NATIVE restart` line when handoff
 completes or a pending dispatch fails, before cleanup. Only the visible
