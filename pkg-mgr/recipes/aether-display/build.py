@@ -22,7 +22,9 @@ FRAMEBUFFER = {
     'user/native-init/sustained-worker.ld': '80508d133c67459491d8e897dddfbda40857b99ab33746a7913a9a24a019d3c9',
 }
 NVDRIVER = {
-    'user/display/nvdriver/lib.rs': '105768137d00e64b8ffced09d14b054d74d9f0c77b46b9db23631738e83c000b',
+    'user/display/nvdriver/lib.rs': 'a53cf456a5c4eff8ae165c4f1b997f2e8c0e843db196ff86f73cae62bc3208db',
+    'user/display/nvdriver/gsp.rs': '5c45e33fe2b672d5b84c48110944f343d9db5b5a521822a2a891536f10ce1e7d',
+    'user/display/nvdriver/gsp_elf.rs': '79bf61a46043561e430d29a0763c3fab494b8f832d2a223530e938c45ac89666',
     'user/display/nvdriver/ampere.rs': '063636f81471939c72262255118ee8b09d3d8a52279dc11cfcf0a3179a2fdfa8',
     'user/display/nvdriver/boot.rs': '9b4b25fc681677ac9c9924d9991296aa672f296c53f13265bc15e8465dbde57f',
     'user/display/nvdriver/window.rs': '1995d1038f442ae081688b9cc9a0ee6ceb28a66665c854ce7e13521f9f478704',
