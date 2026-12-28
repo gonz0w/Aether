@@ -160,4 +160,83 @@ static unsigned ewmh_snapshot(xcb_connection_t *c, xcb_window_t root,
     free(focus);
     return bits;
 }
+#ifdef AETHER_EWMH_GEOMETRY
+/* Fixture limits are sixteen desktops, no struts and a page-aligned virtual
+ * canvas. QueryTree/TranslateCoordinates supply the frame oracle. */
+static unsigned ewmh_geometry(xcb_connection_t *c, xcb_window_t root,
+                              xcb_window_t self)
+{
+    uint32_t count = 0, current = 0, geometry[2], viewport[32], work[64];
+    unsigned bits = 0;
+    int desks = ewmh_values(c, root, "_NET_NUMBER_OF_DESKTOPS", XCB_ATOM_CARDINAL,
+                            &count, 1) == 1 && count && count <= 16 &&
+                ewmh_values(c, root, "_NET_CURRENT_DESKTOP", XCB_ATOM_CARDINAL,
+                            &current, 1) == 1 && current < count;
+    if (desks)
+        bits |= 1u << 6;
+    xcb_get_geometry_reply_t *screen = xcb_get_geometry_reply(
+        c, xcb_get_geometry(c, root), NULL);
+    int canvas = screen && screen->root == root && screen->width &&
+                 screen->height && !screen->border_width;
+    if (canvas && desks &&
+        ewmh_values(c, root, "_NET_DESKTOP_GEOMETRY", XCB_ATOM_CARDINAL,
+                    geometry, 2) == 2 &&
+        geometry[0] >= screen->width && geometry[1] >= screen->height &&
+        geometry[0] % screen->width == 0 && geometry[1] % screen->height == 0 &&
+        ewmh_values(c, root, "_NET_DESKTOP_VIEWPORT", XCB_ATOM_CARDINAL,
+                    viewport, 32) == count * 2) {
+        unsigned valid = 1;
+        for (unsigned i = 0; i < count; ++i)
+            if (viewport[i * 2] > geometry[0] - screen->width ||
+                viewport[i * 2 + 1] > geometry[1] - screen->height)
+                valid = 0;
+        if (valid)
+            bits |= 1u << 7;
+    }
+    if (canvas && desks &&
+        ewmh_values(c, root, "_NET_WORKAREA", XCB_ATOM_CARDINAL,
+                    work, 64) == count * 4) {
+        unsigned valid = 1;
+        for (unsigned i = 0; i < count; ++i)
+            if (work[i * 4] || work[i * 4 + 1] ||
+                work[i * 4 + 2] != screen->width ||
+                work[i * 4 + 3] != screen->height)
+                valid = 0;
+        if (valid)
+            bits |= 1u << 8;
+    }
+    free(screen);
+    uint32_t extent[4];
+    xcb_window_t frame = ewmh_frame(c, root, self);
+    if (!frame || frame == self ||
+        ewmh_values(c, self, "_NET_FRAME_EXTENTS", XCB_ATOM_CARDINAL,
+                    extent, 4) != 4)
+        return bits;
+    xcb_get_geometry_reply_t *fg = xcb_get_geometry_reply(
+        c, xcb_get_geometry(c, frame), NULL);
+    xcb_get_geometry_reply_t *cg = xcb_get_geometry_reply(
+        c, xcb_get_geometry(c, self), NULL);
+    xcb_translate_coordinates_reply_t *local = xcb_translate_coordinates_reply(
+        c, xcb_translate_coordinates(c, self, frame, 0, 0), NULL);
+    xcb_translate_coordinates_reply_t *global = xcb_translate_coordinates_reply(
+        c, xcb_translate_coordinates(c, self, root, 0, 0), NULL);
+    if (fg && cg && local && global && fg->root == root && cg->root == root &&
+        !fg->border_width && !cg->border_width && local->same_screen &&
+        global->same_screen && local->dst_x >= 0 && local->dst_y >= 0 &&
+        (unsigned)local->dst_x + cg->width <= fg->width &&
+        (unsigned)local->dst_y + cg->height <= fg->height &&
+        global->dst_x == (int)fg->x + local->dst_x &&
+        global->dst_y == (int)fg->y + local->dst_y &&
+        extent[0] == (unsigned)local->dst_x &&
+        extent[1] == fg->width - (unsigned)local->dst_x - cg->width &&
+        extent[2] == (unsigned)local->dst_y &&
+        extent[3] == fg->height - (unsigned)local->dst_y - cg->height)
+        bits |= 1u << 9;
+    free(fg);
+    free(cg);
+    free(local);
+    free(global);
+    return bits;
+}
+#endif
 #endif
