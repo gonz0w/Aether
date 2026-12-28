@@ -11,7 +11,7 @@ HELP = """Build one aether-display development selection offline.
 Usage: python3 -B build.py OUTPUT [--use=-nvdriver|--use=+nvdriver]
 OUTPUT must be a new directory under an existing, private build directory.
 Default and -nvdriver build the boot framebuffer service.
-+nvdriver builds only an experimental monitor timing library, not a service.
++nvdriver builds only an offline RTX 3060 display library, not a service.
 Options: --help, --version
 Example: python3 -B build.py ./display --use=+nvdriver
 Requires Rust 1.98.0 with x86_64-unknown-none installed. See README.md.
@@ -22,7 +22,10 @@ FRAMEBUFFER = {
     'user/native-init/sustained-worker.ld': '80508d133c67459491d8e897dddfbda40857b99ab33746a7913a9a24a019d3c9',
 }
 NVDRIVER = {
-    'user/display/nvdriver/lib.rs': '14f6c482fb465e4b1dcb11069122861860ef6573599478875b234d0f9cd658c5',
+    'user/display/nvdriver/lib.rs': '105768137d00e64b8ffced09d14b054d74d9f0c77b46b9db23631738e83c000b',
+    'user/display/nvdriver/ampere.rs': '063636f81471939c72262255118ee8b09d3d8a52279dc11cfcf0a3179a2fdfa8',
+    'user/display/nvdriver/boot.rs': '9b4b25fc681677ac9c9924d9991296aa672f296c53f13265bc15e8465dbde57f',
+    'user/display/nvdriver/window.rs': '1995d1038f442ae081688b9cc9a0ee6ceb28a66665c854ce7e13521f9f478704',
     'user/display/nvdriver/modes.rs': 'c4bc5dde32de74abdf04b628c6545709d8150b9fba8299a57773c47c6c3f7d98',
     'user/display/nvdriver/LICENSE': '6b7b61a3c3bf7413cef29d3af4002319824736632a35fa21d6e3d5cd5b8c9656',
 }
