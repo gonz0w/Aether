@@ -19,14 +19,28 @@ import offline_base_test as fixture
 
 
 class InstalledEngine(unittest.TestCase):
-    def test_personal_network_selection_rejects_missing_flag_or_mixed_pins(self):
-        from desktop_selection import NETWORK_SLATE
+    def test_each_slate_receipt_selects_its_own_network_package(self):
+        from desktop_selection import network_slate
+        from stage_desktop_network import SLATE_PAYLOADS
+        fixtures = ROOT / 'pkg-mgr/fixtures/desktop-development'
+        expected = {
+            'personal': '2ad6e091545f4f367702e860647248329e6411b627ec5bad3f263c738bff0cee',
+            'personal-r1': '595d2fd5fe023cefbbe9f379112c59cdd4c01695e86e8496db985d05aec95cb4',
+        }
         missing = ROOT / 'does-not-exist-personal-network-input'
-        for pins, network in [(NETWORK_SLATE, False), (NETWORK_SLATE[:1], True),
-                              ((NETWORK_SLATE[0], '0' * 64), True),
-                              (('0' * 64, NETWORK_SLATE[1]), True)]:
-            with self.subTest(pins=pins, network=network), self.assertRaisesRegex(ValueError, 'matching pins and networking'):
-                engine.visible_inputs(missing, pins, desktop_network=network)
+        self.assertEqual(len(SLATE_PAYLOADS), len(expected))
+        for name, receipt in expected.items():
+            data = (fixtures / f'installed-visible-{name}.json').read_bytes()
+            source = hashlib.sha256(data).hexdigest()
+            manifest, payload = SLATE_PAYLOADS[source]
+            self.assertEqual(payload, receipt)
+            self.assertTrue(network_slate((manifest, payload), True))
+            for pins, network in [((manifest, payload), False), ((manifest,), True),
+                                  ((manifest, source), True),
+                                  ((json.loads(data)['manifest_sha256'], payload), True)]:
+                with self.subTest(pins=pins, network=network), self.assertRaisesRegex(
+                        ValueError, 'matching pins and networking'):
+                    engine.visible_inputs(missing, pins, desktop_network=network)
 
     def test_network_roles_are_bound_to_authenticated_snapshot(self):
         pkg = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-development.py'))

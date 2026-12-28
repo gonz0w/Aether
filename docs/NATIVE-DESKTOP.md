@@ -894,8 +894,9 @@ Both receipts enable the personal manager protocol with the same Origins
 manifest. The new candidate is a private staged package for review. It
 still requires the reviewed guest checks above.
 The [private network profile](NETWORKING.md#installed-desktop-check)
-uses the earlier Desktop #642 inputs with a separate interactive display
-and network receipt. Its guest evidence applies only to that selection.
+accepts either reviewed bundle. Each has its own combined receipt
+after staging the interactive display and network workers. Use the R1
+bundle for a new trial. Keep the earlier Desktop #642 inputs for replay.
 
 The serial owner uses LLVM machine outlining for the visible base
 desktop to retain the 132 KiB code limit and static stack check.

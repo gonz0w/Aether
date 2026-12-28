@@ -47,6 +47,16 @@ Desktop. Check its focused title color, both terminals by title, the
 FvwmCommand reply and graphical C build. Return to the same serial shell,
 read back the file and check the package inventory before shutdown.
 
+For a reviewed R1 persistence check, allow 1500 seconds for installation
+and 180 seconds for each of two cold sessions on that disk. On the first
+boot import bytecount, save the workdir prompt and Slate rule, write a
+home file and create C source from graphical Zsh. After clean export,
+verify the stopped disk identity and digest before opening it again.
+Check the package and read the saved files before making changes. Confirm
+the saved color and both prompts, display the original source, compile it
+to a fresh output and run it. Check the private exchange, Ctrl+] recovery
+to the original serial shell and clean export on both boots.
+
 The private launcher selects strict optical boot to prevent network boot
 fallback. Until the first `AETHER M1 PASS` marker, the launcher records
 up to 16 IPv6 multicast frames from the configured NIC, each at most
