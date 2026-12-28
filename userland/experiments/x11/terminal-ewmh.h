@@ -239,4 +239,96 @@ static unsigned ewmh_geometry(xcb_connection_t *c, xcb_window_t root,
     return bits;
 }
 #endif
+
+#ifdef AETHER_EWMH_ACTIVATION
+#include <poll.h>
+
+/* These five requests run only in the separate two-terminal diagnostic.
+ * Each comparison checks both server focus and manager publication. */
+static int ewmh_active(xcb_connection_t *c, xcb_window_t root,
+                       xcb_window_t expected)
+{
+    uint32_t active = 0;
+    xcb_get_input_focus_reply_t *focus = xcb_get_input_focus_reply(
+        c, xcb_get_input_focus(c), NULL);
+    int ok = focus && focus->focus == expected &&
+        ewmh_values(c, root, "_NET_ACTIVE_WINDOW", XCB_ATOM_WINDOW,
+                    &active, 1) == 1 && active == expected;
+    free(focus);
+    return ok;
+}
+
+static int ewmh_offer(xcb_connection_t *c, xcb_window_t root,
+                      xcb_window_t target, xcb_window_t current,
+                      xcb_timestamp_t time, unsigned source, int refused)
+{
+    xcb_atom_t active = ewmh_atom(c, "_NET_ACTIVE_WINDOW");
+    if (!active)
+        return 0;
+    xcb_client_message_event_t offer = {
+        .response_type = XCB_CLIENT_MESSAGE, .format = 32,
+        .window = target, .type = active,
+        .data.data32 = {source, time, current, 0, 0}};
+    xcb_send_event(c, 0, root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT |
+                   XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&offer);
+    if (xcb_flush(c) <= 0)
+        return 0;
+    unsigned consecutive = 0;
+    for (unsigned sample = 0; sample < 64; ++sample) {
+        if (poll(NULL, 0, 10) || xcb_connection_has_error(c))
+            return 0;
+        int matches = ewmh_active(c, root, refused ? current : target);
+        if (refused && !matches)
+            return 0;
+        consecutive = matches ? consecutive + 1 : 0;
+        if (consecutive == (refused ? 32u : 3u))
+            return 1;
+    }
+    return 0;
+}
+
+/* Updating the identical verified title queues PropertyNotify ahead of the
+ * first offer on the manager's connection. Its server time therefore covers
+ * the physical key event even when the manager did not select KeyPress. */
+static unsigned ewmh_activation(xcb_connection_t *c, xcb_window_t root,
+                                xcb_window_t self, xcb_timestamp_t time)
+{
+    uint32_t clients[2];
+    if (time <= 1 ||
+        ewmh_values(c, root, "_NET_CLIENT_LIST", XCB_ATOM_WINDOW,
+                    clients, 2) != 2 || !clients[0] || !clients[1] ||
+        clients[0] == clients[1] || clients[0] == root || clients[1] == root ||
+        (clients[0] != self && clients[1] != self) ||
+        !ewmh_active(c, root, self))
+        return 0;
+    xcb_window_t other = clients[clients[0] == self ? 1 : 0];
+    const char *title;
+    if (ewmh_text(c, self, "WM_NAME", XCB_ATOM_STRING, "Aether Terminal") &&
+        ewmh_text(c, other, "WM_NAME", XCB_ATOM_STRING, "Aether Terminal 2"))
+        title = "Aether Terminal";
+    else if (ewmh_text(c, self, "WM_NAME", XCB_ATOM_STRING, "Aether Terminal 2") &&
+             ewmh_text(c, other, "WM_NAME", XCB_ATOM_STRING, "Aether Terminal"))
+        title = "Aether Terminal 2";
+    else
+        return 0;
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, self, XCB_ATOM_WM_NAME,
+                        XCB_ATOM_STRING, 8, strlen(title), title);
+    unsigned bits = 0;
+    if (!ewmh_offer(c, root, other, self, time, 1, 0))
+        return bits;
+    bits |= 1u << 10;
+    if (!ewmh_offer(c, root, self, other, time - 1, 1, 1))
+        return bits;
+    bits |= 1u << 11;
+    if (!ewmh_offer(c, root, self, other, time - 1, 2, 0))
+        return bits;
+    bits |= 1u << 12;
+    if (!ewmh_offer(c, root, other, self, XCB_CURRENT_TIME, 1, 0))
+        return bits;
+    bits |= 1u << 13;
+    if (ewmh_offer(c, root, self, other, XCB_CURRENT_TIME, 1, 0))
+        bits |= 1u << 14;
+    return bits;
+}
+#endif
 #endif

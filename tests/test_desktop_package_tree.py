@@ -17,7 +17,7 @@ class PersonalSlate(unittest.TestCase):
         stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
         key = 'installed/aether-terminal'
         original = stock['files'].pop(key)
-        for suffix in ('diagnostic', 'geometry'):
+        for suffix in ('diagnostic', 'geometry', 'activation'):
             path = fixtures / f'installed-visible-xcb-{suffix}.json'
             probe = json.loads(path.read_bytes())
             self.assertNotEqual(original, probe['files'].pop(key))
@@ -28,10 +28,11 @@ class PersonalSlate(unittest.TestCase):
         owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
         pairs = set()
-        for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry'):
+        for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry',
+                       'xcb-activation'):
             data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
             pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
-        self.assertEqual(len(pairs), 4)
+        self.assertEqual(len(pairs), 5)
         self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 

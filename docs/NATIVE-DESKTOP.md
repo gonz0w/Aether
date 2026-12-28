@@ -966,12 +966,34 @@ extents against X server geometry and translated coordinates. The work
 area check applies to this fixture without struts. The observer accepts
 up to sixteen desktops and expects a page-aligned virtual canvas.
 
+For the separate activation selection, build with `--ewmh-activation` and
+use `pkg-mgr/fixtures/desktop-development/installed-visible-xcb-activation.json`
+with the same Origins manifest. The activation receipt SHA-256 is
+`9d2a164aebab47496bd6313e7e25cb29eb0bb3d3fb490e7a52ebdcbeeffb927c`.
+Use both pins for bundle, stage and supervisor checks. After both prompts
+appear, focus each terminal in turn and press F8 without modifiers. Each
+terminal uses its existing XCB connection and displays fifteen swatches.
+The first ten record the property and geometry checks above before the
+activation requests.
+
+The final five swatches record, in order, a timed application request
+activating the other terminal, refusal of an older application request
+back to the observing terminal, acceptance of an older pager request back,
+and zero-time application requests to the other terminal and back. Each
+comparison requires X input focus and `_NET_ACTIVE_WINDOW` to agree.
+The observer samples a bounded number of times and stops the request
+sequence at its first failure. Later swatches stay pink when they were not
+reached. Successful completion returns focus to the observing terminal.
+These checks cover this two-terminal fixture and do not establish behavior
+for every timestamp, client, configuration or EWMH protocol.
+
 The scripted host test needs XCB headers and the XCB library. From the
 repository root, set `XCB_INCLUDE` and `XCB_LIB` to their directories,
 then run the test.
 
 ```sh
-clang -DAETHER_EWMH_GEOMETRY -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+clang -DAETHER_EWMH_GEOMETRY -DAETHER_EWMH_ACTIVATION \
+  -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
   userland/experiments/x11/terminal-ewmh-test.c \
   -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-ewmh-test
 /tmp/aether-terminal-ewmh-test

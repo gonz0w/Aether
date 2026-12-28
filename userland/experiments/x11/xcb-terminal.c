@@ -79,7 +79,9 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     rect[0] = (xcb_rectangle_t){terminal.x * 6 + 2, terminal.y * 9 + 9, 5, 1};
     rectangles(c, w, gc, 0xd9bf73, rect, 1);
 #ifdef AETHER_EWMH_DIAGNOSTIC
-#ifdef AETHER_EWMH_GEOMETRY
+#ifdef AETHER_EWMH_ACTIVATION
+    const unsigned swatches = 16;
+#elif defined(AETHER_EWMH_GEOMETRY)
     const unsigned swatches = 11;
 #else
     const unsigned swatches = 7;
@@ -201,6 +203,12 @@ int main(int argc, char **argv)
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY
                         diagnostic_bits |= ewmh_geometry(c, s->root, w);
+#endif
+#ifdef AETHER_EWMH_ACTIVATION
+                        if (event->response_type == XCB_KEY_PRESS &&
+                            e->event == w && e->root == s->root && e->same_screen)
+                            diagnostic_bits |= ewmh_activation(c, s->root, w,
+                                                               e->time);
 #endif
                         diagnostic_seen = 1;
                         redraw = 1;
