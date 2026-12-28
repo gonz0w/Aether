@@ -2864,10 +2864,10 @@ impl<K: AppControl> Runtime<K> {
             #[cfg(native_development_desktop)]
             let mut progress = if self.dual.active {
                 let changed = if self.dual.started {
-                    self.poll_dual()?
+                    self.poll_dual(#[cfg(native_desktop_restart)] work)?
                 } else {
                     match self.start_graphical_shells(work) {
-                        Ok(()) => self.poll_dual()?,
+                        Ok(()) => self.poll_dual(#[cfg(native_desktop_restart)] work)?,
                         Err(code) => {
                             // Retire both masters and wait for seat reclamation
                             // before settling a partially launched pair.

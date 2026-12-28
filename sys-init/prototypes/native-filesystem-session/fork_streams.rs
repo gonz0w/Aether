@@ -350,6 +350,27 @@ impl State {
         self.factory_held[who] = false;
         Ok(())
     }
+    /// The successor greeting uses the same creation counters as the cores.
+    #[cfg(native_desktop_restart)]
+    pub fn desktop_history(&self) -> [u8; PIPE_COUNT] {
+        core::array::from_fn(|i| self.pipes[i].generations() as u8)
+    }
+    /// Confirm old manager/module termination first. Restore only the
+    /// replacement manager's original console and factory, preserving limits.
+    #[cfg(all(native_desktop_restart, native_package_hash))]
+    pub fn renew_desktop_parent(&mut self) -> Result<(), i32> {
+        if self.peers[0] != Some(0) || self.peers[1..].iter().any(Option::is_some)
+            || self.ready != [false; PEER_COUNT]
+            || self.console_held != [[false; 3]; PEER_COUNT]
+            || self.factory_held != [false; PEER_COUNT]
+        { return Err(-16); }
+        let held = Self::validate_console(&self.console)?;
+        self.change_pipes(|pipe| pipe.renew_desktop_parent())?;
+        self.ready[0] = true;
+        self.console_held[0] = held;
+        self.factory_held[0] = true;
+        Ok(())
+    }
     /// Only a confirmed sealed callback Shell commit may restore this right.
     #[cfg(native_package_import)]
     pub fn restore_factory(&mut self, caller: Caller) -> Result<(), i32> {
@@ -654,4 +675,38 @@ fn workstation_exhaustion_preserves_serial_recovery() {
     };
     assert_eq!(word(&next, 0), 0);
     assert_ne!(word(&first, 8), word(&next, 8));
+}
+
+#[test]
+#[cfg(all(native_desktop_restart, native_package_hash))]
+fn desktop_renewal_requires_reclaim_and_preserves_pipe_history() {
+    use abi29_dispatch_core::startup::Identity;
+    let mut state = State::new([None; 3], core::array::from_fn(|_| SessionPipe::new())).unwrap();
+    assert_eq!(state.renew_desktop_parent(), Err(-16));
+    let plan = Plan {
+        identity: Identity::admitted(1, 1, 0xb0000102).unwrap(), shell: 1,
+        parent: 7, generation: 1, bindings: [fd_startup::Binding::default(); 16],
+        sources: [Source::default(); SOURCE_COUNT], history: [0; PIPE_COUNT],
+    };
+    state.stage_child(10, &plan).unwrap();
+    state.child_ready(10).unwrap();
+    let mut create = [0; 32];
+    put(&mut create, 0, 82);
+    put(&mut create, 4, pipe::FACTORY);
+    put(&mut create, 8, 1);
+    let Outcome::Reply(first) = state.request(Caller::Parent, &create, |_, _| unreachable!())
+        else { panic!() };
+    assert_eq!(word(&first, 4), 1);
+    state.confirmed_terminal(Caller::Parent).unwrap();
+    assert_eq!(state.renew_desktop_parent(), Err(-16));
+    state.confirmed_terminal(Caller::Participant { slot: 1, generation: 1 }).unwrap();
+    assert_eq!(state.renew_desktop_parent(), Err(-16));
+    state.release_reclaimed(10).unwrap();
+    state.renew_desktop_parent().unwrap();
+    assert_eq!(state.desktop_history(), [1, 0]);
+    let Outcome::Reply(next) = state.request(Caller::Parent, &create, |_, _| unreachable!())
+        else { panic!() };
+    assert_eq!(word(&next, 4), 2);
+    assert_ne!(word(&first, 8), word(&next, 8));
+    assert_eq!(state.caller(Caller::Participant { slot: 1, generation: 1 }), Err(-13));
 }

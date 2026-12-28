@@ -31,6 +31,20 @@ class PersonalSlate(unittest.TestCase):
             self.assertNotEqual(stock['files'].pop(key), probe['files'].pop(key))
         self.assertEqual(stock, probe)
 
+    def test_restart_is_separate_and_changes_only_the_manager_pair(self):
+        root = Path(__file__).resolve().parents[1]
+        fixtures = root / 'pkg-mgr/fixtures/desktop-development'
+        owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+        data = (fixtures / 'installed-visible-pinned-restart.json').read_bytes()
+        restart = json.loads(data)
+        pins = (restart['manifest_sha256'], hashlib.sha256(data).hexdigest())
+        self.assertEqual(pins, owner['RESTART_PINS'])
+        self.assertNotIn(pins, owner['PERSONAL_SLATE_PINS'])
+        previous = json.loads((fixtures / 'installed-visible-xcb-activation.json').read_bytes())
+        for name in ('installed/fvwm3', 'installed/FvwmMFL'):
+            self.assertNotEqual(restart['files'].pop(name), previous['files'].pop(name))
+        self.assertEqual(restart, previous)
+
     def test_only_reviewed_offline_pairs_select_personal_rules(self):
         root = Path(__file__).resolve().parents[1]
         owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))

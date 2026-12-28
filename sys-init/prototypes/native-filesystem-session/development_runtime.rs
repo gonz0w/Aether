@@ -174,7 +174,7 @@ impl<K: AppControl> Runtime<K> {
     // holds the peer request until the synchronous workspace copy returns.
     #[cfg(fs_visible_roles)]
     #[inline(never)]
-    fn relay_visible(&mut self, mut result: Status, work: &mut [u8; 4096]) -> Result<Status, i64> {
+    pub(super) fn relay_visible(&mut self, mut result: Status, work: &mut [u8; 4096]) -> Result<Status, i64> {
         while result.0 == 4 {
             let read = self.files(|files| files.visible_read(result.1, result.2, work));
             let count = match read {
@@ -188,6 +188,13 @@ impl<K: AppControl> Runtime<K> {
             work.fill(0);
             result = next?;
             if count == 0 {
+                // During a live reservation the peer can refuse the image
+                // and resume the outstanding PTY packet, or return failure
+                // after containment. Let poll_dual validate that result.
+                #[cfg(native_desktop_restart)]
+                if self.dual.active && matches!(result.0, 1 | 3) {
+                    return Ok(result);
+                }
                 return Err(-5);
             }
         }

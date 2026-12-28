@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // Keep native_c's transitive imports inside the kernel module.
-test "native teardown, native lifecycle, native pool, native fault, native fork and native router imports" {
+test "native teardown, native lifecycle, native pool, native fault, native fork, native restart and native router imports" {
     _ = @import("arch/x86_64/native_c.zig");
 }
 
