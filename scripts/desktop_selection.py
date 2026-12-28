@@ -17,13 +17,22 @@ NETWORK_SLATE_R1 = (
     NETWORK_SLATE[0],
     '595d2fd5fe023cefbbe9f379112c59cdd4c01695e86e8496db985d05aec95cb4',
 )
+PLANNED_OFFLINE = (
+    '7df74bde303863772dde119e5cc30d898bfd4cad7225afcda7bbef71e2f02aab',
+    '8a5bf3e37fc7cfd5dea3e34c0168584ce8d6aab73b90690194c58d35a65a4145',
+)
+PLANNED_NETWORK = (
+    'e0312d6da07924b3e31150c49b9067bc441a20fec644fd66a085b1ae9f15dc45',
+    '6a6768bcacab0e83f35bd20a9f0a6ff547aca64bf5cf6cc526f0fa90e5e189c3',
+)
 
 
 def network_slate(package_pins, desktop_network):
     pins = tuple(package_pins or ())
-    if not any(pin in NETWORK_SLATE or pin in NETWORK_SLATE_R1 for pin in pins):
+    choices = (NETWORK_SLATE, NETWORK_SLATE_R1, PLANNED_NETWORK)
+    if not any(pin in choice for pin in pins for choice in choices):
         return False
-    if pins not in (NETWORK_SLATE, NETWORK_SLATE_R1) or not desktop_network:
+    if pins not in choices or not desktop_network:
         raise ValueError('personal Slate network selection requires matching pins and networking')
     return True
 
@@ -31,8 +40,8 @@ def network_slate(package_pins, desktop_network):
 def offline_slate(package_pins, desktop_network):
     # The shared Origins manifest alone does not select an interactive pair.
     pins = tuple(package_pins or ())
-    choices = (OFFLINE_SLATE_R1, OFFLINE_SLATE_DEFAULTS)
-    if not any(receipt in pins for _, receipt in choices):
+    choices = (OFFLINE_SLATE_R1, OFFLINE_SLATE_DEFAULTS, PLANNED_OFFLINE)
+    if PLANNED_OFFLINE[0] not in pins and not any(receipt in pins for _, receipt in choices):
         return False
     if pins not in choices or desktop_network:
         raise ValueError('interactive R1 Slate requires matching offline pins')
