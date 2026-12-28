@@ -3,7 +3,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod ampere;
+mod boot;
 mod modes;
+mod window;
 pub use modes::NvkmsModeTiming;
 
 // The two dependencies of the unchanged MIT-licensed excerpts in modes.rs.
@@ -60,7 +63,7 @@ mod tests {
         edid[127] = edid[..127].iter().fold(0u8, |sum, b| sum.wrapping_sub(*b));
     }
 
-    fn monitor() -> [u8; 128] {
+    pub(super) fn monitor() -> [u8; 128] {
         let mut base = [0; 128];
         base[..8].copy_from_slice(&[0, 255, 255, 255, 255, 255, 255, 0]);
         base[18..21].copy_from_slice(&[1, 4, 0x80]);

@@ -17,7 +17,7 @@ BSD notice. The executable must match the existing installed-visible.json
 pin. This covers the standard visible fixture only. The interactive Slate
 profile has its own build and receipt. Omitted options ignore ambient USE.
 
-**+nvdriver builds a Rust library only.** The output contains
+**+nvdriver builds an offline Rust display library only.** The output contains
 libnvdriver_modes.rlib, LICENSE and LICENSE.nvdriver. There is no service
 ELF in this directory. Do not pass this selection to desktop staging.
 No option changes boot settings, activates services, installs packages,
@@ -64,12 +64,50 @@ outside the excerpts. Recheck the little-endian read and EINVAL adapter,
 upstream license, exact source hashes in build.py and both build products.
 No Linux kernel module, NVIDIA binary or proprietary user library is included.
 
+## Offline RTX 3060 frame
+
+[The staging check](https://github.com/gonz0w/Aether/issues/610) uses
+[Snapshot::stage](../../../user/display/nvdriver/ampere.rs). Supply a copy of
+the first 64 PCI configuration bytes, the two PMC boot words, total physical
+VRAM bytes and the window class. Do not infer capacity from available memory
+or a BAR size. The inputs are observations for comparison only. Nothing in
+the library reads the device or authorizes any device operation.
+
+For NVIDIA VGA function type 0, compare the [desktop PCI IDs](https://download.nvidia.com/XFree86/Linux-x86_64/580.95.05/README/supportedchips.html)
+with the [PCI device list](https://github.com/pciutils/pciids/blob/2005988e3594662d73650891bc671209b7798558/pci.ids)
+and [chip table](https://github.com/torvalds/linux/blob/v6.17/drivers/gpu/drm/nouveau/nvkm/engine/device/base.c).
+Require the separately supplied 12 GiB and both decoded chip IDs to agree.
+
+| Device ID | Chip | Expected ID |
+| --- | --- | --- |
+| 2487 | GA104 | 174 |
+| 2503, 2504, 2544 | GA106 | 176 |
+
+All table values except chip names are hexadecimal. Reject 24c7 (8 GB),
+mobile and Ti IDs. The actual board, connector and firmware are unverified.
+Only evaluate a supplied [C67E window](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.95.05/src/common/sdk/nvidia/inc/class/clc67e.h).
+Check the 13-bit pitch in 64-byte units without truncation. Compare XR24
+format 0xe6 and the packed dimensions. Stage a stable copy of the existing
+320x240 desktop frame in ordinary memory at 4x integer scale with centered
+borders. The returned values have no address or command stream. Do not pass
+a live mapping to this function.
+
+Use the same upstream revision and MIT notice as modes.rs. To reproduce
+[boot.rs](../../../user/display/nvdriver/boot.rs) take lines 9–50 of
+[chip_arch.rs](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/chip_arch.rs)
+and append the closing brace of the impl on its own line. For
+[window.rs](../../../user/display/nvdriver/window.rs) join lines 897–934
+and 953–962 of [nvdisp_pushbuf.rs](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/nvdisp_pushbuf.rs)
+with one blank line. Both files end in LF.
+
 ## Checks
 
 Run the recipe tests from pkg-mgr. Run the monitor tests from the system root
 with a fresh temporary output. The tests cover off/default identity, an
 explicit library build, tamper and argument refusals, known timings, bad
 checksums, truncated inputs, sync order, unsupported timings and surface bounds.
+The frame checks compare all visible pixels, padding and guards, and verify
+that rejected inputs leave the entire destination unchanged.
 
 ```sh
 python3 -B tests/display_recipe_test.py
