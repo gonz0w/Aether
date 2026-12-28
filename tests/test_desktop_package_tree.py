@@ -23,15 +23,24 @@ class PersonalSlate(unittest.TestCase):
             self.assertNotEqual(original, probe['files'].pop(key))
             self.assertEqual(stock, probe)
 
+    def test_activation_uses_the_defaults_pair_and_diagnostic_terminal(self):
+        fixtures = Path(__file__).resolve().parents[1] / 'pkg-mgr/fixtures/desktop-development'
+        stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
+        probe = json.loads((fixtures / 'installed-visible-xcb-activation.json').read_bytes())
+        for key in ('installed/fvwm3', 'installed/FvwmMFL', 'installed/aether-terminal'):
+            self.assertNotEqual(stock['files'].pop(key), probe['files'].pop(key))
+        self.assertEqual(stock, probe)
+
     def test_only_reviewed_offline_pairs_select_personal_rules(self):
         root = Path(__file__).resolve().parents[1]
         owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
         pairs = set()
-        for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry'):
+        for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry',
+                       'xcb-activation'):
             data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
             pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
-        self.assertEqual(len(pairs), 4)
+        self.assertEqual(len(pairs), 5)
         self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 
