@@ -100,6 +100,33 @@ and append the closing brace of the impl on its own line. For
 and 953–962 of [nvdisp_pushbuf.rs](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/nvdisp_pushbuf.rs)
 with one blank line. Both files end in LF.
 
+## GA10x firmware inventory
+
+[The offline reader](../../../user/display/nvdriver/gsp.rs) takes supplied
+bytes only. It reports the sizes of .fwimage and .fwsignature_ga10x for
+the explicit 580.178.04 profile. Require a bounded ELF64 little-endian
+section table, three unique nonempty PROGBITS sections, no overlap between
+those sections or with the ELF header, section table or names, and at most
+128 bytes of .fwversion with only optional trailing zeros after the release.
+Unknown sections are outside the inventory. No authentication, installation,
+firmware loading or GPU operation follows this check. Tests use synthetic
+metadata and zero payloads. Real firmware compatibility remains unverified.
+
+Reproduce [gsp_elf.rs](../../../user/display/nvdriver/gsp_elf.rs) from
+[the pinned upstream reader](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/gsp_image.rs)
+by concatenating line 9, lines 391–407 and 410–516 in order with their
+line endings. Append the closing impl brace and LF. Retain the same MIT
+notice. The Aether wrapper keeps stricter selection rules separate.
+
+The default upstream path names nvidia/580.178.04/gsp_ga10x.bin. Its
+[boot helpers](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/gsp_ucode.rs)
+use the GA102 family RISC-V bootloader and SEC2 load/unload images.
+[Board-specific FWSEC](https://github.com/nvdriver/nvdriver/blob/383db52dbce973d5ac275fbdbfae0114d01b38b0/src/nvidia/src/gpu/ga10x_gsp.rs)
+comes from the VBIOS. Those are separate inputs. Do not infer their
+availability from the ELF or apply the Rust license to the GSP package.
+Record exact provenance, applicable notices and redistribution terms,
+board identity, isolated DMA and reset evidence before any live experiment.
+
 ## Checks
 
 Run the recipe tests from pkg-mgr. Run the monitor tests from the system root

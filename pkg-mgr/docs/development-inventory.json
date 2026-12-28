@@ -48,7 +48,7 @@
       "sources": ["recipes/aether-display/build.py", "tests/display_recipe_test.py"],
       "references": ["recipes/aether-display/README.md"],
       "tests": ["tests/display_recipe_test.py"],
-      "oracle": "Match the installed visible framebuffer pin and keep optional RTX 3060 chip and frame checks in a library only.",
+      "oracle": "Match the installed visible framebuffer pin and keep optional RTX 3060 chip, frame and firmware inventory checks in a library only.",
       "gap": "No device access, installation, service activation or physical scanout."
     },
     {

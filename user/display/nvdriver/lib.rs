@@ -5,14 +5,24 @@
 
 pub mod ampere;
 mod boot;
+mod gsp;
+pub use gsp::{FirmwareSizes, inspect_ga10x};
 mod modes;
 mod window;
 pub use modes::NvkmsModeTiming;
 
-// The two dependencies of the unchanged MIT-licensed excerpts in modes.rs.
+// Helpers used by the unchanged MIT-licensed monitor and firmware excerpts.
 const EINVAL: i32 = -22;
 mod le {
     pub mod idx {
+        pub fn u32(bytes: &[u8], start: usize) -> u32 {
+            u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap())
+        }
+
+        pub fn u64(bytes: &[u8], start: usize) -> u64 {
+            u64::from_le_bytes(bytes[start..start + 8].try_into().unwrap())
+        }
+
         pub fn u16(bytes: &[u8], start: usize) -> u16 {
             u16::from_le_bytes([bytes[start], bytes[start + 1]])
         }
