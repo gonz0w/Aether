@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`1887c4fbf3d75056ac2a946beb03ed214380e6f44728814641e3c0f056e22229`.
+`b45d66aff95173a019c9afce2c3851f87959671836c6b745a6e2eea9356bbb30`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1638,21 +1638,22 @@ yield itself can affect timing. It never extends the handoff deadline.
 | Steps | Milestones |
 | --- | --- |
 | 1–2 | Record validated, then window state load returned |
-| 3–4 | Enter defaults, reach the ConfigFvwmDefaults Read command |
-| 5–6 | Enter the opened stream, return from expose handling |
-| 7–10 | Path, functions, styles and bindings at lines 11, 23, 51 and 65 |
-| 11–13 | Menu keys, navigation and cursor motion at lines 90, 111 and 130 |
-| 14–16 | Next, Tab and mouse bindings at lines 151, 171 and 211 |
-| 17–18 | Finish stream processing, return from defaults |
+| 3–4 | Return from defaults, reach startup configuration |
+| 5–6 | Before the last argv command, after the argv command loop |
+| 7–8 | Configuration finished, enter the event loop |
+| 9–10 | Enter recapture, obtain the root window tree |
+| 11–12 | Before unmapping the first eligible window and after its map handler |
+| 13–14 | Same boundaries for the second eligible window |
+| 15–16 | Capture order verified, reach startup functions |
+| 17–18 | Enter and return from global restore |
 | 19–20 | Before confirmation and after its successful reply |
 
-Use this map only with the receipt above. Steps 7–16 mark the physical
-start of a parsed command before dispatch in the top-level defaults
-stream. No text is emitted. Later reads cannot repeat earlier steps.
-Step 17 follows line buffer cleanup even on a stream error. It precedes
-file close, read context cleanup and menu binding finalization. The last
-step follows the supervisor's acceptance of the manager request and can
-appear after the supervisor outcome.
+Use this map only with the receipt above. The final argv command reads
+Slate decorations. Step 7 follows the personal configuration attempt
+and precedes the F9 binding. Command and function returns do not prove
+success. Windows are numbered in tree scan order, independently of
+opening order. Only step 15 checks the captured pair against the record.
+The final step can appear after the supervisor outcome.
 
 Only the pinned replacement tests a literal menu key shortcut in
 the top-level embedded defaults. Line 90 retains both pointer queries
