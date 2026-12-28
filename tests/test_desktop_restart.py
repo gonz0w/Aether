@@ -55,6 +55,7 @@ class RestartEvidence(unittest.TestCase):
         self.assertTrue(xid_row_ready(pixel, False))
         check_xids(read_xids(pixel, False))
         self.assertFalse(xid_row_ready(lambda x, y: bytes(3), True))
+        self.assertFalse(xid_row_ready(lambda x, y: None, True))
         self.assertFalse(xid_row_ready(
             lambda x, y: bytes(3) if (x, y) == (59, 185) else pixel(x, y), True))
         cells[-1] = '020102'

@@ -71,5 +71,5 @@ def xid_row_ready(pixel, after):
     pending = (bytes.fromhex('211e19'), bytes(3))
     y = 174 + 8 * after
     counts = pixel(56, y)
-    return counts not in pending and all(
+    return counts is not None and counts not in pending and all(
         pixel(56 + dx, y + dy) == counts for dx in range(4) for dy in range(4))
