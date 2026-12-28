@@ -61,3 +61,15 @@ def check_xids(row, previous=None):
             or row['published'] != mapped or row['stack'] != mapped[::-1]
             or (previous is not None and row != previous)):
         raise ValueError(f'inconsistent client order {row}')
+
+
+def xid_row_ready(pixel, after):
+    """Wait for the last drawn cell, then validate the full row separately."""
+    # The phase strip precedes the numeric rectangles. During the first
+    # paint the final cell can still be client background. The unused
+    # second row is explicitly black until the second observation.
+    pending = (bytes.fromhex('211e19'), bytes(3))
+    y = 174 + 8 * after
+    counts = pixel(56, y)
+    return counts not in pending and all(
+        pixel(56 + dx, y + dy) == counts for dx in range(4) for dy in range(4))

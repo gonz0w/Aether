@@ -2,7 +2,7 @@
 """Controls for the single installed, same-session manager replacement."""
 import unittest
 
-from desktop_vm.restart import check_lifecycle, check_strip, check_xids, read_xids
+from desktop_vm.restart import check_lifecycle, check_strip, check_xids, read_xids, xid_row_ready
 
 
 class RestartEvidence(unittest.TestCase):
@@ -40,6 +40,27 @@ class RestartEvidence(unittest.TestCase):
         cells[1] = bytes([1, 2, 1])
         with self.assertRaises(ValueError):
             read_xids(sample, True)
+
+    def test_strip_can_precede_xid_paint(self):
+        check_strip([True] * 8 + [False] * 8, False)
+        # Retained F8 frame b91f7b01. The first ten cells are complete.
+        cells = ['018000', '000000', '010000', '000000'] * 2
+        cells += ['010000', '000000'] + ['211e19'] * 3
+
+        def pixel(x, y):
+            return bytes.fromhex(cells[(x - 8) // 4])
+
+        self.assertFalse(xid_row_ready(pixel, False))
+        cells[-3:] = ['018000', '000000', '020202']
+        self.assertTrue(xid_row_ready(pixel, False))
+        check_xids(read_xids(pixel, False))
+        self.assertFalse(xid_row_ready(lambda x, y: bytes(3), True))
+        self.assertFalse(xid_row_ready(
+            lambda x, y: bytes(3) if (x, y) == (59, 185) else pixel(x, y), True))
+        cells[-1] = '020102'
+        self.assertTrue(xid_row_ready(pixel, True))
+        with self.assertRaises(ValueError):
+            check_xids(read_xids(pixel, True))
 
     def test_module_renewal_and_quit(self):
         check_lifecycle(self.admissions, self.exits, self.clean)

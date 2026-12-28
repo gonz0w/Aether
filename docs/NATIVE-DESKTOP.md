@@ -1604,6 +1604,9 @@ Require purple, eight green, eight red and amber. Check the B,A stack
 against the root frame tree, both live XIDs, the supporting window,
 active window and input focus. F8 subscribes to the original supporting
 window's destruction. The probe does not initiate a focus change.
+Within the existing frame wait, require `xid_row_ready` for the current
+phase before accepting a passing strip. The last count cell can still
+be unpainted when the strip is already visible. Send F8 only once per phase.
 Decode the six XIDs (map, published list and stack) and three counts
 from client rows 142 and 150 with `desktop_vm.restart.read_xids`.
 Require two clients, publication in map order and reverse stacking
