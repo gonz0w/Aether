@@ -463,6 +463,7 @@ const desktop_restart_option = @hasDecl(@import("build_options"), "native_deskto
 const restart_router_test = router_test and @hasDecl(@import("build_options"), "native_desktop_restart_test") and @import("build_options").native_desktop_restart_test;
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
+var restart_stat_traces: u8 = 0;
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -2462,7 +2463,15 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     switch (frame.rax) {
-        0x10000 + 5 => result(s, if (desktop_profile) desktopConsoleStat(active, frame.rdi, frame.rsi) else -38),
+        0x10000 + 5 => {
+            const rc = if (desktop_profile) desktopConsoleStat(active, frame.rdi, frame.rsi) else -38;
+            if (desktop_restart and !router_test and active == 1 and manager_restart_pin.used and restart_stat_traces < 3) {
+                restart_stat_traces += 1;
+                var note: [88]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&note, "NATIVE Restart fstat fd={d} result={d}\n", .{ frame.rdi, rc }) catch unreachable);
+            }
+            result(s, rc);
+        },
         0x10000 + 14 => {
             if (!connections_profile or !@import("build_options").native_runner_local) {
                 result(s, -38);
@@ -2576,7 +2585,13 @@ pub fn exception(frame: *const Frame) *const Frame {
 fn desktopConsoleStat(slot: usize, fd: u64, address: usize) i64 {
     if (slot != 1) return -38;
     const s = &states[slot];
-    if (!s.admitted or s.terminal or !s.ready or s.generation != visible_epoch or s.image_commit.sequence != 0) return -38;
+    if (!s.admitted or s.terminal or !s.ready or s.generation != visible_epoch) return -38;
+    // Publication clears pending but keeps the freeze receipt. Only the
+    // pinned replacement may use its fresh pair with a nonzero receipt.
+    if (s.image_commit.sequence != 0 and
+        (!desktop_restart or !manager_restart_pin.valid or !manager_restart_pin.used or
+            visible_epoch != 1 or s.image_commit.pending or s.frozen or
+            s.image_commit.sequence != s.freeze_sequence)) return -38;
     const reader = ownedChannel(slot, s.channel_cap) orelse return -38;
     const writer = ownedChannel(slot, s.channel_reply_cap) orelse return -38;
     if (reader == writer or reader.lookup(slot, s.channel_cap) != 0 or writer.lookup(slot, s.channel_reply_cap) != 1 or
@@ -8572,4 +8587,49 @@ test "native restart actual manager replacement preserves PID and rotates channe
     try std.testing.expectEqual(@as(i64, @intCast(request.r10)), RouterHost.call(receipt));
     try std.testing.expectEqual(0, states[active].execution.frame.r8);
     try std.testing.expectEqual(-13, RouterHost.call(request));
+}
+
+test "native restart published manager can stat only its untouched console streams" {
+    if (!restart_router_test) return error.SkipZigTest;
+    const request = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    try std.testing.expectEqual(0, RouterHost.call(request));
+    const manager = &states[1];
+    const reader = ownedChannel(1, manager.channel_cap).?;
+    const writer = ownedChannel(1, manager.channel_reply_cap).?;
+    const out = 0x08001000;
+    manager.ready = true;
+    reader.read_started = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x23009, .rdi = 0xa001, .rsi = handle(1), .rdx = request.r10 }));
+    for (0..3) |fd| {
+        try std.testing.expectEqual(0, desktopConsoleStat(1, fd, out));
+        var stat: [144]u8 = undefined;
+        try std.testing.expect(readUserBytes(manager, out, &stat));
+        try std.testing.expectEqual(0o020600, std.mem.readInt(u32, stat[24..28], .little));
+    }
+    try std.testing.expectEqual(-9, desktopConsoleStat(1, 3, out));
+    try std.testing.expectEqual(-14, desktopConsoleStat(1, 0, 0));
+    try std.testing.expectEqual(-38, desktopConsoleStat(2, 0, out));
+    manager.freeze_sequence += 1;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.freeze_sequence -= 1;
+    manager.ready = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.ready = true;
+    const endpoint = manager.channel_cap;
+    manager.channel_cap = manager.channel_reply_cap;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.channel_cap = endpoint;
+    manager_restart_pin.used = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager_restart_pin.used = true;
+    reader.read_started = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    reader.read_started = true;
+    reader.stream.count = 1;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    reader.stream.count = 0;
+    writer.write_started = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
 }

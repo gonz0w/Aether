@@ -1579,7 +1579,21 @@ final frame and freezes. Only the supervisor may submit 0x23010 with
 the manager handle, sealed grant, freeze sequence, original 512 launch
 bytes and two fresh endpoints. The kernel checks the original image and
 arguments together. Require the exact receipt before and after publication.
-The replacement retains its PID. Its module receives generation 2 while
+The replacement retains its PID and nonzero freeze receipt. Only the
+published pinned replacement in epoch 1 can use that receipt for the
+same three console metadata queries as the initial manager. Both live
+endpoints, readiness, a consumed greeting and no prior outgoing request
+are still required. The diagnostic reports at most three replacement
+`fstat` descriptor numbers and results on serial. Require 0, 1 and 2
+in order with result 0. Check the host router with
+
+```sh
+zig test -O ReleaseSafe -j1 --dep build_options \
+  -Mroot=kernel/native_teardown_tests.zig \
+  -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
+```
+
+The module receives generation 2 while
 the desktop stays in epoch 1. The owner continues serving X and both
 terminal connections, retires only old manager and module sockets and
 clears the private record after the successor confirms loading. Normal
