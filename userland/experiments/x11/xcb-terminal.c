@@ -8,6 +8,10 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <xcb/xcb.h>
+#ifdef AETHER_EWMH_DIAGNOSTIC
+#include "terminal-ewmh.h"
+static unsigned diagnostic_seen, diagnostic_bits;
+#endif
 
 static struct terminal terminal;
 int aether_runtime_init(void);
@@ -74,6 +78,15 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     rectangles(c, w, gc, 0xe5dfd3, rect, n);
     rect[0] = (xcb_rectangle_t){terminal.x * 6 + 2, terminal.y * 9 + 9, 5, 1};
     rectangles(c, w, gc, 0xd9bf73, rect, 1);
+#ifdef AETHER_EWMH_DIAGNOSTIC
+    if (diagnostic_seen)
+        for (unsigned i = 0; i < 7; ++i) {
+            rect[0] = (xcb_rectangle_t){4 + 10 * i, 130, 8, 8};
+            uint32_t color = i == 0 ? 0x9546ef :
+                diagnostic_bits & (1u << (i - 1)) ? 0x36ce71 : 0xe03576;
+            rectangles(c, w, gc, color, rect, 1);
+        }
+#endif
 }
 static xcb_atom_t atom(xcb_connection_t *c, const char *name)
 {
@@ -177,6 +190,17 @@ int main(int argc, char **argv)
                 }
             } else if (type == XCB_KEY_PRESS && ready) {
                 xcb_key_press_event_t *e = (void *)event;
+#ifdef AETHER_EWMH_DIAGNOSTIC
+                if (e->detail == 74 && !e->state) {
+                    if (!diagnostic_seen) {
+                        diagnostic_bits = ewmh_snapshot(c, s->root, w);
+                        diagnostic_seen = 1;
+                        redraw = 1;
+                    }
+                    free(event);
+                    continue;
+                }
+#endif
                 unsigned geometry[2];
                 switch (window_action(&terminal, e->detail, e->state, geometry)) {
                 case CLOSE_WINDOW:

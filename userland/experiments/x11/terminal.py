@@ -12,7 +12,7 @@ HERE = Path(__file__).resolve().parent
 recipe = server.recipe
 
 
-def build(sdk, descriptor, output):
+def build(sdk, descriptor, output, *, ewmh_diagnostic=False):
     tools = recipe.sdk_tools(sdk)
     lib = sdk / 'stage/usr/lib'
     x11 = recipe.BUILD / 'x11'
@@ -30,6 +30,7 @@ def build(sdk, descriptor, output):
                         '-std=gnu11', '-D_GNU_SOURCE', '-Oz', '-ffunction-sections', '-fdata-sections',
                         '-fstack-protector-strong', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
                         '-nostdinc', '-isystem', sdk / 'stage/usr/include', '-I', x11 / 'include',
+                        *(['-DAETHER_EWMH_DIAGNOSTIC'] if ewmh_diagnostic else []),
                         '-c', HERE / 'xcb-terminal.c', '-o', obj], check=True, timeout=30)
         image = root / 'client'
         link_map = root / 'client.map'
@@ -53,5 +54,8 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('sdk', 'descriptor', 'output'):
         parser.add_argument('--' + name, type=Path, required=True)
+    parser.add_argument('--ewmh-diagnostic', action='store_true',
+                        help='observe installed EWMH properties on an F8 press')
     args = parser.parse_args()
-    build(args.sdk.resolve(strict=True), args.descriptor, args.output)
+    build(args.sdk.resolve(strict=True), args.descriptor, args.output,
+          ewmh_diagnostic=args.ewmh_diagnostic)
