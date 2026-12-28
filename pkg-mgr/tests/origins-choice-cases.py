@@ -105,6 +105,24 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(out['environment'], plan['selection']['environment'])
         return out
 
+    def test_x11_source_only(self):
+        for name, version, setting in [('desktop/xorg-server', '21.1.26', 'Xvfb'),
+                                       ('desktop/xtrans', '1.6.0', 'UNIXCONN')]:
+            directory = self.root / name / version
+            directory.mkdir(parents=True)
+            raw = (self.package / 'source.kv').read_bytes()
+            (directory / 'source.kv').write_bytes(raw)
+            base = dict(package=name, version=version, inputs={'source.kv': sha(raw)}, fixed=[setting])
+            pin = sha(encode(base))
+            selected = dict(base, options={}, environment={}, patches=[])
+            plan = dict(schema='origins-choices-v1', status='preview-only', profile='default',
+                        decisions={}, base_sha256=pin, selection=selected, modification='vanilla',
+                        source=self.source, selection_sha256=sha(encode(selected)))
+            self.check(plan, package=name, base=pin)
+            selected['options']['nvdriver'] = 'yes'
+            plan['selection_sha256'] = sha(encode(selected))
+            self.check(plan, 'CHOICE-MISMATCH', package=name, base=pin)
+
     def test_manuals_and_ordered_series(self):
         for args in ({}, dict(profile='lean'), dict(profile='lean', explicit='yes'),
                      dict(explicit='no'), dict(correction=True), dict(overlay=True)):

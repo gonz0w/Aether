@@ -1,0 +1,20 @@
+--- a/Xtranssock.c
++++ b/Xtranssock.c
+@@ -992,7 +992,7 @@
+ #else
+     mode = 0777;
+ #endif
+-    if (!abstract && trans_mkdir(UNIX_DIR, mode) == -1) {
++    if (!abstract && 0 == -1) {
+ 	prmsg (1, "SocketUNIXCreateListener: mkdir(%s) failed, errno = %d\n",
+ 	       UNIX_DIR, errno);
+ 	(void) umask (oldUmask);
+@@ -1105,7 +1105,7 @@
+ #else
+ 	mode = 0777;
+ #endif
+-        if (trans_mkdir(UNIX_DIR, mode) == -1) {
++        if (0 == -1) {
+             prmsg (1, "SocketUNIXResetListener: mkdir(%s) failed, errno = %d\n",
+ 	    UNIX_DIR, errno);
+ 	    (void) umask (oldUmask);

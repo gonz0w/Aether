@@ -83,33 +83,34 @@ class Installed(unittest.TestCase):
                 subprocess.run([work / 'test', *args], check=True, timeout=10)
 
     def test_abort_preserves_cleanup_and_distinguishes_failures(self):
-        # Exercise the actual installed entry hooks against a minimal log.c.
-        source = """
+        # Take the status and cleanup hooks directly from the patched upstream file.
+        inputs = HERE.parents[2] / '.deps/x11'
+        if not (inputs / 'xorg-server-21.1.26.tar.xz').exists():
+            self.skipTest('requires pinned X.Org archives')
+        with tempfile.TemporaryDirectory() as name:
+            work = Path(name)
+            server.sources(inputs, work)
+            server.apply_patches(work, True, True, False, False)
+            log = (work / 'xorg-server-21.1.26/os/log.c').read_text()
+            abort = log[log.index('static int aether_status'):log.index('#define AUDIT_PREFIX')]
+            fatal = log[log.index('void\nFatalError(const char *f, ...)'):]
+            source = """
 #include <assert.h>
 #include <stdlib.h>
 static int cleaned, result;
 static void finish(int status) { assert(cleaned); result = status; }
 #define exit finish
-void
-AbortServer(void)
-{
-    cleaned = 1;
-    exit(1);
-}
-void
-FatalError(const char *f, ...)
-{
-    AbortServer();
-}
-"""
-        with self.assertRaises(ValueError):
-            server.installed_log(source.replace('exit(1)', 'exit(2)'))
-        with tempfile.TemporaryDirectory() as name:
-            work = Path(name)
+#define CloseWellKnownConnections() ((void)0)
+#define OsCleanup(x) (cleaned = 1)
+#define AbortDevices() ((void)0)
+#define ddxGiveUp(x) ((void)0)
+#define CoreDump 0
+#define OsAbort() abort()
+""" + abort + fatal[:fatal.index('    va_list args;')] + "    AbortServer();\n}\n"
             (work / 'embedded-keymap.h').write_text('static unsigned char aether_keymap[1];')
             code = work / 'check.c'
             code.write_text('#define main server_entry\n#include "installed.c"\n#undef main\n' +
-                            server.installed_log(source) + """
+                            source + """
 long __real_sysconf(int name) { assert(name == _SC_PAGESIZE); return 4096; }
 int aether_runtime_init(void) { return 0; }
 static unsigned marks;

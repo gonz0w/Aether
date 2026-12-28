@@ -1,0 +1,106 @@
+--- a/dix/dispatch.c
++++ b/dix/dispatch.c
+@@ -473,6 +473,7 @@
+ void
+ Dispatch(void)
+ {
++    extern void aether_stage(unsigned); aether_stage(113);
+     int result;
+     ClientPtr client;
+     long start_tick;
+@@ -547,7 +548,7 @@
+                 else {
+                     result = XaceHookDispatch(client, client->majorOp);
+                     if (result == Success) {
+-                        currentClient = client;
++                        currentClient = client; extern void aether_request(unsigned, unsigned); aether_request(client->majorOp, client->req_len);
+                         result =
+                             (*client->requestVector[client->majorOp]) (client);
+                         currentClient = NULL;
+@@ -3708,7 +3709,7 @@
+ 
+     numScreens = screenInfo.numScreens;
+     lConnectionInfo = ConnectionInfo;
+-    lconnSetupPrefix = &connSetupPrefix;
++    lconnSetupPrefix = &connSetupPrefix; extern void aether_setup(unsigned); aether_setup(8 + 4 * lconnSetupPrefix->length);
+ 
+     /* We're about to start speaking X protocol back to the client by
+      * sending the connection setup info.  This means the authorization
+--- a/hw/vfb/InitOutput.c
++++ b/hw/vfb/InitOutput.c
+@@ -858,6 +858,7 @@
+ static Bool
+ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+ {
++    extern void aether_stage(unsigned); aether_stage(112);
+     vfbScreenInfoPtr pvfb = &vfbScreens[pScreen->myNum];
+     int dpix = monitorResolution, dpiy = monitorResolution;
+     int ret;
+@@ -955,6 +956,7 @@
+ void
+ InitOutput(ScreenInfo * screen_info, int argc, char **argv)
+ {
++    extern void aether_stage(unsigned); aether_stage(111);
+     int i;
+     int NumFormats = 0;
+ 
+--- a/os/connection.c
++++ b/os/connection.c
+@@ -683,7 +683,7 @@
+     if ((new_trans_conn = _XSERVTransAccept(trans_conn, &status)) == NULL)
+         return;
+ 
+-    newconn = _XSERVTransGetConnectionNumber(new_trans_conn);
++    newconn = _XSERVTransGetConnectionNumber(new_trans_conn); extern void aether_accept(void); aether_accept();
+ 
+     _XSERVTransSetOption(new_trans_conn, TRANS_NONBLOCKING, 1);
+ 
+--- a/os/io.c
++++ b/os/io.c
+@@ -369,7 +369,7 @@
+             YieldControlDeath();
+             return -1;
+         }
+-        oci->bufcnt += result;
++        oci->bufcnt += result; extern void aether_input(void); aether_input();
+         gotnow += result;
+         /* free up some space after huge requests */
+         if ((oci->size > BUFWATERMARK) &&
+@@ -891,7 +891,7 @@
+ 
+             errno = 0;
+         if (trans_conn && (len = _XSERVTransWritev(trans_conn, iov, i)) >= 0) {
+-            written += len;
++            written += len; extern void aether_written(unsigned); aether_written(len);
+             notWritten -= len;
+             todo = notWritten;
+         }
+--- a/os/log.c
++++ b/os/log.c
+@@ -864,6 +864,7 @@
+ AbortServer(void)
+     _X_NORETURN;
+ 
++static int aether_status = 1;
+ void
+ AbortServer(void)
+ {
+@@ -877,7 +878,7 @@
+     fflush(stderr);
+     if (CoreDump)
+         OsAbort();
+-    exit(1);
++    exit(aether_status);
+ }
+ 
+ #define AUDIT_PREFIX "AUDIT: %s: %ld: "
+@@ -982,6 +983,9 @@
+ void
+ FatalError(const char *f, ...)
+ {
++    extern int aether_fatal_status(const char *);
++    aether_status = aether_fatal_status(f);
++    extern void aether_stage(unsigned); aether_stage(120);
+     va_list args;
+     va_list args2;
+     static Bool beenhere = FALSE;

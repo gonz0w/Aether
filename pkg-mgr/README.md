@@ -1,5 +1,9 @@
 # pkg-mgr
 
+The [aether-display development recipe](recipes/aether-display/README.md)
+builds the boot framebuffer service by default. Its optional +nvdriver
+selection builds an offline monitor timing library.
+
 This component lives in the Aether system repository. Commands here run from
 this directory unless stated otherwise. Start with the pinned [Agent Temper
 method](../.agent-temper/METHOD.md), root [engineering policy](../PROJECT.md) and
