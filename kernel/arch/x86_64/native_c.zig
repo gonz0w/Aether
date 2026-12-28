@@ -464,6 +464,25 @@ const restart_router_test = router_test and @hasDecl(@import("build_options"), "
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
 var restart_stat_traces: u8 = 0;
+var restart_rows: u8 = 0;
+
+// One-shot supervisor diagnostic. Only bounded state labels, ticks and
+// status reach the serial stream, never the handoff buffer or handles.
+fn traceRestart(report: u64) void {
+    const tags = [_][]const u8{ "reserved", "published", "loaded", "module-exec", "greeting", "module-ready", "listener", "manager-ready", "done", "failed" };
+    const event = (report >> 20) & 15;
+    const deadline = report & 0xffff;
+    const phase = (report >> 16) & 15;
+    const slot = (report >> 24) & 255;
+    const code: i32 = @bitCast(@as(u32, @truncate(report >> 32)));
+    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 3000 or deadline >= 18000 or code > 0 or code < -4095) return;
+    restart_rows += 1;
+    var row: [144]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&row, "NATIVE handoff {s} tick={d} deadline={d} phase={d} slot={d} code={d}\n", .{
+        tags[event], total_ticks, deadline, phase, slot, code,
+    }) catch unreachable);
+}
+
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -2513,6 +2532,8 @@ pub fn exception(frame: *const Frame) *const Frame {
         0x1fffe => {
             if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
                 traceFocus(frame.rsi);
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5253)
+                traceRestart(frame.rsi);
             if (!s.on_child) s.yields = std.math.add(usize, s.yields, 1) catch @panic("native yield counter exhausted");
             result(s, 0);
             rotate();

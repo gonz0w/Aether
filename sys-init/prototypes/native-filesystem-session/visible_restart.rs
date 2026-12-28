@@ -5,7 +5,15 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 enum Phase { Live, Writing, Sealed, Draining, Reading, Loaded, Ready, Done }
+
+// Numeric tags for the private, supervisor-only yield trace.
+#[repr(u8)]
+pub(super) enum Event {
+    Reserved, Published, Loaded, ModuleExec, ModuleGreeting, ModuleReady,
+    Listener, ManagerReady, Done, Failed,
+}
 
 pub(super) struct Restart {
     phase: Phase,
@@ -19,6 +27,10 @@ pub(super) struct Restart {
     len: usize,
     at: usize,
     pub(super) deadline: u64,
+}
+
+fn handoff_deadline(now: u64) -> Option<u64> {
+    now.checked_add(3000).filter(|end| *end < 18_000)
 }
 
 impl Restart {
@@ -85,6 +97,15 @@ impl Restart {
 }
 
 impl<K: Control> Runtime<K> {
+    #[inline(never)]
+    pub(super) fn trace_restart(&mut self, event: Event, error: i64) -> Result<()> {
+        self.spend()?;
+        let report = self.restart.deadline | ((self.restart.phase as u64) << 16)
+            | ((event as u64) << 20) | (u64::from(self.polling) << 24)
+            | ((error as u64) << 32);
+        check(self.kernel.ctl(0x1fffe, 0x5253, report).0 == 0)
+    }
+
     fn continuing(&self) -> bool {
         [X_SERVER, SEAT, TERMINAL_A, TERMINAL_B].iter().all(|&i|
             self.peers[i].generation != 0 && !self.peers[i].done)
@@ -135,7 +156,7 @@ impl<K: Control> Runtime<K> {
             return Ok(false);
         }
         let now = self.observe()?.tick;
-        if now >= 16500 { return Ok(false); }
+        let Some(deadline) = handoff_deadline(now) else { return Ok(false); };
         let admission: Result<()> = (|| {
             self.restart.manager = Some(self.pair()?);
             self.restart.module = Some(self.pair()?);
@@ -146,8 +167,9 @@ impl<K: Control> Runtime<K> {
             self.release_reservation()?;
             return Ok(false);
         }
-        self.restart.deadline = now + 1500;
+        self.restart.deadline = deadline;
         self.restart.phase = Phase::Writing;
+        self.trace_restart(Event::Reserved, 0)?;
         Ok(true)
     }
 
@@ -169,16 +191,29 @@ impl<K: Control> Runtime<K> {
                 self.restart.phase = Phase::Draining;
                 Ok(None)
             }
-            _ => Ok(Some(self.restart.transfer(raw, tail)?)),
+            _ => {
+                let phase = self.restart.phase;
+                let out = self.restart.transfer(raw, tail)?;
+                if phase != self.restart.phase {
+                    match self.restart.phase {
+                        Phase::Loaded => self.trace_restart(Event::Loaded, 0)?,
+                        Phase::Ready => self.trace_restart(Event::ManagerReady, 0)?,
+                        _ => {}
+                    }
+                }
+                Ok(Some(out))
+            }
         }
     }
 
     #[inline(never)]
     pub(super) fn drive_restart(&mut self) -> Result<bool> {
         if !self.restart.pending() { return Ok(false); }
-        check(self.continuing() && self.observe()?.tick < self.restart.deadline)?;
+        check(self.continuing())?;
+        if self.observe()?.tick >= self.restart.deadline { return Err(-110); }
         if self.restart.phase == Phase::Ready && self.socket.committed
             && self.socket.listening(MODULE) && !self.peers[MODULE].done {
+            self.trace_restart(Event::Done, 0)?;
             self.restart.phase = Phase::Done;
             return Ok(true);
         }
@@ -209,6 +244,7 @@ impl<K: Control> Runtime<K> {
         check(self.kernel.desktop_image(0x2300f, image, &[], 0) == 0)?;
         self.trace[0] = XTrace::default();
         self.restart.phase = Phase::Reading;
+        self.trace_restart(Event::Published, 0)?;
         self.greet(MANAGER)?;
         Ok(true)
     }
@@ -280,9 +316,19 @@ mod tests {
         assert_eq!(state.phase, Phase::Writing);
     }
 
+    #[test]
+    fn bounded_handoff_keeps_the_session_limit() {
+        assert_eq!(handoff_deadline(3600), Some(6600));
+        assert_eq!(handoff_deadline(14999), Some(17999));
+        for tick in [15000, 18000, u64::MAX] {
+            assert_eq!(handoff_deadline(tick), None);
+        }
+    }
+
     #[derive(Clone, Default)]
     struct Trap {
         operations: std::vec::Vec<(u64, u64)>,
+        tick: u64,
         bad_receipt: bool,
         published: bool,
         startup: std::vec::Vec<u8>,
@@ -304,7 +350,8 @@ mod tests {
         fn ctl(&mut self, op: u64, handle: u64, arg: u64) -> owner_control::Status {
             self.operations.push((op, handle));
             match op {
-                0x2a000 => (0, 1, 1),
+                0x2a000 => (0, 1, self.tick),
+                0x1fffe if handle == 0x5253 => (0, 0, 0),
                 0x23004 => (23, 0, 0),
                 0x20001 if self.operations.contains(&(0x20002, handle)) => (-9, 0, 0),
                 0x20001 if self.operations.contains(&(0x20007, handle)) => (144, 0, 3),
@@ -377,7 +424,7 @@ mod tests {
             owner.socket.retire(MODULE);
             owner.restart.phase = Phase::Sealed;
             owner.restart.image = 42;
-            owner.restart.deadline = 1501;
+            owner.restart.deadline = handoff_deadline(1).unwrap();
             owner.restart.manager = Some([31, 32, 33, 34]);
             owner.restart.module = Some([35, 36, 37, 38]);
             let mut tail = [0; 3072];
@@ -400,6 +447,14 @@ mod tests {
                     assert_eq!(owner.peers[i].generation, 100 + i as u64 * 4);
                 }
                 assert_eq!(owner.restart.phase, Phase::Reading);
+                // Admission and manager readiness alone do not finish Restart.
+                owner.restart.phase = Phase::Ready;
+                owner.socket.exec();
+                owner.kernel.tick = 1501;
+                assert_eq!(owner.drive_restart(), Ok(false));
+                owner.kernel.tick = 3001;
+                assert_eq!(owner.drive_restart(), Err(-110));
+                assert_eq!(owner.restart.deadline, 3001);
             }
             assert_eq!(owner.kernel.operations.iter().filter(|e| e.0 == 0x23010).count(), 1);
         }

@@ -1593,8 +1593,24 @@ zig test -O ReleaseSafe -j1 --dep build_options \
   -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
 ```
 
-The module receives generation 2 while
-the desktop stays in epoch 1. The owner continues serving X and both
+The one-shot handoff has one absolute 3,000-tick deadline from
+reservation, including image staging. Refuse to start if that deadline
+would reach the 18,000-tick session limit. Progress cannot extend it.
+The independent 1,500-tick cleanup limit is unchanged.
+
+Only the pinned peer supervisor reports handoff events through its
+yield (selector 0x5253). Serial rows give the event, current tick,
+absolute deadline, phase, polling slot and status. Phases 0 through 7
+denote live, writing, sealed, draining, reading, loaded, ready and done.
+A failed dispatch reports the error before containment when budget
+remains. The kernel accepts at most 12 rows. No payloads are reported.
+
+The module receives generation 2 while the desktop stays in epoch 1.
+Require publication, record consumption, module exec, greeting and
+native readiness. Listener creation and the manager's readiness reply
+must both occur before completion. The latter confirms window capture.
+Application readiness cannot be inferred from image admission alone.
+The owner continues serving X and both
 terminal connections, retires only old manager and module sockets and
 clears the private record after the successor confirms loading. Normal
 Quit after renewal requires eight peer reclaims. Failed handoff uses the

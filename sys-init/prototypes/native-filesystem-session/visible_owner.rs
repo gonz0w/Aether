@@ -13,6 +13,8 @@ mod desktop_socket;
 #[cfg(native_desktop_restart)]
 mod visible_restart;
 #[cfg(native_desktop_restart)]
+use visible_restart::Event;
+#[cfg(native_desktop_restart)]
 mod visible_renew;
 #[cfg(any(test, native_interactive))]
 mod interactive_lifecycle;
@@ -746,8 +748,15 @@ impl<K: Control> Runtime<K> {
         check(k.desktop_image(0x2300f, image, &[], 0) == 0 && replaced.is_ok())?;
         self.peers[MODULE].generation = next;
         self.socket.exec();
+        #[cfg(native_desktop_restart)]
+        if self.restart.pending() { self.trace_restart(Event::ModuleExec, 0)?; }
         self.io(MODULE, &mut startup, true)?;
-        self.ready(MODULE)
+        #[cfg(native_desktop_restart)]
+        if self.restart.pending() { self.trace_restart(Event::ModuleGreeting, 0)?; }
+        self.ready(MODULE)?;
+        #[cfg(native_desktop_restart)]
+        if self.restart.pending() { self.trace_restart(Event::ModuleReady, 0)?; }
+        Ok(())
     }
     fn stream(&mut self, i: usize, raw: &[u8; 32], personal: Option<&[u8]>) -> Result<[u8; 32]> {
         // No output or request from the fixture may escape to the real peer.
@@ -797,6 +806,12 @@ impl<K: Control> Runtime<K> {
                 return Ok(status(ready));
             }
             let reply = self.socket.request(i, raw);
+            #[cfg(native_desktop_restart)]
+            if i == MODULE && self.restart.renewed && self.restart.pending()
+                && word(raw, 4) == 3 && word(&reply, 0) == 0 && self.socket.listening(MODULE)
+            {
+                self.trace_restart(Event::Listener, 0)?;
+            }
             if i == MODULE
                 && word(raw, 4) == 16
                 && word(&reply, 0) == 0
@@ -1131,7 +1146,10 @@ impl<K: Control> Runtime<K> {
                         Ok(true) => break,
                         Ok(false) => {}
                         #[cfg(native_desktop_restart)]
-                        Err(_) if self.restart.pending() => return self.fail_restart(),
+                        Err(code) if self.restart.pending() => {
+                            let _ = self.trace_restart(Event::Failed, code);
+                            return self.fail_restart();
+                        }
                         Err(code) => return Err(code),
                     }
                 }
