@@ -547,6 +547,21 @@ static void restart_reset(void)
     fault = OK;
     watch_failed = hidden = 0;
 }
+static uint32_t decode_xid(unsigned phase, unsigned index)
+{
+    uint32_t high = restart_color(phase, index * 2);
+    uint32_t low = restart_color(phase, index * 2 + 1);
+    unsigned channel = low & 255;
+    assert(low == channel * 0x010101u);
+    return (high << 8) | channel;
+}
+static void captured(unsigned phase)
+{
+    const uint32_t expected[] = {FIRST, SECOND, FIRST, SECOND, SECOND, FIRST};
+    for (unsigned i = 0; i < 6; ++i)
+        assert(decode_xid(phase, i) == expected[i]);
+    assert(restart_color(phase, 12) == 0x020202);
+}
 static void destroyed(void)
 {
     xcb_destroy_notify_event_t event = {
@@ -557,12 +572,20 @@ int main(void)
 {
     assert(restart_map(NULL, ROOT, FIRST) && request_step == 4);
     restart_reset();
+    assert(restart_color(0, 0) == 0 && restart_color(1, 0) == 0);
     assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
+    captured(0);
+    assert(restart_color(1, 0) == 0);
     destroyed();
     /* The successor deliberately reuses WM's numeric XID. Destruction is
      * still independently required and the new live self-reference checked. */
     assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 65535);
     assert(restart_observer.phase == 2);
+    captured(0);
+    captured(1);
+    restart_observer.captured[1][0] = 0xfedcba98;
+    assert(decode_xid(1, 0) == 0xfedcba98);
+    assert(decode_xid(0, 0) == FIRST);
     for (enum fault bad = SELF_LINK; bad <= NO_REPLY; ++bad) {
         restart_reset();
         assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) == 255);
@@ -578,6 +601,14 @@ int main(void)
     destroyed();
     destroyed();
     assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 65535);
+    restart_reset();
+    fault = DUPLICATE;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    assert(decode_xid(0, 0) == FIRST && decode_xid(0, 2) == SECOND);
+    restart_reset();
+    fault = TRUNCATED;
+    assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);
+    assert(restart_color(0, 12) == 0x020002);
     restart_reset();
     hidden = 1;
     assert(restart_snapshot(NULL, ROOT, FIRST, &restart_key) != 255);

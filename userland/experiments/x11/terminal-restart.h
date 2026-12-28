@@ -24,6 +24,8 @@ static int restart_map(xcb_connection_t *c, xcb_window_t root, xcb_window_t self
 
 struct restart_observer {
     uint32_t maps[2];
+    uint32_t captured[2][6];
+    unsigned counts[2][3];
     xcb_window_t support;
     unsigned phase, destroyed, baseline;
 };
@@ -64,13 +66,22 @@ static unsigned restart_snapshot(xcb_connection_t *c, xcb_window_t root,
     if (o->phase >= 2)
         return o->baseline;
     uint32_t maps[2] = {0}, clients[2] = {0}, stack[2] = {0}, support = 0;
-    int map_ok = ewmh_values(c, root, "_AETHER_RESTART_MAP_ORDER", XCB_ATOM_WINDOW,
-                             maps, 2) == 2 && restart_pair(maps) && maps[0] == self;
-    int list_ok = ewmh_values(c, root, "_NET_CLIENT_LIST", XCB_ATOM_WINDOW,
-                              clients, 2) == 2 && restart_equal(clients, maps);
-    int stack_ok = ewmh_values(c, root, "_NET_CLIENT_LIST_STACKING", XCB_ATOM_WINDOW,
-                               stack, 2) == 2 && stack[0] == maps[1] &&
+    unsigned map_count = ewmh_values(c, root, "_AETHER_RESTART_MAP_ORDER",
+                                      XCB_ATOM_WINDOW, maps, 2);
+    int map_ok = map_count == 2 && restart_pair(maps) && maps[0] == self;
+    unsigned list_count = ewmh_values(c, root, "_NET_CLIENT_LIST", XCB_ATOM_WINDOW,
+                                       clients, 2);
+    int list_ok = list_count == 2 && restart_equal(clients, maps);
+    unsigned stack_count = ewmh_values(c, root, "_NET_CLIENT_LIST_STACKING",
+                                        XCB_ATOM_WINDOW, stack, 2);
+    int stack_ok = stack_count == 2 && stack[0] == maps[1] &&
                    stack[1] == maps[0] && ewmh_stacking(c, root, stack);
+    memcpy(o->captured[o->phase], maps, sizeof maps);
+    memcpy(o->captured[o->phase] + 2, clients, sizeof clients);
+    memcpy(o->captured[o->phase] + 4, stack, sizeof stack);
+    o->counts[o->phase][0] = map_count;
+    o->counts[o->phase][1] = list_count;
+    o->counts[o->phase][2] = stack_count;
     unsigned common = ewmh_snapshot(c, root, self);
     int support_ok = (common & 3) == 3 &&
         ewmh_values(c, root, "_NET_SUPPORTING_WM_CHECK", XCB_ATOM_WINDOW,
@@ -112,6 +123,21 @@ static unsigned restart_snapshot(xcb_connection_t *c, xcb_window_t root,
     o->baseline |= bits << 8;
     o->phase = 2;
     return o->baseline;
+}
+
+/* Exact reply evidence uses two cells per XID without further X requests.
+ * The first cell contains its high 24 bits, the second repeats its low byte.
+ * A thirteenth cell contains map/list/stack element counts in its RGB bytes. */
+static uint32_t restart_color(unsigned phase, unsigned cell)
+{
+    const struct restart_observer *o = &restart_observer;
+    if (phase >= o->phase || phase >= 2 || cell >= 13)
+        return 0;
+    if (cell == 12)
+        return o->counts[phase][0] << 16 | o->counts[phase][1] << 8 |
+               o->counts[phase][2];
+    uint32_t value = o->captured[phase][cell / 2];
+    return cell & 1 ? (value & 255) * 0x010101u : value >> 8;
 }
 
 static int restart_destroy(const xcb_destroy_notify_event_t *event)

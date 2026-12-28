@@ -102,6 +102,14 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #endif
             rectangles(c, w, gc, color, rect, 1);
         }
+#ifdef AETHER_EWMH_RESTART
+    if (diagnostic_seen)
+        for (unsigned phase = 0; phase < 2; ++phase)
+            for (unsigned cell = 0; cell < 13; ++cell) {
+                rect[0] = (xcb_rectangle_t){4 + 4 * cell, 142 + 8 * phase, 4, 4};
+                rectangles(c, w, gc, restart_color(phase, cell), rect, 1);
+            }
+#endif
 #endif
 }
 static xcb_atom_t atom(xcb_connection_t *c, const char *name)

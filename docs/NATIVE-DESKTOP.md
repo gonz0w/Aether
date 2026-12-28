@@ -1587,8 +1587,8 @@ frozen inputs and offline guest procedure before any guest run.
 
 ### Installed Restart observation
 
-For the separate order check, build the same two programs and replace
-only the diagnostic terminal using `terminal.py --ewmh-restart` with the
+For the separate order check, rebuild the pinned Slate manager and module
+with independent mapping order and build the diagnostic terminal using `terminal.py --ewmh-restart` with the
 same SDK and descriptor archive. Use
 [the order receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-restart-order.json)
 and the same offline Restart switches above. Exercise
@@ -1604,6 +1604,10 @@ Require purple, eight green, eight red and amber. Check the B,A stack
 against the root frame tree, both live XIDs, the supporting window,
 active window and input focus. F8 subscribes to the original supporting
 window's destruction. The probe does not initiate a focus change.
+Decode the six XIDs (map, published list and stack) and three counts
+from client rows 142 and 150 with `desktop_vm.restart.read_xids`.
+Require two clients, publication in map order and reverse stacking
+at each observation. Compare both rows across Restart with `check_xids`.
 
 Send F9 once. Require retirement of the original module and admission
 of generation 2 in the same desktop epoch. Verify the restored stack

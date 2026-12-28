@@ -35,3 +35,29 @@ def check_lifecycle(admissions, exits, clean):
     expected += [(i, 1, 10, n) for n, i in enumerate((2, 3, 1, 0), 1)]
     if clean != expected:
         raise ValueError('incorrect generation or incomplete reclamation')
+
+
+def read_xids(pixel, after):
+    """Decode one upper-client row from the doubled Slate scanout."""
+    def cell(index):
+        x, y = 8 + 4 * index, 174 + 8 * after
+        values = {pixel(x + dx, y + dy) for dx in range(4) for dy in range(4)}
+        if len(values) != 1:
+            raise ValueError('incomplete XID cell')
+        return values.pop()
+
+    ids = []
+    for i in range(0, 12, 2):
+        high, low = cell(i), cell(i + 1)
+        if len(high) != 3 or len(low) != 3 or low != low[:1] * 3:
+            raise ValueError('invalid XID encoding')
+        ids.append(int.from_bytes(high + low[:1], 'big'))
+    return dict(mapped=ids[:2], published=ids[2:4], stack=ids[4:], counts=list(cell(12)))
+
+
+def check_xids(row, previous=None):
+    mapped = row['mapped']
+    if (row['counts'] != [2, 2, 2] or not all(mapped) or len(set(mapped)) != 2
+            or row['published'] != mapped or row['stack'] != mapped[::-1]
+            or (previous is not None and row != previous)):
+        raise ValueError(f'inconsistent client order {row}')

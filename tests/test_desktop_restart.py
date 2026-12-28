@@ -2,7 +2,7 @@
 """Controls for the single installed, same-session manager replacement."""
 import unittest
 
-from desktop_vm.restart import check_lifecycle, check_strip
+from desktop_vm.restart import check_lifecycle, check_strip, check_xids, read_xids
 
 
 class RestartEvidence(unittest.TestCase):
@@ -15,6 +15,31 @@ class RestartEvidence(unittest.TestCase):
         self.clean = [(i, g, 6, n) for n, (i, g) in enumerate(
             [(2, 1), (4, 1), (5, 1), (7, 1), (1, 1), (2, 2), (8, 1), (3, 1)], 1)]
         self.clean += [(i, 1, 10, n) for n, i in enumerate((2, 3, 1, 0), 1)]
+
+    def test_preserve_client_ids(self):
+        a, b = 0xfedcba98, 0x800001
+        cells = []
+        for xid in (a, b, a, b, b, a):
+            raw = xid.to_bytes(4, 'big')
+            cells.extend((raw[:3], raw[3:] * 3))
+        cells.append(bytes([2, 2, 2]))
+
+        def sample(x, y):
+            self.assertIn(y, range(182, 186))
+            return cells[(x - 8) // 4]
+
+        row = read_xids(sample, True)
+        self.assertEqual(row['mapped'], [a, b])
+        check_xids(row, row)
+        for bad in (dict(counts=[2, 1, 2]), dict(published=[b, a]),
+                    dict(stack=[a, b]), dict(mapped=[a, a])):
+            with self.assertRaises(ValueError):
+                check_xids(dict(row, **bad))
+        with self.assertRaises(ValueError):
+            check_xids(row, dict(row, mapped=[a, 7]))
+        cells[1] = bytes([1, 2, 1])
+        with self.assertRaises(ValueError):
+            read_xids(sample, True)
 
     def test_module_renewal_and_quit(self):
         check_lifecycle(self.admissions, self.exits, self.clean)
