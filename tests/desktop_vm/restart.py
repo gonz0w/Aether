@@ -9,11 +9,35 @@ def check_strip(bits, after):
         raise ValueError(f'incomplete Restart observation after={after} bits={bits}')
 
 
+def check_admissions(data):
+    """The same-generation exec reloads the manager image before publication."""
+    import re
+    rows = list(re.finditer(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) '
+                            rb'used=(\d+) remaining=\d+\n', data, re.MULTILINE))
+    if len(rows) != 13 or data.count(b'NATIVE MEMORY admitted') != len(rows):
+        raise ValueError('missing or malformed image admission')
+    old = b'NATIVE CLEANUP v=1 slot=2 generation=1 phase=7 selected=6 '
+    published = b'NATIVE handoff published '
+    if (data.count(old) != 1 or data.count(published) != 1
+            or not rows[10].start() < data.index(old) < rows[11].start()
+            < data.index(published) < rows[12].start()
+            or rows[11].groups() != rows[2].groups()
+            or rows[11].groups() != (b'1', b'1', b'1003')):
+        raise ValueError('missing or misplaced pinned manager reload')
+    admissions = [(int(r[1]), int(r[2])) for r in rows]
+    _check_load_order(admissions)
+    return admissions
+
+
+def _check_load_order(admissions):
+    initial = [(i, 1) for i in (0, 1, 1, 8, 3, 2, 4, 5, 7, 2, 3)]
+    if admissions != initial + [(1, 1), (2, 2)]:
+        raise ValueError('unexpected load or missing manager/module renewal')
+
+
 def check_lifecycle(admissions, exits, clean):
     """Only the module is reclaimed and admitted again before Quit."""
-    initial = [(i, 1) for i in (0, 1, 1, 8, 3, 2, 4, 5, 7, 2, 3)]
-    if admissions != initial + [(2, 2)]:
-        raise ValueError('unexpected launch or missing FvwmMFL renewal')
+    _check_load_order(admissions)
 
     # The old module leaves voluntarily. The replacement may drain on
     # manager exit or be terminated by the owner during normal Quit.

@@ -2,12 +2,12 @@
 """Controls for the single installed, same-session manager replacement."""
 import unittest
 
-from desktop_vm.restart import check_lifecycle, check_spending, check_strip, check_xids, focus_ready, read_xids, xid_row_ready
+from desktop_vm.restart import check_admissions, check_lifecycle, check_spending, check_strip, check_xids, focus_ready, read_xids, xid_row_ready
 
 
 class RestartEvidence(unittest.TestCase):
     def setUp(self):
-        self.admissions = [(i, 1) for i in (0, 1, 1, 8, 3, 2, 4, 5, 7, 2, 3)] + [(2, 2)]
+        self.admissions = [(i, 1) for i in (0, 1, 1, 8, 3, 2, 4, 5, 7, 2, 3, 1)] + [(2, 2)]
         self.exits = [(4, 1, 1, 0), (2, 1, 1, 0), (1, 1, 1, 0)]
         self.exits += [(i, g, 3, 143) for i, g in
                        ((5, 1), (7, 1), (2, 2), (8, 1), (3, 1), (2, 1), (3, 1))]
@@ -101,6 +101,26 @@ class RestartEvidence(unittest.TestCase):
         self.assertTrue(xid_row_ready(pixel, True))
         with self.assertRaises(ValueError):
             check_xids(read_xids(pixel, True))
+
+    def test_manager_exec_is_a_load_without_an_extra_exit(self):
+        def load(slot, generation, pages=1003):
+            return (b'NATIVE MEMORY admitted slot=%d generation=%d used=%d remaining=30000\n'
+                    % (slot, generation, pages))
+        start = b''.join(load(*row) for row in self.admissions[:-2])
+        old = b'NATIVE CLEANUP v=1 slot=2 generation=1 phase=7 selected=6 pages=38107 reclaimed=1\n'
+        published = b'NATIVE handoff published tick=3175 deadline=6056 phase=4 slot=0 code=0\n'
+        manager, module = load(1, 1), load(2, 2, 94)
+        raw = start + old + manager + published + module
+        self.assertEqual(check_admissions(raw), self.admissions)
+        for wrong in (b'', manager * 2, load(1, 2), load(5, 1), load(1, 1, 323),
+                      manager.replace(b'used=', b'bad=')):
+            with self.assertRaises(ValueError):
+                check_admissions(start + old + wrong + published + module)
+        for wrong in (manager + old + published + module,
+                      old + published + manager + module,
+                      old + module + published + manager):
+            with self.assertRaises(ValueError):
+                check_admissions(start + wrong)
 
     def test_module_renewal_and_quit(self):
         check_lifecycle(self.admissions, self.exits, self.clean)
