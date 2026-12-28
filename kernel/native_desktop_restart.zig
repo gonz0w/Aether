@@ -151,3 +151,34 @@ test "one bounded restart outcome rejects invalid fields before consuming the ro
     report = .{};
     try std.testing.expectEqualStrings("NATIVE restart phase=7 module=7 slot=0 reason=4 start=3500 deadline=5000 tick=4999 status=0\n", report.line(0x4077_1388, 4999, &buf).?);
 }
+
+// The pinned manager sends only milestone numbers, never XIDs or text.
+// Permit gaps so a missing observation cannot suppress the next milestone.
+pub const ManagerProgress = struct {
+    last: u8 = 0,
+
+    pub fn accept(self: *ManagerProgress, pin: Pin, epoch: u64, generation: u64, sequence: u64, pending: bool, step: u64) bool {
+        if (!pin.publishedManager(epoch, generation, sequence, pending) or
+            step <= self.last or step > 20) return false;
+        self.last = @intCast(step);
+        return true;
+    }
+};
+
+test "manager progress is bounded and follows pinned publication" {
+    var progress = ManagerProgress{};
+    var pin = Pin{ .valid = true };
+    try std.testing.expect(!progress.accept(pin, 1, 1, 1, false, 1));
+    pin.used = true;
+    try std.testing.expect(!progress.accept(pin, 1, 1, 0, false, 1));
+    try std.testing.expect(!progress.accept(pin, 1, 1, 1, true, 1));
+    try std.testing.expect(!progress.accept(pin, 1, 2, 1, false, 1));
+    try std.testing.expect(!progress.accept(pin, 2, 2, 1, false, 1));
+    for ([_]u64{ 0, 21, std.math.maxInt(u64) }) |step|
+        try std.testing.expect(!progress.accept(pin, 1, 1, 1, false, step));
+    for ([_]u64{ 1, 3, 20 }) |step| {
+        try std.testing.expect(progress.accept(pin, 1, 1, 1, false, step));
+        try std.testing.expect(!progress.accept(pin, 1, 1, 1, false, step));
+        try std.testing.expect(!progress.accept(pin, 1, 1, 1, false, step - 1));
+    }
+}
