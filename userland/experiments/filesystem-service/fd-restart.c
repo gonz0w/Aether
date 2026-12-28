@@ -10,6 +10,19 @@ extern int aether_runtime_finish(void);
 enum { RESERVE = 1, DATA, SEAL, REPLACE, READ, READY };
 enum { LIMIT = 4096, FRAGMENT = 16 };
 
+/* Private yield tag, no request or reply on the manager channel. */
+void aether_restart_progress(unsigned step)
+{
+    struct aefd_startup *boot = &aefd_shell_fork_context()->boot;
+    struct aefd_native *native = &boot->context.native;
+    if (!step || step > 20 || boot->phase != 2 || boot->identity.slot != 1 ||
+        boot->context.state != 1 || !boot->context.client.live ||
+        aefd_native_enter(native))
+        return;
+    (void)native->call(native->context, 0x1fffe, 0x4656, step, 0, 0);
+    aefd_native_leave(native);
+}
+
 static int request(unsigned op, unsigned offset, unsigned count,
                    const void *in, void *out)
 {

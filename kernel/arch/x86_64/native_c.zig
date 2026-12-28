@@ -464,6 +464,7 @@ const restart_router_test = router_test and @hasDecl(@import("build_options"), "
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
 var restart_report: DesktopRestart.Report = .{};
+var manager_progress: DesktopRestart.ManagerProgress = .{};
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -2505,6 +2506,13 @@ pub fn exception(frame: *const Frame) *const Frame {
         0x1fffe => {
             if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
                 traceFocus(frame.rsi);
+            if (desktop_restart and visible_peer and active == 1 and !s.on_child and
+                s.admitted and s.ready and !s.frozen and !s.terminal and frame.rdi == 0x4656 and
+                manager_progress.accept(manager_restart_pin, visible_epoch, s.generation, s.image_commit.sequence, s.image_commit.pending, frame.rsi))
+            {
+                var row: [80]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&row, "NATIVE FVWM step={d} tick={d}\n", .{ manager_progress.last, total_ticks }) catch unreachable);
+            }
             if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and
                 visible_epoch == 1 and manager_restart_pin.valid and frame.rdi == 0x5253)
             {
