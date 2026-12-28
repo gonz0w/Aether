@@ -254,7 +254,7 @@ fn project_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&name[..slash], &name[slash + 1..]))
 }
 fn personal_config(name: &[u8]) -> bool {
-    cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal)))) && name == b"fvwm/config"
+    cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal))) && name == b"fvwm/config"
 }
 #[cfg(fs_development_cc)]
 pub(super) fn cc_path(name: &[u8], source: bool) -> bool {
@@ -397,7 +397,7 @@ fn directory_entries(snapshot: &[u8], offset: u64, out: &mut [u8], _home: bool) 
         let len = u16::from_le_bytes([entries[0], entries[1]]) as usize;
         let name = &entries[4..4 + len];
         let valid = entries[2] == 8 && flat_home(name);
-        let valid = valid || cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))))
+        let valid = valid || cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal)))
             && _home && entries[2] == 4 && name == b"fvwm";
         #[cfg(fs_development_cc)]
         let valid = valid || _home && entries[2] == 4 && cc_name(name, false);
@@ -1298,7 +1298,7 @@ mod development_directory_tests {
 
     #[test]
     fn personal_config_is_one_exact_visible_home_path() {
-        let selected = cfg!(all(fs_visible_roles, any(not(fs_development_cc), all(native_desktop_network, native_desktop_personal))));
+        let selected = cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal)));
         assert_eq!(personal_config(b"fvwm/config"), selected);
         for path in [b"fvwm/config".as_slice(), b"./fvwm/config", b"/home/fvwm/config"] {
             assert_eq!(home_name(PM, path).is_ok(), selected || cfg!(fs_development_cc));

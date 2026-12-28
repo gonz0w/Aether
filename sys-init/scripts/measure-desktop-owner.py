@@ -16,7 +16,7 @@ import time
 from owner_measure import measure
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from desktop_selection import network_slate
+from desktop_selection import network_slate, offline_slate
 
 
 def main():
@@ -42,6 +42,9 @@ def main():
     args = parser.parse_args()
     visible = args.visible_root is not None
     personal_network = network_slate(args.package_pins, args.desktop_network)
+    personal_offline = offline_slate(args.package_pins, args.desktop_network)
+    if personal_offline and not args.interactive:
+        parser.error('offline R1 Slate requires the interactive visible session')
     if args.desktop_network and (not args.interactive or args.interactive_rescue_probe):
         parser.error('desktop networking requires the interactive visible session')
     if args.interactive_rescue_probe and not args.interactive:
@@ -130,7 +133,7 @@ def main():
                     images[role] = payload
             argv = snapshot['pkg']['visible_manager_arguments'](tree)
             # The old Slate manager has identical argv but no config client.
-            if personal_network or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
+            if personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
                 if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
                     raise ValueError('personal configuration requires Slate')
                 cfg += ['--cfg', 'native_desktop_personal']

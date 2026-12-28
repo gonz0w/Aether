@@ -15,17 +15,19 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 OWNER = ROOT / 'sys-init/prototypes/native-filesystem-session'
 sys.path.insert(0, str(ROOT / 'scripts'))
-from desktop_selection import network_slate
+from desktop_selection import network_slate, offline_slate
 
 
-def check_visible_provider(work, digest, run, network, personal_network=False):
+def check_visible_provider(work, digest, run, network, personal_network=False, personal_offline=False):
     source = ROOT / 'userland/experiments/filesystem-service'
     engine = runpy.run_path(str(source / 'home_engine_build.py'))
     profile = engine['select_profile'](False, False, False, False, False, 0, development=True,
-        development_make=network, development_cc=network)
+        development_make=network or personal_offline, development_cc=network or personal_offline)
+    if network or personal_offline:
+        profile += ('fs_interactive',)
     if network:
-        profile += ('fs_interactive', 'native_desktop_network')
-    if personal_network:
+        profile += ('native_desktop_network',)
+    if personal_network or personal_offline:
         profile += ('native_desktop_personal',)
     flags = ['--edition=2021', *engine['LINTS'], '-Ldependency=' + str(work)]
     for name in (*profile, 'fs_visible_roles'):
@@ -62,6 +64,7 @@ def main():
     parser.add_argument('--desktop-network', action='store_true')
     args = parser.parse_args()
     personal_network = network_slate(args.package_pins, args.desktop_network)
+    personal_offline = offline_slate(args.package_pins, args.desktop_network)
     if args.desktop_network and not args.visible_root:
         parser.error('network controls require installed package inputs')
     services = args.desktop_xserver is not None
@@ -126,7 +129,7 @@ def main():
         if visible:
             flags += ['--cfg', 'native_desktop_visible']
             # The old Slate manager has identical argv but no config client.
-            if personal_network or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
+            if personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
                 if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
                     raise ValueError('personal configuration requires Slate')
                 flags += ['--cfg', 'native_desktop_personal']
@@ -148,7 +151,7 @@ def main():
             env.update(AETHER_PACKAGE_IMPORT_PHASE='4', AETHER_PACKAGE_HASH_SEED_MUTATIONS='80')
             provider = work / 'provider'
             provider.mkdir()
-            check_visible_provider(provider, digest, run, args.desktop_network, personal_network)
+            check_visible_provider(provider, digest, run, args.desktop_network, personal_network, personal_offline)
             del env['AETHER_PACKAGE_IMPORT_PHASE'], env['AETHER_PACKAGE_HASH_SEED_MUTATIONS']
         for name, source in config['crates'](ROOT, program=True):
             if name == 'owner_runtime':

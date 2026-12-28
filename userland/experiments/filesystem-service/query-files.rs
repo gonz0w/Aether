@@ -229,7 +229,12 @@ fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package
     }
     #[cfg(fs_development_cc)]
     if matches!(path, b"/bin/cc" | b"/bin/run") {
-        if a.args[0] != path || (cfg!(fs_development_desktop) && a.argc != 1) {
+        // Offline Slate can launch one verified local package. No named
+        // home programs, extra arguments or new file grants on the desktop.
+        let installed = cfg!(all(native_interactive, fs_visible_roles, native_desktop_personal,
+            not(native_desktop_network))) && path == b"/bin/run" && a.argc == 2
+            && a.args[1].strip_prefix(b"@").is_some_and(source::local_name);
+        if a.args[0] != path || (cfg!(fs_development_desktop) && a.argc != 1 && !installed) {
             return Err(Error::Remote(-13));
         }
         if path == b"/bin/cc" {
@@ -1367,7 +1372,7 @@ impl<T: Channel> Files<T> {
             #[cfg(fs_development_terminal)]
             let needs_file = needs_file && !stream_stdin;
             if needs_file
-                && !(cfg!(fs_development_cc)
+                && !(cfg!(all(fs_development_cc, not(fs_development_desktop)))
                     && matches!(path, b"/bin/cc" | b"/bin/run")
                     && a.argc > 1)
             {
@@ -1396,13 +1401,11 @@ impl<T: Channel> Files<T> {
                         .source
                         .runner_for(cc_input.ok_or(Error::Remote(-13))?)?
                 } else {
-                    // Desktop uses only the checked inherited home file.
-                    if cfg!(fs_development_desktop) {
-                        return Err(Error::Remote(-13));
-                    }
                     let program = a.args[program_index];
                     if let Some(name) = program.strip_prefix(b"@") {
                         self.descriptions.source.runner_local(name)?
+                    } else if cfg!(fs_development_desktop) {
+                        return Err(Error::Remote(-13));
                     } else {
                         self.descriptions.source.runner_named(program)?
                     }

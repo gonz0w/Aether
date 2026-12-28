@@ -15,7 +15,7 @@ import types
 from fs_home_launch import check_frames
 import installed_partition
 from r1_openzfs_overlays import render
-from desktop_selection import network_slate
+from desktop_selection import network_slate, offline_slate
 
 ROOT = Path(__file__).resolve().parents[1]
 HERE = ROOT / 'scripts'
@@ -104,6 +104,7 @@ def visible_runtime(work, runtime, sdk, tools, run):
 def visible_inputs(root, package_pins, *, desktop_network=False):
     """Use the authenticated pkg-mgr snapshot and retain only executable pins."""
     network_slate(package_pins, desktop_network)
+    offline_slate(package_pins, desktop_network)
     snapshot = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
     files, images = snapshot['capture'](root.absolute(), *package_pins)
     need(list(images) == ['manager', 'module', 'xserver', 'goclient', 'display', 'terminal'],
@@ -134,7 +135,11 @@ def build(args):
     visible = getattr(args, 'visible_root', None)
     package_pins = getattr(args, 'package_pins', None)
     desktop_network = getattr(args, 'desktop_network', False)
-    desktop_personal = network_slate(package_pins, desktop_network)
+    personal_offline = offline_slate(package_pins, desktop_network)
+    desktop_personal = network_slate(package_pins, desktop_network) or personal_offline
+    need(not personal_offline or (args.role == 'development-cc' and
+         getattr(args, 'interactive', False) and visible is not None),
+         'interactive R1 Slate requires visible interactive compiler development')
     need(type(desktop_network) is bool and (not desktop_network or (
         args.role == 'development-cc' and getattr(args, 'interactive', False)
         and visible is not None and package_pins is not None)),

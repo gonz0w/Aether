@@ -673,7 +673,7 @@
       "reference": "docs/NETWORKING.md",
       "owner": "kernel, sys-init and userland",
       "budget_seconds": 1920,
-      "command": "Use the installed desktop check and personal VM guide. For personal Slate add --network-slate during preparation. After review create once offline and open with --private-peer-sha256. Use one session for integration or two 180-second cold sessions for R1 persistence.",
+      "command": "Use the installed desktop check and personal VM guide. For offline R1 use the interactive personal receipt and --offline-slate serial owner without a peer. For network Slate add --network-slate during preparation. After review create once offline and open with --private-peer-sha256 only for networking. Use one session for integration or two 180-second cold sessions for R1 persistence.",
       "invariants": "One CPU, 512 MiB, one fresh disk, private socket pair, no external route or retry.",
       "oracle": "Peer TCP and UDP receipts, exits 45/42/41, graphical C build and run, serial recovery, DMA retirement and clean export. For Slate verify personal color, FvwmCommand, both titles and configuration readback. On reopen verify disk continuity, saved preferences, files and package before rebuilding from saved source.",
       "gaps": "Requires private inputs. No general network service, DNS or online packages."

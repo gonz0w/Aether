@@ -19,6 +19,23 @@ import offline_base_test as fixture
 
 
 class InstalledEngine(unittest.TestCase):
+    def test_offline_r1_changes_only_the_seat_and_refuses_network(self):
+        from desktop_selection import OFFLINE_SLATE_R1, offline_slate
+        fixtures = ROOT / 'pkg-mgr/fixtures/desktop-development'
+        stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
+        raw = (fixtures / 'installed-visible-personal-r1-interactive.json').read_bytes()
+        actual = json.loads(raw)
+        pins = (actual['manifest_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(pins, OFFLINE_SLATE_R1)
+        stock['files']['installed/aether-display'] = (
+            'fb5431c57c0ccc13917151b9096ebea09ee994bcdf21808e689995235e7e0e7d')
+        self.assertEqual(actual, stock)
+        self.assertTrue(offline_slate(pins, False))
+        self.assertFalse(offline_slate((pins[0], 'previous'), False))
+        for pair, network in ((pins, True), (pins[::-1], False), (pins[1:], False)):
+            with self.assertRaises(ValueError):
+                offline_slate(pair, network)
+
     def test_each_slate_receipt_selects_its_own_network_package(self):
         from desktop_selection import network_slate
         from stage_desktop_network import SLATE_PAYLOADS

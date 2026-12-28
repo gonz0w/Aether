@@ -42,17 +42,35 @@ class NativeBuildContract(unittest.TestCase):
                                      desktop_network=True, visible_manifest=pin, **options)
 
 
-    def test_personal_network_engine_rejects_unselected_network_before_effects(self):
+    def test_personal_engine_rejects_unselected_compiler_before_effects(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
             process = mock.Mock()
             for options in ({}, dict(development=True),
                             dict(development=True, development_make=True, development_cc=True,
                                  interactive=True)):
-                with self.assertRaisesRegex(ValueError, 'personal desktop requires networking'):
+                with self.assertRaisesRegex(ValueError, 'personal desktop requires visible interactive compiler'):
                     builder['build'](work, process, {}, 0, {}, desktop_personal=True, **options)
             process.call.assert_not_called()
             self.assertEqual(list(work.iterdir()), [])
+
+    def test_personal_compiler_accepts_offline_and_network_manifests_before_toolchain(self):
+        tags = [b'manager\0', b'module\0\0', b'xserver\0', b'goclient', b'display\0', b'terminal']
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            pin = work / 'roles'
+            process = mock.Mock()
+            for network in (False, True):
+                selected = tags + ([b'netdrv\0\0', b'netstack', b'netcheck'] if network else [])
+                pin.write_bytes((b'AEDSK005' if network else b'AEDSK003') + bytes(8) + b''.join(
+                    tag + (1).to_bytes(8, 'little') + bytes(32) + bytes(8) for tag in selected))
+                with self.subTest(network=network), self.assertRaisesRegex(
+                        ValueError, 'development requires its source toolchain'):
+                    builder['build'](work, process, {}, 0, {}, development=True,
+                        development_make=True, development_cc=True, interactive=True,
+                        desktop_network=network, desktop_personal=True, visible_manifest=pin)
+            process.call.assert_not_called()
+            self.assertEqual(list(work.iterdir()), [pin])
 
     def test_visible_compiler_requires_interactive_and_rejects_other_make_profiles(self):
         with tempfile.TemporaryDirectory() as directory:

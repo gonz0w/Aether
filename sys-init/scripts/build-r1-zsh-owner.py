@@ -213,7 +213,7 @@ def desktop_profile(args):
 
 def desktop_role_flags(args, name, cfg):
     # The combined serial file store also provisions the personal home path.
-    personal = getattr(args, 'network_slate', False)
+    personal = getattr(args, 'network_slate', False) or getattr(args, 'offline_slate', False)
     if name not in ('filesystem_client', 'native_app_runtime') and not (
             personal and name == 'filesystem_readonly'):
         return cfg
@@ -397,7 +397,8 @@ def build(args, *, installed=None):
                          '-Clink-arg=--no-dynamic-linker', '-Clink-arg=-static',
                          '-Clink-arg=-T' + str(work / 'owner.ld'), '-Clink-arg=--gc-sections',
                          '-Clink-arg=-u_start'))
-            if desktop and args.role == 'development' and args.visible_roles:
+            if desktop and args.visible_roles and (
+                    args.role == 'development' or getattr(args, 'offline_slate', False)):
                 argv.append('-Cllvm-args=-enable-machine-outliner=always')
             if removal is not None:
                 argv.append('-Clink-arg=-uAETHER_REMOVAL_REQUEST')
@@ -771,6 +772,7 @@ def main():
     parser.add_argument('--interactive', action='store_true', help='use the approved interactive desktop lifecycle')
     parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--network-slate', action='store_true', help='select the matched personal Slate configuration relay')
+    parser.add_argument('--offline-slate', action='store_true', help='select the interactive offline R1 Slate configuration relay')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
@@ -804,6 +806,10 @@ def main():
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
         if args.network_slate and not args.desktop_network:
             parser.error('--network-slate requires --desktop-network')
+        if args.offline_slate and (args.desktop_network or args.network_slate or not (
+                args.interactive and args.visible_roles and args.with_desktop
+                and args.with_terminal and args.role == 'development-cc')):
+            parser.error('--offline-slate requires the interactive visible compiler owner without networking')
         if args.desktop_network and not (args.interactive and args.visible_roles
                 and args.role == 'development-cc'):
             parser.error('--desktop-network requires the interactive visible compiler owner')

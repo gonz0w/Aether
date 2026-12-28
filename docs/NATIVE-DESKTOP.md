@@ -1402,3 +1402,19 @@ count, local escape, fresh prompts without stale input and another command
 before the freeze. Check serial PID and a shell variable after both stops.
 Require every child status and reclaim, device release and clean export.
 These are finite acceptance bounds. An operator launcher is separate work.
+
+## Offline interactive Slate
+
+For the offline R1 compiler image, stage the R1 personal package using
+`installed-visible-personal-r1-interactive.json`. Substitute only the
+interactive display from #597 in the 131 payloads. Use the fixture's
+manifest digest and the SHA-256 of the fixture itself as the package pins
+for the seed snapshot, interactive visible OpenZFS engine, program check and
+graphical owner measurement. The offline config loan uses selector 7.
+Omit all three network workers, network flags and peer.
+
+Build the serial owner with `development-cc --interactive --with-terminal
+--with-desktop --visible-roles --offline-slate`. This selects personal
+config custody and machine outlining within the existing 168 KiB mapping.
+Keep the earlier base and network selections separate. Follow the
+[offline package check](PERSONAL-VM.md#offline-r1-package-check).
