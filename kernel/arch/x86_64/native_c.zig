@@ -2576,7 +2576,12 @@ pub fn exception(frame: *const Frame) *const Frame {
 fn desktopConsoleStat(slot: usize, fd: u64, address: usize) i64 {
     if (slot != 1) return -38;
     const s = &states[slot];
-    if (!s.admitted or s.terminal or !s.ready or s.generation != visible_epoch or s.image_commit.sequence != 0) return -38;
+    if (!s.admitted or s.terminal or !s.ready or s.generation != visible_epoch) return -38;
+    // Publication retains the sequence. Only the consumed manager pin
+    // permits the replacement to repeat the initial console stat checks.
+    const commit = s.image_commit;
+    if (commit.sequence != 0 and !(desktop_restart and !s.frozen and
+        manager_restart_pin.publishedManager(visible_epoch, s.generation, commit.sequence, commit.pending))) return -38;
     const reader = ownedChannel(slot, s.channel_cap) orelse return -38;
     const writer = ownedChannel(slot, s.channel_reply_cap) orelse return -38;
     if (reader == writer or reader.lookup(slot, s.channel_cap) != 0 or writer.lookup(slot, s.channel_reply_cap) != 1 or
@@ -8530,6 +8535,15 @@ test "native restart ordinary profile rejects manager replacement" {
     defer manager_restart_pin = .{};
     try std.testing.expectEqual(-38, RouterHost.call(request));
     try std.testing.expect(states[1].frozen and states[1].image_commit.sequence == 0);
+    // Model a committed image with otherwise live startup channels.
+    const manager = &states[1];
+    manager.frozen = false;
+    manager.ready = true;
+    ownedChannel(1, manager.channel_cap).?.read_started = true;
+    try std.testing.expectEqual(-14, desktopConsoleStat(1, 0, 0));
+    manager.image_commit.sequence = 1;
+    manager_restart_pin.used = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, 0));
 }
 
 test "native restart actual manager replacement preserves PID and rotates channels" {
@@ -8572,4 +8586,42 @@ test "native restart actual manager replacement preserves PID and rotates channe
     try std.testing.expectEqual(@as(i64, @intCast(request.r10)), RouterHost.call(receipt));
     try std.testing.expectEqual(0, states[active].execution.frame.r8);
     try std.testing.expectEqual(-13, RouterHost.call(request));
+
+    // Reproduce the replacement startup after consuming its launch record.
+    const address = 0x08001000 - 72;
+    const reader = ownedChannel(1, manager.channel_cap).?;
+    const writer = ownedChannel(1, manager.channel_reply_cap).?;
+    manager.ready = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    reader.read_started = true;
+    for (0..3) |fd| {
+        byte(manager, address, true).?.* = 0xaa;
+        byte(manager, address + 143, true).?.* = 0xaa;
+        try std.testing.expectEqual(0, desktopConsoleStat(1, fd, address));
+        try std.testing.expectEqual(3, byte(manager, address, false).?.*);
+        try std.testing.expectEqual(0, byte(manager, address + 143, false).?.*);
+    }
+    try std.testing.expectEqual(-9, desktopConsoleStat(1, 3, address));
+    try std.testing.expectEqual(-14, desktopConsoleStat(1, 1, 0));
+    try std.testing.expectEqual(-38, desktopConsoleStat(2, 1, address));
+    manager.frozen = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager.frozen = false;
+    manager.ready = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager.ready = true;
+    manager.generation += 1;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager.generation -= 1;
+    manager.image_commit.pending = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager.image_commit.pending = false;
+    manager_restart_pin.used = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager_restart_pin.used = true;
+    manager_restart_pin.valid = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+    manager_restart_pin.valid = true;
+    writer.write_started = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
 }
