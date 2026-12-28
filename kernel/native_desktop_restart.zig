@@ -42,8 +42,11 @@ pub const Pin = struct {
         expected[1] = generations[1];
         return std.mem.eql(u64, &generations, &expected) and reclaimed == 6 + generations[1];
     }
+    pub fn publishedManager(self: Pin, epoch: u64, generation: u64, sequence: u64, pending: bool) bool {
+        return self.valid and self.used and epoch == 1 and generation == epoch and sequence != 0 and !pending;
+    }
     pub fn moduleCopy(self: Pin, epoch: u64, manager_generation: u64, sequence: u64, pending: bool, module_generation: u64) bool {
-        return self.valid and self.used and epoch == 1 and manager_generation == epoch and sequence != 0 and !pending and module_generation == epoch;
+        return self.publishedManager(epoch, manager_generation, sequence, pending) and module_generation == epoch;
     }
 };
 

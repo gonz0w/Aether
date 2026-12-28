@@ -1591,6 +1591,13 @@ and Quit, both schedulers retire this one-shot diagnostic. The serial
 shell remains available. Quit without replacement retains the ordinary
 relaunch rule.
 
+Only in this diagnostic, the published replacement manager can repeat
+the initial console metadata checks on descriptors 0 through 2. It must
+be ready and unfrozen in slot 1 of the original epoch with the verified
+pin consumed. The same supervisor endpoint, launch read, empty channel
+and writable output checks apply. The first reply ends this startup
+window. This grants no file access or new descriptor.
+
 The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the
