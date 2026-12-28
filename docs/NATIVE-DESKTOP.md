@@ -1541,7 +1541,12 @@ the desktop stays in epoch 1. The owner continues serving X and both
 terminal connections, retires only old manager and module sockets and
 clears the private record after the successor confirms loading. Normal
 Quit after renewal requires eight peer reclaims. Failed handoff uses the
-failure handback and cannot report successful restoration.
+failure handback and cannot report successful restoration. If a page
+read fails during reservation, the serial owner keeps the resumed PTY
+reply without sending the packet twice. After a successful replacement
+and Quit, both schedulers retire this one-shot diagnostic. The serial
+shell remains available. Quit without replacement retains the ordinary
+relaunch rule.
 
 The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed

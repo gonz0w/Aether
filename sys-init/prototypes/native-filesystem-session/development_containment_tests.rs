@@ -135,6 +135,12 @@ impl Control for Native {
             trace.pty_packets.push(arg);
             return trace.pty_result.unwrap();
         }
+        #[cfg(native_desktop_restart)]
+        if op == 0x2801c {
+            assert_eq!((handle, arg), (0xa001, 0));
+            trace.calls.push(op);
+            return trace.desktop_result.unwrap();
+        }
         #[cfg(native_development_desktop)]
         if op == 0x28018 {
             trace.calls.push(op);
@@ -815,4 +821,37 @@ fn visible_namespace_keeps_network_images_and_personal_config_distinct() {
     }
     io.disarm();
     assert_eq!(count, if personal { 6 } else if network { 5 } else { 2 });
+}
+
+#[cfg(native_desktop_restart)]
+#[test]
+fn development_restart_refused_page_resumes_both_shells_without_replay() {
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let mut slot = Box::new(MaybeUninit::uninit());
+    let r = Runtime::initialize_in_place(&mut slot, Native(trace.clone()), payload()).unwrap();
+    r.begin_dual(40 | (24 << 16)).unwrap();
+    r.open_graphical_tty(0, Identity::admitted(2, 1, 0xb0000103).unwrap()).unwrap();
+    r.open_graphical_tty(1, Identity::admitted(3, 1, 0xb0000104).unwrap()).unwrap();
+    assert!(!r.files_live);
+    r.swap_graphical(0);
+    assert_eq!(r.console.pty.write(b"one"), 3);
+    r.swap_graphical(0);
+    trace.borrow_mut().pty_result = Some((4, 1, 0));
+    trace.borrow_mut().desktop_result = Some((3, 98, 40 | (24 << 16) | (1 << 32)));
+    let mut work = [99; 4096];
+    assert_eq!(r.poll_dual(&mut work), Ok(true));
+    assert_eq!(work, [0; 4096]);
+    assert_eq!(trace.borrow().pty_packets.len(), 1);
+    assert_eq!(trace.borrow().calls.iter().filter(|&&op| op == 0x2801c).count(), 1);
+    assert!(r.dual.active);
+    r.swap_graphical(0);
+    assert!(r.tty.is_some());
+    assert_eq!(r.console.pty.len, 0);
+    r.swap_graphical(0);
+    r.swap_graphical(1);
+    assert!(r.tty.is_some());
+    let mut byte = [0];
+    assert_eq!(r.console.read(&mut byte), 1);
+    assert_eq!(&byte, b"a");
+    r.swap_graphical(1);
 }

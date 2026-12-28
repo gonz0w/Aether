@@ -188,6 +188,13 @@ impl<K: AppControl> Runtime<K> {
             work.fill(0);
             result = next?;
             if count == 0 {
+                // During a live reservation the peer can refuse the image
+                // and resume the outstanding PTY packet, or return failure
+                // after containment. Let poll_dual validate that result.
+                #[cfg(native_desktop_restart)]
+                if self.dual.active && matches!(result.0, 1 | 3) {
+                    return Ok(result);
+                }
                 return Err(-5);
             }
         }

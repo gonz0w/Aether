@@ -4,6 +4,14 @@ const std = @import("std");
 
 pub const operation = 0x23010;
 pub const record_size = 528;
+// Private successful-handback metadata. The host consumes it before serial return.
+pub const consumed = 0x52535431;
+pub fn successfulReturn(enabled: bool, terminal: bool, image: bool, metadata: u64) bool {
+    return (terminal and metadata == 0) or (enabled and metadata == consumed and (terminal or image));
+}
+pub fn canRelaunch(epoch: u64, metadata: u64) bool {
+    return epoch == 1 and metadata == 0;
+}
 pub const Pin = struct {
     digest: [32]u8 = @splat(0),
     valid: bool = false,
@@ -86,4 +94,22 @@ test "diagnostic retirement accounts for the extra module lifetime" {
         wrong[i] += 1;
         try std.testing.expect(!pin.retire(0, 1, 8, wrong));
     }
+}
+
+test "consumed diagnostic retires both schedulers while ordinary Quit can relaunch" {
+    for ([_]u64{ 1, 2 }) |epoch| {
+        try std.testing.expectEqual(epoch == 1, canRelaunch(epoch, 0));
+        try std.testing.expect(!canRelaunch(epoch, consumed));
+    }
+}
+
+test "only consumed diagnostics finish through an outstanding image loan" {
+    try std.testing.expect(successfulReturn(false, true, false, 0));
+    try std.testing.expect(!successfulReturn(false, false, true, 0));
+    try std.testing.expect(!successfulReturn(false, false, true, consumed));
+    try std.testing.expect(!successfulReturn(true, false, true, 0));
+    try std.testing.expect(successfulReturn(true, false, true, consumed));
+    try std.testing.expect(successfulReturn(true, true, false, consumed));
+    try std.testing.expect(!successfulReturn(true, false, false, consumed));
+    try std.testing.expect(!successfulReturn(true, true, false, consumed + 1));
 }

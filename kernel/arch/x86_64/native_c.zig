@@ -635,14 +635,16 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
             handoff = .retired;
         },
         0 => {
-            require(f.rax == Console.slave and graphical_roots[0] != 0 and graphical_roots[1] != 0);
-            handoff = if (visible_epoch == 1) .restartable else .retired;
+            require(graphical_roots[0] != 0 and graphical_roots[1] != 0 and
+                DesktopRestart.successfulReturn(desktop_restart_option and visible_host, f.rax == Console.slave, f.rax == role_page, second));
+            handoff = if (DesktopRestart.canRelaunch(visible_epoch, second)) .restartable else .retired;
         },
         else => unreachable,
     }
     f.rax = code;
     f.rdx = first;
-    f.r8 = second;
+    // Retirement metadata belongs to the scheduler exchange, never serial ABI.
+    f.r8 = if (code == 0) 0 else second;
     // Peer ticks rotate only the desktop. Give runnable host shells a turn
     // before the supervisor can enter another synchronous master exchange.
     if (code == 3) rotate();
@@ -784,8 +786,9 @@ fn peerOperation(f: *const Frame) *const Frame {
     } else if (!Console.canRetire(f.rsi, handoff, desktop_reclaimed, generations)) return denyVisible(-16);
     // The serial owner must finish reaping under the same stop bound.
     const stamp = if (interactive and handoff == .terminal) withdrawal_ns else 0;
-    handoff = if (f.rsi == 0 and visible_epoch == 1) .restartable else .retired;
-    return visible_exchange(f.rsi, stamp, 0);
+    const metadata: u64 = if (desktop_restart and manager_restart_pin.used) DesktopRestart.consumed else 0;
+    handoff = if (f.rsi == 0 and DesktopRestart.canRelaunch(visible_epoch, metadata)) .restartable else .retired;
+    return visible_exchange(f.rsi, stamp, if (f.rsi == 0) metadata else 0);
 }
 
 pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
