@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Compile the software Xvfb server and report actual static-link gaps."""
 import argparse
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -164,38 +165,47 @@ def installed_inputs(path, pin, display_service=False):
     return root, manifest
 
 
-def installed_trace(server):
-    for unit, anchor, call in (
-        ('os/connection.c', 'newconn = _XSERVTransGetConnectionNumber(new_trans_conn);',
-         'extern void aether_accept(void); aether_accept();'),
-        ('dix/dispatch.c', 'lconnSetupPrefix = &connSetupPrefix;',
-         'extern void aether_setup(unsigned); aether_setup(8 + 4 * lconnSetupPrefix->length);'),
-        ('os/io.c', 'written += len;',
-         'extern void aether_written(unsigned); aether_written(len);'),
-        ('os/io.c', 'oci->bufcnt += result;',
-         'extern void aether_input(void); aether_input();'),
-        ('dix/dispatch.c', 'currentClient = client;',
-         'extern void aether_request(unsigned, unsigned); aether_request(client->majorOp, client->req_len);'),
-    ):
-        path = server / unit
-        text = path.read_text()
-        recipe.check(text.count(anchor) == 1, 'unexpected X.Org trace site ' + anchor)
-        text = text.replace(anchor, anchor + ' ' + call)
-        path.write_text(text)
+# Installed display overlays are also consumable by Origins and pkg-mgr.
+# Only the two reviewed manifests and the separate diskless variant are inputs.
+OVERLAYS = {
+    'xorg-server': 'fb701a43b3042e5687d7e52e7e331e499db018d685ddd8b4b25326b20c03165b',
+    'xtrans': '0bb2b53fca7d0098ad1726fc604f1487a867c54e21fb8593c9194886e4af1e03',
+}
+DISKLESS = '77947b8586d04b01826c9bcb36a7c108ddf218bec0d286ea107a9dbc7f460f45'
 
 
-def installed_log(text):
-    # Preserve AbortServer cleanup. Only classify known fatal format strings,
-    # never rendered arguments, pointers or the diskless diagnostic hash.
-    abort = 'void\nAbortServer(void)\n{'
-    fatal = 'FatalError(const char *f, ...)\n{'
-    recipe.check(text.count(abort) == text.count(fatal) == text.count('exit(1);') == 1
-                 and text.index(abort) < text.index('exit(1);') < text.index(fatal),
-                 'unexpected X.Org abort path')
-    return (text.replace(abort, 'static int aether_status = 1;\n' + abort)
-            .replace('exit(1);', 'exit(aether_status);')
-            .replace(fatal, fatal + '\n    extern int aether_fatal_status(const char *);'
-                     '\n    aether_status = aether_fatal_status(f);'))
+def patch_inputs(name, pin):
+    path = HERE / 'patches' / name
+    data = path.read_bytes()
+    recipe.check(hashlib.sha256(data).hexdigest() == pin, 'changed patch input ' + name)
+    return data
+
+
+def apply_patches(work, adapter, installed, devices, keys):
+    # The object-only probe stays vanilla. Never drop a required runtime patch.
+    applied = {}
+    if not adapter:
+        recipe.check(not (installed or devices or keys), 'device patches require runtime')
+        return applied
+    for package, pin in OVERLAYS.items():
+        if package == 'xtrans' and not installed:
+            continue
+        series = json.loads(patch_inputs(package + '.json', pin))
+        source = package + '-' + series['version']
+        recipe.check(source in PINS, 'unexpected overlay version')
+        patches = {}
+        for row in series['patches']:
+            name, digest = row['file'], row['sha256']
+            if name == 'installed.patch' and not installed:
+                name, digest = 'diskless.patch', DISKLESS
+            if name == 'devices.patch' and not devices or name == 'core-keys.patch' and not keys:
+                continue
+            patches[name] = digest
+        data = b''.join(patch_inputs(name, digest) for name, digest in patches.items())
+        subprocess.run(['git', 'apply', '--no-index', '--whitespace=nowarn', '-'],
+                       cwd=work / source, input=data, check=True, timeout=15)
+        applied[source] = list(patches.items())
+    return applied
 
 
 def inspect_runtime_tls(image):
@@ -205,21 +215,6 @@ def inspect_runtime_tls(image):
     tls = [struct.unpack_from('<II6Q', data, offset + i * 56) for i in range(count)]
     tls = [h for h in tls if h[0] == 7]
     recipe.check(len(tls) == 1 and 0 < tls[0][5] <= tls[0][6] <= 16, 'runtime TLS exceeds static startup budget')
-
-
-def isolate_core_keys(text):
-    # In 21.1.26 the shared core event's sequenceNumber holds the repeat
-    # flag until WriteEventsToClient stamps the recipient's sequence.
-    # Keep that stamp and the XKB filter's edits private to this delivery.
-    write = '    WriteEventsToClient(client, count, pEvents);'
-    recipe.check(text.count(write) == 1, 'unexpected core event delivery')
-    return text.replace(write, '''    if (count == 1 && (type == KeyPress || type == KeyRelease)) {
-        xEvent key = *pEvents;
-        WriteEventsToClient(client, 1, &key);
-    }
-    else {
-        WriteEventsToClient(client, count, pEvents);
-    }''')
 
 
 def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, modules=False, display_service=False, installed_manifest=None, installed_sha=None):
@@ -250,6 +245,9 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             keymap = recipe.BUILD / 'keymap/aether-us.xkm'
             recipe.verify(keymap, '65353dcf03f394ad501c45dfada4ecd4d8c343816a6039a283c5fabf20ecc768')
             (work / 'embedded-keymap.h').write_text('static const unsigned char aether_keymap[]={' + ','.join(map(str,keymap.read_bytes())) + '};\n')
+        RECEIPT['patches'] = apply_patches(
+            work, bool(adapter), bool(installed_manifest), devices or display_service,
+            modules or display_service)
         server = work / 'xorg-server-21.1.26'
         proto = work / recipe.PROTO / 'include'
         fonts = work / 'libXfont2-2.0.10/include'
@@ -302,98 +300,18 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
         (generated / 'config.h').write_text('#define HAVE_SYS_TYPES_H 1\n#define HAVE_STDINT_H 1\n')
         failures = []
         if adapter:
-            # The private owner admits exactly one X0 listener. Use Xorg's
-            # no-lock-file implementation without impersonating uid 0.
-            utils = server / 'os/utils.c'
-            text = utils.read_text()
-            lock = '#define LOCK_SERVER\n'
-            recipe.check(text.count(lock) == 1, 'unexpected X server lock selection')
-            utils.write_text(text.replace(lock, '/* Private owner serializes X0. */\n'))
-            # Only virtual core devices. Retain the upstream dynamic growth
-            # and failure paths, but avoid reserving 512 event lists at boot.
-            queue = server / 'mi/mieq.c'
-            text = queue.read_text()
-            size = '#define QUEUE_INITIAL_SIZE                 512'
-            recipe.check(text.count(size) == 1, 'unexpected X server event queue')
-            queue.write_text(text.replace(size, '#define QUEUE_INITIAL_SIZE 16'))
-            # The master pointer stores three INT32s per valuator per sample.
-            motion = server / 'dix/getevents.c'
-            text = motion.read_text()
-            history = '#define MOTION_HISTORY_SIZE 256'
-            recipe.check(text.count(history) == 1, 'unexpected pointer history')
-            text = text.replace(history, '#define MOTION_HISTORY_SIZE 16')
-            # Keep the per-call buffers, barrier producer, and paired scroll
-            # producer consistent. Each pointer fill emits at most raw + four
-            # barriers + device. A scroll pair needs room for two such fills.
-            batch = 'GetMaximumEventsNum(void)'
-            start = text.index(batch)
-            end = text.index('\n}', start)
-            recipe.check(text[start:end].count('return 100;') == 1, 'unexpected X event batch')
-            text = text[:start] + text[start:end].replace('return 100;', 'return 24;') + text[end:]
-            pair = 'num_events + 4 < max_events'
-            recipe.check(text.count(pair) == 1, 'unexpected X scroll pair bound')
-            motion.write_text(text.replace(pair, 'num_events + 12 <= max_events'))
-            barriers = server / 'Xi/xibarriers.c'
-            text = barriers.read_text()
-            limit = 'const int MAX_BARRIER_EVENTS = 64;'
-            recipe.check(text.count(limit) == 1, 'unexpected X barrier bound')
-            barriers.write_text(text.replace(limit, 'const int MAX_BARRIER_EVENTS = 4;'))
             units.remove('dix/stubmain.c')
             units.remove('@io')
             units += ['@installed'] if installed_manifest else ['@runtime', '@storage']
             cc += ['-DAETHER_DESKTOP_RUNTIME', '-DAESP_XTRANS_RUNTIME', '-I', str(work)]
-            for unit, start, stage_id in [('os/log.c','FatalError(',120), ('hw/vfb/InitOutput.c','vfbScreenInit(',112), ('hw/vfb/InitOutput.c','InitOutput(',111), ('dix/dispatch.c','Dispatch(void)',113)]:
-                path=server / unit
-                text=path.read_text()
-                at=text.index('\n'+start)
-                brace=text.index('{',at)
-                text=text[:brace+1]+'\n    extern void aether_stage(unsigned); aether_stage('+str(stage_id)+');'+text[brace+1:]
-                if stage_id == 120 and installed_manifest:
-                    text = installed_log(text)
-                elif stage_id == 120:
-                    brace=text.index(';',text.index('aether_stage(120)'))
-                    text=text[:brace+1]+'\n    unsigned hash=0; for(unsigned i=0;i<64 && f[i];++i) hash=hash*33+(unsigned char)f[i]; aether_stage(32768+(hash&32767));'+text[brace+1:]
-                path.write_text(text)
-        if installed_manifest:
-            installed_trace(server)
-            # The authenticated Owner owns the display namespace. Xtrans must
-            # not try to create or inspect a host-like temporary directory.
-            transport = generated / 'X11/Xtrans/Xtranssock.c'
-            text = transport.read_text()
-            recipe.check(text.count('trans_mkdir(UNIX_DIR, mode)') == 2, 'unexpected Xtrans directory calls')
-            transport.write_text(text.replace('trans_mkdir(UNIX_DIR, mode)', '0'))
         if devices or display_service:
-            # Skip the disconnect scratch buffer only when the corresponding
-            # upstream loop cannot reach a single matching device.
-            for unit, kind in [('touch', 'touch'), ('gestures', 'gesture')]:
-                path = server / ('dix/' + unit + '.c')
-                text = path.read_text()
-                needle = kind.capitalize() + 'ListenerGone(XID resource)\n{'
-                recipe.check(text.count(needle) == 1, 'unexpected X listener cleanup')
-                guard = """
-    DeviceIntPtr candidate;
-    for (candidate = inputInfo.devices; candidate; candidate = candidate->next)
-        if (candidate->%s)
-            break;
-    if (!candidate)
-        return;
-""" % kind
-                path.write_text(text.replace(needle, needle + guard))
-            path=server / 'hw/vfb/InitInput.c'
-            text=path.read_text()
-            needle='    (void) mieqInit();'
-            recipe.check(text.count(needle)==1,'unexpected DDX input initialization')
-            path.write_text(text.replace(needle,needle+'\n    extern void aether_devices_init(DeviceIntPtr,DeviceIntPtr); aether_devices_init(p,k);'))
             units.append('@devices')
             if not installed_manifest:
                 units.append('@devicesstart')
         if display_service:
             cc += ['-DAETHER_DISPLAY_SERVICE']
-        if modules or display_service:
-            events = server / 'dix/events.c'
-            events.write_text(isolate_core_keys(events.read_text()))
-            if modules:
-                cc += ['-DAETHER_FIVE_WORKER_SERVER']
+        if modules:
+            cc += ['-DAETHER_FIVE_WORKER_SERVER']
         objects = []
         replacements = {'@installed': HERE / 'installed.c', '@devices': HERE / 'devices.c', '@devicesstart': HERE / 'runtime-start.S', '@runtime': HERE / 'runtime.c', '@storage': HERE / 'runtime-storage.c', '@io': HERE / 'server-io.c', '@keymap': HERE / 'precompiled-keymap.c',
                         '@sha1': work / 'libmd-1.1.0/src/sha1.c'}

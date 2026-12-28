@@ -1,0 +1,17 @@
+--- a/dix/events.c
++++ b/dix/events.c
+@@ -2141,7 +2141,13 @@
+         SetCriticalOutputPending();
+     }
+ 
+-    WriteEventsToClient(client, count, pEvents);
++    if (count == 1 && (type == KeyPress || type == KeyRelease)) {
++        xEvent key = *pEvents;
++        WriteEventsToClient(client, 1, &key);
++    }
++    else {
++        WriteEventsToClient(client, count, pEvents);
++    }
+ #ifdef DEBUG_EVENTS
+     ErrorF("[dix]  delivered\n");
+ #endif

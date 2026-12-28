@@ -30,6 +30,8 @@ searching directories, repository priority or environment variables.
 
 | Draft | Supported choices |
 | --- | --- |
+| desktop/xorg-server 21.1.26 | Source record only, fixed Xvfb, optional overlay |
+| desktop/xtrans 1.6.0 | Source record only, fixed UNIXCONN, optional overlay |
 | base/dash 0.5.13.5 | Optional manuals |
 | base/make 4.4.1 | Optional manuals and an explicit grep-status correction |
 | base/toybox-dev 0.8.14 | Explicit line-read correction |
@@ -41,6 +43,12 @@ default off and need an explicit yes to select one package-local patch.
 A named correction and an overlay cannot be combined. An empty patch
 list means vanilla for this inspection. This does not change the
 development image's required corrections or grant build eligibility.
+
+For the [installed X11 display](../../userland/experiments/x11/patches/README.md),
+inspect the server and transport separately. A source-only preview binds
+source.kv and the fixed setting. It does not describe a complete recipe.
+The X11 build selects pinned overlays directly. The package inspector
+does not run the build or select hardware.
 
 ## Input checks
 

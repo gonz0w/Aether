@@ -1,5 +1,8 @@
 # X11 libraries for Aether
 
+See [X.Org patch selection and upgrade checks](patches/README.md) for
+the vanilla link check and the Aether runtime and display builds.
+
 This [#247](https://github.com/gonz0w/Aether/issues/247) experiment builds
 libXau and libxcb core, Render, RandR and XKB for the Aether x86_64 musl
 development SDK. It stages only the

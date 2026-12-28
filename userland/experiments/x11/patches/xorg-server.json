@@ -1,0 +1,30 @@
+{
+  "schema": "origins-overlay-v1",
+  "owner": "aether",
+  "name": "installed-display",
+  "package": "desktop/xorg-server",
+  "version": "21.1.26",
+  "base_sha256": "ab24459dd0aabf514fec2ca0271213fb51d4c40fa4d4f5c01744cdff7ad531f7",
+  "patches": [
+    {
+      "file": "runtime.patch",
+      "sha256": "56483de963462c96fc1eba3d384386d594e2e6290daba653a366449f89ad158e",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "file": "installed.patch",
+      "sha256": "5e999a0a9ecbb7e9f21ecc4c3e759863e08b4557b7fd72f909d689e79dffa9c5",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "file": "devices.patch",
+      "sha256": "32160d5ec824e9549c939f4bab86c97f34b944e083f9803ce30a87c0b382c064",
+      "license": "BSD-2-Clause"
+    },
+    {
+      "file": "core-keys.patch",
+      "sha256": "671fc4309749c5576ea8887aa162971787cc2249a2c997a3f1ad28ed7177e1ef",
+      "license": "BSD-2-Clause"
+    }
+  ]
+}
