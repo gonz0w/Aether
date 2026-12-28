@@ -925,6 +925,48 @@ only to the manager through SK operation 18, up to 16 bytes per request.
 It clears the buffer at teardown. No home handle passes to FVWM.
 The six executable selectors and headless arguments stay unchanged.
 
+#### Offline EWMH diagnostic selection
+
+For the bounded [Desktop #16](https://github.com/gonz0w/aether-desktop/issues/16)
+and [#18](https://github.com/gonz0w/aether-desktop/issues/18) probe,
+build a separate XCB terminal with
+`userland/experiments/x11/terminal.py --ewmh-diagnostic`, supplying its
+usual `--sdk`, `--descriptor` and `--output` arguments. Use the offline
+R1 inputs above with the same Origins manifest and
+`pkg-mgr/fixtures/desktop-development/installed-visible-xcb-diagnostic.json`.
+Pass the manifest SHA-256
+`04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98`
+and diagnostic receipt SHA-256
+`fc6bc8bb7fd0467354a358565fa6ba4d487d789736e7a86dbe6a73cc79d99339`
+to the bundle, stage and supervisor checks. This is an offline selection.
+
+Once both terminal prompts appear, focus each terminal and press F8
+once without modifiers. F8 is consumed by the terminal and does not
+enter the PTY. A purple marker and six swatches appear in that terminal.
+Green means the observed condition passed, while pink means it did not.
+From left to right the swatches check the supporting window's ancestry
+and self-reference, its UTF-8 name, five selected supported atoms, the
+two named clients, their published and server stacking order, and the
+active window against X input focus. Each terminal takes one snapshot.
+The bounded observer requires exactly two clients and rejects malformed
+or oversized replies. It does not cover every EWMH protocol or establish
+a guest result by itself.
+
+The scripted host test needs XCB headers and the XCB library. From the
+repository root, set `XCB_INCLUDE` and `XCB_LIB` to their directories,
+then run the test.
+
+```sh
+clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+  userland/experiments/x11/terminal-ewmh-test.c \
+  -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-ewmh-test
+/tmp/aether-terminal-ewmh-test
+```
+
+This test uses scripted XCB replies and does not run a server or a guest.
+The installed diagnostic still requires its separately reviewed guest
+check. The standard terminal remains the ordinary selection.
+
 ### Visible session launch input
 
 [Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns
