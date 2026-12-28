@@ -1,0 +1,39 @@
+--- a/dix/dispatch.c
++++ b/dix/dispatch.c
+@@ -473,6 +473,7 @@
+ void
+ Dispatch(void)
+ {
++    extern void aether_stage(unsigned); aether_stage(113);
+     int result;
+     ClientPtr client;
+     long start_tick;
+--- a/hw/vfb/InitOutput.c
++++ b/hw/vfb/InitOutput.c
+@@ -858,6 +858,7 @@
+ static Bool
+ vfbScreenInit(ScreenPtr pScreen, int argc, char **argv)
+ {
++    extern void aether_stage(unsigned); aether_stage(112);
+     vfbScreenInfoPtr pvfb = &vfbScreens[pScreen->myNum];
+     int dpix = monitorResolution, dpiy = monitorResolution;
+     int ret;
+@@ -955,6 +956,7 @@
+ void
+ InitOutput(ScreenInfo * screen_info, int argc, char **argv)
+ {
++    extern void aether_stage(unsigned); aether_stage(111);
+     int i;
+     int NumFormats = 0;
+ 
+--- a/os/log.c
++++ b/os/log.c
+@@ -982,6 +982,8 @@
+ void
+ FatalError(const char *f, ...)
+ {
++    extern void aether_stage(unsigned); aether_stage(120);
++    unsigned hash=0; for(unsigned i=0;i<64 && f[i];++i) hash=hash*33+(unsigned char)f[i]; aether_stage(32768+(hash&32767));
+     va_list args;
+     va_list args2;
+     static Bool beenhere = FALSE;

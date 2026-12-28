@@ -24,6 +24,8 @@ Recovery: check the selected inputs and pins. See docs/ORIGINS-CHOICES.md.
 
 # (version, supports optional manuals, optional correction)
 DRAFTS = {
+    'desktop/xorg-server': ('21.1.26', False, None),
+    'desktop/xtrans': ('1.6.0', False, None),
     'base/make': ('4.4.1', True, 'grep-status'),
     'base/dash': ('0.5.13.5', True, None),
     'base/toybox-dev': ('0.8.14', False, 'line-read'),
@@ -68,7 +70,9 @@ def check_inputs(packages, directory, selected, declared):
     expected = {'source.kv', 'package.mk.in', 'phases.sh.in'}
     if package.startswith('base/toybox') or package == 'base/wc':
         expected.add('miniconfig')
-    if package == 'base/wc':
+    if package in ('desktop/xorg-server', 'desktop/xtrans'):
+        expected = {'source.kv'}
+    elif package == 'base/wc':
         expected.add('base/toybox/0.8.14/files/gpl-2.0.txt')
     elif package != 'base/make':
         expected.add('files/gpl-2.0.txt')

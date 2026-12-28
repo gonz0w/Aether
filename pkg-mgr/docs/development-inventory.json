@@ -44,6 +44,14 @@
       "gap": "Offline host extraction only. Source admission and target build remain open."
     },
     {
+      "id": "display-provider",
+      "sources": ["recipes/aether-display/build.py", "tests/display_recipe_test.py"],
+      "references": ["recipes/aether-display/README.md"],
+      "tests": ["tests/display_recipe_test.py"],
+      "oracle": "Match the installed visible framebuffer pin and keep optional RTX 3060 chip, frame and firmware inventory checks in a library only.",
+      "gap": "No device access, installation, service activation or physical scanout."
+    },
+    {
       "id": "desktop-installed-selection",
       "sources": ["tools/desktop-development.py", "tools/desktop-snapshot.py", "fixtures/desktop-development/bundle.py", "tests/desktop_development_test.py"],
       "references": ["../docs/NATIVE-DESKTOP.md", "../userland/experiments/go-runtime/README.md"],

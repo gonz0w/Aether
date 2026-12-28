@@ -1,0 +1,15 @@
+{
+  "schema": "origins-overlay-v1",
+  "owner": "aether",
+  "name": "installed-display",
+  "package": "desktop/xtrans",
+  "version": "1.6.0",
+  "base_sha256": "43474a8bc0f54d64915a50d813f8337dbe848cd2abf9bf81364fb994b9dceecd",
+  "patches": [
+    {
+      "file": "xtrans.patch",
+      "sha256": "ca106706455e51077a77f682226e5a7d6b02bc6aa7c6e5b6d095341547eb0b9e",
+      "license": "BSD-2-Clause"
+    }
+  ]
+}

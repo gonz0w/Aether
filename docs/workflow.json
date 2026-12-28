@@ -649,6 +649,16 @@
       "gaps": "No durable export, native service latency or live memory peak. Optional historical replay needs paired private inputs."
     },
     {
+      "id": "AT-DISPLAY-PROVIDER",
+      "reference": "pkg-mgr/recipes/aether-display/README.md",
+      "owner": "pkg-mgr and display service",
+      "budget_seconds": 300,
+      "command": "Run pkg-mgr/tests/display_recipe_test.py against pkg-mgr/recipes/aether-display/build.py and rustc --test on user/display/nvdriver/lib.rs as documented.",
+      "invariants": "Offline, unmodified framebuffer by default, no device grants or service activation.",
+      "oracle": "Match the installed display digest and check RTX 3060 identity, timing, pitch and all staged pixels including padding. Reject invalid inputs before writes. Check the GA10x metadata reader against synthetic ELF sections.",
+      "gaps": "The opt-in library is not a native display provider."
+    },
+    {
       "id": "AT-DESKTOP-LOADER",
       "reference": "docs/NATIVE-DESKTOP.md",
       "owner": "kernel, sys-init and userland",

@@ -11,3 +11,4 @@ user/storage/openzfs-volume/r1-source-overlays/*.patch whitespace=-blank-at-eol,
 
 # Exact pinned zlib.h notice including its terminating blank line.
 pkg-mgr/recipes/zpipe-native/LICENSE whitespace=-blank-at-eof
+userland/experiments/x11/patches/*.patch whitespace=-blank-at-eol,-space-before-tab

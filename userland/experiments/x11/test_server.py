@@ -26,9 +26,20 @@ class Server(unittest.TestCase):
         with tarfile.open(path, 'r:xz') as archive:
             events = archive.extractfile(name + '/dix/events.c').read().decode()
             convert = archive.extractfile(name + '/dix/eventconvert.c').read().decode()
-        fixed = server.isolate_core_keys(events)
-        with self.assertRaises(ValueError):
-            server.isolate_core_keys(events + events)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server.sources(path.parent, root)
+            source = root / name / 'dix/events.c'
+            self.assertEqual(server.apply_patches(root, False, False, False, False), {})
+            self.assertEqual(source.read_text(), events)
+            applied = server.apply_patches(root, True, True, True, True)
+            self.assertEqual([row[0] for row in applied[name]],
+                             ['runtime.patch', 'installed.patch', 'devices.patch', 'core-keys.patch'])
+            self.assertEqual(applied['xtrans-1.6.0'][0][0], 'xtrans.patch')
+            fixed = source.read_text()
+            self.assertNotIn('trans_mkdir(UNIX_DIR, mode)', (root / 'xtrans-1.6.0/Xtranssock.c').read_text())
+        with self.assertRaisesRegex(ValueError, 'changed patch input'):
+            server.patch_inputs('core-keys.patch', '0' * 64)
         start = convert.index('static void\nEventSetKeyRepeatFlag(')
         repeat = convert[start:convert.index('\n}', convert.index('BOOL\nEventIsKeyRepeat(', start)) + 2]
         write = events.index('\nWriteEventsToClient(ClientPtr')
@@ -89,6 +100,21 @@ int main(void) {
             subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
                             root / 'keys.c', '-o', root / 'keys'], check=True, timeout=30)
             subprocess.run([root / 'keys'], check=True, timeout=5)
+
+    def test_diskless_series(self):
+        inputs = HERE.parents[2] / '.deps/x11'
+        if not (inputs / 'xorg-server-21.1.26.tar.xz').exists():
+            self.skipTest('requires pinned X.Org archives')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server.sources(inputs, root)
+            with self.assertRaisesRegex(ValueError, 'require runtime'):
+                server.apply_patches(root, False, False, True, False)
+            applied = server.apply_patches(root, True, False, True, False)
+            self.assertEqual(list(applied), ['xorg-server-21.1.26'])
+            self.assertEqual([p[0] for p in applied['xorg-server-21.1.26']],
+                             ['runtime.patch', 'diskless.patch', 'devices.patch'])
+            self.assertIn('hash&32767', (root / 'xorg-server-21.1.26/os/log.c').read_text())
 
     def test_source_pins(self):
         original = server.PINS

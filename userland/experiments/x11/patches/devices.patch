@@ -1,0 +1,42 @@
+--- a/dix/gestures.c
++++ b/dix/gestures.c
+@@ -290,6 +290,13 @@
+ void
+ GestureListenerGone(XID resource)
+ {
++    DeviceIntPtr candidate;
++    for (candidate = inputInfo.devices; candidate; candidate = candidate->next)
++        if (candidate->gesture)
++            break;
++    if (!candidate)
++        return;
++
+     GestureInfoPtr gi;
+     DeviceIntPtr dev;
+     InternalEvent *events = InitEventList(GetMaximumEventsNum());
+--- a/dix/touch.c
++++ b/dix/touch.c
+@@ -909,6 +909,13 @@
+ void
+ TouchListenerGone(XID resource)
+ {
++    DeviceIntPtr candidate;
++    for (candidate = inputInfo.devices; candidate; candidate = candidate->next)
++        if (candidate->touch)
++            break;
++    if (!candidate)
++        return;
++
+     TouchPointInfoPtr ti;
+     DeviceIntPtr dev;
+     InternalEvent *events = InitEventList(GetMaximumEventsNum());
+--- a/hw/vfb/InitInput.c
++++ b/hw/vfb/InitInput.c
+@@ -137,6 +137,7 @@
+     xiclass = MakeAtom(XI_KEYBOARD, sizeof(XI_KEYBOARD) - 1, TRUE);
+     AssignTypeAndName(k, xiclass, "Xvfb keyboard");
+     (void) mieqInit();
++    extern void aether_devices_init(DeviceIntPtr,DeviceIntPtr); aether_devices_init(p,k);
+ }
+ 
+ void
