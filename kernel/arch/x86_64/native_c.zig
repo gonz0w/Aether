@@ -464,6 +464,36 @@ const restart_router_test = router_test and @hasDecl(@import("build_options"), "
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
 var restart_stat_traces: u8 = 0;
+// One pinned supervisor, no retained pointer. Complete its observation
+// only when selected again, after the producers have had their turn.
+var restart_observation = false;
+fn dispatchObservation(s: *State) void {
+    s.context().frame.rdx = sustained_events.sequence;
+    s.context().frame.r8 = Console.emptyRequests(channels[0..channelCount()], &states, active);
+}
+
+fn resumeObservation(s: *State) void {
+    if (!restart_observation or active != supervisorSlot() or s.on_child) return;
+    restart_observation = false;
+    dispatchObservation(s);
+}
+
+var spend_rows: u8 = 0;
+fn traceSpend(report: u64) void {
+    const stage = report >> 48;
+    const slot = (report >> 44) & 15;
+    const kind = (report >> 40) & 15;
+    const cost = (report >> 20) & 0xfffff;
+    const left = report & 0xfffff;
+    if (spend_rows >= 124 or stage > 3 or slot > 7 or slot == 6 or kind > 5 or
+        (slot == 0) != (kind == 5) or cost == 0 or cost + left > 1_000_000) return;
+    spend_rows += 1;
+    var row: [128]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&row, "NATIVE spend stage={d} slot={d} kind={d} cost={d} left={d} tick={d}\n", .{
+        stage, slot, kind, cost, left, total_ticks,
+    }) catch unreachable);
+}
+
 var restart_rows: u8 = 0;
 
 // One-shot supervisor diagnostic. Only bounded state labels, ticks and
@@ -2127,6 +2157,7 @@ fn resumeFrame(same_root: bool) *const Frame {
         idle_frame = .{ .rip = @intFromPtr(&idleEntry), .rsp = @intFromPtr(&idle_stack) + idle_stack.len - 8, .cs = 8, .ss = 16, .flags = 0x202 };
         return &idle_frame;
     }
+    if (desktop_restart and visible_peer) resumeObservation(s);
     if (router_test) RouterHost.fs = s.context().fs else msr(0xc0000100, s.context().fs);
     if (!@import("build_options").native_skip_fp) {
         if (router_test) RouterHost.fp = s.context().fp else asm volatile ("fxrstor64 (%[p])"
@@ -2352,8 +2383,7 @@ pub fn exception(frame: *const Frame) *const Frame {
             if (active != supervisorSlot() or s.on_child or frame.rdi != 0xe002) return denyVisible(-13);
             if (frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0) return denyVisible(-22);
             result(s, 0);
-            s.context().frame.rdx = sustained_events.sequence;
-            s.context().frame.r8 = Console.emptyRequests(channels[0..channelCount()], &states, active);
+            dispatchObservation(s);
             return select();
         }
         if (frame.rax == 0x28016) return seatInput(frame);
@@ -2532,6 +2562,13 @@ pub fn exception(frame: *const Frame) *const Frame {
         0x1fffe => {
             if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
                 traceFocus(frame.rsi);
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child) {
+                if (frame.rdi == 0x5832) {
+                    traceFocus(frame.rsi);
+                    restart_observation = true;
+                }
+                if (frame.rdi == 0x5350) traceSpend(frame.rsi);
+            }
             if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5253)
                 traceRestart(frame.rsi);
             if (!s.on_child) s.yields = std.math.add(usize, s.yields, 1) catch @panic("native yield counter exhausted");
@@ -8558,6 +8595,29 @@ const RestartHost = struct {
         return .{ .rax = DesktopRestart.operation, .rdi = 0xa001, .rsi = handle(1), .rdx = child_request.rdx, .r10 = manager.freeze_sequence, .r8 = ExecHost.args };
     }
 };
+
+test "native restart resumed dispatch samples only the returning supervisor once" {
+    if (!restart_router_test) return error.SkipZigTest;
+    _ = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    const owner = active;
+    const prior = sustained_events.sequence;
+    defer sustained_events.sequence = prior;
+    restart_observation = true;
+    active = 1;
+    resumeObservation(&states[active]);
+    try std.testing.expect(restart_observation);
+    active = owner;
+    sustained_events.sequence = 73;
+    const s = &states[active];
+    resumeObservation(s);
+    try std.testing.expect(!restart_observation);
+    try std.testing.expectEqual(73, s.context().frame.rdx);
+    try std.testing.expectEqual(Console.emptyRequests(channels[0..channelCount()], &states, owner), s.context().frame.r8);
+    sustained_events.sequence = 74;
+    resumeObservation(s);
+    try std.testing.expectEqual(73, s.context().frame.rdx);
+}
 
 test "native restart ordinary profile rejects manager replacement" {
     if (!router_test or !desktop_profile or desktop_restart) return error.SkipZigTest;

@@ -570,6 +570,29 @@ static void destroyed(void)
 }
 int main(void)
 {
+    for (unsigned bits = 0; bits < 256; ++bits) {
+        unsigned char row[8];
+        for (unsigned x = 0; x < 8; ++x)
+            row[x] = (bits >> x) & 1;
+        unsigned cleared = 0, painted = 0;
+        for (unsigned x = 0; x < 8; ++x) {
+            if (!row[x])
+                continue;
+            unsigned run = dirty_run(row + x, 8 - x);
+            assert(run && x + run <= 8);
+            cleared |= ((1u << run) - 1) << x;
+            x += run - 1;
+        }
+        for (unsigned x = 0; x < 5; ++x) {
+            if (!(bits & (16u >> x)))
+                continue;
+            unsigned run = ink_run(bits, x);
+            assert(run && x + run <= 5);
+            painted |= ((1u << run) - 1) << (5 - x - run);
+            x += run - 1;
+        }
+        assert(cleared == bits && painted == (bits & 31));
+    }
     xcb_map_notify_event_t map = {
         .response_type = XCB_MAP_NOTIFY, .event = FIRST, .window = FIRST};
     assert(restart_initial_map(&map, FIRST, 0));

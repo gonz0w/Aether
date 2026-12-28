@@ -17,6 +17,11 @@ pub(super) enum Event {
 
 pub(super) struct Restart {
     phase: Phase,
+    pub(super) resumed: Option<Observation>,
+    costs: [[u32; 5]; SEAT],
+    start: u32,
+    stage: u8,
+    pub(super) kind: usize,
     pub(super) renewed: bool,
     manager: Option<[u64; 4]>,
     pub(super) module: Option<[u64; 4]>,
@@ -35,8 +40,24 @@ fn handoff_deadline(now: u64) -> Option<u64> {
 
 impl Restart {
     pub(super) fn new() -> Self {
-        Self { phase: Phase::Live, renewed: false, manager: None, module: None,
+        Self { resumed: None, costs: [[0; 5]; SEAT], start: 1_000_000, stage: 0, kind: 4,
+               phase: Phase::Live, renewed: false, manager: None, module: None,
                image: 0, head: [0; 1024], len: 0, at: 0, deadline: 0 }
+    }
+
+    // Charge actual operation deltas, not an estimate from fragment counts.
+    pub(super) fn charge(&mut self, peer: usize, cost: u32) {
+        if peer < SEAT { self.costs[peer][self.kind] += cost; }
+    }
+
+    pub(super) fn classify(&mut self, raw: &[u8], reply: &[u8]) {
+        self.kind = match (word(raw, 0), word(raw, 4), word(reply, 0) as i32) {
+            (_, _, -11) => 3,
+            (0x534b, 6, _) => 0,
+            (0x534b, 7, _) => 1,
+            (0x534b, 9 | 10, _) => 2,
+            _ => 4,
+        };
     }
 
     pub(super) fn pending(&self) -> bool {
@@ -104,6 +125,41 @@ impl<K: Control> Runtime<K> {
             | ((event as u64) << 20) | (u64::from(self.polling) << 24)
             | ((error as u64) << 32);
         check(self.kernel.ctl(0x1fffe, 0x5253, report).0 == 0)
+    }
+
+    // Four disjoint windows. Attribute non-poll work (including trace
+    // yields from the preceding window) to the supervisor, not a client.
+    #[inline(never)]
+    pub(super) fn report_costs(&mut self, quitting: bool) -> Result<()> {
+        let stage = match self.restart.stage {
+            0 if self.restart.pending() => 0,
+            1 if self.restart.phase == Phase::Done => 1,
+            2 if quitting => 3,
+            2 if self.restart.start - self.left >= 100_000 => 2,
+            3 if quitting => 3,
+            _ => return Ok(()),
+        };
+        let left = self.left;
+        let mut overhead = self.restart.start - left;
+        for i in 0..SEAT {
+            for kind in 0..5 {
+                let cost = core::mem::take(&mut self.restart.costs[i][kind]);
+                overhead = overhead.checked_sub(cost).ok_or(-5)?;
+                self.cost_row(stage, SLOTS[i], kind as u64, cost, left)?;
+            }
+        }
+        self.cost_row(stage, 0, 5, overhead, left)?;
+        self.restart.stage = stage as u8 + 1;
+        self.restart.start = left;
+        Ok(())
+    }
+
+    fn cost_row(&mut self, stage: u64, slot: u32, kind: u64, cost: u32, left: u32) -> Result<()> {
+        if cost == 0 { return Ok(()); }
+        self.spend()?;
+        let report = stage << 48 | u64::from(slot) << 44 | kind << 40
+            | u64::from(cost) << 20 | u64::from(left);
+        check(self.kernel.ctl(0x1fffe, 0x5350, report).0 == 0)
     }
 
     fn continuing(&self) -> bool {
@@ -328,6 +384,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct Trap {
         operations: std::vec::Vec<(u64, u64)>,
+        costs: std::vec::Vec<u64>,
         tick: u64,
         bad_receipt: bool,
         published: bool,
@@ -351,6 +408,10 @@ mod tests {
             self.operations.push((op, handle));
             match op {
                 0x2a000 => (0, 1, self.tick),
+                0x1fffe if handle == 0x5350 => {
+                    self.costs.push(arg);
+                    (0, 0, 0)
+                }
                 0x1fffe if handle == 0x5253 => (0, 0, 0),
                 0x23004 => (23, 0, 0),
                 0x20001 if self.operations.contains(&(0x20002, handle)) => (-9, 0, 0),
@@ -397,6 +458,49 @@ mod tests {
             self.published = true;
             0
         }
+    }
+
+    #[test]
+    fn spend_windows_partition_actual_charges_including_paid_trace_rows() {
+        let mut owner = Runtime::new(Trap::default()).unwrap();
+        for (role, op, result, kind) in [
+            (MANAGER, 6, 16, 0), (X_SERVER, 7, 16, 1), (MODULE, 10, 1, 2),
+            (TERMINAL_A, 9, 0, 2), (TERMINAL_B, 7, -11, 3), (GO_CLIENT, 4, 0, 4),
+        ] {
+            let mut request = frame(op, 0, 16);
+            request[..4].copy_from_slice(&0x534bu32.to_le_bytes());
+            owner.restart.classify(&request, &status(result));
+            assert_eq!(owner.restart.kind, kind);
+            owner.restart.charge(role, 4);
+            owner.left -= 4;
+        }
+        owner.left -= 7;
+        owner.restart.phase = Phase::Writing;
+        owner.report_costs(false).unwrap();
+        owner.report_costs(false).unwrap();
+        assert_eq!(owner.kernel.costs.len(), 7);
+        assert_eq!(owner.left, 1_000_000 - 31 - 7);
+        let cost = |n: u64| (n >> 20) & 0xfffff;
+        assert_eq!(owner.kernel.costs.iter().copied().map(cost).sum::<u64>(), 31);
+        assert_eq!(owner.kernel.costs[5] >> 44, 7);
+        owner.restart.phase = Phase::Done;
+        owner.report_costs(false).unwrap();
+        assert_eq!(cost(owner.kernel.costs[7]), 7);
+        owner.left -= 100_000;
+        owner.report_costs(false).unwrap();
+        owner.report_costs(true).unwrap();
+        assert_eq!(owner.kernel.costs[8] >> 48, 2);
+        assert_eq!(owner.kernel.costs[9] >> 48, 3);
+        assert_eq!(cost(owner.kernel.costs[9]), 1);
+    }
+
+    #[test]
+    fn tracing_cannot_borrow_operations_after_exhaustion() {
+        let mut owner = Runtime::new(Trap::default()).unwrap();
+        owner.restart.phase = Phase::Writing;
+        owner.left = 0;
+        assert_eq!(owner.report_costs(false), Err(-110));
+        assert!(owner.kernel.costs.is_empty());
     }
 
     #[test]

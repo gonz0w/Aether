@@ -973,6 +973,8 @@ impl<K: Control> Runtime<K> {
                 return Ok(true);
             }
             let mut out = self.stream(i, work[..32].try_into().unwrap(), personal)?;
+            #[cfg(native_desktop_restart)]
+            self.restart.classify(work, &out);
             self.io(i, &mut out, true)?;
             if let Some(index) = [MANAGER, TERMINAL_A, TERMINAL_B]
                 .iter()
@@ -1053,14 +1055,29 @@ impl<K: Control> Runtime<K> {
         self.checkpoint()?;
         // The visible dispatch selector returns a slot mask instead of
         // ticks. Only the sequence may be passed to the ordinary park.
-        self.spend()?;
-        let snapshot = self.kernel.ctl(0x2a000, 0xe002, 1);
-        let sequence = Observation::checked(snapshot)?.sequence;
-        let empty = snapshot.2;
+        #[cfg(native_desktop_restart)]
+        let resumed = self.restart.resumed.take();
+        #[cfg(not(native_desktop_restart))]
+        let resumed = None;
+        let snapshot = match resumed {
+            Some(value) if self.left != 0 => value,
+            Some(_) => return Err(-110),
+            None => {
+                self.spend()?;
+                Observation::checked(self.kernel.ctl(0x2a000, 0xe002, 1))?
+            }
+        };
+        let sequence = snapshot.sequence;
+        let empty = snapshot.tick;
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
-            match self.poll(i, empty, work, personal) {
+            #[cfg(native_desktop_restart)]
+            let before = { self.restart.kind = 4; self.left };
+            let polled = self.poll(i, empty, work, personal);
+            #[cfg(native_desktop_restart)]
+            self.restart.charge(i, before - self.left);
+            match polled {
                 #[cfg(native_command_faults)]
                 Err(-32 | -5) if i == GO_CLIENT && self.epoch == 1 && self.fault.1.stalled() => {
                     // Require the terminal receipt now, never retry the frame.
@@ -1075,14 +1092,20 @@ impl<K: Control> Runtime<K> {
             // before acknowledging the desktop command.
             if i == MANAGER && self.peers[i].done {
                 #[cfg(native_desktop_restart)]
-                check(!self.restart.pending())?;
+                {
+                    check(!self.restart.pending())?;
+                    self.report_costs(true)?;
+                }
                 self.polling = 0;
                 return Ok(true);
             }
         }
         self.polling = 0;
         #[cfg(native_desktop_restart)]
-        { progress |= self.drive_restart()?; }
+        {
+            progress |= self.drive_restart()?;
+            self.report_costs(false)?;
+        }
         self.streams.retire_idle([false; 4]);
         if self.socket.committed
             && self.socket.listening(MODULE)
@@ -1110,7 +1133,16 @@ impl<K: Control> Runtime<K> {
             // immediately spends a full empty sweep before that peer can run.
             self.spend()?;
             let events = core::mem::take(&mut self.events);
-            check(self.kernel.ctl(0x1fffe, 0x5831, (u64::from(self.left) << 32) | events).0 == 0)?;
+            let report = (u64::from(self.left) << 32) | events;
+            #[cfg(native_desktop_restart)]
+            {
+                // The one paid yield returns the next snapshot on resume.
+                // Consume it once, never across park or another sweep.
+                self.restart.resumed = Some(Observation::checked(
+                    self.kernel.ctl(0x1fffe, 0x5832, report))?);
+            }
+            #[cfg(not(native_desktop_restart))]
+            check(self.kernel.ctl(0x1fffe, 0x5831, report).0 == 0)?;
         } else {
             self.park(sequence, None)?;
         }
@@ -1331,7 +1363,7 @@ mod scheduling {
                     assert_eq!(self.ready, 0);
                     self.yields += 1;
                     self.ready = 32;
-                    (0, 0, 0)
+                    if target == 0x5832 { (0, 17, self.empty) } else { (0, 0, 0) }
                 }
                 _ => unreachable!(),
             }
@@ -1792,12 +1824,26 @@ mod scheduling {
         assert_eq!(owner.left, 1);
         owner.kernel.manager = (2, 1, 1);
         assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-5));
-        assert_eq!(owner.left, 0);
+        assert_eq!(owner.left, u32::from(cfg!(native_desktop_restart)));
     }
+    #[cfg(native_desktop_restart)]
+    #[test]
+    fn resumed_empty_hint_is_consumed_once_before_park() {
+        let mut owner = session();
+        owner.restart.resumed = Some(Observation { sequence: 17, tick: 1 << 3 });
+        owner.left = 7;
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(false));
+        assert_eq!((owner.kernel.parks, owner.kernel.replies, owner.left), (1, 0, 6));
+        assert!(owner.restart.resumed.is_none());
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Ok(false));
+        assert_eq!((owner.kernel.yields, owner.kernel.replies, owner.left), (1, 32, 0));
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
+    }
+
     #[test]
     fn busy_replies_do_not_require_empty_scans_before_the_producer_runs() {
         let mut owner = session();
-        owner.left = 60;
+        owner.left = if cfg!(native_desktop_restart) { 51 } else { 60 };
         for _ in 0..10 {
             assert!(!owner.dispatch(&mut [0; 4096], None).unwrap());
         }

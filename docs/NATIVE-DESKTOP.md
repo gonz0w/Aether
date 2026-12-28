@@ -1633,6 +1633,40 @@ handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the
 frozen inputs and offline guest procedure before any guest run.
 
+### Pinned Restart dispatch and spending
+
+In this offline diagnostic only, productive scans use the supervisor
+yield selector `0x5832` with the same focus report. When the supervisor
+resumes, the kernel returns the same event sequence and FIFO mask as
+the private dispatch observation. Sampling on return includes producer
+writes during the yield. Consume the pair once before the next scan.
+Initial scans and scans after park still request a separate observation.
+The supervisor refuses a saved observation at zero credit. For ten busy
+single-request scans the host control spends 51 operations instead of
+60, including ten yields and forty transfers. FIFO fragments stay at
+16 bytes. Idle and terminal status checks remain mandatory.
+
+The supervisor charges actual poll deltas to the selected peer.
+Selector `0x5350` emits nonzero `NATIVE spend` rows. Each row costs a
+yield. Bits 0–19 carry the balance at the boundary, 20–39 the cost,
+40–43 the class, 44–47 the slot and 48–49 the interval. Upper bits
+must be zero. At most 124 rows are accepted. Intervals end after
+reservation (0), completed handoff (1), the first 100,000 operations
+of repaint (2, omitted for earlier Quit) and manager exit (3).
+Socket writes, reads and readiness are classes 0, 1 and 2. Replies
+returning EAGAIN take class 3 instead. Other peer work, including
+control frames, takes class 4. Class 5 in slot zero accounts for the
+rest, including preceding trace yields. The last trace and cleanup
+still consume credit after the final boundary. Use
+`desktop_vm.restart.check_spending` on the cold serial log to compare
+every closed interval with its balance change. Peer attribution
+describes the client being serviced, not the origin of its traffic.
+
+The diagnostic terminal combines adjacent dirty cells on one line and
+contiguous ink pixels within one glyph row. No clean cell or gap is
+filled. The scripted XCB test checks all eight-cell masks and all
+five-pixel glyph rows.
+
 ### Installed Restart observation
 
 For the separate order check, rebuild the pinned Slate manager and module

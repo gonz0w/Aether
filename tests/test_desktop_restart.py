@@ -2,7 +2,7 @@
 """Controls for the single installed, same-session manager replacement."""
 import unittest
 
-from desktop_vm.restart import check_lifecycle, check_strip, check_xids, focus_ready, read_xids, xid_row_ready
+from desktop_vm.restart import check_lifecycle, check_spending, check_strip, check_xids, focus_ready, read_xids, xid_row_ready
 
 
 class RestartEvidence(unittest.TestCase):
@@ -43,6 +43,17 @@ class RestartEvidence(unittest.TestCase):
         paint(28, 202, '9546ef')
         with self.assertRaisesRegex(ValueError, 'lower terminal'):
             focus_ready(pixel, True)
+
+    def test_spending_is_partitioned_without_renewal(self):
+        rows = [b'NATIVE spend stage=%d slot=1 kind=0 cost=100000 left=%d tick=50\n'
+                % (i, 900000 - i * 100000) for i in range(4)]
+        data = b''.join(rows)
+        self.assertEqual(check_spending(data)[1][1, 0], 100000)
+        for bad in (data + rows[3], data.replace(b'slot=1', b'slot=0'),
+                    data.replace(b'800000', b'900000'), data.replace(b'cost=1', b'cost=2'),
+                    data.replace(rows[1], b''), data.replace(b'kind=0', b'kind=8')):
+            with self.assertRaises(ValueError):
+                check_spending(bad)
 
     def test_preserve_client_ids(self):
         a, b = 0xfedcba98, 0x800001

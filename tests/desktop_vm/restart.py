@@ -86,3 +86,31 @@ def focus_ready(pixel, after):
         raise ValueError('F8 reached the lower terminal')
     return (solid(204, 162, bytes.fromhex('63b7bb' if after else '36ce71'))
             and solid(224, 202, bytes.fromhex('e03576')))
+
+
+def check_spending(data):
+    """Reconcile each closed interval against the nonrenewable counter."""
+    import re
+    windows = {}
+    balances = {}
+    for line in data.splitlines():
+        if b'NATIVE spend ' not in line:
+            continue
+        match = re.fullmatch(rb'NATIVE spend stage=([0-3]) slot=([0123457]) kind=([0-5]) '
+                             rb'cost=([1-9][0-9]{0,5}) left=([0-9]{1,6}) tick=([0-9]+)', line)
+        if not match:
+            raise ValueError('malformed spending row')
+        stage, slot, kind, cost, left, _ = map(int, match.groups())
+        rows = windows.setdefault(stage, {})
+        if (stage != max(windows) or (slot, kind) in rows or (slot == 0) != (kind == 5)
+                or balances.setdefault(stage, left) != left):
+            raise ValueError('inconsistent spending row')
+        rows[slot, kind] = cost
+    if list(windows) not in ([0, 1, 2, 3], [0, 1, 3]):
+        raise ValueError('missing spending interval')
+    previous = 1_000_000
+    for stage, rows in windows.items():
+        if sum(rows.values()) != previous - balances[stage]:
+            raise ValueError('unreconciled spending')
+        previous = balances[stage]
+    return windows

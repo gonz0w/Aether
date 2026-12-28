@@ -22,6 +22,23 @@ static int restart_map(xcb_connection_t *c, xcb_window_t root, xcb_window_t self
     return 1;
 }
 
+/* Pack contiguous runs without crossing a clean cell or a glyph gap. */
+static unsigned dirty_run(const unsigned char *row, unsigned left)
+{
+    unsigned n = 1;
+    while (n < left && row[n])
+        ++n;
+    return n;
+}
+
+static unsigned ink_run(unsigned row, unsigned x)
+{
+    unsigned n = 1;
+    while (x + n < 5 && (row & (16u >> (x + n))))
+        ++n;
+    return n;
+}
+
 struct restart_observer {
     uint32_t maps[2];
     uint32_t captured[2][6];

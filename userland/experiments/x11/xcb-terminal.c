@@ -50,7 +50,12 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     for (unsigned y = 0; y < terminal.rows; ++y)
         for (unsigned x = 0; x < terminal.cols; ++x)
             if (terminal.dirty[y][x]) {
-                rect[n++] = (xcb_rectangle_t){x * 6 + 2, y * 9 + 2, 6, 9};
+                unsigned run = 1;
+#ifdef AETHER_EWMH_RESTART
+                run = dirty_run(&terminal.dirty[y][x], terminal.cols - x);
+#endif
+                rect[n++] = (xcb_rectangle_t){x * 6 + 2, y * 9 + 2, 6 * run, 9};
+                x += run - 1;
                 if (n == 128) {
                     rectangles(c, w, gc, 0x211e19, rect, n);
                     n = 0;
@@ -70,8 +75,13 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
                 for (unsigned gx = 0; gx < 5; ++gx) {
                     if (!(terminal_font[b - 32][gy] & (16 >> gx)))
                         continue;
+                    unsigned run = 1;
+#ifdef AETHER_EWMH_RESTART
+                    run = ink_run(terminal_font[b - 32][gy], gx);
+#endif
                     rect[n++] =
-                        (xcb_rectangle_t){x * 6 + gx + 2, y * 9 + gy + 2, 1, 1};
+                        (xcb_rectangle_t){x * 6 + gx + 2, y * 9 + gy + 2, run, 1};
+                    gx += run - 1;
                     if (n == 128) {
                         rectangles(c, w, gc, 0xe5dfd3, rect, n);
                         n = 0;
