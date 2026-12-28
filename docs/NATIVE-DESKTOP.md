@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`ff8191274ea2c6696407a8e067fc55cedaef7a177c1237957e308ec3f30e4dc6`.
+`1515c1dac03644eaead0a2e4cf9ad045d6675c2baf8f86af60f665675f82e1c2`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1608,14 +1608,18 @@ yield itself can affect timing. It never extends the handoff deadline.
 | Steps | Milestones |
 | --- | --- |
 | 1–2 | Record validated, then window state load returned |
-| 3–6 | Enter and leave defaults, configuration read, enter event loop |
-| 7–9 | Enter capture, root tree read, start map scan |
-| 10–13 | Before and after handling the first and second eligible windows |
-| 14–16 | Scan finished, capture returned, client order verified |
-| 17–18 | Enter and leave global state load |
+| 3–4 | Enter defaults, reach the FvwmMFL command |
+| 5–6 | Parse the FvwmMFL token, reach fork |
+| 7–8 | Return in parent, finish closing child pipe ends |
+| 9–10 | Begin nonblocking setup, finish module registration |
+| 11–13 | Reach DefaultFont, menu style and TitleStyle commands |
+| 14–16 | Reach LoadDefaultConfig definition, root menu and bindings |
+| 17–18 | Reach ConfigFvwmDefaults read, return from defaults |
 | 19–20 | Before confirmation and after its successful reply |
 
-The last step follows the supervisor's acceptance of the manager
+Use this map only with the receipt above. Later configured launches
+cannot repeat earlier steps. Command markers precede dispatch and do
+not establish success. The last step follows the supervisor's acceptance of the manager
 request and can appear after the supervisor outcome.
 
 The offline diagnostic reports one `NATIVE restart` line when handoff

@@ -20,7 +20,7 @@ import time
 # Offline Slate versions share argv, but only these managers read personal rules.
 RESTART_PINS = (
     '04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
-    'ff8191274ea2c6696407a8e067fc55cedaef7a177c1237957e308ec3f30e4dc6',
+    '1515c1dac03644eaead0a2e4cf9ad045d6675c2baf8f86af60f665675f82e1c2',
 )
 PERSONAL_SLATE_PINS = frozenset((
     ('04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
