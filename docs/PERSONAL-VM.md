@@ -8,6 +8,36 @@ clipboard service or TCP listener is attached. The tested profile is one
 CPU, 512 MiB RAM, an 800×600 framebuffer and two graphical terminals.
 For larger systems, [check workstation sizing](#check-workstation-sizing-on-the-host).
 
+## Offline R1 package check
+
+Use the [interactive Slate inputs](NATIVE-DESKTOP.md#offline-interactive-slate)
+and the preparation steps below. Omit both network options. Keep the seed
+and cold ISOs together with their matching kit. The seed provisions a fresh
+private disk. The cold ISO opens that same disk after a clean export.
+
+After the graphical compiler check below, return with Ctrl+] to serial Zsh.
+With a closed program named `new` in home, run each command separately.
+
+```sh
+print cobalt > note
+pkg install new
+pkg list
+pkg verify new
+pkg run new < note
+print $?
+pkg remove new
+pkg list
+```
+
+Expect `new local` only while installed, `COK` and status 6 from the
+installed program, and no pending entry after removal. Only this offline
+profile admits a single installed name from serial Zsh with redirected
+home input. No extra arguments or file grants are accepted. Leave the
+home program in place. Exit cleanly and reopen the same disk. Check
+`pkg list` again, expect `pkg verify new` to return 1 and
+`pkg run new < note` to return 126 or 127 without printing `COK`.
+Verify the unrelated package and home file before the final clean exit.
+
 ## Frozen ISO baseline
 
 Use the #574 two-terminal compiler profile with Desktop

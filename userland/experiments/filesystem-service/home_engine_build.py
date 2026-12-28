@@ -220,8 +220,10 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
         raise ValueError('installed root excludes development-make')
     if installed:
         profile = (*profile, 'fs_installed_root')
-    if type(desktop_personal) is not bool or desktop_personal and not desktop_network:
-        raise ValueError('personal desktop requires networking')
+    if type(desktop_personal) is not bool or desktop_personal and not (
+            development and development_make and development_cc and interactive
+            and not installed and visible_manifest is not None):
+        raise ValueError('personal desktop requires visible interactive compiler development')
     if type(desktop_network) is not bool or desktop_network and not (
             development and development_make and development_cc and interactive
             and not installed and visible_manifest is not None):

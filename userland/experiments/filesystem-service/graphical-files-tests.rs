@@ -71,6 +71,8 @@ fn graphical_shells_start_empty_and_settle_independently() {
         assert_eq!(u64::from_le_bytes(metadata[..8].try_into().unwrap()), output.len() as u64 + 1);
     }
     files.admit_root(binding(1)).unwrap();
+    #[cfg(fs_development_cc)]
+    assert!(files.serial_package_window());
     files.cwd[0] = 9;
     files.admit_graphical_shell(binding(2)).unwrap();
     files.admit_graphical_shell(binding(3)).unwrap();
@@ -82,6 +84,8 @@ fn graphical_shells_start_empty_and_settle_independently() {
     assert_eq!(files.fork_allowed(binding(2)), Ok(()));
     files.inherit(binding(2), binding(4)).unwrap();
     files.inherit(binding(3), binding(5)).unwrap();
+    #[cfg(fs_development_cc)]
+    assert!(!files.serial_package_window());
     assert_eq!(files.fork_allowed(binding(3)), Err(Error::Remote(-11)));
     files.settle(binding(4)).unwrap();
     assert_eq!(files.fork_allowed(binding(3)), Ok(()));
@@ -92,4 +96,33 @@ fn graphical_shells_start_empty_and_settle_independently() {
     assert!(files.admit_graphical_shell(binding(1)).is_err());
     assert!(files.admit_graphical_shell(binding(4)).is_err());
     assert!(files.admit_graphical_shell(binding(3)).is_err());
+    #[cfg(fs_development_cc)]
+    {
+        assert!(!files.serial_package_window());
+        files.settle(binding(5)).unwrap();
+        files.settle(binding(3)).unwrap();
+        assert!(files.serial_package_window());
+    }
+}
+
+#[cfg(fs_development_cc)]
+#[test]
+fn desktop_package_runner_accepts_only_one_installed_name_on_offline_slate() {
+    let mut a = Arguments { args: [&[]; 20], env: [&[]; ENV_COUNT], argc: 2, envc: 6 };
+    a.env[..6].copy_from_slice(&[b"PATH=/pkg", b"LC_ALL=C", b"HOME=/home",
+        b"PWD=/home", b"ROOT=/pkg", b"TMPDIR=/home"]);
+    a.args[0] = b"/bin/run";
+    a.args[1] = b"@new";
+    assert_eq!(development_command(b"/bin/run", &a).is_ok(),
+        cfg!(all(native_interactive, fs_visible_roles, native_desktop_personal, not(native_desktop_network))));
+    a.argc = 3;
+    a.args[2] = b"extra";
+    assert!(development_command(b"/bin/run", &a).is_err());
+    a.argc = 2;
+    for name in [b"new".as_slice(), b"@", b"@../new", b"@cc", b"--read=a", b"--create=b"] {
+        a.args[1] = name;
+        assert!(development_command(b"/bin/run", &a).is_err());
+    }
+    a.args[..2].copy_from_slice(&[b"/bin/cc", b"@new"]);
+    assert!(development_command(b"/bin/cc", &a).is_err());
 }
