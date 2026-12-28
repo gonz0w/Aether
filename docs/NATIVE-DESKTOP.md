@@ -1478,3 +1478,22 @@ Build the serial owner with `development-cc --interactive --with-terminal
 config custody and machine outlining within the existing 168 KiB mapping.
 Keep the earlier base and network selections separate. Follow the
 [offline package check](PERSONAL-VM.md#offline-r1-package-check).
+
+### Installed Slate core defaults
+
+For the defaults check use the matched manager and FvwmMFL from
+[Desktop 6833452c](https://github.com/gonz0w/aether-desktop/commit/6833452c9877c2e02c78d75a099a2215f39d7ce5)
+with `--process-sources`, `--slate` and `--personal-config`. Use
+`installed-visible-personal-r1-defaults.json` throughout the offline
+procedure above. Its receipt SHA-256 is
+`a9e282a498a861e4f1dbc6bec32087bc530b883049f7d088d9ec8c4952047827`.
+The original offline and private network receipts retain their prior pair.
+
+The manager embeds the shipped ConfigFvwmDefaults file, SHA-256
+`5da2867485f5a185061ce79edd84f28966fc0fd3df9c44ed1d184348b26782ce`.
+Startup checks for the activation function before the nine launch
+arguments and personal configuration take effect. Set a distinct personal
+active color as above. After clicking a terminal, move the pointer into
+the other client without clicking. Verify the next command stays with the
+clicked title. Click the other terminal and repeat in reverse. Check the
+personal color, serial recovery and clean export on the same disk.
