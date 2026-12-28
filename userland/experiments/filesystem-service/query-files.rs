@@ -1312,6 +1312,13 @@ impl<T: Channel> Files<T> {
         }
     }
 
+    #[cfg(all(fs_development_desktop, fs_development_cc))]
+    fn serial_package_window(&self) -> bool {
+        // Fork copies do not carry the graphical flag. Wait for both
+        // graphical shell views to settle before admitting installed names.
+        !self.graphical.contains(&true)
+    }
+
     // Stream flags are supplied by the supervisor after authenticating the
     // process and validating its inherited terminal or pipe binding. A missing
     // file selector alone never supplies either proof.
@@ -1403,6 +1410,10 @@ impl<T: Channel> Files<T> {
                 } else {
                     let program = a.args[program_index];
                     if let Some(name) = program.strip_prefix(b"@") {
+                        #[cfg(fs_development_desktop)]
+                        if !self.serial_package_window() {
+                            return Err(Error::Remote(-13));
+                        }
                         self.descriptions.source.runner_local(name)?
                     } else if cfg!(fs_development_desktop) {
                         return Err(Error::Remote(-13));

@@ -71,6 +71,8 @@ fn graphical_shells_start_empty_and_settle_independently() {
         assert_eq!(u64::from_le_bytes(metadata[..8].try_into().unwrap()), output.len() as u64 + 1);
     }
     files.admit_root(binding(1)).unwrap();
+    #[cfg(fs_development_cc)]
+    assert!(files.serial_package_window());
     files.cwd[0] = 9;
     files.admit_graphical_shell(binding(2)).unwrap();
     files.admit_graphical_shell(binding(3)).unwrap();
@@ -82,6 +84,8 @@ fn graphical_shells_start_empty_and_settle_independently() {
     assert_eq!(files.fork_allowed(binding(2)), Ok(()));
     files.inherit(binding(2), binding(4)).unwrap();
     files.inherit(binding(3), binding(5)).unwrap();
+    #[cfg(fs_development_cc)]
+    assert!(!files.serial_package_window());
     assert_eq!(files.fork_allowed(binding(3)), Err(Error::Remote(-11)));
     files.settle(binding(4)).unwrap();
     assert_eq!(files.fork_allowed(binding(3)), Ok(()));
@@ -92,6 +96,13 @@ fn graphical_shells_start_empty_and_settle_independently() {
     assert!(files.admit_graphical_shell(binding(1)).is_err());
     assert!(files.admit_graphical_shell(binding(4)).is_err());
     assert!(files.admit_graphical_shell(binding(3)).is_err());
+    #[cfg(fs_development_cc)]
+    {
+        assert!(!files.serial_package_window());
+        files.settle(binding(5)).unwrap();
+        files.settle(binding(3)).unwrap();
+        assert!(files.serial_package_window());
+    }
 }
 
 #[cfg(fs_development_cc)]
