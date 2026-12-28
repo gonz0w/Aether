@@ -27,9 +27,35 @@ struct restart_observer {
     uint32_t captured[2][6];
     unsigned counts[2][3];
     xcb_window_t support;
-    unsigned phase, destroyed, baseline;
+    unsigned phase, destroyed, baseline, focused;
 };
 static struct restart_observer restart_observer;
+
+/* Reparenting maps a live client again. Only its original map may
+ * request focus. After that the manager owns click focus and stacking. */
+static int restart_initial_map(const xcb_map_notify_event_t *event,
+                               xcb_window_t self, unsigned mapped)
+{
+    return !mapped && event->response_type == XCB_MAP_NOTIFY &&
+           event->event == self && event->window == self;
+}
+
+/* Sample the server, not the frame decoration or a possibly stale FocusIn.
+ * A different color after destruction rules out an old pre-Restart paint. */
+static uint32_t restart_focus_color(void)
+{
+    if (!restart_observer.focused)
+        return 0xe03576;
+    return restart_observer.destroyed ? 0x63b7bb : 0x36ce71;
+}
+
+static void restart_focus(xcb_connection_t *c, xcb_window_t self)
+{
+    xcb_get_input_focus_reply_t *reply = xcb_get_input_focus_reply(
+        c, xcb_get_input_focus(c), NULL);
+    restart_observer.focused = reply && reply->focus == self;
+    free(reply);
+}
 
 static int restart_pair(const uint32_t pair[2])
 {

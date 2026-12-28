@@ -73,3 +73,16 @@ def xid_row_ready(pixel, after):
     counts = pixel(56, y)
     return counts is not None and counts not in pending and all(
         pixel(56 + dx, y + dy) == counts for dx in range(4) for dy in range(4))
+
+
+def focus_ready(pixel, after):
+    """Upper client reports server focus, lower client explicitly lacks it."""
+    def solid(x, y, color):
+        return all(pixel(x + dx, y + dy) == color
+                   for dx in range(4) for dy in range(4))
+
+    # The lower client's first diagnostic would mean it received F8.
+    if solid(28, 202, bytes.fromhex('9546ef')):
+        raise ValueError('F8 reached the lower terminal')
+    return (solid(204, 162, bytes.fromhex('63b7bb' if after else '36ce71'))
+            and solid(224, 202, bytes.fromhex('e03576')))

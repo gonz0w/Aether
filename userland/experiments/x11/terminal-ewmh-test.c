@@ -570,6 +570,22 @@ static void destroyed(void)
 }
 int main(void)
 {
+    xcb_map_notify_event_t map = {
+        .response_type = XCB_MAP_NOTIFY, .event = FIRST, .window = FIRST};
+    assert(restart_initial_map(&map, FIRST, 0));
+    assert(!restart_initial_map(&map, FIRST, 1));
+    assert(!restart_initial_map(&map, SECOND, 0));
+    map.response_type |= 128;
+    assert(!restart_initial_map(&map, FIRST, 0));
+    restart_reset();
+    restart_focus(NULL, FIRST);
+    assert(restart_focus_color() == 0x36ce71);
+    restart_observer.destroyed = 1;
+    assert(restart_focus_color() == 0x63b7bb);
+    fault = FOCUS;
+    restart_focus(NULL, FIRST);
+    assert(restart_focus_color() == 0xe03576);
+    restart_reset();
     assert(restart_map(NULL, ROOT, FIRST) && request_step == 4);
     restart_reset();
     assert(restart_color(0, 0) == 0 && restart_color(1, 0) == 0);

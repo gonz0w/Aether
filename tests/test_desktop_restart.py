@@ -2,7 +2,7 @@
 """Controls for the single installed, same-session manager replacement."""
 import unittest
 
-from desktop_vm.restart import check_lifecycle, check_strip, check_xids, read_xids, xid_row_ready
+from desktop_vm.restart import check_lifecycle, check_strip, check_xids, focus_ready, read_xids, xid_row_ready
 
 
 class RestartEvidence(unittest.TestCase):
@@ -15,6 +15,34 @@ class RestartEvidence(unittest.TestCase):
         self.clean = [(i, g, 6, n) for n, (i, g) in enumerate(
             [(2, 1), (4, 1), (5, 1), (7, 1), (1, 1), (2, 2), (8, 1), (3, 1)], 1)]
         self.clean += [(i, 1, 10, n) for n, i in enumerate((2, 3, 1, 0), 1)]
+
+    def test_server_focus_and_f8_destination(self):
+        cells = {}
+
+        def paint(x, y, color):
+            for dx in range(4):
+                for dy in range(4):
+                    cells[x + dx, y + dy] = bytes.fromhex(color)
+
+        def pixel(x, y):
+            return cells.get((x, y))
+
+        paint(204, 162, '36ce71')
+        paint(224, 202, 'e03576')
+        self.assertTrue(focus_ready(pixel, False))
+        self.assertFalse(focus_ready(pixel, True))
+        paint(204, 162, '63b7bb')
+        self.assertTrue(focus_ready(pixel, True))
+        self.assertFalse(focus_ready(pixel, False))
+        cells.pop((207, 165))
+        self.assertFalse(focus_ready(pixel, True))
+        paint(204, 162, '63b7bb')
+        paint(224, 202, '36ce71')
+        self.assertFalse(focus_ready(pixel, True))
+        paint(224, 202, 'e03576')
+        paint(28, 202, '9546ef')
+        with self.assertRaisesRegex(ValueError, 'lower terminal'):
+            focus_ready(pixel, True)
 
     def test_preserve_client_ids(self):
         a, b = 0xfedcba98, 0x800001

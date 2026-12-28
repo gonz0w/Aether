@@ -103,6 +103,8 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
             rectangles(c, w, gc, color, rect, 1);
         }
 #ifdef AETHER_EWMH_RESTART
+    rect[0] = (xcb_rectangle_t){200, 130, 4, 4};
+    rectangles(c, w, gc, restart_focus_color(), rect, 1);
     if (diagnostic_seen)
         for (unsigned phase = 0; phase < 2; ++phase)
             for (unsigned cell = 0; cell < 13; ++cell) {
@@ -180,8 +182,17 @@ int main(int argc, char **argv)
     for (;;) {
         /* A busy reader must not block resize, close or the PTY pump. */
         xcb_generic_event_t *event;
+#ifdef AETHER_EWMH_RESTART
+        int sample_focus = 0, idle = 1;
+#endif
         for (unsigned i = 0; i < 32 && (event = xcb_poll_for_event(c)); ++i) {
             unsigned type = event->response_type & 127;
+#ifdef AETHER_EWMH_RESTART
+            idle = 0;
+            if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT ||
+                type == XCB_MAP_NOTIFY || type == XCB_UNMAP_NOTIFY)
+                sample_focus = 1;
+#endif
             if (!type) {
                 status = 117;
                 free(event);
@@ -196,9 +207,12 @@ int main(int argc, char **argv)
                 terminal_size(&terminal, e->width > 4 ? (e->width - 4) / 6 : 1,
                               e->height > 4 ? (e->height - 4) / 9 : 1);
             } else if (type == XCB_MAP_NOTIFY) {
+#ifdef AETHER_EWMH_RESTART
+                if (restart_initial_map((xcb_map_notify_event_t *)event, w, mapped))
+#endif
+                    xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
+                                        XCB_CURRENT_TIME);
                 mapped = 1;
-                xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
-                                    XCB_CURRENT_TIME);
             } else if (event->response_type == XCB_BUTTON_PRESS && ready) {
                 xcb_button_press_event_t *e = (void *)event;
                 if (e->event == w && e->root == s->root && e->same_screen &&
@@ -279,6 +293,7 @@ int main(int argc, char **argv)
             } else if (type == XCB_DESTROY_NOTIFY) {
 #ifdef AETHER_EWMH_RESTART
                 if (restart_destroy((xcb_destroy_notify_event_t *)event)) {
+                    sample_focus = 1;
                     free(event);
                     continue;
                 }
@@ -292,6 +307,12 @@ int main(int argc, char **argv)
             status = 118;
             break;
         }
+#ifdef AETHER_EWMH_RESTART
+        if (sample_focus) {
+            restart_focus(c, w);
+            redraw = 1;
+        }
+#endif
         if (mapped) {
             unsigned long data, accepted;
             long n =
@@ -309,6 +330,10 @@ int main(int argc, char **argv)
                 terminal_ack(&terminal);
             for (long i = 0; i < n; ++i)
                 terminal_byte(&terminal, (unsigned char)(data >> (8 * i)));
+#ifdef AETHER_EWMH_RESTART
+            if (redraw || n || accepted || terminal.pending)
+                idle = 0;
+#endif
             if (redraw || n)
                 draw(c, w, gc);
             redraw = 0;
@@ -317,7 +342,14 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        if (poll(NULL, 0, 1)) {
+        int delay = 1;
+#ifdef AETHER_EWMH_RESTART
+        /* Avoid polling X and the master in a tight loop during recapture.
+         * Keep queued input and output on the ordinary fast path. */
+        if (mapped && idle)
+            delay = 40;
+#endif
+        if (poll(NULL, 0, delay)) {
             status = 121;
             break;
         }

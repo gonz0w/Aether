@@ -1652,6 +1652,22 @@ Require purple, eight green, eight red and amber. Check the B,A stack
 against the root frame tree, both live XIDs, the supporting window,
 active window and input focus. F8 subscribes to the original supporting
 window's destruction. The probe does not initiate a focus change.
+
+Only the first real MapNotify for each diagnostic client requests focus.
+Reparenting during Restart may map both clients again. Neither client
+should take focus from the other on remap. The diagnostic coalesces map
+and focus events in each batch and queries GetInputFocus. It samples
+again on destruction of the original supporting window. The 4×4 square
+at client offset (200,130) records green for focus before destruction,
+teal for focus after it and red for no confirmed focus. An idle terminal
+waits 40 ms between polls while input and pending work keep the 1 ms
+interval. The shared operation count and all deadlines stay fixed.
+
+Before each F8 and when reading its result, require
+`desktop_vm.restart.focus_ready` alongside the active upper frame and
+matching title. Require the lower square red. Reject any F8 strip on
+the lower client. The key event, actual X focus and published active
+window must also agree in the snapshot.
 Within the existing frame wait, require `xid_row_ready` for the current
 phase before accepting a passing strip. The last count cell can still
 be unpainted when the strip is already visible. Send F8 only once per phase.
@@ -1662,7 +1678,9 @@ at each observation. Compare both rows across Restart with `check_xids`.
 
 Send F9 once. Require retirement of the original module and admission
 of generation 2 in the same desktop epoch. Verify the restored stack
-before changing focus. Repeat F8 on A. Require purple and 17 green
+before changing focus. If focus needs restoring, recheck the unchanged
+stack on a second frame before clicking the already topmost A. Wait for
+confirmed server focus before repeating F8 on A. Require purple and 17 green
 squares, including the phase marker. The stored XIDs must match and
 exactly one destruction of the previous supporting window must have
 been observed, even if its numeric ID is reused. Read the saved values
