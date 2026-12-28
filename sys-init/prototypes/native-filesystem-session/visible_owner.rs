@@ -13,7 +13,7 @@ mod desktop_socket;
 #[cfg(native_desktop_restart)]
 mod visible_restart;
 #[cfg(native_desktop_restart)]
-use visible_restart::Event;
+use visible_restart::{Event, ModuleStep};
 #[cfg(native_desktop_restart)]
 mod visible_renew;
 #[cfg(any(test, native_interactive))]
@@ -475,6 +475,10 @@ impl<K: Control> Runtime<K> {
         } else { deadline };
         let result = self.kernel.park_events(sequence, deadline).0;
         #[cfg(native_desktop_restart)]
+        if result != 0 && self.restart.pending() {
+            self.restart.park_failure(result);
+        }
+        #[cfg(native_desktop_order)]
         if self.restart.pending() && result < 0 { return Err(result); }
         #[cfg(not(native_interactive))]
         return check(result == 0);
@@ -722,6 +726,8 @@ impl<K: Control> Runtime<K> {
         check(before.0 >= 0 && before.2 == 0)?;
         old.generation = old.generation.checked_add(1).ok_or(-75)?;
         let next = old.generation;
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Stage; }
         let image = desktop_program::stage_visible(k, Role::Module)?;
         let replaced = desktop_exec::execute_image_context(
             image,
@@ -735,15 +741,25 @@ impl<K: Control> Runtime<K> {
             &mut [0; 512],
             &mut startup,
             |_| Ok(()),
-            |op| match op {
-                desktop_exec::Operation::Exec {
-                    process,
-                    token,
-                    arguments,
-                } => k.exec_desktop_image(process, image, token, arguments),
-                desktop_exec::Operation::Receipt(process) => k.receipt(process),
-                desktop_exec::Operation::Publish { process, token } => {
-                    (k.publish(process, token), 0, 0)
+            |op| {
+                #[cfg(native_desktop_restart)]
+                if self.restart.renewed {
+                    self.restart.step = match &op {
+                        desktop_exec::Operation::Exec { .. } => ModuleStep::Exec,
+                        desktop_exec::Operation::Receipt(_) => ModuleStep::Receipt,
+                        desktop_exec::Operation::Publish { .. } => ModuleStep::Publish,
+                    };
+                }
+                match op {
+                    desktop_exec::Operation::Exec {
+                        process,
+                        token,
+                        arguments,
+                    } => k.exec_desktop_image(process, image, token, arguments),
+                    desktop_exec::Operation::Receipt(process) => k.receipt(process),
+                    desktop_exec::Operation::Publish { process, token } => {
+                        (k.publish(process, token), 0, 0)
+                    }
                 }
             },
         );
@@ -751,11 +767,17 @@ impl<K: Control> Runtime<K> {
         self.peers[MODULE].generation = next;
         self.socket.exec();
         #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Startup; }
+        #[cfg(native_desktop_restart)]
         if self.restart.pending() { self.trace_restart(Event::ModuleExec, 0)?; }
         self.io(MODULE, &mut startup, true)?;
         #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Greeting; }
+        #[cfg(native_desktop_restart)]
         if self.restart.pending() { self.trace_restart(Event::ModuleGreeting, 0)?; }
         self.ready(MODULE)?;
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Ready; }
         #[cfg(native_desktop_restart)]
         if self.restart.pending() { self.trace_restart(Event::ModuleReady, 0)?; }
         Ok(())
@@ -973,7 +995,7 @@ impl<K: Control> Runtime<K> {
                 return Ok(true);
             }
             let mut out = self.stream(i, work[..32].try_into().unwrap(), personal)?;
-            #[cfg(native_desktop_restart)]
+            #[cfg(native_desktop_order)]
             self.restart.classify(work, &out);
             self.io(i, &mut out, true)?;
             if let Some(index) = [MANAGER, TERMINAL_A, TERMINAL_B]
@@ -1055,9 +1077,9 @@ impl<K: Control> Runtime<K> {
         self.checkpoint()?;
         // The visible dispatch selector returns a slot mask instead of
         // ticks. Only the sequence may be passed to the ordinary park.
-        #[cfg(native_desktop_restart)]
+        #[cfg(native_desktop_order)]
         let resumed = self.restart.resumed.take();
-        #[cfg(not(native_desktop_restart))]
+        #[cfg(not(native_desktop_order))]
         let resumed = None;
         let snapshot = match resumed {
             Some(value) if self.left != 0 => value,
@@ -1072,10 +1094,10 @@ impl<K: Control> Runtime<K> {
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
             self.polling = slot;
-            #[cfg(native_desktop_restart)]
+            #[cfg(native_desktop_order)]
             let before = { self.restart.kind = 4; self.left };
             let polled = self.poll(i, empty, work, personal);
-            #[cfg(native_desktop_restart)]
+            #[cfg(native_desktop_order)]
             self.restart.charge(i, before - self.left);
             match polled {
                 #[cfg(native_command_faults)]
@@ -1094,6 +1116,7 @@ impl<K: Control> Runtime<K> {
                 #[cfg(native_desktop_restart)]
                 {
                     check(!self.restart.pending())?;
+                    #[cfg(native_desktop_order)]
                     self.report_costs(true)?;
                 }
                 self.polling = 0;
@@ -1104,6 +1127,7 @@ impl<K: Control> Runtime<K> {
         #[cfg(native_desktop_restart)]
         {
             progress |= self.drive_restart()?;
+            #[cfg(native_desktop_order)]
             self.report_costs(false)?;
         }
         self.streams.retire_idle([false; 4]);
@@ -1134,14 +1158,14 @@ impl<K: Control> Runtime<K> {
             self.spend()?;
             let events = core::mem::take(&mut self.events);
             let report = (u64::from(self.left) << 32) | events;
-            #[cfg(native_desktop_restart)]
+            #[cfg(native_desktop_order)]
             {
                 // The one paid yield returns the next snapshot on resume.
                 // Consume it once, never across park or another sweep.
                 self.restart.resumed = Some(Observation::checked(
                     self.kernel.ctl(0x1fffe, 0x5832, report))?);
             }
-            #[cfg(not(native_desktop_restart))]
+            #[cfg(not(native_desktop_order))]
             check(self.kernel.ctl(0x1fffe, 0x5831, report).0 == 0)?;
         } else {
             self.park(sequence, None)?;
@@ -1182,6 +1206,7 @@ impl<K: Control> Runtime<K> {
                         #[cfg(native_desktop_restart)]
                         Err(code) if self.restart.pending() => {
                             let _ = self.trace_restart(Event::Failed, code);
+                            self.report_restart(code);
                             return self.fail_restart();
                         }
                         Err(code) => return Err(code),
@@ -1824,9 +1849,9 @@ mod scheduling {
         assert_eq!(owner.left, 1);
         owner.kernel.manager = (2, 1, 1);
         assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-5));
-        assert_eq!(owner.left, u32::from(cfg!(native_desktop_restart)));
+        assert_eq!(owner.left, u32::from(cfg!(native_desktop_order)));
     }
-    #[cfg(native_desktop_restart)]
+    #[cfg(native_desktop_order)]
     #[test]
     fn resumed_empty_hint_is_consumed_once_before_park() {
         let mut owner = session();
@@ -1843,7 +1868,7 @@ mod scheduling {
     #[test]
     fn busy_replies_do_not_require_empty_scans_before_the_producer_runs() {
         let mut owner = session();
-        owner.left = if cfg!(native_desktop_restart) { 51 } else { 60 };
+        owner.left = if cfg!(native_desktop_order) { 51 } else { 60 };
         for _ in 0..10 {
             assert!(!owner.dispatch(&mut [0; 4096], None).unwrap());
         }

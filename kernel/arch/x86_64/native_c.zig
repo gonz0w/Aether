@@ -513,6 +513,8 @@ fn traceRestart(report: u64) void {
     }) catch unreachable);
 }
 
+var restart_report: DesktopRestart.Report = .{};
+var manager_progress: DesktopRestart.ManagerProgress = .{};
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -2569,8 +2571,21 @@ pub fn exception(frame: *const Frame) *const Frame {
                 }
                 if (frame.rdi == 0x5350) traceSpend(frame.rsi);
             }
-            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5253)
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5254)
                 traceRestart(frame.rsi);
+            if (desktop_restart and visible_peer and active == 1 and !s.on_child and
+                s.admitted and s.ready and !s.frozen and !s.terminal and frame.rdi == 0x4656 and
+                manager_progress.accept(manager_restart_pin, visible_epoch, s.generation, s.image_commit.sequence, s.image_commit.pending, frame.rsi))
+            {
+                var row: [80]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&row, "NATIVE FVWM step={d} tick={d}\n", .{ manager_progress.last, total_ticks }) catch unreachable);
+            }
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and
+                visible_epoch == 1 and manager_restart_pin.valid and frame.rdi == 0x5253)
+            {
+                var row: [160]u8 = undefined;
+                if (restart_report.line(frame.rsi, total_ticks, &row)) |line| serial.write(line);
+            }
             if (!s.on_child) s.yields = std.math.add(usize, s.yields, 1) catch @panic("native yield counter exhausted");
             result(s, 0);
             rotate();

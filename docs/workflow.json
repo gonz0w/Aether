@@ -490,6 +490,11 @@
       "manual": "blocked-not-written",
       "reason": "Markdown transport reference; independent walkthrough and manual pending."
     },
+    "scripts/edu_smoke.py": {
+      "reference": "docs/PCI-EDU.md",
+      "manual": "blocked-not-written",
+      "reason": "Opt-in Q35 experiment with Markdown usage. Independent manual pending."
+    },
     "scripts/block_smoke.py": {
       "reference": "docs/BLOCK-DEVICE.md",
       "manual": "blocked-not-written",
@@ -1150,6 +1155,16 @@
       "gaps": "Physical UART line-error injection and production terminal integration pending",
       "budget_seconds": 1800,
       "owner": "Aether maintainer; implementing contributor retains each attempt"
+    },
+    {
+      "id": "AT-EDU",
+      "reference": "docs/PCI-EDU.md",
+      "invariants": "BSP-only EDU access, single mapped DMA page, static backing through exit",
+      "command": "python3 scripts/edu_smoke.py <reviewed-sha256>",
+      "oracle": "Ordered PCI, MMIO, VT-d, MSI, DMA, unmapped and revoked evidence and debug exit 33",
+      "gaps": "No user grants, interrupt remapping, reset or physical hardware",
+      "budget_seconds": 30,
+      "owner": "Aether maintainer and implementing contributor"
     },
     {
       "id": "AT-BLOCK",

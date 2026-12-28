@@ -94,6 +94,8 @@ def main():
         selected += ('native_desktop_network',)
     if args.pinned_restart:
         selected += ('native_desktop_restart',)
+        if tuple(args.package_pins) != config['RESTART_PINS']:
+            selected += ('native_desktop_order',)
     if args.stop_before_manager_greeting:
         selected += ('native_desktop_manager_loss',)
     if args.command_faults:

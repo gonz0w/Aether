@@ -7,6 +7,7 @@
 #include <string.h>
 #include <unistd.h>
 
+void aether_restart_progress(unsigned);
 int aether_restart_reserve(void);
 int aether_restart_write(const void *, size_t);
 int aether_restart_read(void *, size_t);
@@ -41,6 +42,12 @@ static uint32_t word(const unsigned char *raw, unsigned at)
 static int64_t native_call(void *context, uint64_t op, uint64_t a,
                            uint64_t b, uint64_t c, uint64_t d)
 {
+    if (op == 0x1fffe) {
+        assert(context == &fork_state && a == 0x4656 && !c && !d);
+        assert(fork_state.boot.context.native.active && (b == 1 || b == 20));
+        event('M');
+        return -5;
+    }
     assert(context == &fork_state && op == 0x23003 && !a && !b && !c && !d);
     assert(sent_count == sizeof sent && controls == 0 && leaves == 0);
     assert(word(sent, 0) == 0x5253 && word(sent, 4) == 4);
@@ -189,6 +196,21 @@ static int replace(void)
 }
 static void ordinary_requests(void)
 {
+    reset();
+    aether_restart_progress(0);
+    aether_restart_progress(21);
+    fork_state.boot.identity.slot = 2;
+    aether_restart_progress(1);
+    assert(!enters);
+    fork_state.boot.identity.slot = 1;
+    aether_restart_progress(1);
+    aether_restart_progress(20);
+    assert(enters == 2 && leaves == 2 && !controls && !sent_count);
+    assert(!fork_state.boot.context.native.active);
+    enter_error = -11;
+    aether_restart_progress(1);
+    assert(enters == 3 && leaves == 2);
+
     for (unsigned size = 1; size <= sizeof data; size += size < 17 ? 1 : 127) {
         reset();
         data_size = size;

@@ -143,6 +143,8 @@ def main():
                 flags += ['--cfg', 'native_desktop_personal']
         if args.pinned_restart:
             flags += ['--cfg', 'native_desktop_restart']
+            if tuple(args.package_pins) != config['RESTART_PINS']:
+                flags += ['--cfg', 'native_desktop_order']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):

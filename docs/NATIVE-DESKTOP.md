@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`659064a62c83d550174e18d5c42367f66bcb6b64501c7db9c117f1ee17ed1392`.
+`89cc0c0180743ed63cb2e9ae1a9202fe205d742b386d2e32b0378e749e28ee34`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1593,13 +1593,13 @@ zig test -O ReleaseSafe -j1 --dep build_options \
   -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
 ```
 
-The one-shot handoff has one absolute 3,000-tick deadline from
+The separate order diagnostic has one absolute 3,000-tick deadline from
 reservation, including image staging. Refuse to start if that deadline
 would reach the 18,000-tick session limit. Progress cannot extend it.
 The independent 1,500-tick cleanup limit is unchanged.
 
-Only the pinned peer supervisor reports handoff events through its
-yield (selector 0x5253). Serial rows give the event, current tick,
+Only the order supervisor reports these handoff events through its
+yield (selector 0x5254). Serial rows give the event, current tick,
 absolute deadline, phase, polling slot and status. Phases 0 through 7
 denote live, writing, sealed, draining, reading, loaded, ready and done.
 A failed dispatch reports the error before containment when budget
@@ -1628,6 +1628,54 @@ pin consumed. The same supervisor endpoint, launch read, empty channel
 and writable output checks apply. The first reply ends this startup
 window. This grants no file access or new descriptor.
 
+The replacement manager marks progress with yield tag `0x4656`.
+Only its ready main thread in the published, pinned slot 1 of epoch 1
+can produce `NATIVE FVWM step=N tick=T`. The kernel accepts at most
+20 strictly increasing IDs. These best-effort observations contain no
+client data. A gap does not establish that an operation failed. The
+yield itself can affect timing. It never extends the handoff deadline.
+
+| Steps | Milestones |
+| --- | --- |
+| 1–2 | Record validated, then window state load returned |
+| 3–4 | Enter defaults, reach the ConfigFvwmDefaults Read command |
+| 5–6 | Enter the opened stream, return from expose handling |
+| 7–10 | Path, functions, styles and bindings at lines 11, 23, 51 and 65 |
+| 11–13 | Menu keys, navigation and cursor motion at lines 90, 111 and 130 |
+| 14–16 | Next, Tab and mouse bindings at lines 151, 171 and 211 |
+| 17–18 | Finish stream processing, return from defaults |
+| 19–20 | Before confirmation and after its successful reply |
+
+Use this map only with the receipt above. Steps 7–16 mark the physical
+start of a parsed command before dispatch in the top-level defaults
+stream. No text is emitted. Later reads cannot repeat earlier steps.
+Step 17 follows line buffer cleanup even on a stream error. It precedes
+file close, read context cleanup and menu binding finalization. The last
+step follows the supervisor's acceptance of the manager request and can
+appear after the supervisor outcome.
+
+The original pinned profile retains its 1,500-tick handoff and reports one `NATIVE restart` line when handoff
+completes or a pending dispatch fails, before cleanup. Only the visible
+supervisor in epoch 1 with a valid manager pin uses yield tag `0x5253`.
+A missing line proves neither success nor expiry. The kernel samples
+the report tick and derives the start from the unchanged absolute
+deadline minus 1,500 ticks. Use the reason to identify the check that
+failed. The report tick can be later than the failing check.
+
+| Field | Values |
+| --- | --- |
+| phase | 1 writing, 2 sealed, 3 draining, 4 reading, 5 loaded, 6 ready, 7 done |
+| module | Last step reached, from 0 waiting through 1 staging, 2 exec, 3 receipt, 4 publish, 5 startup write, 6 greeting wait and 7 ready |
+| slot | Current poll slot or 0 outside polling |
+| reason | 0 dispatch, 1 explicit deadline check, 2 failed park, 3 missing peer, 4 complete |
+| status | Dispatch error or raw failed park result, 0 on completion, -4096 for an unrepresentable error |
+
+The packed word uses bits 0–15 for deadline, then four bits each for
+phase, module, slot and reason. The upper half holds the nonnegative
+error magnitude. The kernel rejects out-of-range fields and duplicate
+reports. The report carries no arguments, paths or client bytes. It
+cannot change cleanup, renew the deadline or grant a serial channel.
+
 The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the
@@ -1635,7 +1683,7 @@ frozen inputs and offline guest procedure before any guest run.
 
 ### Pinned Restart dispatch and spending
 
-In this offline diagnostic only, productive scans use the supervisor
+In the offline order diagnostic only, productive scans use the supervisor
 yield selector `0x5832` with the same focus report. When the supervisor
 resumes, the kernel returns the same event sequence and FIFO mask as
 the private dispatch observation. Sampling on return includes producer
@@ -1676,6 +1724,19 @@ same SDK and descriptor archive. Use
 and the same offline Restart switches above. Exercise
 `terminal-ewmh-test.c` with `-DAETHER_EWMH_RESTART` and run
 `python3 -B -m unittest discover -s tests -p test_desktop_restart.py`.
+
+Check all 13 image loads. After the initial 11, require a second
+slot 1 load in generation 1 after slot 2 reclamation and before manager
+publication, then slot 2 in generation 2. The manager retains its PID.
+Reject missing, extra or reordered loads.
+
+The offline run at Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
+operations before recapture, 254,155 in recapture and 188,024 through
+repaint and Quit. The remaining 242,381 credits precede final reporting
+and cleanup. The original host check expected 12 loads and failed after
+shutdown. The corrected observer passed on the retained serial log and
+frames. The integrated pins include later FVWM tracing and have separate
+host coverage. This result applies only to the original guest inputs.
 
 The two diagnostic terminals serialize their initial XID append and map
 requests on the private X server. The observer compares this order with
