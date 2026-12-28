@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`89cc0c0180743ed63cb2e9ae1a9202fe205d742b386d2e32b0378e749e28ee34`.
+`1887c4fbf3d75056ac2a946beb03ed214380e6f44728814641e3c0f056e22229`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1623,6 +1623,14 @@ Step 17 follows line buffer cleanup even on a stream error. It precedes
 file close, read context cleanup and menu binding finalization. The last
 step follows the supervisor's acceptance of the manager request and can
 appear after the supervisor outcome.
+
+Only the pinned replacement tests a literal menu key shortcut in
+the top-level embedded defaults. Line 90 retains both pointer queries
+to establish current and previous monitor state. Later single-line
+`Silent Key` commands through line 210 can omit those queries during
+literal expansion on the same single-monitor topology generation.
+Variable expansion, nested commands, first launch and normal command
+dispatch retain their usual paths. No handoff limit changes.
 
 The offline diagnostic reports one `NATIVE restart` line when handoff
 completes or a pending dispatch fails, before cleanup. Only the visible
