@@ -36,6 +36,22 @@ class InstalledEngine(unittest.TestCase):
             with self.assertRaises(ValueError):
                 offline_slate(pair, network)
 
+    def test_offline_defaults_replaces_only_the_matched_pair(self):
+        from desktop_selection import OFFLINE_SLATE_DEFAULTS, offline_slate
+        fixtures = ROOT / 'pkg-mgr/fixtures/desktop-development'
+        old = json.loads((fixtures / 'installed-visible-personal-r1-interactive.json').read_bytes())
+        raw = (fixtures / 'installed-visible-personal-r1-defaults.json').read_bytes()
+        new = json.loads(raw)
+        for key in ('installed/fvwm3', 'installed/FvwmMFL'):
+            self.assertNotEqual(old['files'].pop(key), new['files'].pop(key))
+        self.assertEqual(old, new)
+        pins = (new['manifest_sha256'], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(pins, OFFLINE_SLATE_DEFAULTS)
+        self.assertTrue(offline_slate(pins, False))
+        for pair, network in ((pins, True), (pins[::-1], False), (pins[1:], False)):
+            with self.assertRaises(ValueError):
+                offline_slate(pair, network)
+
     def test_each_slate_receipt_selects_its_own_network_package(self):
         from desktop_selection import network_slate
         from stage_desktop_network import SLATE_PAYLOADS

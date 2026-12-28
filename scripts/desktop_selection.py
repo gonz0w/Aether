@@ -5,6 +5,10 @@ OFFLINE_SLATE_R1 = (
     '04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
     'de4926e0b17fb870d051a499678d24df36f921fbb9e3fd052611364c3f367408',
 )
+OFFLINE_SLATE_DEFAULTS = (
+    OFFLINE_SLATE_R1[0],
+    'a9e282a498a861e4f1dbc6bec32087bc530b883049f7d088d9ec8c4952047827',
+)
 NETWORK_SLATE = (
     '7aa11cf9c8659e47ceb08b8373ba5217d2ac96da0aaa8b4c05cd694599cfcdea',
     '2ad6e091545f4f367702e860647248329e6411b627ec5bad3f263c738bff0cee',
@@ -25,10 +29,11 @@ def network_slate(package_pins, desktop_network):
 
 
 def offline_slate(package_pins, desktop_network):
-    # Other offline profiles share the Origins manifest, but not this seat.
+    # The shared Origins manifest alone does not select an interactive pair.
     pins = tuple(package_pins or ())
-    if OFFLINE_SLATE_R1[1] not in pins:
+    choices = (OFFLINE_SLATE_R1, OFFLINE_SLATE_DEFAULTS)
+    if not any(receipt in pins for _, receipt in choices):
         return False
-    if pins != OFFLINE_SLATE_R1 or desktop_network:
+    if pins not in choices or desktop_network:
         raise ValueError('interactive R1 Slate requires matching offline pins')
     return True
