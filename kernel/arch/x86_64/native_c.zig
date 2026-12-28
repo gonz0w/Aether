@@ -463,6 +463,7 @@ const desktop_restart_option = @hasDecl(@import("build_options"), "native_deskto
 const restart_router_test = router_test and @hasDecl(@import("build_options"), "native_desktop_restart_test") and @import("build_options").native_desktop_restart_test;
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
+var restart_report: DesktopRestart.Report = .{};
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -2504,6 +2505,12 @@ pub fn exception(frame: *const Frame) *const Frame {
         0x1fffe => {
             if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
                 traceFocus(frame.rsi);
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and
+                visible_epoch == 1 and manager_restart_pin.valid and frame.rdi == 0x5253)
+            {
+                var row: [160]u8 = undefined;
+                if (restart_report.line(frame.rsi, total_ticks, &row)) |line| serial.write(line);
+            }
             if (!s.on_child) s.yields = std.math.add(usize, s.yields, 1) catch @panic("native yield counter exhausted");
             result(s, 0);
             rotate();

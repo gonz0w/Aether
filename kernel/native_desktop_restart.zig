@@ -116,3 +116,38 @@ test "only consumed diagnostics finish through an outstanding image loan" {
     try std.testing.expect(!successfulReturn(true, false, false, consumed));
     try std.testing.expect(!successfulReturn(true, true, false, consumed + 1));
 }
+
+// A single outcome on the offline supervisor's yield. No string, address,
+// or session record crosses the boundary. See visible_restart.rs.
+pub const Report = struct {
+    emitted: bool = false,
+
+    pub fn line(self: *Report, raw: u64, tick: u64, buffer: *[160]u8) ?[]const u8 {
+        const deadline = raw & 0xffff;
+        const phase = (raw >> 16) & 15;
+        const step = (raw >> 20) & 15;
+        const slot = (raw >> 24) & 15;
+        const reason = (raw >> 28) & 15;
+        const error_number = raw >> 32;
+        if (self.emitted or deadline < 1500 or deadline >= 18000 or
+            phase == 0 or phase > 7 or step > 7 or slot == 6 or slot > 8 or
+            reason > 4 or error_number > 4096 or (phase == 7) != (reason == 4) or
+            (reason == 4) != (error_number == 0)) return null;
+        self.emitted = true;
+        return std.fmt.bufPrint(buffer, "NATIVE restart phase={d} module={d} slot={d} reason={d} start={d} deadline={d} tick={d} status={d}\n", .{
+            phase, step, slot, reason, deadline - 1500, deadline, tick, -@as(i64, @intCast(error_number)),
+        }) catch unreachable;
+    }
+};
+
+test "one bounded restart outcome rejects invalid fields before consuming the row" {
+    var report = Report{};
+    var buf: [160]u8 = undefined;
+    const failure: u64 = 0x006e_2076_1388;
+    for ([_]u64{ 0, failure | 1 << 60, failure | 8 << 20, failure | 6 << 24, failure | 8 << 28, failure - 5000, failure + 13000 }) |bad|
+        try std.testing.expect(report.line(bad, 5000, &buf) == null);
+    try std.testing.expectEqualStrings("NATIVE restart phase=6 module=7 slot=0 reason=2 start=3500 deadline=5000 tick=5000 status=-110\n", report.line(failure, 5000, &buf).?);
+    try std.testing.expect(report.line(failure, 5001, &buf) == null);
+    report = .{};
+    try std.testing.expectEqualStrings("NATIVE restart phase=7 module=7 slot=0 reason=4 start=3500 deadline=5000 tick=4999 status=0\n", report.line(0x4077_1388, 4999, &buf).?);
+}

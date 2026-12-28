@@ -1598,6 +1598,28 @@ pin consumed. The same supervisor endpoint, launch read, empty channel
 and writable output checks apply. The first reply ends this startup
 window. This grants no file access or new descriptor.
 
+The offline diagnostic reports one `NATIVE restart` line when handoff
+completes or a pending dispatch fails, before cleanup. Only the visible
+supervisor in epoch 1 with a valid manager pin uses yield tag `0x5253`.
+A missing line proves neither success nor expiry. The kernel samples
+the report tick and derives the start from the unchanged absolute
+deadline minus 1,500 ticks. Use the reason to identify the check that
+failed. The report tick can be later than the failing check.
+
+| Field | Values |
+| --- | --- |
+| phase | 1 writing, 2 sealed, 3 draining, 4 reading, 5 loaded, 6 ready, 7 done |
+| module | Last step reached, from 0 waiting through 1 staging, 2 exec, 3 receipt, 4 publish, 5 startup write, 6 greeting wait and 7 ready |
+| slot | Current poll slot or 0 outside polling |
+| reason | 0 dispatch, 1 explicit deadline check, 2 failed park, 3 missing peer, 4 complete |
+| status | Dispatch error or raw failed park result, 0 on completion, -4096 for an unrepresentable error |
+
+The packed word uses bits 0–15 for deadline, then four bits each for
+phase, module, slot and reason. The upper half holds the nonnegative
+error magnitude. The kernel rejects out-of-range fields and duplicate
+reports. The report carries no arguments, paths or client bytes. It
+cannot change cleanup, renew the deadline or grant a serial channel.
+
 The host checks include the transport, owner state and actual kernel
 handler with test controls. They do not prove the full bridge, installed
 cost, terminal continuity or recovery. Require separate review of the

@@ -13,6 +13,8 @@ mod desktop_socket;
 #[cfg(native_desktop_restart)]
 mod visible_restart;
 #[cfg(native_desktop_restart)]
+use visible_restart::ModuleStep;
+#[cfg(native_desktop_restart)]
 mod visible_renew;
 #[cfg(any(test, native_interactive))]
 mod interactive_lifecycle;
@@ -472,6 +474,10 @@ impl<K: Control> Runtime<K> {
             Some(Deadline::after(0, self.restart.deadline)?)
         } else { deadline };
         let result = self.kernel.park_events(sequence, deadline).0;
+        #[cfg(native_desktop_restart)]
+        if result != 0 && self.restart.pending() {
+            self.restart.park_failure(result);
+        }
         #[cfg(not(native_interactive))]
         return check(result == 0);
         #[cfg(native_interactive)]
@@ -718,6 +724,8 @@ impl<K: Control> Runtime<K> {
         check(before.0 >= 0 && before.2 == 0)?;
         old.generation = old.generation.checked_add(1).ok_or(-75)?;
         let next = old.generation;
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Stage; }
         let image = desktop_program::stage_visible(k, Role::Module)?;
         let replaced = desktop_exec::execute_image_context(
             image,
@@ -731,23 +739,40 @@ impl<K: Control> Runtime<K> {
             &mut [0; 512],
             &mut startup,
             |_| Ok(()),
-            |op| match op {
-                desktop_exec::Operation::Exec {
-                    process,
-                    token,
-                    arguments,
-                } => k.exec_desktop_image(process, image, token, arguments),
-                desktop_exec::Operation::Receipt(process) => k.receipt(process),
-                desktop_exec::Operation::Publish { process, token } => {
-                    (k.publish(process, token), 0, 0)
+            |op| {
+                #[cfg(native_desktop_restart)]
+                if self.restart.renewed {
+                    self.restart.step = match &op {
+                        desktop_exec::Operation::Exec { .. } => ModuleStep::Exec,
+                        desktop_exec::Operation::Receipt(_) => ModuleStep::Receipt,
+                        desktop_exec::Operation::Publish { .. } => ModuleStep::Publish,
+                    };
+                }
+                match op {
+                    desktop_exec::Operation::Exec {
+                        process,
+                        token,
+                        arguments,
+                    } => k.exec_desktop_image(process, image, token, arguments),
+                    desktop_exec::Operation::Receipt(process) => k.receipt(process),
+                    desktop_exec::Operation::Publish { process, token } => {
+                        (k.publish(process, token), 0, 0)
+                    }
                 }
             },
         );
         check(k.desktop_image(0x2300f, image, &[], 0) == 0 && replaced.is_ok())?;
         self.peers[MODULE].generation = next;
         self.socket.exec();
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Startup; }
         self.io(MODULE, &mut startup, true)?;
-        self.ready(MODULE)
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Greeting; }
+        self.ready(MODULE)?;
+        #[cfg(native_desktop_restart)]
+        if self.restart.renewed { self.restart.step = ModuleStep::Ready; }
+        Ok(())
     }
     fn stream(&mut self, i: usize, raw: &[u8; 32], personal: Option<&[u8]>) -> Result<[u8; 32]> {
         // No output or request from the fixture may escape to the real peer.
@@ -1131,7 +1156,10 @@ impl<K: Control> Runtime<K> {
                         Ok(true) => break,
                         Ok(false) => {}
                         #[cfg(native_desktop_restart)]
-                        Err(_) if self.restart.pending() => return self.fail_restart(),
+                        Err(code) if self.restart.pending() => {
+                            self.report_restart(code);
+                            return self.fail_restart();
+                        }
                         Err(code) => return Err(code),
                     }
                 }
