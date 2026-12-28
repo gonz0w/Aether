@@ -51,7 +51,7 @@ pub(super) struct Restart {
 }
 
 fn handoff_deadline(now: u64) -> Option<u64> {
-    now.checked_add(if cfg!(native_desktop_order) { 3000 } else { 1500 }).filter(|end| *end < 18_000)
+    now.checked_add(1500).filter(|end| *end < 18_000)
 }
 
 impl Restart {
@@ -453,14 +453,9 @@ mod tests {
 
     #[test]
     fn bounded_handoff_keeps_the_session_limit() {
-        if !cfg!(native_desktop_order) {
-            assert_eq!(handoff_deadline(16499), Some(17999));
-            assert_eq!(handoff_deadline(16500), None);
-            return;
-        }
-        assert_eq!(handoff_deadline(3600), Some(6600));
-        assert_eq!(handoff_deadline(14999), Some(17999));
-        for tick in [15000, 18000, u64::MAX] {
+        assert_eq!(handoff_deadline(3600), Some(5100));
+        assert_eq!(handoff_deadline(16499), Some(17999));
+        for tick in [16500, 18000, u64::MAX] {
             assert_eq!(handoff_deadline(tick), None);
         }
     }
@@ -512,7 +507,7 @@ mod tests {
             }
         }
         fn park_events(&mut self, seq: u64, deadline: Option<Deadline>) -> owner_control::Status {
-            assert_eq!((seq, deadline.unwrap().get()), (17, 3001));
+            assert_eq!((seq, deadline.unwrap().get()), (17, 1501));
             (-110, 0, 0)
         }
         fn engine(&mut self, _: u64, _: u64) -> i64 { unreachable!() }
@@ -669,20 +664,15 @@ mod tests {
                 // Admission and manager readiness alone do not finish Restart.
                 owner.restart.phase = Phase::Ready;
                 owner.socket.exec();
-                if !cfg!(native_desktop_order) {
-                    owner.kernel.tick = 1500;
-                    assert_eq!(owner.drive_restart(), Ok(false));
-                    owner.kernel.tick = 1501;
-                    assert_eq!(owner.drive_restart(), Err(-5));
-                    assert_eq!(owner.kernel.operations.iter().filter(|e| e.0 == 0x23010).count(), 1);
-                    continue;
+                owner.kernel.tick = 1500;
+                assert_eq!(owner.drive_restart(), Ok(false));
+                if cfg!(native_desktop_order) {
+                    assert_eq!(owner.park(17, None), Err(-110));
                 }
                 owner.kernel.tick = 1501;
-                assert_eq!(owner.drive_restart(), Ok(false));
-                assert_eq!(owner.park(17, None), Err(-110));
-                owner.kernel.tick = 3001;
-                assert_eq!(owner.drive_restart(), Err(-110));
-                assert_eq!(owner.restart.deadline, 3001);
+                let expired = if cfg!(native_desktop_order) { -110 } else { -5 };
+                assert_eq!(owner.drive_restart(), Err(expired));
+                assert_eq!(owner.restart.deadline, 1501);
             }
             assert_eq!(owner.kernel.operations.iter().filter(|e| e.0 == 0x23010).count(), 1);
         }

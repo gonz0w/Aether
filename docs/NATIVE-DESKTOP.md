@@ -1593,7 +1593,7 @@ zig test -O ReleaseSafe -j1 --dep build_options \
   -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
 ```
 
-The separate order diagnostic has one absolute 3,000-tick deadline from
+Both pinned profiles use the same absolute 1,500-tick deadline from
 reservation, including image staging. Refuse to start if that deadline
 would reach the 18,000-tick session limit. Progress cannot extend it.
 The independent 1,500-tick cleanup limit is unchanged.
@@ -1738,13 +1738,16 @@ slot 1 load in generation 1 after slot 2 reclamation and before manager
 publication, then slot 2 in generation 2. The manager retains its PID.
 Reject missing, extra or reordered loads.
 
-The offline run at Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
+With the former 3,000-tick order allowance, the offline run at
+Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
 operations before recapture, 254,155 in recapture and 188,024 through
 repaint and Quit. The remaining 242,381 credits precede final reporting
 and cleanup. The original host check expected 12 loads and failed after
 shutdown. The corrected observer passed on the retained serial log and
-frames. The integrated pins include later FVWM tracing and have separate
-host coverage. This result applies only to the original guest inputs.
+frames. This result applies only to the original guest inputs.
+
+The current order receipt combines independent client ordering with
+the literal menu key shortcut under the original 1,500-tick limit.
 
 The two diagnostic terminals serialize their initial XID append and map
 requests on the private X server. The observer compares this order with

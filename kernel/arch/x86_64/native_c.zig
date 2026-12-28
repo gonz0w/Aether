@@ -505,7 +505,7 @@ fn traceRestart(report: u64) void {
     const phase = (report >> 16) & 15;
     const slot = (report >> 24) & 255;
     const code: i32 = @bitCast(@as(u32, @truncate(report >> 32)));
-    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 3000 or deadline >= 18000 or code > 0 or code < -4095) return;
+    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 1500 or deadline >= 18000 or code > 0 or code < -4095) return;
     restart_rows += 1;
     var row: [144]u8 = undefined;
     serial.write(std.fmt.bufPrint(&row, "NATIVE handoff {s} tick={d} deadline={d} phase={d} slot={d} code={d}\n", .{
