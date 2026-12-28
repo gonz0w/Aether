@@ -13,7 +13,9 @@ recipe = server.recipe
 
 
 def build(sdk, descriptor, output, *, ewmh_diagnostic=False, ewmh_geometry=False,
-          ewmh_activation=False):
+          ewmh_activation=False, ewmh_restart=False):
+    recipe.check(not ewmh_restart or not (ewmh_diagnostic or ewmh_geometry or ewmh_activation),
+                 'restart observation requires its separate diagnostic')
     tools = recipe.sdk_tools(sdk)
     lib = sdk / 'stage/usr/lib'
     x11 = recipe.BUILD / 'x11'
@@ -31,9 +33,10 @@ def build(sdk, descriptor, output, *, ewmh_diagnostic=False, ewmh_geometry=False
                         '-std=gnu11', '-D_GNU_SOURCE', '-Oz', '-ffunction-sections', '-fdata-sections',
                         '-fstack-protector-strong', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
                         '-nostdinc', '-isystem', sdk / 'stage/usr/include', '-I', x11 / 'include',
-                        *(['-DAETHER_EWMH_DIAGNOSTIC'] if ewmh_diagnostic or ewmh_geometry or ewmh_activation else []),
+                        *(['-DAETHER_EWMH_DIAGNOSTIC'] if ewmh_diagnostic or ewmh_geometry or ewmh_activation or ewmh_restart else []),
                         *(['-DAETHER_EWMH_GEOMETRY'] if ewmh_geometry or ewmh_activation else []),
                         *(['-DAETHER_EWMH_ACTIVATION'] if ewmh_activation else []),
+                        *(['-DAETHER_EWMH_RESTART'] if ewmh_restart else []),
                         '-c', HERE / 'xcb-terminal.c', '-o', obj], check=True, timeout=30)
         image = root / 'client'
         link_map = root / 'client.map'
@@ -63,7 +66,11 @@ if __name__ == '__main__':
                         help='append desktop and frame geometry observations')
     parser.add_argument('--ewmh-activation', action='store_true',
                         help='append timed application and pager activation checks')
+    parser.add_argument('--ewmh-restart', action='store_true',
+                        help='observe two-client order and continuity across one F9 Restart')
     args = parser.parse_args()
+    if args.ewmh_restart and (args.ewmh_diagnostic or args.ewmh_geometry or args.ewmh_activation):
+        parser.error('restart observation requires its separate diagnostic')
     build(args.sdk.resolve(strict=True), args.descriptor, args.output,
           ewmh_diagnostic=args.ewmh_diagnostic, ewmh_geometry=args.ewmh_geometry,
-          ewmh_activation=args.ewmh_activation)
+          ewmh_activation=args.ewmh_activation, ewmh_restart=args.ewmh_restart)

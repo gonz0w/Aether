@@ -10,6 +10,9 @@
 #include <xcb/xcb.h>
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #include "terminal-ewmh.h"
+#ifdef AETHER_EWMH_RESTART
+#include "terminal-restart.h"
+#endif
 static unsigned diagnostic_seen, diagnostic_bits;
 #endif
 
@@ -47,7 +50,12 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     for (unsigned y = 0; y < terminal.rows; ++y)
         for (unsigned x = 0; x < terminal.cols; ++x)
             if (terminal.dirty[y][x]) {
-                rect[n++] = (xcb_rectangle_t){x * 6 + 2, y * 9 + 2, 6, 9};
+                unsigned run = 1;
+#ifdef AETHER_EWMH_RESTART
+                run = dirty_run(&terminal.dirty[y][x], terminal.cols - x);
+#endif
+                rect[n++] = (xcb_rectangle_t){x * 6 + 2, y * 9 + 2, 6 * run, 9};
+                x += run - 1;
                 if (n == 128) {
                     rectangles(c, w, gc, 0x211e19, rect, n);
                     n = 0;
@@ -67,8 +75,13 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
                 for (unsigned gx = 0; gx < 5; ++gx) {
                     if (!(terminal_font[b - 32][gy] & (16 >> gx)))
                         continue;
+                    unsigned run = 1;
+#ifdef AETHER_EWMH_RESTART
+                    run = ink_run(terminal_font[b - 32][gy], gx);
+#endif
                     rect[n++] =
-                        (xcb_rectangle_t){x * 6 + gx + 2, y * 9 + gy + 2, 1, 1};
+                        (xcb_rectangle_t){x * 6 + gx + 2, y * 9 + gy + 2, run, 1};
+                    gx += run - 1;
                     if (n == 128) {
                         rectangles(c, w, gc, 0xe5dfd3, rect, n);
                         n = 0;
@@ -79,7 +92,9 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
     rect[0] = (xcb_rectangle_t){terminal.x * 6 + 2, terminal.y * 9 + 9, 5, 1};
     rectangles(c, w, gc, 0xd9bf73, rect, 1);
 #ifdef AETHER_EWMH_DIAGNOSTIC
-#ifdef AETHER_EWMH_ACTIVATION
+#ifdef AETHER_EWMH_RESTART
+    const unsigned swatches = 18;
+#elif defined(AETHER_EWMH_ACTIVATION)
     const unsigned swatches = 20;
 #elif defined(AETHER_EWMH_GEOMETRY)
     const unsigned swatches = 11;
@@ -91,8 +106,22 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
             rect[0] = (xcb_rectangle_t){4 + 10 * i, 130, 8, 8};
             uint32_t color = i == 0 ? 0x9546ef :
                 diagnostic_bits & (1u << (i - 1)) ? 0x36ce71 : 0xe03576;
+#ifdef AETHER_EWMH_RESTART
+            if (i == 17)
+                color = restart_observer.phase == 2 ? 0x36ce71 : 0xd9bf73;
+#endif
             rectangles(c, w, gc, color, rect, 1);
         }
+#ifdef AETHER_EWMH_RESTART
+    rect[0] = (xcb_rectangle_t){200, 130, 4, 4};
+    rectangles(c, w, gc, restart_focus_color(), rect, 1);
+    if (diagnostic_seen)
+        for (unsigned phase = 0; phase < 2; ++phase)
+            for (unsigned cell = 0; cell < 13; ++cell) {
+                rect[0] = (xcb_rectangle_t){4 + 4 * cell, 142 + 8 * phase, 4, 4};
+                rectangles(c, w, gc, restart_color(phase, cell), rect, 1);
+            }
+#endif
 #endif
 }
 static xcb_atom_t atom(xcb_connection_t *c, const char *name)
@@ -150,7 +179,12 @@ int main(int argc, char **argv)
                         32, 1, &close);
     xcb_gcontext_t gc = xcb_generate_id(c);
     xcb_create_gc(c, gc, w, 0, NULL);
+#ifdef AETHER_EWMH_RESTART
+    if (!restart_map(c, s->root, w))
+        return 124;
+#else
     xcb_map_window(c, w);
+#endif
     xcb_flush(c);
     terminal_size(&terminal, 42, 17);
     unsigned mapped = 0, ready = 0, redraw = 1;
@@ -158,8 +192,17 @@ int main(int argc, char **argv)
     for (;;) {
         /* A busy reader must not block resize, close or the PTY pump. */
         xcb_generic_event_t *event;
+#ifdef AETHER_EWMH_RESTART
+        int sample_focus = 0, idle = 1;
+#endif
         for (unsigned i = 0; i < 32 && (event = xcb_poll_for_event(c)); ++i) {
             unsigned type = event->response_type & 127;
+#ifdef AETHER_EWMH_RESTART
+            idle = 0;
+            if (type == XCB_FOCUS_IN || type == XCB_FOCUS_OUT ||
+                type == XCB_MAP_NOTIFY || type == XCB_UNMAP_NOTIFY)
+                sample_focus = 1;
+#endif
             if (!type) {
                 status = 117;
                 free(event);
@@ -174,9 +217,12 @@ int main(int argc, char **argv)
                 terminal_size(&terminal, e->width > 4 ? (e->width - 4) / 6 : 1,
                               e->height > 4 ? (e->height - 4) / 9 : 1);
             } else if (type == XCB_MAP_NOTIFY) {
+#ifdef AETHER_EWMH_RESTART
+                if (restart_initial_map((xcb_map_notify_event_t *)event, w, mapped))
+#endif
+                    xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
+                                        XCB_CURRENT_TIME);
                 mapped = 1;
-                xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
-                                    XCB_CURRENT_TIME);
             } else if (event->response_type == XCB_BUTTON_PRESS && ready) {
                 xcb_button_press_event_t *e = (void *)event;
                 if (e->event == w && e->root == s->root && e->same_screen &&
@@ -199,6 +245,11 @@ int main(int argc, char **argv)
                 xcb_key_press_event_t *e = (void *)event;
 #ifdef AETHER_EWMH_DIAGNOSTIC
                 if (e->detail == 74 && !e->state) {
+#ifdef AETHER_EWMH_RESTART
+                    diagnostic_bits = restart_snapshot(c, s->root, w, e);
+                    diagnostic_seen = 1;
+                    redraw = 1;
+#else
                     if (!diagnostic_seen) {
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY
@@ -214,6 +265,7 @@ int main(int argc, char **argv)
                         diagnostic_seen = 1;
                         redraw = 1;
                     }
+#endif
                     free(event);
                     continue;
                 }
@@ -249,6 +301,13 @@ int main(int argc, char **argv)
                     goto done;
                 }
             } else if (type == XCB_DESTROY_NOTIFY) {
+#ifdef AETHER_EWMH_RESTART
+                if (restart_destroy((xcb_destroy_notify_event_t *)event)) {
+                    sample_focus = 1;
+                    free(event);
+                    continue;
+                }
+#endif
                 free(event);
                 goto done;
             }
@@ -258,6 +317,12 @@ int main(int argc, char **argv)
             status = 118;
             break;
         }
+#ifdef AETHER_EWMH_RESTART
+        if (sample_focus) {
+            restart_focus(c, w);
+            redraw = 1;
+        }
+#endif
         if (mapped) {
             unsigned long data, accepted;
             long n =
@@ -275,6 +340,10 @@ int main(int argc, char **argv)
                 terminal_ack(&terminal);
             for (long i = 0; i < n; ++i)
                 terminal_byte(&terminal, (unsigned char)(data >> (8 * i)));
+#ifdef AETHER_EWMH_RESTART
+            if (redraw || n || accepted || terminal.pending)
+                idle = 0;
+#endif
             if (redraw || n)
                 draw(c, w, gc);
             redraw = 0;
@@ -283,7 +352,14 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        if (poll(NULL, 0, 1)) {
+        int delay = 1;
+#ifdef AETHER_EWMH_RESTART
+        /* Avoid polling X and the master in a tight loop during recapture.
+         * Keep queued input and output on the ordinary fast path. */
+        if (mapped && idle)
+            delay = 40;
+#endif
+        if (poll(NULL, 0, delay)) {
             status = 121;
             break;
         }

@@ -463,6 +463,56 @@ const desktop_restart_option = @hasDecl(@import("build_options"), "native_deskto
 const restart_router_test = router_test and @hasDecl(@import("build_options"), "native_desktop_restart_test") and @import("build_options").native_desktop_restart_test;
 const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
 var manager_restart_pin: DesktopRestart.Pin = .{};
+var restart_stat_traces: u8 = 0;
+// One pinned supervisor, no retained pointer. Complete its observation
+// only when selected again, after the producers have had their turn.
+var restart_observation = false;
+fn dispatchObservation(s: *State) void {
+    s.context().frame.rdx = sustained_events.sequence;
+    s.context().frame.r8 = Console.emptyRequests(channels[0..channelCount()], &states, active);
+}
+
+fn resumeObservation(s: *State) void {
+    if (!restart_observation or active != supervisorSlot() or s.on_child) return;
+    restart_observation = false;
+    dispatchObservation(s);
+}
+
+var spend_rows: u8 = 0;
+fn traceSpend(report: u64) void {
+    const stage = report >> 48;
+    const slot = (report >> 44) & 15;
+    const kind = (report >> 40) & 15;
+    const cost = (report >> 20) & 0xfffff;
+    const left = report & 0xfffff;
+    if (spend_rows >= 124 or stage > 3 or slot > 7 or slot == 6 or kind > 5 or
+        (slot == 0) != (kind == 5) or cost == 0 or cost + left > 1_000_000) return;
+    spend_rows += 1;
+    var row: [128]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&row, "NATIVE spend stage={d} slot={d} kind={d} cost={d} left={d} tick={d}\n", .{
+        stage, slot, kind, cost, left, total_ticks,
+    }) catch unreachable);
+}
+
+var restart_rows: u8 = 0;
+
+// One-shot supervisor diagnostic. Only bounded state labels, ticks and
+// status reach the serial stream, never the handoff buffer or handles.
+fn traceRestart(report: u64) void {
+    const tags = [_][]const u8{ "reserved", "published", "loaded", "module-exec", "greeting", "module-ready", "listener", "manager-ready", "done", "failed" };
+    const event = (report >> 20) & 15;
+    const deadline = report & 0xffff;
+    const phase = (report >> 16) & 15;
+    const slot = (report >> 24) & 255;
+    const code: i32 = @bitCast(@as(u32, @truncate(report >> 32)));
+    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 3000 or deadline >= 18000 or code > 0 or code < -4095) return;
+    restart_rows += 1;
+    var row: [144]u8 = undefined;
+    serial.write(std.fmt.bufPrint(&row, "NATIVE handoff {s} tick={d} deadline={d} phase={d} slot={d} code={d}\n", .{
+        tags[event], total_ticks, deadline, phase, slot, code,
+    }) catch unreachable);
+}
+
 var restart_report: DesktopRestart.Report = .{};
 var manager_progress: DesktopRestart.ManagerProgress = .{};
 var config_epoch: u64 = 0;
@@ -2109,6 +2159,7 @@ fn resumeFrame(same_root: bool) *const Frame {
         idle_frame = .{ .rip = @intFromPtr(&idleEntry), .rsp = @intFromPtr(&idle_stack) + idle_stack.len - 8, .cs = 8, .ss = 16, .flags = 0x202 };
         return &idle_frame;
     }
+    if (desktop_restart and visible_peer) resumeObservation(s);
     if (router_test) RouterHost.fs = s.context().fs else msr(0xc0000100, s.context().fs);
     if (!@import("build_options").native_skip_fp) {
         if (router_test) RouterHost.fp = s.context().fp else asm volatile ("fxrstor64 (%[p])"
@@ -2334,8 +2385,7 @@ pub fn exception(frame: *const Frame) *const Frame {
             if (active != supervisorSlot() or s.on_child or frame.rdi != 0xe002) return denyVisible(-13);
             if (frame.rdx | frame.r10 | frame.r8 | frame.r9 != 0) return denyVisible(-22);
             result(s, 0);
-            s.context().frame.rdx = sustained_events.sequence;
-            s.context().frame.r8 = Console.emptyRequests(channels[0..channelCount()], &states, active);
+            dispatchObservation(s);
             return select();
         }
         if (frame.rax == 0x28016) return seatInput(frame);
@@ -2464,7 +2514,15 @@ pub fn exception(frame: *const Frame) *const Frame {
         return select();
     }
     switch (frame.rax) {
-        0x10000 + 5 => result(s, if (desktop_profile) desktopConsoleStat(active, frame.rdi, frame.rsi) else -38),
+        0x10000 + 5 => {
+            const rc = if (desktop_profile) desktopConsoleStat(active, frame.rdi, frame.rsi) else -38;
+            if (desktop_restart and !router_test and active == 1 and manager_restart_pin.used and restart_stat_traces < 3) {
+                restart_stat_traces += 1;
+                var note: [88]u8 = undefined;
+                serial.write(std.fmt.bufPrint(&note, "NATIVE Restart fstat fd={d} result={d}\n", .{ frame.rdi, rc }) catch unreachable);
+            }
+            result(s, rc);
+        },
         0x10000 + 14 => {
             if (!connections_profile or !@import("build_options").native_runner_local) {
                 result(s, -38);
@@ -2506,6 +2564,15 @@ pub fn exception(frame: *const Frame) *const Frame {
         0x1fffe => {
             if (visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5831)
                 traceFocus(frame.rsi);
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child) {
+                if (frame.rdi == 0x5832) {
+                    traceFocus(frame.rsi);
+                    restart_observation = true;
+                }
+                if (frame.rdi == 0x5350) traceSpend(frame.rsi);
+            }
+            if (desktop_restart and visible_peer and active == supervisorSlot() and !s.on_child and frame.rdi == 0x5254)
+                traceRestart(frame.rsi);
             if (desktop_restart and visible_peer and active == 1 and !s.on_child and
                 s.admitted and s.ready and !s.frozen and !s.terminal and frame.rdi == 0x4656 and
                 manager_progress.accept(manager_restart_pin, visible_epoch, s.generation, s.image_commit.sequence, s.image_commit.pending, frame.rsi))
@@ -2595,7 +2662,7 @@ fn desktopConsoleStat(slot: usize, fd: u64, address: usize) i64 {
     // Publication retains the sequence. Only the consumed manager pin
     // permits the replacement to repeat the initial console stat checks.
     const commit = s.image_commit;
-    if (commit.sequence != 0 and !(desktop_restart and !s.frozen and
+    if (commit.sequence != 0 and !(desktop_restart and !s.frozen and commit.sequence == s.freeze_sequence and
         manager_restart_pin.publishedManager(visible_epoch, s.generation, commit.sequence, commit.pending))) return -38;
     const reader = ownedChannel(slot, s.channel_cap) orelse return -38;
     const writer = ownedChannel(slot, s.channel_reply_cap) orelse return -38;
@@ -8544,6 +8611,29 @@ const RestartHost = struct {
     }
 };
 
+test "native restart resumed dispatch samples only the returning supervisor once" {
+    if (!restart_router_test) return error.SkipZigTest;
+    _ = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    const owner = active;
+    const prior = sustained_events.sequence;
+    defer sustained_events.sequence = prior;
+    restart_observation = true;
+    active = 1;
+    resumeObservation(&states[active]);
+    try std.testing.expect(restart_observation);
+    active = owner;
+    sustained_events.sequence = 73;
+    const s = &states[active];
+    resumeObservation(s);
+    try std.testing.expect(!restart_observation);
+    try std.testing.expectEqual(73, s.context().frame.rdx);
+    try std.testing.expectEqual(Console.emptyRequests(channels[0..channelCount()], &states, owner), s.context().frame.r8);
+    sustained_events.sequence = 74;
+    resumeObservation(s);
+    try std.testing.expectEqual(73, s.context().frame.rdx);
+}
+
 test "native restart ordinary profile rejects manager replacement" {
     if (!router_test or !desktop_profile or desktop_restart) return error.SkipZigTest;
     const request = try RestartHost.prepare();
@@ -8639,4 +8729,49 @@ test "native restart actual manager replacement preserves PID and rotates channe
     manager_restart_pin.valid = true;
     writer.write_started = true;
     try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, address));
+}
+
+test "native restart published manager can stat only its untouched console streams" {
+    if (!restart_router_test) return error.SkipZigTest;
+    const request = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    try std.testing.expectEqual(0, RouterHost.call(request));
+    const manager = &states[1];
+    const reader = ownedChannel(1, manager.channel_cap).?;
+    const writer = ownedChannel(1, manager.channel_reply_cap).?;
+    const out = 0x08001000;
+    manager.ready = true;
+    reader.read_started = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x23009, .rdi = 0xa001, .rsi = handle(1), .rdx = request.r10 }));
+    for (0..3) |fd| {
+        try std.testing.expectEqual(0, desktopConsoleStat(1, fd, out));
+        var stat: [144]u8 = undefined;
+        try std.testing.expect(readUserBytes(manager, out, &stat));
+        try std.testing.expectEqual(0o020600, std.mem.readInt(u32, stat[24..28], .little));
+    }
+    try std.testing.expectEqual(-9, desktopConsoleStat(1, 3, out));
+    try std.testing.expectEqual(-14, desktopConsoleStat(1, 0, 0));
+    try std.testing.expectEqual(-38, desktopConsoleStat(2, 0, out));
+    manager.freeze_sequence += 1;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.freeze_sequence -= 1;
+    manager.ready = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.ready = true;
+    const endpoint = manager.channel_cap;
+    manager.channel_cap = manager.channel_reply_cap;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager.channel_cap = endpoint;
+    manager_restart_pin.used = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    manager_restart_pin.used = true;
+    reader.read_started = false;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    reader.read_started = true;
+    reader.stream.count = 1;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
+    reader.stream.count = 0;
+    writer.write_started = true;
+    try std.testing.expectEqual(-38, desktopConsoleStat(1, 0, out));
 }
