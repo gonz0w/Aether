@@ -8,15 +8,20 @@
 #include "terminal-ewmh.h"
 
 enum { ROOT = 10, WM, FIRST, SECOND, FRAME_A, FRAME_B };
-enum { CHECK = 101, NAME, UTF8, SUPPORTED, LIST, STACK, ACTIVE };
+enum { CHECK = 101, NAME, UTF8, SUPPORTED, LIST, STACK, ACTIVE, COUNT, CURRENT, GEOMETRY, VIEWPORT, WORKAREA, EXTENTS };
 static const char *const names[] = {
     "_NET_SUPPORTING_WM_CHECK", "_NET_WM_NAME", "UTF8_STRING",
     "_NET_SUPPORTED", "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING",
-    "_NET_ACTIVE_WINDOW"
+    "_NET_ACTIVE_WINDOW", "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP",
+    "_NET_DESKTOP_GEOMETRY", "_NET_DESKTOP_VIEWPORT", "_NET_WORKAREA",
+    "_NET_FRAME_EXTENTS"
 };
 enum fault { OK, SELF_LINK, WRONG_NAME, ABSENT, DUPLICATE, REVERSED, FOCUS,
              TRUNCATED, WRONG_FORMAT, BAD_PARENT, WRONG_TYPE, SHORT_REPLY, NO_REPLY };
 static enum fault fault;
+#ifdef AETHER_EWMH_GEOMETRY
+static unsigned geometry_fault;
+#endif
 
 xcb_intern_atom_cookie_t xcb_intern_atom(xcb_connection_t *c, uint8_t only,
                                         uint16_t size, const char *name)
@@ -99,6 +104,40 @@ xcb_get_property_reply_t *xcb_get_property_reply(xcb_connection_t *c,
     case ACTIVE:
         words[0] = SECOND;
         break;
+#ifdef AETHER_EWMH_GEOMETRY
+    case COUNT:
+        r->type = XCB_ATOM_CARDINAL;
+        words[0] = geometry_fault == 1 ? 17 : 2;
+        break;
+    case CURRENT:
+        r->type = XCB_ATOM_CARDINAL;
+        words[0] = 1;
+        break;
+    case GEOMETRY:
+        r->type = XCB_ATOM_CARDINAL;
+        r->value_len = 2;
+        words[0] = geometry_fault == 2 ? 319 : 960;
+        words[1] = 720;
+        break;
+    case VIEWPORT:
+        r->type = XCB_ATOM_CARDINAL;
+        r->value_len = geometry_fault == 3 ? 3 : 4;
+        words[0] = geometry_fault == 4 ? 961 : 0;
+        break;
+    case WORKAREA:
+        r->type = XCB_ATOM_CARDINAL;
+        r->value_len = 8;
+        words[2] = words[6] = geometry_fault == 5 ? 321 : 320;
+        words[3] = words[7] = 240;
+        break;
+    case EXTENTS:
+        r->type = XCB_ATOM_CARDINAL;
+        r->value_len = 4;
+        memcpy(words, (uint32_t[]){4,4,32,4}, 16);
+        if (geometry_fault == 6)
+            words[1] = 5;
+        break;
+#endif
     case XCB_ATOM_WM_NAME: {
         const char *title = w == FIRST ? "Aether Terminal" : "Aether Terminal 2";
         r->type = XCB_ATOM_STRING;
@@ -160,11 +199,69 @@ xcb_get_input_focus_reply_t *xcb_get_input_focus_reply(xcb_connection_t *c,
     r->focus = fault == FOCUS ? FIRST : SECOND;
     return r;
 }
+#ifdef AETHER_EWMH_GEOMETRY
+xcb_get_geometry_cookie_t xcb_get_geometry(xcb_connection_t *c, xcb_drawable_t w)
+{
+    (void)c;
+    return (xcb_get_geometry_cookie_t){w};
+}
+xcb_get_geometry_reply_t *xcb_get_geometry_reply(xcb_connection_t *c,
+    xcb_get_geometry_cookie_t cookie, xcb_generic_error_t **error)
+{
+    (void)c;
+    (void)error;
+    if (geometry_fault == 7)
+        return NULL;
+    xcb_get_geometry_reply_t *r = calloc(1, sizeof *r);
+    r->root = ROOT;
+    if (cookie.sequence == ROOT) {
+        r->width = 320;
+        r->height = 240;
+    } else if (cookie.sequence == FRAME_B) {
+        r->x = 20;
+        r->y = 40;
+        r->width = 268;
+        r->height = 196;
+    } else {
+        assert(cookie.sequence == SECOND);
+        r->width = 260;
+        r->height = 160;
+    }
+    return r;
+}
+xcb_translate_coordinates_cookie_t xcb_translate_coordinates(xcb_connection_t *c,
+    xcb_window_t src, xcb_window_t dst, int16_t x, int16_t y)
+{
+    (void)c;
+    assert(src == SECOND && !x && !y);
+    return (xcb_translate_coordinates_cookie_t){dst};
+}
+xcb_translate_coordinates_reply_t *xcb_translate_coordinates_reply(xcb_connection_t *c,
+    xcb_translate_coordinates_cookie_t cookie, xcb_generic_error_t **error)
+{
+    (void)c;
+    (void)error;
+    xcb_translate_coordinates_reply_t *r = calloc(1, sizeof *r);
+    r->same_screen = geometry_fault != 8;
+    r->dst_x = cookie.sequence == ROOT ? 24 : 4;
+    r->dst_y = cookie.sequence == ROOT ? 72 : 32;
+    if (geometry_fault == 9 && cookie.sequence == ROOT)
+        ++r->dst_x;
+    return r;
+}
+#endif
 int main(void)
 {
     assert(ewmh_snapshot(NULL, ROOT, SECOND) == 63);
     unsigned bits[] = {0, 1, 2, 4, 8, 16, 32, 8, 8, 16, 8, 8, 1};
     for (fault = SELF_LINK; fault <= NO_REPLY; ++fault)
         assert(!(ewmh_snapshot(NULL, ROOT, SECOND) & bits[fault]));
+#ifdef AETHER_EWMH_GEOMETRY
+    fault = OK;
+    assert(ewmh_geometry(NULL, ROOT, SECOND) == 960);
+    unsigned geometry_bits[] = {0,64,128,128,128,256,512,128,512,512};
+    for (geometry_fault = 1; geometry_fault <= 9; ++geometry_fault)
+        assert(!(ewmh_geometry(NULL, ROOT, SECOND) & geometry_bits[geometry_fault]));
+#endif
     return 0;
 }
