@@ -255,7 +255,7 @@ impl<K: AppControl> Runtime<K> {
     }
     #[cfg(native_development_desktop)]
     #[inline(never)]
-    pub(super) fn poll_dual(&mut self) -> Result<bool, i64> {
+    pub(super) fn poll_dual(&mut self, #[cfg(native_desktop_restart)] work: &mut [u8; 4096]) -> Result<bool, i64> {
         if !self.dual.active || self.dual.swapped { return Err(-16); }
         let current = self.dual.current;
         // A shell can exit with final output pending. Advertise its exit only
@@ -274,6 +274,10 @@ impl<K: AppControl> Runtime<K> {
         let console = &self.dual.consoles[current];
         let (packet, count) = console.pty.packet(console.len == console.bytes.len());
         let result = self.ctl(0x2801b, 0xa001, packet | (u64::from(advertised) << 60))?;
+        // A pinned image read may interrupt the master exchange. Resume
+        // with the same outstanding packet and credit, never send it twice.
+        #[cfg(native_desktop_restart)]
+        let result = self.relay_visible(result, work)?;
         if result.0 == 3 {
             self.dual.consoles[current].pty.accepted(count);
             let (index, size, closed) = Dual::dimensions(result.2)?;

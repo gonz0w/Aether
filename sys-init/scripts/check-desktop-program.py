@@ -62,6 +62,8 @@ def main():
     parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS', 'RECEIPT'))
     parser.add_argument('--record', type=Path, help='export the visible manager record for Desktop verification')
     parser.add_argument('--desktop-network', action='store_true')
+    parser.add_argument('--pinned-restart', action='store_true',
+                        help='one pinned manager replacement, separate offline diagnostic only')
     args = parser.parse_args()
     personal_network = network_slate(args.package_pins, args.desktop_network)
     personal_offline = offline_slate(args.package_pins, args.desktop_network)
@@ -82,6 +84,12 @@ def main():
         parser.error('supply both installed executables')
     installed = visible or args.desktop_manager is not None
     config = runpy.run_path(str(Path(__file__).with_name('check-desktop-owner.py')))
+    restart_pair = tuple(args.package_pins or ()) == config['RESTART_PINS']
+    if args.pinned_restart != restart_pair or (args.pinned_restart and
+            (not visible or args.desktop_network or getattr(args, 'interactive', False)
+             or getattr(args, 'command_faults', False)
+             or getattr(args, 'stop_before_manager_greeting', False))):
+        parser.error('pinned restart requires the exact separate offline package and profile')
     scratch = ROOT / ('userland/build' if visible else '.desktop-scratch/program')
     scratch.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + 300
@@ -129,10 +137,12 @@ def main():
         if visible:
             flags += ['--cfg', 'native_desktop_visible']
             # The old Slate manager has identical argv but no config client.
-            if personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
+            if args.pinned_restart or personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
                 if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
                     raise ValueError('personal configuration requires Slate')
                 flags += ['--cfg', 'native_desktop_personal']
+        if args.pinned_restart:
+            flags += ['--cfg', 'native_desktop_restart']
         deps = ['-Ldependency=' + str(work)]
 
         def run(command):
@@ -185,7 +195,7 @@ def main():
                     run([binary, 'desktop_network::', 'interactive_', *(['personal_'] if personal_network else [])])
                     continue
                 run([binary, *filters])
-                if file == 'visible_owner.rs':
+                if file == 'visible_owner.rs' and not args.pinned_restart:
                     probe = work / 'command-fault-tests'
                     run(['rustc', *flags, *deps, '--cfg', 'native_command_faults',
                          '--test', '--crate-name=' + name, OWNER / file,

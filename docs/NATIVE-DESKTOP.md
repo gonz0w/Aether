@@ -1497,3 +1497,53 @@ active color as above. After clicking a terminal, move the pointer into
 the other client without clicking. Verify the next command stays with the
 clicked title. Click the other terminal and repeat in reverse. Check the
 personal color, serial recovery and clean export on the same disk.
+
+### One pinned manager Restart diagnostic
+
+Aether #246 with Desktop #18 and #52. For host evaluation only, use
+Desktop's `--pinned-restart --slate --personal-config` manager build
+with the matched process sources and the separate
+[package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
+Its SHA-256 is
+`659064a62c83d550174e18d5c42367f66bcb6b64501c7db9c117f1ee17ed1392`.
+Keep the stock, activation, interactive and network selections separate.
+
+Use `--pinned-restart` with the offline visible invocations of
+`check-desktop-program.py`, `measure-desktop-owner.py` and the development
+`build-r1-zsh-owner.py` with both terminal and desktop and visible roles.
+The first two reject a mismatched receipt or missing switch. Select
+`-Dnative-desktop-restart=true` only for the companion offline kernel.
+The default remains off. For client controls, run the following from
+`userland/experiments/filesystem-service` with a fresh output directory.
+
+```sh
+clang -std=c17 -Wall -Wextra -Werror -DAEFD_DESKTOP -DAEFD_FORK_BINDINGS \
+  -DAEFD_EXEC_BINDINGS fd-restart.c fd-restart-tests.c -o "$NEW_DIR/restart"
+"$NEW_DIR/restart"
+```
+
+The diagnostic binds F9 to plain Restart. The manager must have exactly
+two clients. The supervisor admits one request from its live manager
+channel after the command client exits and both terminals are running.
+It reserves two fresh channel pairs and stages the manager before
+teardown. The existing 32-byte framing carries selector 0x5253, operation,
+offset, count and up to 16 payload bytes. The owner stores up to 4,096
+bytes across its resident state and unused workspace tail. It seals a
+contiguous record once. No application supplies a path, image or argv.
+
+The manager closes X and module resources, drains workers, sends its
+final frame and freezes. Only the supervisor may submit 0x23010 with
+the manager handle, sealed grant, freeze sequence, original 512 launch
+bytes and two fresh endpoints. The kernel checks the original image and
+arguments together. Require the exact receipt before and after publication.
+The replacement retains its PID. Its module receives generation 2 while
+the desktop stays in epoch 1. The owner continues serving X and both
+terminal connections, retires only old manager and module sockets and
+clears the private record after the successor confirms loading. Normal
+Quit after renewal requires eight peer reclaims. Failed handoff uses the
+failure handback and cannot report successful restoration.
+
+The host checks include the transport, owner state and actual kernel
+handler with test controls. They do not prove the full bridge, installed
+cost, terminal continuity or recovery. Require separate review of the
+frozen inputs and offline guest procedure before any guest run.

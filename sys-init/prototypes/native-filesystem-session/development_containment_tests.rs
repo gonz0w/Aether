@@ -648,7 +648,7 @@ fn development_dual_reopens_with_fresh_shells_modes_and_empty_queues() {
             r.swap_graphical(index);
             trace.borrow_mut().pty_result = Some((3, b'q' as u64 + 1,
                 40 | (24 << 16) | ((index as u64) << 32)));
-            assert_eq!(r.poll_dual(), Ok(true));
+            assert_eq!(r.poll_dual(#[cfg(native_desktop_restart)] &mut [0; 4096]), Ok(true));
             // Model the kernel's confirmed terminal and all four settlement
             // receipts. finish_dual must reap before reuse can occur.
             r.tree.terminal(id, (144, 0, 3)).unwrap();
@@ -689,7 +689,7 @@ fn dual_master_dispatch_routes_bytes_only_to_the_selected_tty() {
         r.swap_graphical(index);
     }
     trace.borrow_mut().pty_result = Some((3, b'b' as u64 + 1, 80 | (25 << 16) | (1 << 32)));
-    assert_eq!(r.poll_dual(), Ok(true));
+    assert_eq!(r.poll_dual(#[cfg(native_desktop_restart)] &mut [0; 4096]), Ok(true));
     assert_eq!(trace.borrow().pty_packets[0] & 0x00ff_ffff_ffff_ffff, 0x656e6f);
     r.swap_graphical(0);
     assert_eq!(r.console.pty.len, 0);
@@ -702,7 +702,7 @@ fn dual_master_dispatch_routes_bytes_only_to_the_selected_tty() {
     assert_eq!(byte, *b"b");
     r.swap_graphical(1);
     trace.borrow_mut().pty_result = Some((3, b'a' as u64 + 1, 40 | (24 << 16)));
-    assert_eq!(r.poll_dual(), Ok(true));
+    assert_eq!(r.poll_dual(#[cfg(native_desktop_restart)] &mut [0; 4096]), Ok(true));
     assert_eq!(trace.borrow().pty_packets[1] & 0x00ff_ffff_ffff_ffff, 0x6f7774);
     r.swap_graphical(0);
     assert_eq!(r.console.read(&mut byte), 1);

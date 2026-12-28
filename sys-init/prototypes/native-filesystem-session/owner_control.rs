@@ -102,6 +102,16 @@ pub trait Control: Kernel + Clone {
     ) -> Status {
         (-38, 0, 0)
     }
+    #[cfg(native_desktop_restart)]
+    fn restart_manager(
+        &mut self,
+        _process: u64,
+        _image: u64,
+        _token: u64,
+        _arguments: &[u8; 528],
+    ) -> Status {
+        (-38, 0, 0)
+    }
     #[cfg(native_desktop_installed)]
     fn exec_desktop_image(
         &mut self,

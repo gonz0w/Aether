@@ -174,7 +174,7 @@ impl<K: AppControl> Runtime<K> {
     // holds the peer request until the synchronous workspace copy returns.
     #[cfg(fs_visible_roles)]
     #[inline(never)]
-    fn relay_visible(&mut self, mut result: Status, work: &mut [u8; 4096]) -> Result<Status, i64> {
+    pub(super) fn relay_visible(&mut self, mut result: Status, work: &mut [u8; 4096]) -> Result<Status, i64> {
         while result.0 == 4 {
             let read = self.files(|files| files.visible_read(result.1, result.2, work));
             let count = match read {

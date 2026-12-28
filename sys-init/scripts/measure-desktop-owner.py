@@ -39,6 +39,8 @@ def main():
     parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--visible-root', type=Path)
     parser.add_argument('--package-pins', nargs=2)
+    parser.add_argument('--pinned-restart', action='store_true',
+                        help='one pinned manager replacement, separate offline diagnostic only')
     args = parser.parse_args()
     visible = args.visible_root is not None
     personal_network = network_slate(args.package_pins, args.desktop_network)
@@ -75,6 +77,12 @@ def main():
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     config = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+    restart_pair = tuple(args.package_pins or ()) == config['RESTART_PINS']
+    if args.pinned_restart != restart_pair or (args.pinned_restart and
+            (not visible or args.desktop_network or getattr(args, 'interactive', False)
+             or getattr(args, 'command_faults', False)
+             or getattr(args, 'stop_before_manager_greeting', False))):
+        parser.error('pinned restart requires the exact separate offline package and profile')
     selected = (*config['PROFILE'], *(['native_desktop_file'] if loading else []), *(['native_desktop_installed'] if installed else []), *(['native_desktop_' + args.desktop_entry + '_probe'] if args.desktop_entry else []))
     if services:
         if args.desktop_entry != 'joint':
@@ -84,6 +92,8 @@ def main():
         selected += ('native_desktop_visible',)
     if args.desktop_network:
         selected += ('native_desktop_network',)
+    if args.pinned_restart:
+        selected += ('native_desktop_restart',)
     if args.stop_before_manager_greeting:
         selected += ('native_desktop_manager_loss',)
     if args.command_faults:
@@ -133,7 +143,7 @@ def main():
                     images[role] = payload
             argv = snapshot['pkg']['visible_manager_arguments'](tree)
             # The old Slate manager has identical argv but no config client.
-            if personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
+            if args.pinned_restart or personal_network or personal_offline or tuple(args.package_pins) in config['PERSONAL_SLATE_PINS']:
                 if argv != snapshot['pkg']['VISIBLE_ARGV_V2']:
                     raise ValueError('personal configuration requires Slate')
                 cfg += ['--cfg', 'native_desktop_personal']
