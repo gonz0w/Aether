@@ -6,6 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
+    'edu-test',  # Issue 614, isolated Q35 BSP only, release rejected.
     'native-package-hash',  # Approved closed immutable boot data and shell tree.
     'native-package-bytecount',  # Approved private 48 KiB intake and 124 KiB Owner.
     'native-zsh-operator-note',  # Approved private 88 KiB Owner.
