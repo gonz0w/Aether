@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #![no_std]
 //! One installed graphical session. The serial owner retains the pool and
-//! all FILE endpoints. Only the manager can copy, once, into the module slot.
+//! all FILE endpoints. Only the live manager may copy into the module slot.
 use abi29_dispatch_core::startup::Identity;
 use desktop_program::Role;
 use fd_startup::{Binding, ForkStreams, Plan, Source};
@@ -10,6 +10,10 @@ use owner_control::{Control, Deadline, Observation};
 #[cfg(test)]
 extern crate std;
 mod desktop_socket;
+#[cfg(native_desktop_restart)]
+mod visible_restart;
+#[cfg(native_desktop_restart)]
+mod visible_renew;
 #[cfg(any(test, native_interactive))]
 mod interactive_lifecycle;
 #[cfg(any(test, native_command_faults))]
@@ -288,6 +292,8 @@ pub struct Runtime<K> {
     module_eof: bool,
     module_unlinked: bool,
     output_at: usize,
+    #[cfg(native_desktop_restart)]
+    restart: visible_restart::Restart,
     #[cfg(native_interactive)]
     lifecycle: interactive_lifecycle::Lifecycle,
     #[cfg(native_command_faults)]
@@ -303,8 +309,14 @@ fn source(i: usize) -> Source {
 }
 
 impl<K: Control> Runtime<K> {
-    fn handle(&self, i: usize) -> u64 { handle_at(i, self.epoch) }
-    fn id(&self, i: usize) -> Result<Identity> { id_at(i, self.epoch) }
+    fn generation(&self, _i: usize) -> u32 {
+        #[cfg(native_desktop_restart)]
+        if _i == MODULE && self.restart.renewed { return 2; }
+        self.epoch
+    }
+    fn handle(&self, i: usize) -> u64 { handle_at(i, self.generation(i)) }
+    fn caller(&self, i: usize) -> Caller { caller_at(i, self.generation(i)) }
+    fn id(&self, i: usize) -> Result<Identity> { id_at(i, self.generation(i)) }
     // The kernel returns only when a cleanly retired session is explicitly
     // entered again by the serial owner. Keep all lifetime budgets and the
     // original region claim while replacing per-session protocol state.
@@ -346,6 +358,8 @@ impl<K: Control> Runtime<K> {
             module_eof: false,
             module_unlinked: false,
             output_at: 0,
+            #[cfg(native_desktop_restart)]
+            restart: visible_restart::Restart::new(),
             #[cfg(native_interactive)]
             lifecycle: interactive_lifecycle::Lifecycle::new(),
             #[cfg(native_command_faults)]
@@ -453,6 +467,10 @@ impl<K: Control> Runtime<K> {
             let next = Deadline::after(seen.tick, 1)?;
             Some(deadline.map_or(next, |old| if old.get() < next.get() { old } else { next }))
         };
+        #[cfg(native_desktop_restart)]
+        let deadline = if self.restart.pending() && deadline.is_none() {
+            Some(Deadline::after(0, self.restart.deadline)?)
+        } else { deadline };
         let result = self.kernel.park_events(sequence, deadline).0;
         #[cfg(not(native_interactive))]
         return check(result == 0);
@@ -518,7 +536,7 @@ impl<K: Control> Runtime<K> {
     fn ready(&mut self, i: usize) -> Result<()> {
         loop {
             let seen = self.observe()?;
-            let (state, ready, _) = self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0);
+            let (state, ready, _) = self.kernel.ctl(0x20001, self.handle(i), 0);
             check(state == 0 && ready <= 1)?;
             if ready == 1 {
                 return Ok(());
@@ -529,7 +547,7 @@ impl<K: Control> Runtime<K> {
     fn freeze(&mut self, i: usize) -> Result<u64> {
         loop {
             let seen = self.observe()?;
-            let token = self.kernel.ctl(0x23004, handle_at(i, self.epoch), 0).0;
+            let token = self.kernel.ctl(0x23004, self.handle(i), 0).0;
             if token < 0 {
                 return Err(token);
             }
@@ -612,7 +630,12 @@ impl<K: Control> Runtime<K> {
                 generation,
                 bindings: [Binding::default(); 16],
                 sources: [Source::default(); 7],
+                #[cfg(not(native_desktop_restart))]
                 history: [0; 2],
+                #[cfg(native_desktop_restart)]
+                history: if i == MANAGER {
+                    self.streams.desktop_history().map(u32::from)
+                } else { [0; 2] },
             };
             if i == MANAGER {
                 for n in 0..3 {
@@ -642,9 +665,16 @@ impl<K: Control> Runtime<K> {
             fork_frames::request(raw, self.id(MANAGER)?, 7, self.peers[0].generation, &mut startup)?;
         let child = self.id(MODULE)?;
         let token = self.freeze(MANAGER)?;
+        #[cfg(native_desktop_restart)]
+        let pair = if self.restart.renewed {
+            self.restart.module.ok_or(-13)?
+        } else { self.pair()? };
+        #[cfg(not(native_desktop_restart))]
         let pair = self.pair()?;
         self.streams.stage_child(child.pid, &plan)?;
         check(self.kernel.copy(handle_at(0, self.epoch), 2, token, pair[0], pair[3]) == child.handle as i64)?;
+        #[cfg(native_desktop_restart)]
+        { self.restart.module = None; }
         self.install(MODULE, pair);
         self.socket.inherit();
         let copied = Plan {
@@ -679,7 +709,7 @@ impl<K: Control> Runtime<K> {
             &mut startup,
         )?;
         let (write, read, window, context) = desktop_exec::request(raw[304..].try_into().unwrap())?;
-        self.streams.validate_context(caller_at(MODULE, self.epoch), &old)?;
+        self.streams.validate_context(self.caller(MODULE), &old)?;
         let freeze = self.freeze(MODULE)?;
         let parent = self.parent.as_ref().ok_or(-9)?;
         let module_handle = self.handle(MODULE);
@@ -758,10 +788,11 @@ impl<K: Control> Runtime<K> {
                 if i > MODULE || !(3..=6).contains(&selector) || raw[16..].iter().any(|b| *b != 0) {
                     return Ok(status(-13));
                 }
+                let caller = self.caller(i);
                 let ready = self
                     .streams
                     .pipe_mut((selector - 3) / 2)?
-                    .readiness(caller_at(i, self.epoch), word(raw, 12), (selector - 3) % 2)
+                    .readiness(caller, word(raw, 12), (selector - 3) % 2)
                     .unwrap_or_else(|e| e);
                 return Ok(status(ready));
             }
@@ -793,7 +824,8 @@ impl<K: Control> Runtime<K> {
             };
         }
         check(matches!(op, 1..=3 | 82))?;
-        let reply = match self.streams.request(caller_at(i, self.epoch), raw, |writing, bytes| {
+        let caller = self.caller(i);
+        let reply = match self.streams.request(caller, raw, |writing, bytes| {
             if writing {
                 self.kernel.serial(true, bytes)
             } else {
@@ -843,7 +875,7 @@ impl<K: Control> Runtime<K> {
         if p.done {
             return Ok(true);
         }
-        let (code, _, kind) = self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0);
+        let (code, _, kind) = self.kernel.ctl(0x20001, self.handle(i), 0);
         if code == 0 {
             return Ok(false);
         }
@@ -870,7 +902,7 @@ impl<K: Control> Runtime<K> {
             self.socket.retire(i);
         }
         if i <= MODULE {
-            self.streams.confirmed_terminal(caller_at(i, self.epoch))?;
+            self.streams.confirmed_terminal(self.caller(i))?;
         }
         self.peers[i].done = true;
         #[cfg(native_interactive)]
@@ -913,6 +945,16 @@ impl<K: Control> Runtime<K> {
             self.replace(work[..608].try_into().unwrap())?;
         } else {
             self.io(i, &mut work[16..32], false)?;
+            #[cfg(native_desktop_restart)]
+            if word(work, 0) == 0x5253 {
+                let (wire, tail) = work.split_at_mut(1024);
+                let raw = (&wire[..32]).try_into().unwrap();
+                if let Some(mut out) = self.restart_request(i, raw, tail)? {
+                    self.io(i, &mut out, true)?;
+                }
+                wire.fill(0);
+                return Ok(true);
+            }
             let mut out = self.stream(i, work[..32].try_into().unwrap(), personal)?;
             self.io(i, &mut out, true)?;
             if let Some(index) = [MANAGER, TERMINAL_A, TERMINAL_B]
@@ -928,6 +970,9 @@ impl<K: Control> Runtime<K> {
                 };
             }
         }
+        #[cfg(native_desktop_restart)]
+        work[..1024].fill(0);
+        #[cfg(not(native_desktop_restart))]
         work.fill(0);
         #[cfg(native_interactive)]
         self.complete_request()?;
@@ -944,7 +989,7 @@ impl<K: Control> Runtime<K> {
             #[cfg(native_interactive)]
             self.checkpoint()?;
             if !self.exited(i, cfg!(native_interactive))? {
-                check(self.kernel.ctl(0x20007, handle_at(i, self.epoch), 0).0 == 0)?;
+                check(self.kernel.ctl(0x20007, self.handle(i), 0).0 == 0)?;
                 loop {
                     let seen = self.observe()?;
                     #[cfg(not(native_interactive))]
@@ -963,8 +1008,8 @@ impl<K: Control> Runtime<K> {
                 let closed = [self.kernel.close(p.read), self.kernel.close(p.write)];
                 check(closed == [0, 0])?;
             }
-            check(self.kernel.ctl(0x20002, handle_at(i, self.epoch), 0).0 == 0)?;
-            check(self.kernel.ctl(0x20001, handle_at(i, self.epoch), 0).0 == -9)?;
+            check(self.kernel.ctl(0x20002, self.handle(i), 0).0 == 0)?;
+            check(self.kernel.ctl(0x20001, self.handle(i), 0).0 == -9)?;
         }
         #[cfg(not(native_interactive))]
         deadline.check(self.kernel.observe_events())?;
@@ -1012,11 +1057,15 @@ impl<K: Control> Runtime<K> {
             // for shell input. The serial owner reaps both slave sessions
             // before acknowledging the desktop command.
             if i == MANAGER && self.peers[i].done {
+                #[cfg(native_desktop_restart)]
+                check(!self.restart.pending())?;
                 self.polling = 0;
                 return Ok(true);
             }
         }
         self.polling = 0;
+        #[cfg(native_desktop_restart)]
+        { progress |= self.drive_restart()?; }
         self.streams.retire_idle([false; 4]);
         if self.socket.committed
             && self.socket.listening(MODULE)
@@ -1077,7 +1126,15 @@ impl<K: Control> Runtime<K> {
                 return Ok(self.kernel.ctl(0x28018, 0xa001, 1));
             }
             Ok(()) if !cfg!(native_desktop_manager_loss) => {
-                while !self.dispatch(work, personal)? {}
+                loop {
+                    match self.dispatch(work, personal) {
+                        Ok(true) => break,
+                        Ok(false) => {}
+                        #[cfg(native_desktop_restart)]
+                        Err(_) if self.restart.pending() => return self.fail_restart(),
+                        Err(code) => return Err(code),
+                    }
+                }
                 self.settle(&[
                     GO_CLIENT, TERMINAL_A, TERMINAL_B, MANAGER, MODULE, SEAT, X_SERVER,
                 ])?;

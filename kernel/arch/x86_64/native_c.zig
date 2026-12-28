@@ -458,6 +458,11 @@ var handoff: Console.Handoff = .fresh;
 // Host and peer each advance once, on the same synchronous entry. Slot
 // and channel generations, clocks and reclaim counts remain cumulative.
 var visible_epoch: u64 = 1;
+const DesktopRestart = @import("../../native_desktop_restart.zig");
+const desktop_restart_option = @hasDecl(@import("build_options"), "native_desktop_restart") and @import("build_options").native_desktop_restart;
+const restart_router_test = router_test and @hasDecl(@import("build_options"), "native_desktop_restart_test") and @import("build_options").native_desktop_restart_test;
+const desktop_restart = (visible_peer or restart_router_test) and desktop_restart_option;
+var manager_restart_pin: DesktopRestart.Pin = .{};
 var config_epoch: u64 = 0;
 var graphical_roots: [2]u64 = .{ 0, 0 };
 var graphical_probed: [2]bool = .{ false, false };
@@ -615,7 +620,7 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
     require(visibleOwner(f));
     switch (code) {
         4 => {
-            require(f.rax == Console.operation or f.rax == role_page);
+            require(f.rax == Console.operation or f.rax == role_page or (desktop_restart_option and visible_host and f.rax == Console.slave));
             handoff = .file;
         },
         3 => {
@@ -623,21 +628,23 @@ fn exchangeVisible(code: u64, first: u64, second: u64) callconv(.c) *const Frame
             handoff = .terminal;
         },
         1 => {
-            if (interactive and f.rax == Console.slave) {
+            if ((interactive and f.rax == Console.slave) or (desktop_restart_option and visible_host and (f.rax == Console.slave or f.rax == role_page) and graphical_roots[0] != 0 and graphical_roots[1] != 0)) {
                 require(graphical_roots[0] != 0 and graphical_roots[1] != 0);
             } else require((f.rax == role_page or (interactive and f.rax == Console.operation)) and
                 graphical_roots[0] == 0 and graphical_roots[1] == 0);
             handoff = .retired;
         },
         0 => {
-            require(f.rax == Console.slave and graphical_roots[0] != 0 and graphical_roots[1] != 0);
-            handoff = if (visible_epoch == 1) .restartable else .retired;
+            require(graphical_roots[0] != 0 and graphical_roots[1] != 0 and
+                DesktopRestart.successfulReturn(desktop_restart_option and visible_host, f.rax == Console.slave, f.rax == role_page, second));
+            handoff = if (DesktopRestart.canRelaunch(visible_epoch, second)) .restartable else .retired;
         },
         else => unreachable,
     }
     f.rax = code;
     f.rdx = first;
-    f.r8 = second;
+    // Retirement metadata belongs to the scheduler exchange, never serial ABI.
+    f.r8 = if (code == 0) 0 else second;
     // Peer ticks rotate only the desktop. Give runnable host shells a turn
     // before the supervisor can enter another synchronous master exchange.
     if (code == 3) rotate();
@@ -737,12 +744,15 @@ fn peerOperation(f: *const Frame) *const Frame {
         const image = staged.size != 0 and !staged.sealed and f.rdx == staged.used and
             f.rsi >= 1 and f.rsi <= (if (desktop_network) @as(u64, 9) else 6) and
             f.rdx < 5 * 1024 * 1024 and f.rdx % 4096 == 0;
-        if (handoff != .file or (!config and !image) or
+        const restart_image = desktop_restart and visible_epoch == 1 and manager_restart_pin.valid and handoff == .terminal and states[1].admitted and !states[1].terminal and
+            ((f.rsi == 1 and !manager_restart_pin.used and states[1].image_commit.sequence == 0) or
+                (f.rsi == 2 and manager_restart_pin.used and !states[1].image_commit.pending and states[2].admitted and states[2].frozen and states[2].generation == visible_epoch + 1));
+        if ((handoff != .file and !restart_image) or (!config and !image) or
             f.r8 != 4096 or f.r9 != 0 or f.r10 > std.math.maxInt(usize) - 4095) return denyVisible(-22);
         const owner = &states[active];
         if (byte(owner, f.r10, true) == null or byte(owner, f.r10 + 4095, true) == null) return denyVisible(-14);
         if (config) config_epoch = visible_epoch;
-        // All image uploads finish before either terminal startup.
+        // The diagnostic may relay its two pinned images during the live seat.
         return visible_exchange(4, f.rsi, f.rdx);
     }
     if (interactive and f.rsi == 1 and !seat_lifetime.admitted[0] and !seat_lifetime.admitted[1])
@@ -769,13 +779,16 @@ fn peerOperation(f: *const Frame) *const Frame {
         }
         desktop_reclaimed -= extra;
     }
-    if (interactive and f.rsi == 1) {
+    if (desktop_restart and handoff == .terminal and (manager_restart_pin.used or f.rsi == 1)) {
+        if (!manager_restart_pin.retire(f.rsi, visible_epoch, desktop_reclaimed, generations)) return denyVisible(-16);
+    } else if (interactive and f.rsi == 1) {
         if (!Console.failedSession(visible_epoch, handoff, desktop_reclaimed, generations)) return denyVisible(-16);
     } else if (!Console.canRetire(f.rsi, handoff, desktop_reclaimed, generations)) return denyVisible(-16);
     // The serial owner must finish reaping under the same stop bound.
     const stamp = if (interactive and handoff == .terminal) withdrawal_ns else 0;
-    handoff = if (f.rsi == 0 and visible_epoch == 1) .restartable else .retired;
-    return visible_exchange(f.rsi, stamp, 0);
+    const metadata: u64 = if (desktop_restart and manager_restart_pin.used) DesktopRestart.consumed else 0;
+    handoff = if (f.rsi == 0 and DesktopRestart.canRelaunch(visible_epoch, metadata)) .restartable else .retired;
+    return visible_exchange(f.rsi, stamp, if (f.rsi == 0) metadata else 0);
 }
 
 pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
@@ -804,7 +817,7 @@ pub fn resumeVisiblePeer(op: u64, response: u64, page: *[4096]u8) *const Frame {
             handoff = .file;
         },
         role_page => {
-            require(handoff == .file and visibleOwner(f) and f.rax == role_page and response <= page.len);
+            require((handoff == .file or (desktop_restart and handoff == .terminal)) and visibleOwner(f) and f.rax == role_page and response <= page.len);
             // The request checked both ends before the synchronous handoff.
             // Rebind each writable fragment under the restored peer root.
             var offset: usize = 0;
@@ -2378,6 +2391,7 @@ pub fn exception(frame: *const Frame) *const Frame {
         result(s, -13);
         return select();
     }
+    if (desktop_restart and frame.rax == DesktopRestart.operation) return execOperation(frame);
     if (@import("build_options").native_process_exec and connections_profile and frame.rax >= 0x23007 and frame.rax <= 0x23009) return execOperation(frame);
     if (@import("build_options").native_process_copy and connections_profile and frame.rax == 0x23006) return copyOperation(frame);
     if (@import("build_options").native_process_freeze and connections_profile and frame.rax >= 0x23003 and frame.rax <= 0x23005) return freezeOperation(frame);
@@ -5084,7 +5098,9 @@ fn copyOperation(f: *const Frame) *const Frame {
         return select();
     }
     const source = &states[from];
-    if (visible_peer and (from != 1 or destination != 2 or source.generation != visible_epoch or states[2].generation != visible_epoch - 1)) {
+    if (visible_peer and (from != 1 or destination != 2 or source.generation != visible_epoch or (states[2].generation != visible_epoch - 1 and
+        !(desktop_restart and manager_restart_pin.moduleCopy(visible_epoch, source.generation, source.image_commit.sequence, source.image_commit.pending, states[2].generation)))))
+    {
         result(caller, -13);
         return select();
     }
@@ -5254,8 +5270,12 @@ fn execOperation(f: *const Frame) *const Frame {
         return select();
     };
     const s = &states[slot];
-    if (visible_peer and (slot != 2 or s.generation != visible_epoch or
-        (f.rax == 0x23007 and (!State.runtimeImage(f.rdx) or s.image_commit.sequence != 0))))
+    const manager_restart = desktop_restart and slot == 1;
+    const renewed_module = desktop_restart and manager_restart_pin.used and slot == 2 and s.generation == visible_epoch + 1;
+    if ((manager_restart and !manager_restart_pin.manager(desktop_restart, visible_epoch, s.generation, s.image_commit.sequence, f.rax)) or
+        (f.rax == DesktopRestart.operation and !manager_restart) or
+        (visible_peer and !manager_restart and (slot != 2 or (s.generation != visible_epoch and !renewed_module) or
+            (f.rax == 0x23007 and (!State.runtimeImage(f.rdx) or s.image_commit.sequence != 0)))))
     {
         result(caller, -13);
         return select();
@@ -5305,6 +5325,10 @@ fn execOperation(f: *const Frame) *const Frame {
         return select();
     }
     if (f.rax == 0x23009) {
+        if (manager_restart and !s.image_commit.pending) {
+            result(caller, -16);
+            return select();
+        }
         if (f.r10 | f.r8 | f.r9 != 0) {
             result(caller, -22);
         } else if ((f.rdx == 0 or f.rdx != s.image_commit.sequence or s.freeze_sequence != s.image_commit.sequence) and !@import("build_options").native_exec_token) {
@@ -5325,6 +5349,10 @@ fn execOperation(f: *const Frame) *const Frame {
     }
     if (f.r9 != 0) {
         result(caller, -22);
+        return select();
+    }
+    if (manager_restart and (states[2].admitted or states[2].generation != visible_epoch or !State.runtimeImage(f.rdx))) {
+        result(caller, -16);
         return select();
     }
     if (!s.frozen or s.image_commit.pending or (@hasDecl(State, "threadBusy") and s.threadBusy())) {
@@ -5358,6 +5386,31 @@ fn execOperation(f: *const Frame) *const Frame {
             return select();
         }
     }
+    var restart_reader: u64 = 0;
+    var restart_writer: u64 = 0;
+    if (manager_restart) {
+        if (f.r8 > std.math.maxInt(u64) - DesktopRestart.record_size or
+            !manager_restart_pin.matches(third_bytes[0..third_len], @ptrCast(&raw)))
+        {
+            result(caller, -13);
+            return select();
+        }
+        var endpoints: [16]u8 = undefined;
+        if (!readUserBytes(caller, f.r8 + 512, &endpoints)) {
+            result(caller, -14);
+            return select();
+        }
+        restart_reader = std.mem.readInt(u64, endpoints[0..8], .little);
+        restart_writer = std.mem.readInt(u64, endpoints[8..16], .little);
+        const pair = @import("../../native_channel.zig").connectionPair(channels[0 .. channelCount() - 2], active, restart_reader, restart_writer) orelse {
+            result(caller, -13);
+            return select();
+        };
+        if (pair.request.read_started or pair.request.write_started or pair.reply.read_started or pair.reply.write_started) {
+            result(caller, -16);
+            return select();
+        }
+    }
     const image = if (f.rdx == 0xc001) &service_image else if (f.rdx == 0xc002) &second_image else &third_image;
     const bytes = if (f.rdx == 0xc001) service_bytes[0..service_len] else if (f.rdx == 0xc002) second_bytes[0..second_len] else third_bytes[0..third_len];
     if (!imagePreflight(s, image)) {
@@ -5368,6 +5421,15 @@ fn execOperation(f: *const Frame) *const Frame {
     // Boot-validated immutable image and checked capacity. No recoverable operation
     // follows this point. We execute under IF=0 on the supervisor's CR3.
     const next = s.execution.forImage(image.entry, 0x0800c000);
+    if (manager_restart) {
+        manager_restart_pin.used = true;
+        if (ownedChannel(slot, s.channel_cap)) |old| old.closeOwner(slot);
+        if (ownedChannel(slot, s.channel_reply_cap)) |old| old.closeOwner(slot);
+        require(ownedChannel(active, restart_reader).?.transfer(active, restart_reader, slot));
+        require(ownedChannel(active, restart_writer).?.transfer(active, restart_writer, slot));
+        s.channel_cap = restart_reader;
+        s.channel_reply_cap = restart_writer;
+    }
     aliases(s, true);
     @memset(std.mem.asBytes(&s.root), 0);
     @memset(std.mem.asBytes(&s.pdpt), 0);
@@ -5949,7 +6011,8 @@ fn desktopOperationAllowed(f: *const Frame) bool {
         },
         0x23007, 0x23008, 0x23009 => {
             const slot = lookup(f.rsi) orelse return false;
-            if (!processSlot(slot) or slot == 1) return false;
+            if (!processSlot(slot)) return false;
+            if (slot == 1) return manager_restart_pin.manager(desktop_restart, visible_epoch, states[slot].generation, states[slot].image_commit.sequence, f.rax);
             if (f.rax == 0x23008) return true;
             const target = &states[slot];
             // A supervisor launch has no application parent. A committed
@@ -6026,6 +6089,7 @@ fn launchOperation(f: *const Frame) *const Frame {
         result(caller, -12);
         return select();
     }
+    if (desktop_restart and slot == 1) manager_restart_pin = DesktopRestart.Pin.init(third_bytes[0..third_len], @ptrCast(&raw));
     const generation = s.generation + 1;
     if (firewall_restart and slot == 0 and generation == 2 and !Net.rearm()) {
         result(caller, -5);
@@ -8430,4 +8494,82 @@ test "native fork loaded ELF shares immutable text and splits the writable start
     try std.testing.expectEqual(storage.frame(slot) | 5 | nx, parent.userLeaf(parent.pages[slot]).*);
     try std.testing.expectEqualSlices(u8, &parent.backing[slot], &child.backing[slot]);
     try std.testing.expectEqual(2, std.mem.readInt(u64, child.backing[slot][0..8], .little));
+}
+
+
+const RestartHost = struct {
+    fn prepare() !Frame {
+        const child_request = try ExecHost.prepare(21);
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20007, .rdi = handle(2) }));
+        try std.testing.expectEqual(0, RouterHost.call(.{ .rax = 0x20002, .rdi = handle(2) }));
+        const manager = &states[1];
+        manager.frozen = true;
+        for (0..2) |i| {
+            const reader: u64 = @intCast(RouterHost.call(.{ .rax = 0x24000, .rdi = 0xd001 }));
+            if (i == 0) {
+                manager.channel_cap = reader;
+                try std.testing.expect(ownedChannel(active, reader).?.transfer(active, reader, 1));
+            } else {
+                manager.channel_reply_cap = states[active].execution.frame.rdx;
+                try std.testing.expect(ownedChannel(active, manager.channel_reply_cap).?.transfer(active, manager.channel_reply_cap, 1));
+            }
+        }
+        const reader: u64 = @intCast(RouterHost.call(.{ .rax = 0x24000, .rdi = 0xd001 }));
+        _ = RouterHost.call(.{ .rax = 0x24000, .rdi = 0xd001 });
+        const writer = states[active].execution.frame.rdx;
+        std.mem.writeInt(u64, ExecHost.ram[3][512..520], reader, .little);
+        std.mem.writeInt(u64, ExecHost.ram[3][520..528], writer, .little);
+        manager_restart_pin = DesktopRestart.Pin.init(third_bytes[0..third_len], ExecHost.ram[3][0..512]);
+        return .{ .rax = DesktopRestart.operation, .rdi = 0xa001, .rsi = handle(1), .rdx = child_request.rdx, .r10 = manager.freeze_sequence, .r8 = ExecHost.args };
+    }
+};
+
+test "native restart ordinary profile rejects manager replacement" {
+    if (!router_test or !desktop_profile or desktop_restart) return error.SkipZigTest;
+    const request = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    try std.testing.expectEqual(-38, RouterHost.call(request));
+    try std.testing.expect(states[1].frozen and states[1].image_commit.sequence == 0);
+}
+
+test "native restart actual manager replacement preserves PID and rotates channels" {
+    if (!restart_router_test) return error.SkipZigTest;
+    const request = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    const manager = &states[1];
+    const pid = manager.pid(1);
+    const old = [2]u64{ manager.channel_cap, manager.channel_reply_cap };
+    const fresh = [2]u64{ std.mem.readInt(u64, ExecHost.ram[3][512..520], .little), std.mem.readInt(u64, ExecHost.ram[3][520..528], .little) };
+    var bad = request;
+    bad.r10 = 0;
+    try std.testing.expectEqual(-9, RouterHost.call(bad));
+    try std.testing.expect(!manager_restart_pin.used);
+    for (old) |endpoint| try std.testing.expect(ownedChannel(1, endpoint) != null);
+    bad = request;
+    bad.rdi = 0;
+    try std.testing.expectEqual(-13, RouterHost.call(bad));
+    ExecHost.ram[3][128] ^= 1;
+    try std.testing.expectEqual(-13, RouterHost.call(request));
+    ExecHost.ram[3][128] ^= 1;
+    third_bytes[third_len - 1] ^= 1;
+    try std.testing.expectEqual(-13, RouterHost.call(request));
+    third_bytes[third_len - 1] ^= 1;
+    try std.testing.expectEqual(0, RouterHost.call(request));
+    try std.testing.expectEqual(pid, manager.pid(1));
+    try std.testing.expectEqual(1, manager.generation);
+    try std.testing.expect(manager.frozen and manager.image_commit.pending);
+    try std.testing.expectEqualSlices(u64, &fresh, &.{ manager.channel_cap, manager.channel_reply_cap });
+    for (old) |endpoint| try std.testing.expect(ownedChannel(1, endpoint) == null);
+    for (fresh) |endpoint| try std.testing.expect(ownedChannel(1, endpoint) != null and ownedChannel(active, endpoint) == null);
+    const receipt = Frame{ .rax = 0x23008, .rdi = 0xa001, .rsi = handle(1) };
+    try std.testing.expectEqual(@as(i64, @intCast(request.r10)), RouterHost.call(receipt));
+    try std.testing.expectEqual(request.rdx, states[active].execution.frame.rdx);
+    try std.testing.expectEqual(1, states[active].execution.frame.r8);
+    const publish = Frame{ .rax = 0x23009, .rdi = 0xa001, .rsi = handle(1), .rdx = request.r10 };
+    try std.testing.expectEqual(0, RouterHost.call(publish));
+    try std.testing.expect(!manager.frozen and !manager.image_commit.pending);
+    try std.testing.expectEqual(-16, RouterHost.call(publish));
+    try std.testing.expectEqual(@as(i64, @intCast(request.r10)), RouterHost.call(receipt));
+    try std.testing.expectEqual(0, states[active].execution.frame.r8);
+    try std.testing.expectEqual(-13, RouterHost.call(request));
 }

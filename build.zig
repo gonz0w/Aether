@@ -91,6 +91,10 @@ pub fn build(b: *std.Build) void {
         (development_cc and !interactive) or choice_encoded != null or development_restart or af09_diagnostic or release_artifact))
         @panic("visible supervisor requires the private base or interactive compiler development terminal");
     options.addOption(bool, "native_visible_host", visible_owner != null);
+    const desktop_restart = b.option(bool, "native-desktop-restart", "Separate one-shot pinned graphical manager replacement diagnostic") orelse false;
+    if (desktop_restart and (visible_owner == null or interactive))
+        @panic("desktop restart requires the separate offline visible diagnostic");
+    options.addOption(bool, "native_desktop_restart", desktop_restart);
     const rescue_probe = b.option(bool, "native-interactive-rescue-probe", "Test loss of seat and both terminal masters on relaunch") orelse false;
     if (interactive and visible_owner == null) @panic("interactive lifetime requires the visible owner");
     if (rescue_probe and !interactive) @panic("rescue probe requires the interactive profile");
@@ -514,6 +518,7 @@ pub fn build(b: *std.Build) void {
         profile.addOption(bool, "rescue_probe", rescue_probe);
         profile.addOption(bool, "network", desktop_network);
         profile.addOption(bool, "network_slate", network_slate);
+        profile.addOption(bool, "restart", desktop_restart);
         const peer_options = b.createModule(.{ .root_source_file = b.path("kernel/visible_options.zig") });
         peer_options.addOptions("profile", profile);
         peer.root_module.addImport("build_options", peer_options);

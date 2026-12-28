@@ -63,6 +63,8 @@ pub struct Socket {
     ends: [Endpoint; ENDS],
     nodes: [Node; ENDS],
     inherited: bool,
+    #[cfg(native_desktop_restart)]
+    renewed: bool,
 }
 impl Socket {
     #[cfg(native_desktop_visible)]
@@ -72,6 +74,35 @@ impl Socket {
         }
         let sequence = self.sequence;
         *self = Self { sequence, ..Self::default() };
+        Ok(())
+    }
+    // The old manager has closed X and the server has consumed that EOF.
+    // Keep service endpoints and their queued bytes owned by their live peers.
+    #[cfg(native_desktop_restart)]
+    pub fn handoff_ready(&self) -> bool {
+        self.committed && !self.renewed && self.retired[MANAGER]
+            && self.retired[MODULE]
+            && self.ends.iter().all(|e| {
+                e.fds[MANAGER] == 0 && e.fds[MODULE] == 0
+                    && !(e.x11 && e.state == CONNECTED && e.peer as usize == ENDS)
+            })
+            && self.ends.iter().filter(|e| e.state == FREE).count() >= 3
+            && self.sequence <= i32::MAX as u32 - 4
+    }
+    // Owner-only and one-shot. Actual process retirement precedes this call.
+    #[cfg(native_desktop_restart)]
+    pub fn renew_manager_module(&mut self) -> Result<(), i32> {
+        if !self.handoff_ready() { return Err(-16); }
+        for node in &mut self.nodes {
+            if node.inode != 0 && node.owner as usize <= MODULE {
+                *node = Node::default();
+            }
+        }
+        self.retired[MANAGER] = false;
+        self.retired[MODULE] = false;
+        self.committed = false;
+        self.inherited = false;
+        self.renewed = true;
         Ok(())
     }
     // Only trusted image selection can assign these roles. The wire format
@@ -550,6 +581,60 @@ mod tests {
         s.admit(X_SERVER, 2).unwrap();
         assert!(s.current(X_SERVER, 2));
         assert!(!s.current(X_SERVER, 1));
+    }
+    #[test]
+    #[cfg(all(native_desktop_restart, native_desktop_visible))]
+    fn manager_renewal_preserves_terminal_bytes_and_requires_x_eof() {
+        let mut s = Socket::default();
+        s.exec();
+        for role in X_SERVER..ROLES { s.admit(role, role as u64 + 10).unwrap(); }
+        let listener = socket(&mut s, X_SERVER);
+        assert_eq!(code(call(&mut s, X_SERVER, 2, listener, b"/tmp/X0", 7)), 0);
+        assert_eq!(code(call(&mut s, X_SERVER, 3, listener, b"", 2)), 0);
+        let manager = socket(&mut s, MANAGER);
+        assert_eq!(code(call(&mut s, MANAGER, 4, manager, b"/tmp/X0", 7)), 0);
+        let old = code(call(&mut s, X_SERVER, 5, listener, b"", 17)) as u32;
+        let terminal = socket(&mut s, TERMINAL_A);
+        assert_eq!(code(call(&mut s, TERMINAL_A, 4, terminal, b"/tmp/X0", 7)), 0);
+        let live = code(call(&mut s, X_SERVER, 5, listener, b"", 18)) as u32;
+        assert_eq!(code(call(&mut s, X_SERVER, 6, live, b"queued", 6)), 6);
+        s.retire(MODULE);
+        s.retire(MANAGER);
+        assert!(!s.handoff_ready());
+        assert_eq!(s.renew_manager_module(), Err(-16));
+        assert_eq!(code(call(&mut s, X_SERVER, 7, old, b"", 16)), 0);
+        assert_eq!(code(call(&mut s, X_SERVER, 8, old, b"", 0)), 0);
+        assert!(s.handoff_ready());
+        s.renew_manager_module().unwrap();
+        assert!(!s.handoff_ready());
+        assert_eq!(s.renew_manager_module(), Err(-16));
+        assert!(s.current(TERMINAL_A, TERMINAL_A as u64 + 10));
+        assert!(s.listening(X_SERVER));
+        let reply = call(&mut s, TERMINAL_A, 7, terminal, b"", 16);
+        assert_eq!(code(reply), 6);
+        assert_eq!(&reply[16..22], b"queued");
+        let fresh = socket(&mut s, MANAGER);
+        assert!(fresh > manager);
+        assert_eq!(code(call(&mut s, MANAGER, 8, manager, b"", 0)), -9);
+        assert_eq!(code(call(&mut s, MANAGER, 4, fresh, b"/tmp/X0", 7)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 1, 16, b"", 0)), -13);
+        s.inherit();
+        s.exec();
+        let module = socket(&mut s, MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 2, module, b"/tmp/f", 6)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 3, module, b"", 1)), 0);
+        assert!(s.listening(MODULE));
+    }
+    #[test]
+    #[cfg(native_desktop_restart)]
+    fn manager_renewal_rejects_exhausted_handle_space() {
+        let mut s = Socket::default();
+        s.exec();
+        s.retire(MANAGER);
+        s.retire(MODULE);
+        s.sequence = i32::MAX as u32 - 2;
+        assert!(!s.handoff_ready());
+        assert_eq!(s.renew_manager_module(), Err(-16));
     }
     #[test]
     #[cfg(not(native_desktop_visible))]

@@ -315,6 +315,17 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
             && self.bytes.iter().all(|b| *b == 0)
     }
 
+    // Only the diagnostic owner may admit the replacement parent. Keep
+    // creation and participant generations so an old reference stays stale.
+    #[cfg(native_desktop_restart)]
+    pub(crate) fn renew_desktop_parent(&mut self) -> Result<(), i32> {
+        if self.holders != [[false; 2]; PEERS]
+            || self.peers != [Child::Absent; PEERS]
+        { return Err(EACCES); }
+        self.retire_if_idle([false; PEERS]);
+        self.peers[0] = Child::Ready(0);
+        Ok(())
+    }
     fn has_holder(&self, end: usize) -> bool {
         self.holders.iter().any(|held| held[end])
     }
@@ -446,6 +457,27 @@ impl<const PEERS: usize, const SESSION: bool> SharedPipe<PEERS, SESSION> {
 #[cfg(test)]
 mod readiness_tests {
     use super::*;
+    #[test]
+    #[cfg(native_desktop_restart)]
+    fn renewal_keeps_generation_and_rejects_live_holders() {
+        let mut pipe = SharedPipe::<4, true>::new();
+        assert_eq!(pipe.renew_desktop_parent(), Err(EACCES));
+        pipe.generation = 3;
+        pipe.active = true;
+        pipe.holders[0] = [true, true];
+        pipe.confirmed_terminal(Caller::Parent).unwrap();
+        pipe.renew_desktop_parent().unwrap();
+        assert_eq!(pipe.generation, 3);
+        assert!(!pipe.active);
+        let mut create = [0; 32];
+        put(&mut create, 0, 82);
+        put(&mut create, 4, FACTORY);
+        put(&mut create, 8, 1);
+        let Outcome::Reply(reply) = pipe.request(Caller::Parent, &create) else { panic!() };
+        assert_eq!(word(&reply, 4), 4);
+        assert_eq!(pipe.readiness(Caller::Parent, 3, 0), Err(EBADF));
+        assert_eq!(pipe.renew_desktop_parent(), Err(EACCES));
+    }
     #[test]
     fn status_preserves_bytes_and_tracks_holders_and_generation() {
         let mut pipe = SharedPipe::<2, false>::new();

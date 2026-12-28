@@ -131,6 +131,19 @@ impl Control for Native {
         )
     }
 
+    #[cfg(native_desktop_restart)]
+    fn restart_manager(
+        &mut self,
+        process: u64,
+        image: u64,
+        token: u64,
+        arguments: &[u8; 528],
+    ) -> Status {
+        call(
+            0x23010,
+            [0xa001, process, image, token, arguments.as_ptr() as u64, 0],
+        )
+    }
     #[cfg(native_desktop_installed)]
     fn exec_desktop_image(
         &mut self,

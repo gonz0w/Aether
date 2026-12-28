@@ -380,6 +380,8 @@ def build(args, *, installed=None):
             cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
             cfg = [*cfg, 'native_package_removal']
+        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
+            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         for option in cfg:
@@ -594,6 +596,8 @@ def check_hash_runtime(args):
         output = work / ('lib' + name + '.rlib')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--crate-name=' + name, '--crate-type=rlib']
+        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
+            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         for option in cfg:
@@ -628,6 +632,8 @@ def check_hash_runtime(args):
             cfg = [*cfg, 'native_development_desktop' if name == 'native_app_runtime' else 'fs_development_desktop']
             if args.installed_settings and name == 'native_app_runtime':
                 cfg.append('native_base_development')
+        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
+            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         binary = work / (name + '-tests')
@@ -700,6 +706,8 @@ def check_package_files(args):
         output = work / ('lib' + name + '.rlib')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Ldependency=' + str(work),
                 '--crate-name=' + name, '--crate-type=rlib']
+        if getattr(args, 'pinned_restart', False) and name == 'native_app_runtime':
+            cfg.append('native_desktop_restart')
         if getattr(args, 'interactive', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg.append('native_interactive')
         for option in cfg:
@@ -773,6 +781,8 @@ def main():
     parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--network-slate', action='store_true', help='select the matched personal Slate configuration relay')
     parser.add_argument('--offline-slate', action='store_true', help='select the interactive offline R1 Slate configuration relay')
+    parser.add_argument('--pinned-restart', action='store_true',
+                        help='relay pinned diagnostic reads while both shells remain live')
     parser.add_argument('--visible-roles', action='store_true', help='relay AF09 role reads during the private desktop handoff')
     parser.add_argument('--with-desktop', action='store_true', help='enable the private foreground desktop request')
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
@@ -797,6 +807,10 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        if args.pinned_restart and not (args.visible_roles and args.with_terminal
+                and args.with_desktop and args.role == 'development'
+                and not args.interactive and not args.desktop_network):
+            parser.error('pinned restart requires the offline development desktop')
         if args.interactive and not (args.visible_roles and args.with_desktop and args.with_terminal):
             parser.error('--interactive requires --visible-roles --with-desktop --with-terminal')
         if args.installed_identity:
