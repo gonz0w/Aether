@@ -19,6 +19,9 @@ static struct workareas_result diagnostic_workareas;
 #elif defined(AETHER_EWMH_FULLSCREEN)
 #include "terminal-fullscreen.h"
 static struct fullscreen_result diagnostic_fullscreen;
+#elif defined(AETHER_EWMH_LIFECYCLE)
+#include "terminal-lifecycle.h"
+static struct lifecycle_result diagnostic_lifecycle;
 #endif
 #ifdef AETHER_EWMH_RESTART
 #include "terminal-restart.h"
@@ -104,7 +107,7 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #ifdef AETHER_EWMH_RESTART
     const unsigned swatches = 18;
-#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
+#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN) || defined(AETHER_EWMH_LIFECYCLE)
     const unsigned swatches = 19;
 #elif defined(AETHER_EWMH_ACTIVATION)
     const unsigned swatches = 20;
@@ -127,6 +130,9 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #elif defined(AETHER_EWMH_FULLSCREEN)
             if (i == 18)
                 color = diagnostic_fullscreen.complete ? 0x69b59e : 0xd9bf73;
+#elif defined(AETHER_EWMH_LIFECYCLE)
+            if (i == 18)
+                color = diagnostic_lifecycle.complete ? 0x57acd4 : 0xd9bf73;
 #endif
 #ifdef AETHER_EWMH_RESTART
             if (i == 17)
@@ -134,12 +140,14 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #endif
             rectangles(c, w, gc, color, rect, 1);
         }
-#if defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
+#if defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN) || defined(AETHER_EWMH_LIFECYCLE)
     if (diagnostic_seen)
         for (unsigned final = 0; final < 2; ++final)
             for (unsigned cell = 0; cell < 6; ++cell) {
                 rect[0] = (xcb_rectangle_t){4 + 4 * cell, 142 + 8 * final, 4, 4};
-#ifdef AETHER_EWMH_FULLSCREEN
+#ifdef AETHER_EWMH_LIFECYCLE
+                uint32_t color = lifecycle_color(&diagnostic_lifecycle, final, cell);
+#elif defined(AETHER_EWMH_FULLSCREEN)
                 uint32_t color = fullscreen_color(&diagnostic_fullscreen, final, cell);
 #elif defined(AETHER_EWMH_WORKAREAS)
                 uint32_t color = workareas_color(&diagnostic_workareas, final, cell);
@@ -212,8 +220,16 @@ int main(int argc, char **argv)
                moveresize = atom(c, "_NET_WM_MOVERESIZE");
     if (!protocols || !close || !moveresize)
         return 116;
+#ifdef AETHER_EWMH_LIFECYCLE
+    xcb_atom_t supported[] = {close, atom(c, "WM_TAKE_FOCUS")};
+    if (!supported[1])
+        return 116;
+    xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, protocols, XCB_ATOM_ATOM,
+                        32, 2, supported);
+#else
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, protocols, XCB_ATOM_ATOM,
                         32, 1, &close);
+#endif
     xcb_gcontext_t gc = xcb_generate_id(c);
     xcb_create_gc(c, gc, w, 0, NULL);
 #ifdef AETHER_EWMH_RESTART
@@ -232,7 +248,14 @@ int main(int argc, char **argv)
 #ifdef AETHER_EWMH_RESTART
         int sample_focus = 0, idle = 1;
 #endif
-        for (unsigned i = 0; i < 32 && (event = xcb_poll_for_event(c)); ++i) {
+        for (unsigned i = 0; i < 32; ++i) {
+#ifdef AETHER_EWMH_LIFECYCLE
+            event = lifecycle_event(c, &diagnostic_lifecycle);
+#else
+            event = xcb_poll_for_event(c);
+#endif
+            if (!event)
+                break;
             unsigned type = event->response_type & 127;
 #ifdef AETHER_EWMH_RESTART
             idle = 0;
@@ -256,7 +279,7 @@ int main(int argc, char **argv)
             } else if (type == XCB_MAP_NOTIFY) {
 #ifdef AETHER_EWMH_RESTART
                 if (restart_initial_map((xcb_map_notify_event_t *)event, w, mapped))
-#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
+#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN) || defined(AETHER_EWMH_LIFECYCLE)
                 if (!mapped && event->response_type == XCB_MAP_NOTIFY &&
                     ((xcb_map_notify_event_t *)event)->window == w &&
                     ((xcb_map_notify_event_t *)event)->event == w)
@@ -301,6 +324,9 @@ int main(int argc, char **argv)
 #elif defined(AETHER_EWMH_FULLSCREEN)
                         fullscreen_observe(c, s->root, w, e, &diagnostic_fullscreen);
                         diagnostic_bits = fullscreen_bits(&diagnostic_fullscreen);
+#elif defined(AETHER_EWMH_LIFECYCLE)
+                        lifecycle_observe(c, s->root, w, e, &diagnostic_lifecycle);
+                        diagnostic_bits = lifecycle_bits(&diagnostic_lifecycle);
 #else
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY
@@ -417,6 +443,9 @@ int main(int argc, char **argv)
         }
     }
 done:
+#ifdef AETHER_EWMH_LIFECYCLE
+    lifecycle_cleanup(&diagnostic_lifecycle);
+#endif
     xcb_destroy_window(c, w);
     xcb_free_gc(c, gc);
     xcb_flush(c);

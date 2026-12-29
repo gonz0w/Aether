@@ -13,7 +13,7 @@ from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE
 from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
-AUDIT_PIN = '87266709c14467a31622a9f96f5261b2ad67c75e942e48ad614655064258b21f'
+AUDIT_PIN = 'ed8a9e0efe0eac1d2edbe942c58e0f8907509255f4a57a4313c056cf6f5c8831'
 OFFLINE_SNAPSHOT = '539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485'
 SNAP = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
 require, regular, digest = PKG['require'], PKG['regular'], PKG['digest']

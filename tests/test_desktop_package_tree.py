@@ -34,7 +34,7 @@ class PersonalSlate(unittest.TestCase):
     def test_desktop_requests_use_only_the_separate_offline_pair(self):
         root = Path(__file__).resolve().parents[1]
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
-        for profile in ('desktops', 'workareas', 'fullscreen'):
+        for profile in ('desktops', 'workareas', 'fullscreen', 'lifecycle'):
             with self.subTest(profile=profile):
                 self.check_request_pair(root, fixtures, profile)
 
@@ -84,10 +84,10 @@ class PersonalSlate(unittest.TestCase):
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
         pairs = set()
         for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry',
-                       'xcb-activation', 'xcb-desktops', 'xcb-workareas', 'xcb-fullscreen'):
+                       'xcb-activation', 'xcb-desktops', 'xcb-workareas', 'xcb-fullscreen', 'xcb-lifecycle'):
             data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
             pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
-        self.assertEqual(len(pairs), 8)
+        self.assertEqual(len(pairs), 9)
         self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 
