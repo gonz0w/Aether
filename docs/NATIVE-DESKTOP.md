@@ -1593,7 +1593,7 @@ zig test -O ReleaseSafe -j1 --dep build_options \
   -Mbuild_options=kernel/native_restart_options.zig --test-filter 'native restart'
 ```
 
-The separate order diagnostic has one absolute 3,000-tick deadline from
+Both pinned profiles use the same absolute 1,500-tick deadline from
 reservation, including image staging. Refuse to start if that deadline
 would reach the 18,000-tick session limit. Progress cannot extend it.
 The independent 1,500-tick cleanup limit is unchanged.
@@ -1648,7 +1648,7 @@ yield itself can affect timing. It never extends the handoff deadline.
 | 17–18 | Enter and return from global restore |
 | 19–20 | Before confirmation and after its successful reply |
 
-Use this map only with the receipt above. The final argv command reads
+Both pinned receipts use this step map. The final argv command reads
 Slate decorations. Step 7 follows the personal configuration attempt
 and precedes the F9 binding. Command and function returns do not prove
 success. Windows are numbered in tree scan order, independently of
@@ -1656,7 +1656,7 @@ opening order. Only step 15 checks the captured pair against the record.
 The final step can appear after the supervisor outcome.
 
 Only the pinned replacement tests a literal menu key shortcut in
-the top-level embedded defaults. Line 90 retains both pointer queries
+the top-level embedded defaults. Line 90 retains both monitor lookups
 to establish current and previous monitor state. Later single-line
 `Silent Key` commands through line 210 can omit those queries during
 literal expansion on the same single-monitor topology generation.
@@ -1701,7 +1701,15 @@ Initial scans and scans after park still request a separate observation.
 The supervisor refuses a saved observation at zero credit. For ten busy
 single-request scans the host control spends 51 operations instead of
 60, including ten yields and forty transfers. FIFO fragments stay at
-16 bytes. Idle and terminal status checks remain mandatory.
+16 bytes. The resumed mask can also carry a live status sample in bit
+16 + slot for an empty, supervisor-owned request FIFO. Only admitted,
+ready, unfrozen, nonterminal generation-one manager, X and terminal
+workers qualify. The sample replaces a separate status query only
+during recapture, after the record is loaded and before confirmation.
+The seat, module, nonempty queues and any missing hint still require
+the normal poll. The owner discards the sample after one scan. A
+subsequent exit changes the event sequence checked before parking.
+No status hint completes a lifecycle transition or renews a deadline.
 
 The supervisor charges actual poll deltas to the selected peer.
 Selector `0x5350` emits nonzero `NATIVE spend` rows. Each row costs a
@@ -1739,13 +1747,22 @@ slot 1 load in generation 1 after slot 2 reclamation and before manager
 publication, then slot 2 in generation 2. The manager retains its PID.
 Reject missing, extra or reordered loads.
 
-The offline run at Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
+With the former 3,000-tick order allowance, the offline run at
+Aether 8f8bccd61 and Desktop 511be31c6 spent 315,440
 operations before recapture, 254,155 in recapture and 188,024 through
 repaint and Quit. The remaining 242,381 credits precede final reporting
 and cleanup. The original host check expected 12 loads and failed after
 shutdown. The corrected observer passed on the retained serial log and
-frames. The integrated pins include later FVWM tracing and have separate
-host coverage. This result applies only to the original guest inputs.
+frames. This result applies only to the original guest inputs.
+
+The current order receipt combines independent client ordering with
+the literal menu key shortcut under the original 1,500-tick limit.
+From validation of the replacement record until confirmation begins,
+the order build resolves the current monitor at the origin if exactly
+one monitor covers the entire X root. It still updates current and
+previous monitor names. Other layouts and requests for actual pointer
+coordinates keep the X query. Retain the startup and restore steps
+alongside both F8 snapshots and the final lifecycle trace.
 
 The two diagnostic terminals serialize their initial XID append and map
 requests on the private X server. The observer compares this order with

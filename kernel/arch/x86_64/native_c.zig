@@ -476,6 +476,21 @@ fn resumeObservation(s: *State) void {
     if (!restart_observation or active != supervisorSlot() or s.on_child) return;
     restart_observation = false;
     dispatchObservation(s);
+    // The existing FIFO hint proves both endpoint bindings. Sample the
+    // same live status as ordinaryQuery only for unrecycled peers.
+    if (manager_restart_pin.used) s.context().frame.r8 |= restartLiveHints(s.context().frame.r8);
+}
+
+fn restartLiveHints(empty: u64) u64 {
+    var live: u64 = 0;
+    for ([_]usize{ 1, 3, 5, 7 }) |slot| {
+        const bit = @as(u64, 1) << @intCast(slot);
+        if (empty & bit == 0 or slot >= workerCount()) continue;
+        const peer = &states[slot];
+        if (peer.admitted and peer.generation == 1 and peer.ready and !peer.frozen and !peer.terminal and !peer.on_child)
+            live |= bit << 16;
+    }
+    return live;
 }
 
 var spend_rows: u8 = 0;
@@ -505,7 +520,7 @@ fn traceRestart(report: u64) void {
     const phase = (report >> 16) & 15;
     const slot = (report >> 24) & 255;
     const code: i32 = @bitCast(@as(u32, @truncate(report >> 32)));
-    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 3000 or deadline >= 18000 or code > 0 or code < -4095) return;
+    if (restart_rows >= 12 or event >= tags.len or phase > 7 or slot > 8 or deadline < 1500 or deadline >= 18000 or code > 0 or code < -4095) return;
     restart_rows += 1;
     var row: [144]u8 = undefined;
     serial.write(std.fmt.bufPrint(&row, "NATIVE handoff {s} tick={d} deadline={d} phase={d} slot={d} code={d}\n", .{
@@ -8632,6 +8647,26 @@ test "native restart resumed dispatch samples only the returning supervisor once
     sustained_events.sequence = 74;
     resumeObservation(s);
     try std.testing.expectEqual(73, s.context().frame.rdx);
+}
+
+test "native restart live hints require an empty bound channel and a live original worker" {
+    if (!restart_router_test) return error.SkipZigTest;
+    _ = try RestartHost.prepare();
+    defer manager_restart_pin = .{};
+    const peer = &states[1];
+    peer.ready = true;
+    peer.generation = 1;
+    const empty = Console.emptyRequests(channels[0..channelCount()], &states, active) & 2;
+    try std.testing.expectEqual(2, empty);
+    try std.testing.expectEqual(0, restartLiveHints(empty)); // frozen
+    peer.frozen = false;
+    try std.testing.expectEqual(0, restartLiveHints(0));
+    try std.testing.expectEqual(2 << 16, restartLiveHints(empty));
+    peer.terminal = true;
+    try std.testing.expectEqual(0, restartLiveHints(empty));
+    peer.terminal = false;
+    peer.generation = 2;
+    try std.testing.expectEqual(0, restartLiveHints(empty));
 }
 
 test "native restart ordinary profile rejects manager replacement" {
