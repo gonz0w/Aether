@@ -82,6 +82,17 @@ class Audit(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(audit.digest(audit.regular(audit.ROOT / path)), pin)
 
+    def test_offline_requires_exact_snapshot_and_two_generations(self):
+        for source, field in [('600', 'receipt'), ('602', 'snapshot'), ('603', 'snapshot')]:
+            records = copy.deepcopy(self.boots)
+            records['iso29'][field] = records[source][field]
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, 'historical|snapshot'):
+                audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
+        records = copy.deepcopy(self.boots)
+        records['iso29']['boots'].pop()
+        with self.assertRaisesRegex(ValueError, 'boot count'):
+            audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
+
     def test_ledger_and_startup_pins(self):
         self.assertEqual(len(audit.personal_plan()['files']), 8)
         self.assertEqual(set(self.roles), set(audit.NAMES))
