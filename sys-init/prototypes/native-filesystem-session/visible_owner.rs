@@ -1093,6 +1093,16 @@ impl<K: Control> Runtime<K> {
         let empty = snapshot.tick;
         let mut progress = false;
         for (i, slot) in SLOTS.into_iter().enumerate() {
+            // A status sampled at resume is usable only with its own
+            // empty FIFO bit. Never carry it over a park or confirmation.
+            #[cfg(native_desktop_order)]
+            if resumed.is_some() && self.restart.recapturing()
+                && matches!(i, MANAGER | X_SERVER | TERMINAL_A | TERMINAL_B)
+                && self.generation(i) == 1 && !self.peers[i].done
+                && empty & (empty >> 16) & (1 << slot) != 0
+            {
+                continue;
+            }
             self.polling = slot;
             #[cfg(native_desktop_order)]
             let before = { self.restart.kind = 4; self.left };

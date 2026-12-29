@@ -1537,7 +1537,7 @@ Desktop's `--pinned-restart --slate --personal-config` manager build
 with the matched process sources and the separate
 [package receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-pinned-restart.json).
 Its SHA-256 is
-`1887c4fbf3d75056ac2a946beb03ed214380e6f44728814641e3c0f056e22229`.
+`b45d66aff95173a019c9afce2c3851f87959671836c6b745a6e2eea9356bbb30`.
 Keep the stock, activation, interactive and network selections separate.
 
 Use `--pinned-restart` with the offline visible invocations of
@@ -1638,24 +1638,25 @@ yield itself can affect timing. It never extends the handoff deadline.
 | Steps | Milestones |
 | --- | --- |
 | 1–2 | Record validated, then window state load returned |
-| 3–4 | Enter defaults, reach the ConfigFvwmDefaults Read command |
-| 5–6 | Enter the opened stream, return from expose handling |
-| 7–10 | Path, functions, styles and bindings at lines 11, 23, 51 and 65 |
-| 11–13 | Menu keys, navigation and cursor motion at lines 90, 111 and 130 |
-| 14–16 | Next, Tab and mouse bindings at lines 151, 171 and 211 |
-| 17–18 | Finish stream processing, return from defaults |
+| 3–4 | Return from defaults, reach startup configuration |
+| 5–6 | Before the last argv command, after the argv command loop |
+| 7–8 | Configuration finished, enter the event loop |
+| 9–10 | Enter recapture, obtain the root window tree |
+| 11–12 | Before unmapping the first eligible window and after its map handler |
+| 13–14 | Same boundaries for the second eligible window |
+| 15–16 | Capture order verified, reach startup functions |
+| 17–18 | Enter and return from global restore |
 | 19–20 | Before confirmation and after its successful reply |
 
-Use this map only with the receipt above. Steps 7–16 mark the physical
-start of a parsed command before dispatch in the top-level defaults
-stream. No text is emitted. Later reads cannot repeat earlier steps.
-Step 17 follows line buffer cleanup even on a stream error. It precedes
-file close, read context cleanup and menu binding finalization. The last
-step follows the supervisor's acceptance of the manager request and can
-appear after the supervisor outcome.
+Both pinned receipts use this step map. The final argv command reads
+Slate decorations. Step 7 follows the personal configuration attempt
+and precedes the F9 binding. Command and function returns do not prove
+success. Windows are numbered in tree scan order, independently of
+opening order. Only step 15 checks the captured pair against the record.
+The final step can appear after the supervisor outcome.
 
 Only the pinned replacement tests a literal menu key shortcut in
-the top-level embedded defaults. Line 90 retains both pointer queries
+the top-level embedded defaults. Line 90 retains both monitor lookups
 to establish current and previous monitor state. Later single-line
 `Silent Key` commands through line 210 can omit those queries during
 literal expansion on the same single-monitor topology generation.
@@ -1700,7 +1701,15 @@ Initial scans and scans after park still request a separate observation.
 The supervisor refuses a saved observation at zero credit. For ten busy
 single-request scans the host control spends 51 operations instead of
 60, including ten yields and forty transfers. FIFO fragments stay at
-16 bytes. Idle and terminal status checks remain mandatory.
+16 bytes. The resumed mask can also carry a live status sample in bit
+16 + slot for an empty, supervisor-owned request FIFO. Only admitted,
+ready, unfrozen, nonterminal generation-one manager, X and terminal
+workers qualify. The sample replaces a separate status query only
+during recapture, after the record is loaded and before confirmation.
+The seat, module, nonempty queues and any missing hint still require
+the normal poll. The owner discards the sample after one scan. A
+subsequent exit changes the event sequence checked before parking.
+No status hint completes a lifecycle transition or renews a deadline.
 
 The supervisor charges actual poll deltas to the selected peer.
 Selector `0x5350` emits nonzero `NATIVE spend` rows. Each row costs a
@@ -1748,6 +1757,12 @@ frames. This result applies only to the original guest inputs.
 
 The current order receipt combines independent client ordering with
 the literal menu key shortcut under the original 1,500-tick limit.
+From validation of the replacement record until confirmation begins,
+the order build resolves the current monitor at the origin if exactly
+one monitor covers the entire X root. It still updates current and
+previous monitor names. Other layouts and requests for actual pointer
+coordinates keep the X query. Retain the startup and restore steps
+alongside both F8 snapshots and the final lifecycle trace.
 
 The two diagnostic terminals serialize their initial XID append and map
 requests on the private X server. The observer compares this order with

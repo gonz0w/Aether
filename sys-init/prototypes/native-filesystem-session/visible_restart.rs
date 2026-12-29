@@ -84,6 +84,11 @@ impl Restart {
         };
     }
 
+    #[cfg(native_desktop_order)]
+    pub(super) fn recapturing(&self) -> bool {
+        self.phase == Phase::Loaded
+    }
+
     pub(super) fn pending(&self) -> bool {
         !matches!(self.phase, Phase::Live | Phase::Done)
     }
@@ -608,6 +613,28 @@ mod tests {
         assert_eq!(owner.kernel.report, Some(0x0005_1064_1388));
         assert_eq!(owner.restart.deadline, 5000);
         assert!(owner.restart.pending());
+    }
+
+    #[cfg(native_desktop_order)]
+    #[test]
+    fn recapture_checks_live_empty_peers_once_and_still_observes_exit() {
+        let mut owner = Runtime::new(Trap::default()).unwrap();
+        let mut empty = 0;
+        for i in [MANAGER, X_SERVER, SEAT, TERMINAL_A, TERMINAL_B] {
+            owner.peers[i].generation = 1;
+            empty |= 1 << SLOTS[i];
+        }
+        owner.restart.phase = Phase::Loaded;
+        owner.restart.deadline = 1501;
+        owner.restart.resumed = Some(Observation { sequence: 17, tick: empty | ((empty & !(1 << SLOTS[SEAT])) << 16) });
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-110));
+        assert!(owner.restart.resumed.is_none());
+        let queries: std::vec::Vec<_> = owner.kernel.operations.iter()
+            .filter_map(|&(op, h)| (op == 0x20001).then_some(h)).collect();
+        assert_eq!(queries, [handle(SEAT)]);
+        owner.kernel.operations.push((0x20007, handle(MANAGER)));
+        owner.restart.resumed = Some(Observation { sequence: 18, tick: empty });
+        assert_eq!(owner.dispatch(&mut [0; 4096], None), Err(-5));
     }
 
     #[test]
