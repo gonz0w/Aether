@@ -89,6 +89,28 @@
       "manifest": "7df74bde303863772dde119e5cc30d898bfd4cad7225afcda7bbef71e2f02aab",
       "receipt": "8a5bf3e37fc7cfd5dea3e34c0168584ce8d6aab73b90690194c58d35a65a4145",
       "snapshot": "539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485"
+    },
+    "netiso246": {
+      "boots": [
+        {
+          "disk": "bbdb4cc6a431ff507e3becd31e0a26fe2503b4d93c6b96332f60007cbaae4a66",
+          "previous": "1fae7d79cd777794e603d8bcb625f8abb7ec247811532908e467564cb8fafb44",
+          "qemu": "d939ceb7034c743928e8ae340adfead21e6ba301185f2b723f19c16d54f03ccd",
+          "serial": "918caff9879fcd4c8474cb6f77e29f76685134e90a63445e136ad5e0c118d844"
+        },
+        {
+          "disk": "e964732656a9685db322e9f29d7aeb21faca86c0c4486a4622e0749e1f4ee580",
+          "previous": "bbdb4cc6a431ff507e3becd31e0a26fe2503b4d93c6b96332f60007cbaae4a66",
+          "qemu": "13c9214968858ef3a8a69077210d8e06c57ff8bfb885d7c193463647a0b24396",
+          "serial": "87950c68626f977d41c368bc06affff10c16c14a3df56ad082e4a02f214e2c80"
+        }
+      ],
+      "export": "e964732656a9685db322e9f29d7aeb21faca86c0c4486a4622e0749e1f4ee580",
+      "install": "1fae7d79cd777794e603d8bcb625f8abb7ec247811532908e467564cb8fafb44",
+      "kit": "a170a3f88d40db5286aa37403834abc33aa4f49b3fc6785db8ba4509c44ce8ef",
+      "manifest": "e0312d6da07924b3e31150c49b9067bc441a20fec644fd66a085b1ae9f15dc45",
+      "receipt": "6a6768bcacab0e83f35bd20a9f0a6ff547aca64bf5cf6cc526f0fa90e5e189c3",
+      "snapshot": "4d42cab763d8ea01dcc346cc186b8122b4cb8211df6801822737014d8a4b1805"
     }
   },
   "command": {

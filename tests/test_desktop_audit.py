@@ -93,6 +93,25 @@ class Audit(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'boot count'):
             audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
 
+    def test_network_reopen_needs_two_distinct_transcripts_on_the_planned_snapshot(self):
+        for change in ('snapshot', 'receipt', 'one boot', 'missing', 'duplicate', 'chain'):
+            records = copy.deepcopy(self.boots)
+            entry = records['netiso246']
+            first, second = entry['boots']
+            if change in ('snapshot', 'receipt'):
+                entry[change] = records['597'][change]
+            elif change == 'one boot':
+                entry['boots'].pop()
+            elif change == 'missing':
+                del second['qemu']
+            elif change == 'duplicate':
+                second['qemu'] = first['qemu']
+            else:
+                second['previous'] = entry['install']
+            with self.subTest(change=change), self.assertRaisesRegex(
+                    ValueError, 'historical|snapshot|transcript|chain'):
+                audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
+
     def test_ledger_and_startup_pins(self):
         self.assertEqual(len(audit.personal_plan()['files']), 8)
         self.assertEqual(set(self.roles), set(audit.NAMES))

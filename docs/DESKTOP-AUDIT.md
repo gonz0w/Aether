@@ -78,7 +78,7 @@ The default check compares the pinned compact record, package digests,
 snapshot and stopped-disk chains. On the evidence host add `--history zig-out`
 to recheck the original seed summaries, kit identities, generation numbers,
 attempts, serial hashes and final exports under 246awake, 29offline,
-defaults246, plan246 and iso29 respectively. This replay checks the retained
+defaults246, plan246, iso29 and netiso246. This replay checks the retained
 records. It does not reconstruct media or claim a new boot.
 
 | Selection | What the retained run covers |
@@ -88,7 +88,8 @@ records. It does not reconstruct media or claim a new boot.
 | [#602](https://github.com/gonz0w/Aether/pull/602) offline a9e282a4 | One cold session with fixed defaults. All 131 file inputs match the planned offline profile. |
 | #603 offline 8a5bf3e3 | 159 snapshot entries. The plan changes package metadata. The iso29 run below covers the exact snapshot. |
 | [#29](https://github.com/gonz0w/Aether/issues/29) offline iso29 | Snapshot 539f8ade with all 131 files and plan metadata. Installation and two cold sessions on one disk, including package removal and refusal after reboot. |
-| #603 network 6a6768bc | 166 entries. Snapshot 4d42cab7 matches the installation and one cold session. No second cold session on this exact receipt. |
+| #603 network 6a6768bc | 166 entries. Snapshot 4d42cab7 matches the installation and one cold session. The later netiso246 run covers both cold sessions. |
+| [#246](https://github.com/gonz0w/Aether/issues/246) network netiso246 | Exact snapshot 4d42cab7. Offline installation followed by two private network sessions on one disk. |
 
 ### Audited offline ISO
 
@@ -126,10 +127,43 @@ remaining package state. All three clean exports form one stopped-disk
 chain. The host replay checks the serial digests and package results.
 Graphical observations come from the original driver.
 
+### Audited private network ISO
+
+The reviewed 2026-12-29 run used Aether `04cff183`, the #603 network
+package selection and the unchanged #597 two-session driver. The 131
+shared files matched the offline profile. Only netdrv, netstack and
+netcheck were added. The guest used one TCG CPU and 512 MiB.
+
+| SHA-256 input | Digest |
+| --- | --- |
+| Reviewed kit | `a170a3f88d40db5286aa37403834abc33aa4f49b3fc6785db8ba4509c44ce8ef` |
+| Installer ISO | `2877fc4bbd8e86b29201d8948766c18a95f2387b7d52f27e706edd51cd1d8f3f` |
+| Cold ISO | `b6be7d65fd335298c83d2b5c0d2b6c78f9f49057e1451664d2749e7d003e8927` |
+
+Create took 698.646 seconds including setup, with 694.459 seconds of
+installer wall time. The two cold sessions took 148.043 and 102.266
+seconds. All phases met the 1500/180/180 limits. The run recorded 84
+successful AC and caffeinate checks and 96 conflict-free host samples.
+
+Installation used no NIC. Each strict optical reboot used one private
+socket peer. Both verified UDP during TCP, TCP loss recovery and FIN.
+Each session showed both working-directory prompts and the personal
+Slate color. The lower terminal edited m.c on the first boot only.
+Both boots displayed the source, compiled it successfully, ran a fresh
+binary and displayed COK and exit status 6. The upper terminal printed
+blue. Ctrl+] recovered the original serial Zsh within each session.
+The second boot verified bytecount 0.1, the home note and saved settings
+without reimporting or rewriting them. Each clean export supplied the
+next disk digest, ending at generation two.
+
+The private replay checks the two distinct QEMU log hashes, dialogue
+markers, export digests and serial evidence. The original driver checked
+the rendered frames. This covers only the controlled peer. Internet
+access, DNS and remote package sources remain outside this result.
+
 ### Remaining release work
 
-Preserve the separate F9 diagnostic. Qualify the second cold session on
-the exact network selection before giving it equivalent credit. Under
+Preserve the separate F9 diagnostic. Under
 [#29](https://github.com/gonz0w/Aether/issues/29), review the complete
 ISO including boot assets, Zsh, OpenZFS and the compiler. Arrange and
 verify corresponding source delivery including modifications, dates,

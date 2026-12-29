@@ -13,7 +13,7 @@ from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE
 from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
-AUDIT_PIN = '8b0ee12f07b1c8c389a61b00232c047aec6eea412d8148b4f77d0f036e6a9183'
+AUDIT_PIN = 'ed8a9e0efe0eac1d2edbe942c58e0f8907509255f4a57a4313c056cf6f5c8831'
 OFFLINE_SNAPSHOT = '539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485'
 SNAP = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
 require, regular, digest = PKG['require'], PKG['regular'], PKG['digest']
@@ -23,6 +23,7 @@ HISTORY = {
     '602': (OFFLINE_SLATE_DEFAULTS, 1),
     '603': (PLANNED_NETWORK, 1),
     'iso29': (PLANNED_OFFLINE, 2),
+    'netiso246': (PLANNED_NETWORK, 2),
 }
 
 
@@ -93,7 +94,7 @@ def replay(root, records):
     """Recheck the private receipts when available. Publish no host paths or raw logs."""
     for issue, directory in [('597', '246awake'), ('600', '29offline'),
                              ('602', 'defaults246'), ('603', 'plan246'),
-                             ('iso29', 'iso29')]:
+                             ('iso29', 'iso29'), ('netiso246', 'netiso246')]:
         base = root / directory
         def read(name):
             return json.loads(regular(base / name))
@@ -119,6 +120,19 @@ def replay(root, records):
                     and result['outcome'] == 'pass' and result['seconds'] < 180
                     and digest(serial) == result['serial'] == boot['serial']
                     and result['disk'] == boot['disk'], 'boot evidence drift ' + issue)
+            if issue == 'netiso246':
+                log = regular(base / phase / 'qemu.log')
+                require(digest(log) == boot['qemu'] and
+                        log.splitlines().count(b'[VM] Private network dialogue verified') == 1 and
+                        b'UDP PASS during TCP' in log and b'TCP PEER PASS' in log and
+                        log.splitlines()[-1] == f"[VM] Clean stop {number}. Disk SHA-256 {boot['disk']}".encode(),
+                        'private network evidence drift')
+                lines = serial.splitlines()
+                require(lines.count(b'verified bytecount 0.1') == 2 and
+                        lines.count(b'installed bytecount 0.1') == (1 if number == 1 else 0) and
+                        b'workdir' in lines and b'cobalt' in lines and
+                        lines.count(b'Colorset 2 fg #e5edf0, bg #883366') == 2,
+                        'network persistence evidence drift')
             if issue in ('600', 'iso29'):
                 require(b'ABSENT 1' in serial and (number == 2 or b'removed new local' in serial),
                         'missing package removal evidence')
@@ -137,14 +151,18 @@ def history(records, files, offline_id, network_id, network_manifest, roles):
         record = records[issue]
         require((record['manifest'], record['receipt']) == pins and
                 len(record['boots']) == generations, 'wrong historical selection or boot count')
+        if issue == 'netiso246':
+            logs = [boot.get('qemu', '') for boot in record['boots']]
+            require(all(PKG['sha'](log) for log in logs) and len(set(logs)) == generations,
+                    'missing or repeated network transcript')
         disk = record['install']
         for boot in record['boots']:
             require(boot['previous'] == disk and disk != boot['disk'] and PKG['sha'](boot['serial']),
                     'broken stopped-disk chain')
             disk = boot['disk']
         require(record['export'] == disk, 'wrong export')
-    require(network_id == records['603']['snapshot'] and offline_id == OFFLINE_SNAPSHOT and
-            offline_id == records['iso29']['snapshot'] and
+    require(network_id == records['603']['snapshot'] == records['netiso246']['snapshot'] and
+            offline_id == OFFLINE_SNAPSHOT == records['iso29']['snapshot'] and
             all(r['snapshot'] != offline_id for key, r in records.items() if key != 'iso29'),
             'wrong snapshot coverage')
     fixed, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-defaults.json',
@@ -230,7 +248,7 @@ def audit(args):
     report = dict(embedded=assets, scope='personal Slate host audit', release_qualified=False,
                   offline=dict(pins=PLANNED_OFFLINE, snapshot=offline_id, payloads=131, exact_cold_boot='iso29',
                                identical_payloads_to=602),
-                  network=dict(pins=PLANNED_NETWORK, snapshot=network_id, payloads=134, exact_cold_boot=603),
+                  network=dict(pins=PLANNED_NETWORK, snapshot=network_id, payloads=134, exact_cold_boot='netiso246'),
                   plan=personal_plan(), input_pins=ledger,
                   installed_notice_paths=notice_map(network),
                   freetype_manager_terms='GPL version 2 route (later versions offered)',
