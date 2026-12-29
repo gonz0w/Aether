@@ -34,7 +34,12 @@ class PersonalSlate(unittest.TestCase):
     def test_desktop_requests_use_only_the_separate_offline_pair(self):
         root = Path(__file__).resolve().parents[1]
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
-        data = (fixtures / 'installed-visible-xcb-desktops.json').read_bytes()
+        for profile in ('desktops', 'workareas'):
+            with self.subTest(profile=profile):
+                self.check_request_pair(root, fixtures, profile)
+
+    def check_request_pair(self, root, fixtures, profile):
+        data = (fixtures / f'installed-visible-xcb-{profile}.json').read_bytes()
         probe = json.loads(data)
         stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
         owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
@@ -79,10 +84,10 @@ class PersonalSlate(unittest.TestCase):
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
         pairs = set()
         for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry',
-                       'xcb-activation', 'xcb-desktops'):
+                       'xcb-activation', 'xcb-desktops', 'xcb-workareas'):
             data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
             pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
-        self.assertEqual(len(pairs), 6)
+        self.assertEqual(len(pairs), 7)
         self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 

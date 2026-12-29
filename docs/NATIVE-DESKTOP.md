@@ -1027,6 +1027,51 @@ This test uses scripted XCB replies and does not run a server or a guest.
 The installed diagnostic still requires its separately reviewed guest
 check. The standard terminal remains the ordinary selection.
 
+#### Offline work-area requests
+
+For Aether #246 and Desktop #18, the separate opt-in
+`--ewmh-workareas` terminal probes R11, W06 and W07 using its existing
+XCB connection. Use the [work-area receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-xcb-workareas.json)
+for the separate offline package. Select this terminal independently of
+other diagnostic options. F8 runs the probe once on the focused terminal.
+The fixture starts with two listed clients, one current desktop and a
+full-root work area. The observing terminal has no strut and is not sticky.
+
+The probe temporarily makes the terminal sticky, then requests a 12-pixel
+legacy top reservation and a 24-pixel partial top reservation. It changes
+the legacy value to 16 and the partial value to 20, then removes the
+partial property to expose the legacy reservation. Removing the legacy
+property returns the full work area. The probe restores the terminal's
+original state and reports restoration separately from the checks. A failed
+check remains a failure even if restoration succeeds.
+
+The F8 strip has a purple marker, seventeen bit swatches and a completion
+square. Eight bits record the checks, four encode the stage, four encode
+failure and one records restoration. Green means set and pink means clear.
+Two six-cell grayscale rows encode desktop count, current desktop, top
+reservation, sticky state, legacy property presence and partial property
+presence before and after the sequence. The [work-area reader](../tests/desktop_vm/workareas.py)
+requires all eight checks, restoration, zero stage and failure, and the
+matching baseline and final rows `[1, 0, 0, 0, 0, 0]`. The completion
+square distinguishes this profile from the desktop-request diagnostic.
+
+Check the reader and scripted manager independently before selecting a
+fresh offline pair. The C control needs XCB headers and the XCB library.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_workareas.py
+clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+  userland/experiments/x11/terminal-workareas-test.c \
+  -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-workareas-test
+/tmp/aether-terminal-workareas-test
+```
+
+Host controls, package and fit checks, and independent source and frozen
+media review precede the authorized offline install and cold session. The
+session must verify both terminals, normal Quit, the original live serial
+shell and both exports. The two-client fixture checks the selected
+reservation sequence. Broader work-area behavior remains open.
+
 #### Offline desktop requests
 
 For Aether #246 and Desktop #16 and #18, the separate opt-in
