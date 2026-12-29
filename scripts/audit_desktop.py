@@ -13,7 +13,7 @@ from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE
 from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
-AUDIT_PIN = '236c3c08b86776fbb8ec70404e2648665d55968275adf30eabd3f9124e559c71'
+AUDIT_PIN = '4029486e19b5ac4dc3f5fe6907948745b9a7a8262f4999bac8c28bf15f121c30'
 OFFLINE_SNAPSHOT = '539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485'
 SNAP = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
 require, regular, digest = PKG['require'], PKG['regular'], PKG['digest']
@@ -22,6 +22,7 @@ HISTORY = {
     '600': (OFFLINE_SLATE_R1, 2),
     '602': (OFFLINE_SLATE_DEFAULTS, 1),
     '603': (PLANNED_NETWORK, 1),
+    'iso29': (PLANNED_OFFLINE, 2),
 }
 
 
@@ -91,7 +92,8 @@ def delta(offline, network, pins):
 def replay(root, records):
     """Recheck the private receipts when available. Publish no host paths or raw logs."""
     for issue, directory in [('597', '246awake'), ('600', '29offline'),
-                             ('602', 'defaults246'), ('603', 'plan246')]:
+                             ('602', 'defaults246'), ('603', 'plan246'),
+                             ('iso29', 'iso29')]:
         base = root / directory
         def read(name):
             return json.loads(regular(base / name))
@@ -117,9 +119,16 @@ def replay(root, records):
                     and result['outcome'] == 'pass' and result['seconds'] < 180
                     and digest(serial) == result['serial'] == boot['serial']
                     and result['disk'] == boot['disk'], 'boot evidence drift ' + issue)
-            if issue == '600':
+            if issue in ('600', 'iso29'):
                 require(b'ABSENT 1' in serial and (number == 2 or b'removed new local' in serial),
                         'missing package removal evidence')
+            if issue == 'iso29':
+                lines = serial.splitlines()
+                expected = ([b'installed new local', b'new local', b'verified new local',
+                             b'COK', b'RUN 6', b'removed new local', b'ABSENT 1'] if number == 1
+                            else [b'ABSENT 1', b'DENIED 126'])
+                require([line for line in lines if line in expected] == expected and
+                        (number == 1 or b'COK' not in lines), 'offline lifecycle evidence drift')
 
 
 def history(records, files, offline_id, network_id, network_manifest, roles):
@@ -135,7 +144,9 @@ def history(records, files, offline_id, network_id, network_manifest, roles):
             disk = boot['disk']
         require(record['export'] == disk, 'wrong export')
     require(network_id == records['603']['snapshot'] and offline_id == OFFLINE_SNAPSHOT and
-            offline_id not in {r['snapshot'] for r in records.values()}, 'wrong snapshot coverage')
+            offline_id == records['iso29']['snapshot'] and
+            all(r['snapshot'] != offline_id for key, r in records.items() if key != 'iso29'),
+            'wrong snapshot coverage')
     fixed, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-defaults.json',
                            OFFLINE_SLATE_DEFAULTS[1])
     old, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-interactive.json',
@@ -217,7 +228,7 @@ def audit(args):
     history(ledger['boots'], files, offline_id, network_id, network_manifest, ledger['network'])
     groups = sources(ledger, manifest, files)
     report = dict(embedded=assets, scope='personal Slate host audit', release_qualified=False,
-                  offline=dict(pins=PLANNED_OFFLINE, snapshot=offline_id, payloads=131, exact_cold_boot=None,
+                  offline=dict(pins=PLANNED_OFFLINE, snapshot=offline_id, payloads=131, exact_cold_boot='iso29',
                                identical_payloads_to=602),
                   network=dict(pins=PLANNED_NETWORK, snapshot=network_id, payloads=134, exact_cold_boot=603),
                   plan=personal_plan(), input_pins=ledger,

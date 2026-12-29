@@ -78,7 +78,7 @@ The default check compares the pinned compact record, package digests,
 snapshot and stopped-disk chains. On the evidence host add `--history zig-out`
 to recheck the original seed summaries, kit identities, generation numbers,
 attempts, serial hashes and final exports under 246awake, 29offline,
-defaults246 and plan246 respectively. This replay checks the retained
+defaults246, plan246 and iso29 respectively. This replay checks the retained
 records. It does not reconstruct media or claim a new boot.
 
 | Selection | What the retained run covers |
@@ -86,11 +86,50 @@ records. It does not reconstruct media or claim a new boot.
 | [#597](https://github.com/gonz0w/Aether/pull/597) network 595d2fd5 | Two cold sessions on one disk with persistence. Earlier manager pair. |
 | [#600](https://github.com/gonz0w/Aether/pull/600) offline de4926e0 | Two cold sessions. Local package removed and absent after reboot. Earlier manager pair. |
 | [#602](https://github.com/gonz0w/Aether/pull/602) offline a9e282a4 | One cold session with fixed defaults. All 131 file inputs match the planned offline profile. |
-| #603 offline 8a5bf3e3 | 159 snapshot entries. The plan changes package metadata. Exact snapshot 539f8ade has host evidence only. |
+| #603 offline 8a5bf3e3 | 159 snapshot entries. The plan changes package metadata. The iso29 run below covers the exact snapshot. |
+| [#29](https://github.com/gonz0w/Aether/issues/29) offline iso29 | Snapshot 539f8ade with all 131 files and plan metadata. Installation and two cold sessions on one disk, including package removal and refusal after reboot. |
 | #603 network 6a6768bc | 166 entries. Snapshot 4d42cab7 matches the installation and one cold session. No second cold session on this exact receipt. |
 
-Preserve the separate F9 diagnostic. Before release, qualify the exact
-frozen selections across the remaining reboot boundaries. Under
+### Audited offline ISO
+
+The single reviewed run used Aether `78acb510` and the unchanged #600
+driver on 2026-12-29. The host audit from #626 preceded this run.
+The ledger entry `iso29` adds its retained observations. No guest or
+package bytes changed to add the evidence.
+
+| SHA-256 input | Digest |
+| --- | --- |
+| Reviewed kit | `270c1a1686511702f7dc5fe1a23c2aec4a3b98bbbfd7f7c3d522a1d37164eab6` |
+| Installer ISO | `750115395922e3db361ecb1a6e2c2d76cc06b3f8c7786ed523995564dcc96782` |
+| Cold ISO | `a8f33f4d2ea602bb5553e40c1d27a35d7c88710849870dd15aedd9cdabe50386` |
+
+QEMU used optical boot, one TCG CPU, 512 MiB and no NIC in all three
+phases. Create took 704.538 seconds including setup. The installer took
+700.143 seconds wall time. The cold sessions took 135.483 and 105.208
+seconds, within 1500/180/180. Earlier scheduling checks stopped before
+guest launch. All 96 exclusive host samples were clear and all 84 AC
+and caffeinate checks passed through teardown.
+
+Both sessions rendered the working-directory prompts and personal Slate
+background. The driver matched the two terminal titles to slots 5 and 7.
+The lower terminal displayed the saved m.c, compiled it with /bin/cc
+and ran the result with /bin/run. Both builds returned zero and both
+programs printed COK and returned six. The upper terminal printed blue.
+Ctrl+] returned to the same serial Zsh within each boot, retaining its
+shell variable. The home note, source, preference and configuration
+survived the reboot.
+
+The first session imported the local catalog, installed, listed, verified
+and ran new, then removed it and confirmed absence. The second confirmed
+absence again and refused execution with status 126. Both verified the
+remaining package state. All three clean exports form one stopped-disk
+chain. The host replay checks the serial digests and package results.
+Graphical observations come from the original driver.
+
+### Remaining release work
+
+Preserve the separate F9 diagnostic. Qualify the second cold session on
+the exact network selection before giving it equivalent credit. Under
 [#29](https://github.com/gonz0w/Aether/issues/29), review the complete
 ISO including boot assets, Zsh, OpenZFS and the compiler. Arrange and
 verify corresponding source delivery including modifications, dates,
