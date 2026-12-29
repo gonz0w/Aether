@@ -37,6 +37,33 @@ class InstalledEngine(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     select(bad, mode)
 
+    def test_client_order_matches_the_frozen_offline_receipt(self):
+        from desktop_selection import OFFLINE_SLATE_ORDER, offline_slate, network_slate
+        from stage_desktop_network import encode
+        # Desktop #699 replaced just the manager and bound a new personal plan.
+        fixture = ROOT / 'pkg-mgr/fixtures/desktop-development/installed-visible-personal-r1-defaults.json'
+        receipt = json.loads(fixture.read_bytes())
+        receipt['files']['installed/fvwm3'] = '141d033e36dce8c7028551136bc42877e175be80fe631f9f745b56bd8739bf01'
+        origins = '9004a7cd533348b6fb97c7000ac779139c9e98b7e5ac7e7cf495addab8888025'
+        receipt['manifest_sha256'] = origins
+        pins = (origins, hashlib.sha256(encode(receipt)).hexdigest())
+        self.assertEqual(pins, OFFLINE_SLATE_ORDER)
+        self.assertTrue(offline_slate(list(pins), False))
+        self.assertFalse(network_slate(pins, False))
+
+    def test_client_order_refuses_network_and_mixed_pins_before_capture(self):
+        from desktop_selection import (OFFLINE_SLATE_ORDER, OFFLINE_SLATE_DEFAULTS,
+                                       PLANNED_OFFLINE, PLANNED_NETWORK)
+        pins = OFFLINE_SLATE_ORDER
+        invalid = [pins[:1], pins[1:], pins[::-1], pins + ('extra',)]
+        for other in (OFFLINE_SLATE_DEFAULTS, PLANNED_OFFLINE, PLANNED_NETWORK):
+            invalid.extend([(pins[0], other[1]), (other[0], pins[1])])
+        for network in (False, True):
+            for pair in invalid + ([pins] if network else []):
+                with self.subTest(pair=pair, network=network), self.assertRaisesRegex(
+                        ValueError, 'Slate.*requires'):
+                    engine.visible_inputs(None, pair, desktop_network=network)
+
     def test_personal_delta_checks_bytes_modes_and_exact_membership(self):
         from stage_desktop_network import verify_delta
         offline = {'usr/' + str(i): (0o644, b'x') for i in range(131)}
