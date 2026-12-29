@@ -14,7 +14,7 @@ recipe = server.recipe
 
 def build(sdk, descriptor, output, *, ewmh_diagnostic=False, ewmh_geometry=False,
           ewmh_activation=False, ewmh_restart=False, ewmh_desktops=False,
-          ewmh_workareas=False):
+          ewmh_workareas=False, ewmh_fullscreen=False):
     recipe.check(not ewmh_restart or not (ewmh_diagnostic or ewmh_geometry or ewmh_activation),
                  'restart observation requires its separate diagnostic')
     recipe.check(not ewmh_desktops or not (ewmh_diagnostic or ewmh_geometry or ewmh_activation or ewmh_restart),
@@ -22,6 +22,9 @@ def build(sdk, descriptor, output, *, ewmh_diagnostic=False, ewmh_geometry=False
     recipe.check(not ewmh_workareas or not (ewmh_diagnostic or ewmh_geometry or ewmh_activation or
                                              ewmh_restart or ewmh_desktops),
                  'work area observation requires its separate diagnostic')
+    recipe.check(not ewmh_fullscreen or not (ewmh_diagnostic or ewmh_geometry or ewmh_activation or
+                                              ewmh_restart or ewmh_desktops or ewmh_workareas),
+                 'fullscreen observation requires its separate diagnostic')
     tools = recipe.sdk_tools(sdk)
     lib = sdk / 'stage/usr/lib'
     x11 = recipe.BUILD / 'x11'
@@ -39,12 +42,13 @@ def build(sdk, descriptor, output, *, ewmh_diagnostic=False, ewmh_geometry=False
                         '-std=gnu11', '-D_GNU_SOURCE', '-Oz', '-ffunction-sections', '-fdata-sections',
                         '-fstack-protector-strong', '-fno-builtin', '-Wall', '-Wextra', '-Werror',
                         '-nostdinc', '-isystem', sdk / 'stage/usr/include', '-I', x11 / 'include',
-                        *(['-DAETHER_EWMH_DIAGNOSTIC'] if ewmh_diagnostic or ewmh_geometry or ewmh_activation or ewmh_restart or ewmh_desktops or ewmh_workareas else []),
+                        *(['-DAETHER_EWMH_DIAGNOSTIC'] if ewmh_diagnostic or ewmh_geometry or ewmh_activation or ewmh_restart or ewmh_desktops or ewmh_workareas or ewmh_fullscreen else []),
                         *(['-DAETHER_EWMH_GEOMETRY'] if ewmh_geometry or ewmh_activation else []),
                         *(['-DAETHER_EWMH_ACTIVATION'] if ewmh_activation else []),
                         *(['-DAETHER_EWMH_RESTART'] if ewmh_restart else []),
                         *(['-DAETHER_EWMH_DESKTOPS'] if ewmh_desktops else []),
                         *(['-DAETHER_EWMH_WORKAREAS'] if ewmh_workareas else []),
+                        *(['-DAETHER_EWMH_FULLSCREEN'] if ewmh_fullscreen else []),
                         '-c', HERE / 'xcb-terminal.c', '-o', obj], check=True, timeout=30)
         image = root / 'client'
         link_map = root / 'client.map'
@@ -80,7 +84,12 @@ if __name__ == '__main__':
                         help='observe desktop count and current changes on one F8')
     parser.add_argument('--ewmh-workareas', action='store_true',
                         help='observe legacy and partial work area reservations on one F8')
+    parser.add_argument('--ewmh-fullscreen', action='store_true',
+                        help='observe fullscreen selection and geometry restoration on one F8')
     args = parser.parse_args()
+    if args.ewmh_fullscreen and (args.ewmh_diagnostic or args.ewmh_geometry or args.ewmh_activation or
+                                 args.ewmh_restart or args.ewmh_desktops or args.ewmh_workareas):
+        parser.error('fullscreen observation requires its separate diagnostic')
     if args.ewmh_workareas and (args.ewmh_diagnostic or args.ewmh_geometry or args.ewmh_activation or
                                 args.ewmh_restart or args.ewmh_desktops):
         parser.error('work area observation requires its separate diagnostic')
@@ -91,4 +100,5 @@ if __name__ == '__main__':
     build(args.sdk.resolve(strict=True), args.descriptor, args.output,
           ewmh_diagnostic=args.ewmh_diagnostic, ewmh_geometry=args.ewmh_geometry,
           ewmh_activation=args.ewmh_activation, ewmh_restart=args.ewmh_restart,
-          ewmh_desktops=args.ewmh_desktops, ewmh_workareas=args.ewmh_workareas)
+          ewmh_desktops=args.ewmh_desktops, ewmh_workareas=args.ewmh_workareas,
+          ewmh_fullscreen=args.ewmh_fullscreen)
