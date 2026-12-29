@@ -31,6 +31,20 @@ class PersonalSlate(unittest.TestCase):
             self.assertNotEqual(stock['files'].pop(key), probe['files'].pop(key))
         self.assertEqual(stock, probe)
 
+    def test_desktop_requests_use_only_the_separate_offline_pair(self):
+        root = Path(__file__).resolve().parents[1]
+        fixtures = root / 'pkg-mgr/fixtures/desktop-development'
+        data = (fixtures / 'installed-visible-xcb-desktops.json').read_bytes()
+        probe = json.loads(data)
+        stock = json.loads((fixtures / 'installed-visible-personal-r1.json').read_bytes())
+        owner = runpy.run_path(str(root / 'sys-init/scripts/check-desktop-owner.py'))
+        pins = (probe['manifest_sha256'], hashlib.sha256(data).hexdigest())
+        self.assertIn(pins, owner['PERSONAL_SLATE_PINS'])
+        self.assertNotIn(pins, owner['RESTART_SELECTIONS'])
+        for name in ('installed/aether-terminal', 'installed/fvwm3', 'installed/FvwmMFL'):
+            self.assertNotEqual(probe['files'].pop(name), stock['files'].pop(name))
+        self.assertEqual(probe, stock)
+
     def test_restart_is_separate_and_changes_only_the_manager_pair(self):
         root = Path(__file__).resolve().parents[1]
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
@@ -65,10 +79,10 @@ class PersonalSlate(unittest.TestCase):
         fixtures = root / 'pkg-mgr/fixtures/desktop-development'
         pairs = set()
         for suffix in ('personal', 'personal-r1', 'xcb-diagnostic', 'xcb-geometry',
-                       'xcb-activation'):
+                       'xcb-activation', 'xcb-desktops'):
             data = (fixtures / f'installed-visible-{suffix}.json').read_bytes()
             pairs.add((json.loads(data)['manifest_sha256'], hashlib.sha256(data).hexdigest()))
-        self.assertEqual(len(pairs), 5)
+        self.assertEqual(len(pairs), 6)
         self.assertEqual(owner['PERSONAL_SLATE_PINS'], pairs)
 
 

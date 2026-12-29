@@ -10,6 +10,10 @@
 #include <xcb/xcb.h>
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #include "terminal-ewmh.h"
+#ifdef AETHER_EWMH_DESKTOPS
+#include "terminal-desktops.h"
+static struct desktops_result diagnostic_desktops;
+#endif
 #ifdef AETHER_EWMH_RESTART
 #include "terminal-restart.h"
 #endif
@@ -94,6 +98,8 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #ifdef AETHER_EWMH_RESTART
     const unsigned swatches = 18;
+#elif defined(AETHER_EWMH_DESKTOPS)
+    const unsigned swatches = 19;
 #elif defined(AETHER_EWMH_ACTIVATION)
     const unsigned swatches = 20;
 #elif defined(AETHER_EWMH_GEOMETRY)
@@ -106,12 +112,25 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
             rect[0] = (xcb_rectangle_t){4 + 10 * i, 130, 8, 8};
             uint32_t color = i == 0 ? 0x9546ef :
                 diagnostic_bits & (1u << (i - 1)) ? 0x36ce71 : 0xe03576;
+#ifdef AETHER_EWMH_DESKTOPS
+            if (i == 18)
+                color = diagnostic_desktops.complete ? 0x63b7bb : 0xd9bf73;
+#endif
 #ifdef AETHER_EWMH_RESTART
             if (i == 17)
                 color = restart_observer.phase == 2 ? 0x36ce71 : 0xd9bf73;
 #endif
             rectangles(c, w, gc, color, rect, 1);
         }
+#ifdef AETHER_EWMH_DESKTOPS
+    if (diagnostic_seen)
+        for (unsigned final = 0; final < 2; ++final)
+            for (unsigned cell = 0; cell < 6; ++cell) {
+                rect[0] = (xcb_rectangle_t){4 + 4 * cell, 142 + 8 * final, 4, 4};
+                rectangles(c, w, gc,
+                    desktops_color(&diagnostic_desktops, final, cell), rect, 1);
+            }
+#endif
 #ifdef AETHER_EWMH_RESTART
     rect[0] = (xcb_rectangle_t){200, 130, 4, 4};
     rectangles(c, w, gc, restart_focus_color(), rect, 1);
@@ -219,6 +238,10 @@ int main(int argc, char **argv)
             } else if (type == XCB_MAP_NOTIFY) {
 #ifdef AETHER_EWMH_RESTART
                 if (restart_initial_map((xcb_map_notify_event_t *)event, w, mapped))
+#elif defined(AETHER_EWMH_DESKTOPS)
+                if (!mapped && event->response_type == XCB_MAP_NOTIFY &&
+                    ((xcb_map_notify_event_t *)event)->window == w &&
+                    ((xcb_map_notify_event_t *)event)->event == w)
 #endif
                     xcb_set_input_focus(c, XCB_INPUT_FOCUS_POINTER_ROOT, w,
                                         XCB_CURRENT_TIME);
@@ -251,6 +274,10 @@ int main(int argc, char **argv)
                     redraw = 1;
 #else
                     if (!diagnostic_seen) {
+#ifdef AETHER_EWMH_DESKTOPS
+                        desktops_observe(c, s->root, w, e, &diagnostic_desktops);
+                        diagnostic_bits = desktops_bits(&diagnostic_desktops);
+#else
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY
                         diagnostic_bits |= ewmh_geometry(c, s->root, w);
@@ -261,6 +288,7 @@ int main(int argc, char **argv)
                             diagnostic_bits |= ewmh_activation(c, s->root, w,
                                                                e->time, &failure);
                         diagnostic_bits |= failure << 15;
+#endif
 #endif
                         diagnostic_seen = 1;
                         redraw = 1;
