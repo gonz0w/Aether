@@ -1027,6 +1027,55 @@ This test uses scripted XCB replies and does not run a server or a guest.
 The installed diagnostic still requires its separately reviewed guest
 check. The standard terminal remains the ordinary selection.
 
+#### Offline desktop requests
+
+For Aether #246 and Desktop #16 and #18, the separate opt-in
+`--ewmh-desktops` terminal probes R07, R08 and R12 using its existing XCB
+connection. Select it independently of the other diagnostic terminal
+options. F8 runs the probe once on the focused terminal. It requires two
+listed clients on the current desktop, a valid initial publication and a
+desktop count below 16.
+
+The probe adds one desktop, switches to it, requests a shrink while it is
+current, and returns to the original current desktop. It moves the other
+client to the added desktop, requests the shrink while that desktop is
+occupied, and moves the client back. It then requests the original count.
+Each changed publication is a FIFO barrier for the preceding refusal.
+The observer waits for two consecutive matching snapshots, including
+viewport and workarea lengths. On failure it attempts to restore current
+desktop, client desktop and count without repeating the test. Restoration
+is reported separately and does not turn a failed test into success.
+
+The F8 strip uses a purple marker followed by bit swatches. Eight bits
+represent initial validation, growth, switch, current-desktop shrink
+refusal, client move, occupied-desktop shrink refusal, final shrink and
+final comparison. The next four bits encode stage, the following four
+encode failure, and the next bit records restoration. Green means set
+and pink means clear. The last square is cyan when complete and amber
+otherwise. Two six-cell grayscale rows encode the initial and final
+count, current desktop, each client's desktop, viewport element count and
+workarea element count. Each byte is repeated across RGB. A complete
+success has all eight checks and restoration set, with stage and failure
+zero. Failure codes distinguish key, precondition, send, transport,
+timeout and mismatch. These observations cover the selected two-client
+fixture and do not establish general desktop conformance. Stock and
+network selections retain their existing pins.
+
+The [desktop reader](../tests/desktop_vm/desktops.py) decodes the raised
+upper terminal. A click can expose the completed strip after the other
+client returns. It cannot change the recorded result. Each value cell
+is 4×4 pixels. The rows start at client (4,142) and (4,150). The columns
+are contiguous, in the order listed above. Check the reader and scripted
+manager independently before selecting a fresh offline pair.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_desktop_requests.py
+clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+  userland/experiments/x11/terminal-desktops-test.c \
+  -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-desktops-test
+/tmp/aether-terminal-desktops-test
+```
+
 ### Visible session launch input
 
 [Desktop #530](https://github.com/gonz0w/aether-desktop/issues/530) owns

@@ -77,6 +77,11 @@ class Audit(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'historical|chain|export|snapshot'):
                 audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
 
+    def test_local_source_pins(self):
+        for path, pin in self.ledger['local_inputs'].items():
+            with self.subTest(path=path):
+                self.assertEqual(audit.digest(audit.regular(audit.ROOT / path)), pin)
+
     def test_ledger_and_startup_pins(self):
         self.assertEqual(len(audit.personal_plan()['files']), 8)
         self.assertEqual(set(self.roles), set(audit.NAMES))

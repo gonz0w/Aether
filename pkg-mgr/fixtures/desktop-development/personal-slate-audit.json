@@ -169,8 +169,8 @@
     "userland/experiments/x11/server.py": "b4e8beec0f8db448b921e87525adebb074cd92df76f7955ee5767022a94b46c1",
     "userland/experiments/x11/terminal-font.h": "0e52d007a46e40e6fb88d31dfb026b280bfdc3dac5ec4fecca1c807fc196164a",
     "userland/experiments/x11/terminal-state.h": "cac66e19707427078c09f1d5602e1f45228ef9ba1623a74d7b7b8829505b6d13",
-    "userland/experiments/x11/terminal.py": "5d80f895ddbc9e9d81f99b828b00ed37496d0cb1abbf52ea38cf9b265899280d",
-    "userland/experiments/x11/xcb-terminal.c": "be35b4cae59b88ea4dae778790ce7775701f6d6ad5feab83e9ec33625a6fa886"
+    "userland/experiments/x11/terminal.py": "78c289cf6af297941f1be13fc5faf86a6e2ac0476d1b1f101f361b10bfed7367",
+    "userland/experiments/x11/xcb-terminal.c": "94ba71c6aff579e0b054f9375144a342aca061ce32ea1ebeffba8f209e7f112b"
   },
   "manager": {
     "builtins": [
