@@ -16,6 +16,9 @@ static struct desktops_result diagnostic_desktops;
 #elif defined(AETHER_EWMH_WORKAREAS)
 #include "terminal-workareas.h"
 static struct workareas_result diagnostic_workareas;
+#elif defined(AETHER_EWMH_FULLSCREEN)
+#include "terminal-fullscreen.h"
+static struct fullscreen_result diagnostic_fullscreen;
 #endif
 #ifdef AETHER_EWMH_RESTART
 #include "terminal-restart.h"
@@ -101,7 +104,7 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #ifdef AETHER_EWMH_DIAGNOSTIC
 #ifdef AETHER_EWMH_RESTART
     const unsigned swatches = 18;
-#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS)
+#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
     const unsigned swatches = 19;
 #elif defined(AETHER_EWMH_ACTIVATION)
     const unsigned swatches = 20;
@@ -121,6 +124,9 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #elif defined(AETHER_EWMH_WORKAREAS)
             if (i == 18)
                 color = diagnostic_workareas.complete ? 0x66b8d0 : 0xd9bf73;
+#elif defined(AETHER_EWMH_FULLSCREEN)
+            if (i == 18)
+                color = diagnostic_fullscreen.complete ? 0x69b59e : 0xd9bf73;
 #endif
 #ifdef AETHER_EWMH_RESTART
             if (i == 17)
@@ -128,12 +134,14 @@ static void draw(xcb_connection_t *c, xcb_window_t w, xcb_gcontext_t gc)
 #endif
             rectangles(c, w, gc, color, rect, 1);
         }
-#if defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS)
+#if defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
     if (diagnostic_seen)
         for (unsigned final = 0; final < 2; ++final)
             for (unsigned cell = 0; cell < 6; ++cell) {
                 rect[0] = (xcb_rectangle_t){4 + 4 * cell, 142 + 8 * final, 4, 4};
-#ifdef AETHER_EWMH_WORKAREAS
+#ifdef AETHER_EWMH_FULLSCREEN
+                uint32_t color = fullscreen_color(&diagnostic_fullscreen, final, cell);
+#elif defined(AETHER_EWMH_WORKAREAS)
                 uint32_t color = workareas_color(&diagnostic_workareas, final, cell);
 #else
                 uint32_t color = desktops_color(&diagnostic_desktops, final, cell);
@@ -248,7 +256,7 @@ int main(int argc, char **argv)
             } else if (type == XCB_MAP_NOTIFY) {
 #ifdef AETHER_EWMH_RESTART
                 if (restart_initial_map((xcb_map_notify_event_t *)event, w, mapped))
-#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS)
+#elif defined(AETHER_EWMH_DESKTOPS) || defined(AETHER_EWMH_WORKAREAS) || defined(AETHER_EWMH_FULLSCREEN)
                 if (!mapped && event->response_type == XCB_MAP_NOTIFY &&
                     ((xcb_map_notify_event_t *)event)->window == w &&
                     ((xcb_map_notify_event_t *)event)->event == w)
@@ -290,6 +298,9 @@ int main(int argc, char **argv)
 #elif defined(AETHER_EWMH_WORKAREAS)
                         workareas_observe(c, s->root, w, e, &diagnostic_workareas);
                         diagnostic_bits = workareas_bits(&diagnostic_workareas);
+#elif defined(AETHER_EWMH_FULLSCREEN)
+                        fullscreen_observe(c, s->root, w, e, &diagnostic_fullscreen);
+                        diagnostic_bits = fullscreen_bits(&diagnostic_fullscreen);
 #else
                         diagnostic_bits = ewmh_snapshot(c, s->root, w);
 #ifdef AETHER_EWMH_GEOMETRY

@@ -1027,6 +1027,50 @@ This test uses scripted XCB replies and does not run a server or a guest.
 The installed diagnostic still requires its separately reviewed guest
 check. The standard terminal remains the ordinary selection.
 
+#### Offline fullscreen monitor requests
+
+For Aether #246 and Desktop #18, the separate opt-in
+`--ewmh-fullscreen` terminal probes W08 and W03 using its existing
+XCB connection. Use the [fullscreen receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-xcb-fullscreen.json)
+for the separate offline package. Select this terminal independently of
+the other diagnostic options. F8 runs the probe once on the focused
+terminal in the two-client fixture.
+
+The probe selects the sole active monitor with index zero for all four
+edges. It then sends an invalid index and enters fullscreen. The changed
+fullscreen state witnesses that the earlier request was processed, while
+the selection must remain valid. The client checks root geometry in
+fullscreen, then exits and checks its original geometry and state. The
+valid monitor selection remains published after exit. The restoration
+indicator covers geometry and state, and cannot turn a failed check into
+a pass.
+
+The F8 strip uses a purple marker, seventeen bit swatches and a distinct
+completion square. Eight bits record checks, four encode the stage, four
+encode failure and one records restoration. Green means set and pink means
+clear. Two six-cell grayscale rows record desktop count, current desktop,
+fullscreen state, selection presence, width check and height check before
+and after the sequence. The [fullscreen reader](../tests/desktop_vm/fullscreen.py)
+requires all eight checks, restoration, zero stage and failure, baseline
+`[1, 0, 0, 0, 1, 1]` and final `[1, 0, 0, 1, 1, 1]`.
+
+Check the reader and scripted manager independently before selecting a
+fresh offline pair. The C control needs XCB headers and the XCB library.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_fullscreen.py
+clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+  userland/experiments/x11/terminal-fullscreen-test.c \
+  -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-fullscreen-test
+/tmp/aether-terminal-fullscreen-test
+```
+
+Host controls, live X, package and fit checks, and independent source and
+frozen media review precede the authorized offline install and cold
+session. The session must verify both terminals, normal Quit, the original
+live serial shell and both exports. The one-monitor fixture leaves physical
+and multi-monitor behavior open.
+
 #### Offline work-area requests
 
 For Aether #246 and Desktop #18, the separate opt-in

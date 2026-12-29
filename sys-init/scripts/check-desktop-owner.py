@@ -27,6 +27,7 @@ RESTART_SELECTIONS = frozenset((
     (RESTART_PINS[0], '9cf9bc146d218c19ca6f1b8322d0a35cef5128a0d919c87c987e6a23ffa39586'),
 ))
 PERSONAL_SLATE_PINS = frozenset((
+    (RESTART_PINS[0], 'b9340caf8f1c3d2239f2d0ab5a122b099b3640538b9cb68e7f957804e431370d'),  # Fullscreen monitor requests
     (RESTART_PINS[0], '831e4502c0f9dba515970edd5add56dea86e29e6a85d3a483d3da38fda641ae3'),  # Work area requests
     (RESTART_PINS[0], '6d6034378d3feb23ca08e9afdef87df67d59573d8de30939bbcb088957f0777e'),  # Desktop requests
     ('04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98',
