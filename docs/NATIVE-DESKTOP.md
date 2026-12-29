@@ -1722,6 +1722,23 @@ peer and network supervisor flags exclusive to the opt-in profile.
 Run the [host audit](DESKTOP-AUDIT.md) on both stages before using their
 receipts for package, reboot or distribution claims.
 
+### Separate offline client-order candidate
+
+The separate `OFFLINE_SLATE_ORDER` selection uses Desktop `08e239042`,
+including the client-order fix in Desktop #684. Its Origins SHA-256 is
+`9004a7cd533348b6fb97c7000ac779139c9e98b7e5ac7e7cf495addab8888025`
+and its payload receipt SHA-256 is
+`9504a4d3d116a56ea19ff8a4d17a917acd2b3602d5ca014acdc86acb8ba55fb3`.
+Supply its separately prepared stage and both exact hashes to the visible
+offline build procedure. It keeps the standard terminal and existing
+personal defaults. The paired `PLANNED_OFFLINE` and `PLANNED_NETWORK`
+selections and their staging procedure remain unchanged. This selection
+does not enable networking or change a default.
+
+The [Desktop host record](https://github.com/gonz0w/aether-desktop/blob/c12cd108feb0998b964194850fee9065f2e6a216/dev-docs/verification/SLATE-OFFLINE-684-2026-12-29.md)
+records its package, launch and fit checks. It has no installed guest or
+release qualification.
+
 ### One pinned manager Restart diagnostic
 
 Aether #246 with Desktop #18 and #52. For the offline diagnostic, use
