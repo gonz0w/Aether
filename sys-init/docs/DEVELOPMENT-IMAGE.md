@@ -425,6 +425,55 @@ failure on `notes` and 42 a failure on `draft`. Only zero confirms both
 files. This check covers those two files, independent of package status.
 It cannot establish the contents of other files or recover newer edits.
 
+### Check the file and local package limits
+
+Use a fresh disposable pool on the [frozen combined image](R1-CANDIDATE.md#frozen-outputs).
+These checks exercise the 64 KiB home file limit and eight local package
+slots. They do not fill the underlying OpenZFS pool.
+
+Run `python3 -B sys-init/tests/test_recovery_workload.py` for host
+controls. Obtain separate review and guest approval before booting.
+Use absolute paths for the combined build directory `image`, the new
+session `pool`, the pinned archive `fixture` and the emulator `qemu`.
+
+```sh
+capacity_check() {
+    python3 -B sys-init/scripts/run-development.py "$image/iso" "$pool" \
+      --with-cc --with-terminal --qemu "$qemu" --check "$@"
+}
+capacity_check capacity-seed --fixture "$fixture"
+```
+
+Check each result before issuing the next command. Require a clean
+export, a stopped emulator, matching disk identity and digest, and
+`READ 0`. On any unexpected result, stop and preserve the evidence.
+The [program](../tests/capacity-files.c) compiled on Aether writes
+sixteen distinct 4 KiB blocks and flushes them. It requires a stream
+error on the extra byte. The read pass checks every byte through EOF
+and checks a separate note. Only the fill command requests file creation.
+
+| Next command | Required outcome |
+| --- | --- |
+| `capacity_check capacity-half` | Install slots 1 through 4. Move the home executable to the next name after each snapshot. Run the fourth installed copy. |
+| `capacity_check capacity-full` | Install slots 5 through 8. The ninth install reports no space. The list still contains exactly the original eight programs. |
+| `capacity_check capacity-free` | Reopen with all eight present. Confirm slot 9 is absent, remove slot 1, then install the unchanged ninth candidate and run it. |
+| `capacity_check capacity-cold` | Reopen with exactly slots 2 through 9. Verify removal of slot 1 and run the verified ninth program again. |
+
+All stages use the normal 330-second workload and 360-second total
+limits. The longer Make import allowance does not apply.
+
+On 2026-12-29 UTC, [#410](https://github.com/gonz0w/Aether/issues/410)
+passed one offline sequence on the frozen combined ISO
+`4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da`.
+QEMU 11.1.1 reopened the same disposable disk across five boots.
+The file reached 65,536 bytes and the extra byte failed. Every boot
+verified the file and note through EOF. The local package counts were
+0, 4, 8, 8 and 8. The ninth install failed with no space left and the
+original eight survived a cold boot. Removing slot 1 let the same
+candidate install as slot 9. It ran before and after the final reboot.
+Each boot halted and exported cleanly. The final export receipt had SHA-256
+`f64e59b3055279b80cdf9ed30a487ee5ba46659485f1bcf413dfa405fe702a76`.
+
 ### Check refusal on blank storage
 
 Use this check only after separate review and approval. Set `$image` to
