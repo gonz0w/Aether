@@ -1027,6 +1027,57 @@ This test uses scripted XCB replies and does not run a server or a guest.
 The installed diagnostic still requires its separately reviewed guest
 check. The standard terminal remains the ordinary selection.
 
+#### Offline focus offers and lifecycle
+
+For Aether #246 and Desktop #18, the separate opt-in
+`--ewmh-lifecycle` terminal probes W11 and W12 using its existing XCB
+connection. Use the [lifecycle receipt](../pkg-mgr/fixtures/desktop-development/installed-visible-xcb-lifecycle.json)
+for the separate offline package. Select this terminal independently of
+the other diagnostic options. Both clients advertise `WM_TAKE_FOCUS` and
+`WM_DELETE_WINDOW` before mapping. F8 runs the probe once on the focused
+terminal in the two-client fixture.
+
+The probe activates the peer, then requests focus for the observing
+terminal. It checks a `WM_TAKE_FOCUS` message with a nonzero timestamp
+that is no earlier than the F8 timestamp, and checks X focus and the
+active-window property. It requests iconification, checks `IconicState`
+and that the client is unmapped, then maps it and checks `NormalState`,
+viewability and restored focus. The peer must remain viewable and in
+`NormalState`. Two matching samples establish each converged state. A
+failed check keeps its failure even if recovery restores the terminal.
+Up to 64 received events are deferred and replayed by the ordinary event
+loop. A full queue stops the observation.
+
+The F8 strip uses a purple marker, seventeen bit swatches and a distinct
+completion square. Eight bits record checks, four encode the stage, four
+encode failure and one records restoration. Green means set and pink
+means clear. The stages cover baseline, peer focus, focus offer,
+iconification, unmapping, remapping, focus restoration and the final
+check. Two six-cell grayscale rows record desktop count, current desktop,
+the observing client's `WM_STATE`, the peer's `WM_STATE`, whether the
+observer has focus and whether the peer is present. The
+[lifecycle reader](../tests/desktop_vm/lifecycle.py) requires all eight
+checks, restoration, zero stage and failure, and the row
+`[1, 0, 1, 1, 1, 1]` both before and after the sequence.
+
+Check the reader and scripted manager independently before selecting a
+fresh offline pair. The C control needs XCB headers and the XCB library.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_lifecycle.py
+clang -std=c11 -Wall -Wextra -Werror -I "$XCB_INCLUDE" \
+  userland/experiments/x11/terminal-lifecycle-test.c \
+  -L "$XCB_LIB" -lxcb -o /tmp/aether-terminal-lifecycle-test
+/tmp/aether-terminal-lifecycle-test
+```
+
+Host controls, live X, package and fit checks, and independent source and
+frozen media review precede the authorized offline install and cold
+session. The session must verify both terminals, normal Quit, the original
+live serial shell and both exports. The standard terminal remains the
+ordinary selection. This fixture covers one pair of clients on one
+desktop and does not establish behavior for all focus models or clients.
+
 #### Offline fullscreen monitor requests
 
 For Aether #246 and Desktop #18, the separate opt-in
