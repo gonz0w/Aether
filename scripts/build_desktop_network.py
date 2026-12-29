@@ -12,10 +12,21 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = 'x86_64-unknown-none'
+RUST = ('rustc', '+1.98.0', '--edition=2024', '-Dwarnings')
 
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def worker_commands(library):
+    flags = [*RUST, '--target', TARGET, '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
+             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols', '-Clink-arg=-Tuser/native-network/worker.ld',
+             '--extern', f'aether_network={library}/libaether_network.rlib', '-L', f'dependency={library}/deps']
+    for cfg in ('virtio_net', 'ipv4_link', 'tcp_link', 'socket_link', 'network_demo', 'desktop_network'):
+        flags += ['--cfg', cfg]
+    for name, role in [('netdrv', ['--cfg', 'service']), ('netstack', []), ('netcheck', ['--cfg', 'socket_client'])]:
+        yield name, [*flags, *role, 'user/native-network/worker.rs']
 
 
 def build(work):
@@ -55,17 +66,11 @@ def build(work):
     run(['cargo', '+1.98.0', 'build', '--frozen', '--release', '--target', TARGET, '--features', 'demo-link'],
         ROOT / 'userland/experiments/network')
     library = work / 'cargo' / TARGET / 'release'
-    rust = ['rustc', '+1.98.0', '--edition=2024', '-Dwarnings']
     tests = work / 'startup-tests'
-    run([*rust, '--test', 'user/native-network/desktop_startup.rs', '-o', tests])
+    run([*RUST, '--test', 'user/native-network/desktop_startup.rs', '-o', tests])
     run([tests])
-    flags = [*rust, '--target', TARGET, '-Cpanic=abort', '-Crelocation-model=static', '-Copt-level=s',
-             '-Clto=fat', '-Ccodegen-units=1', '-Cstrip=symbols', '-Clink-arg=-Tuser/native-network/worker.ld',
-             '--extern', f'aether_network={library}/libaether_network.rlib', '-L', f'dependency={library}/deps']
-    for cfg in ('virtio_net', 'ipv4_link', 'tcp_link', 'socket_link', 'network_demo', 'desktop_network'):
-        flags += ['--cfg', cfg]
-    for name, role in [('netdrv', ['--cfg', 'service']), ('netstack', []), ('netcheck', ['--cfg', 'socket_client'])]:
-        run([*flags, *role, 'user/native-network/worker.rs', '-o', roles / name])
+    for name, command in worker_commands(library):
+        run([*command, '-o', roles / name])
         (roles / name).chmod(0o755)
     admission = '''const std = @import("std");
 const elf = @import("native_elf.zig");

@@ -1530,6 +1530,9 @@ state and evidence differ because the network profile has a seventh
 package. The offline selection requires no NIC at boot. Keep the private
 peer and network supervisor flags exclusive to the opt-in profile.
 
+Run the [host audit](DESKTOP-AUDIT.md) on both stages before using their
+receipts for package, reboot or distribution claims.
+
 ### One pinned manager Restart diagnostic
 
 Aether #246 with Desktop #18 and #52. For the offline diagnostic, use
