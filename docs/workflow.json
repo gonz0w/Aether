@@ -385,6 +385,11 @@
       "manual": "excluded-internal",
       "reason": "Private installed desktop worker preparation."
     },
+    "scripts/audit_desktop.py": {
+      "reference": "docs/DESKTOP-AUDIT.md",
+      "manual": "excluded-internal",
+      "reason": "Offline personal Slate package inventory and notice reconciliation."
+    },
     "scripts/stage_desktop_network.py": {
       "reference": "docs/NETWORKING.md",
       "manual": "excluded-internal",

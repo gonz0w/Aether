@@ -1,0 +1,241 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Audit two staged personal Slate profiles without booting or modifying them."""
+import argparse
+import json
+from pathlib import Path
+import re
+import runpy
+import struct
+
+from desktop_notices import companion, locked_crates, trace_workers
+from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE_SLATE_R1,
+                               PLANNED_NETWORK, PLANNED_OFFLINE)
+from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
+
+FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
+AUDIT_PIN = 'b8d30577aa58306652fb88d7636976c92a9491c9d15f8778bdd3ce60ea27b5a3'
+OFFLINE_SNAPSHOT = '539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485'
+SNAP = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
+require, regular, digest = PKG['require'], PKG['regular'], PKG['digest']
+HISTORY = {
+    '597': (NETWORK_SLATE_R1, 2),
+    '600': (OFFLINE_SLATE_R1, 2),
+    '602': (OFFLINE_SLATE_DEFAULTS, 1),
+    '603': (PLANNED_NETWORK, 1),
+}
+
+
+def static_elf(raw):
+    require(raw[:6] == b'\x7fELF\x02\x01' and len(raw) >= 64 and
+            struct.unpack_from('<HH', raw, 16) == (2, 62), 'expected x86_64 executable')
+    offset = struct.unpack_from('<Q', raw, 32)[0]
+    size, count = struct.unpack_from('<HH', raw, 54)
+    require(size == 56 and count and offset + count * size <= len(raw), 'invalid program headers')
+    types = {struct.unpack_from('<I', raw, offset + i * size)[0] for i in range(count)}
+    require(1 in types and not types.intersection({2, 3}), 'dynamic or missing load segment')
+
+
+def check_assets(xserver, terminal):
+    sources = ROOT / 'userland/experiments/x11'
+    keymap = runpy.run_path(str(sources / 'keymap.py'))
+    pos = xserver.find(b'\x0fmkx\x16\x08\xff\x07')
+    xkm = xserver[pos:pos + 12224]
+    require(digest(xkm) == keymap['OUTPUT_PIN'], 'embedded keymap changed')
+    keymap['check_xkm'](xkm)
+    rows = re.findall(r'= \{([0-9, ]+)\}', (sources / 'terminal-font.h').read_text())
+    font = bytes(7) + bytes(int(v) for row in rows for v in row.split(','))
+    require(len(font) == 95 * 7 and font in terminal, 'embedded terminal glyphs changed')
+    return dict(keymap=digest(xkm), terminal_font=digest(font))
+
+
+def capture(root, pins):
+    evidence = root / 'desktop-evidence'
+    manifest, _ = PKG['load'](evidence / 'origins.json', pins[0])
+    receipt, _ = PKG['load'](evidence / 'payloads.json', pins[1])
+    require(manifest['desktop'] == dict(commit=personal_plan()['commit'], plan_sha256=PLAN_SHA),
+            'wrong startup plan')
+    files, _ = SNAP['capture'](root, *pins)
+    rows = {}
+    for package in manifest['packages']:
+        for item in package['files']:
+            path = item['path']
+            mode, raw = files[path]
+            staged_mode = (root / 'stage' / package['name'] / path).lstat().st_mode & 0o7777
+            require(path not in rows and staged_mode == mode == int(item['mode'], 8),
+                    'unexpected mode or duplicate path')
+            require(digest(raw) == receipt['files'][item['input']], 'payload mismatch')
+            if mode == 0o755:
+                static_elf(raw)
+            rows[path] = dict(owner=package['name'], version=package['version'],
+                              depends=package['depends'], input=item['input'], mode=item['mode'],
+                              sha256=digest(raw), bytes=len(raw))
+    require(set(rows) == {k for k in files if k.startswith('usr/')}, 'package membership')
+    plan_files = {'/' + path: {key: row[key] for key in ('owner', 'sha256', 'mode')}
+                  for path, row in rows.items() if row['input'].startswith('installed/')}
+    require(plan_files == personal_plan()['files'], 'startup inventory changed')
+    assets = check_assets(files['usr/libexec/aether/Xvfb'][1], files['usr/local/bin/aether-terminal'][1])
+    return rows, manifest, SNAP['identity'](files), assets
+
+
+def delta(offline, network, pins):
+    added = {'usr/libexec/aether/' + key for key in NAMES}
+    require(len(offline) == 131 and len(network) == 134 and network.keys() - offline.keys() == added
+            and all(network.get(k) == v for k, v in offline.items()), 'changed personal payloads')
+    for path in added:
+        role = Path(path).name
+        row = network[path]
+        require(row['input'] == 'network/' + role and row['owner'] == 'aether-private-network'
+                and row['mode'] == '0755' and row['sha256'] == pins[role], 'network role mismatch')
+
+
+def replay(root, records):
+    """Recheck the private receipts when available. Publish no host paths or raw logs."""
+    for issue, directory in [('597', '246awake'), ('600', '29offline'),
+                             ('602', 'defaults246'), ('603', 'plan246')]:
+        base = root / directory
+        def read(name):
+            return json.loads(regular(base / name))
+
+        row = records[issue]
+        pins = read('pins.json')
+        seed = read('create/result.json')
+        state = read('export.json' if issue == '597' else 'state.json')
+        require((pins['manifest'], pins['receipt']) == HISTORY[issue][0] and
+                regular(base / 'seed.log').decode().split()[0] == row['snapshot'] and
+                seed['outcome'] == 'pass' and seed['seconds'] < 1500 and seed['disk'] == row['install']
+                and state['kit'] == read('receipt.json')['pin'] == row['kit']
+                and state['generation'] == len(row['boots']) and state['disk'] == row['export'],
+                'install or final export drift ' + issue)
+        for number, boot in enumerate(row['boots'], 1):
+            phase = ('first', 'second')[number - 1]
+            attempt = read(phase + '/attempt.json')
+            result = read(phase + '/result.json')
+            serial = regular(base / phase / 'serial.log')
+            require(attempt['previous'] == boot['previous'] and attempt['kit'] == row['kit']
+                    and attempt['identity'] == state['identity']
+                    and attempt['generation'] == result['generation'] == number
+                    and result['outcome'] == 'pass' and result['seconds'] < 180
+                    and digest(serial) == result['serial'] == boot['serial']
+                    and result['disk'] == boot['disk'], 'boot evidence drift ' + issue)
+            if issue == '600':
+                require(b'ABSENT 1' in serial and (number == 2 or b'removed new local' in serial),
+                        'missing package removal evidence')
+
+
+def history(records, files, offline_id, network_id, network_manifest, roles):
+    require(records.keys() == HISTORY.keys(), 'unexpected boot history')
+    for issue, (pins, generations) in HISTORY.items():
+        record = records[issue]
+        require((record['manifest'], record['receipt']) == pins and
+                len(record['boots']) == generations, 'wrong historical selection or boot count')
+        disk = record['install']
+        for boot in record['boots']:
+            require(boot['previous'] == disk and disk != boot['disk'] and PKG['sha'](boot['serial']),
+                    'broken stopped-disk chain')
+            disk = boot['disk']
+        require(record['export'] == disk, 'wrong export')
+    require(network_id == records['603']['snapshot'] and offline_id == OFFLINE_SNAPSHOT and
+            offline_id not in {r['snapshot'] for r in records.values()}, 'wrong snapshot coverage')
+    fixed, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-defaults.json',
+                           OFFLINE_SLATE_DEFAULTS[1])
+    old, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-interactive.json',
+                         OFFLINE_SLATE_R1[1])
+    require(files == fixed['files'] and files.keys() == old['files'].keys() and
+            {k for k in files if files[k] != old['files'][k]} ==
+            {'installed/fvwm3', 'installed/FvwmMFL'}, 'unexpected historical payload change')
+
+    # Reconstruct #597 from #600, excluding the subsequent #603 plan binding.
+    earlier = {k: v for k, v in network_manifest.items() if k != 'desktop'}
+    old['manifest_sha256'] = digest(encode(earlier))
+    old['files'].update({'network/' + k: v for k, v in roles.items()})
+    require((old['manifest_sha256'], digest(encode(old))) == NETWORK_SLATE_R1,
+            'wrong historical network payloads')
+
+
+def sources(ledger, manifest, files):
+    for path, pin in ledger['local_inputs'].items():
+        require(digest(regular(ROOT / path)) == pin, 'local source drift ' + path)
+    client = ledger['command']
+    go = ROOT / 'userland/experiments/go-runtime'
+    require(client['sha256'] == files['installed/FvwmCommand'] and
+            client['compiler_archive'] == manifest['host_compiler']['sha256'] and
+            digest(regular(go / 'fvwmcommand/readonly.patch')) == client['patch'], 'Go selection drift')
+    for name, pin in client['sources'].items():
+        require(digest(regular(go / name)) == pin, 'Go source drift ' + name)
+    notices = {k: v for k, v in files.items() if k.startswith('notices/')}
+    require(len(notices) == 123 and len(set(notices.values())) == 74, 'notice inventory')
+    groups = {}
+    for group, archives in [('xvfb', [item['archive'] for item in manifest['inputs']]),
+                            ('fvwm', ledger['desktop_sources'])]:
+        for archive in archives:
+            prefix = 'notices/' + group + '/' + archive.rsplit('.tar.', 1)[0] + '/'
+            matches = sorted(k for k in notices if k.startswith(prefix))
+            require(matches, 'uncovered source ' + archive)
+            groups[group + '/' + archive] = matches
+    require('notices/fvwm/freetype-2.14.3/docs/GPLv2.TXT' in notices and
+            notices['notices/aether/LICENSE'] == digest(regular(ROOT / 'LICENSE')),
+            'missing selected terms')
+    return groups
+
+
+def notice_map(rows):
+    # Conservative build families. Archive membership is not proof that every
+    # member survived static linking. Include shared notices across package owners.
+    prefixes = {
+        'Xvfb': ('xvfb/', 'aether/'),
+        'fvwm3': ('fvwm/', 'aether/'),
+        'FvwmMFL': ('fvwm/', 'aether/'),
+        'FvwmCommand': ('go-command-client/', 'aether/LICENSE'),
+        'aether-terminal': ('aether/', 'xvfb/', 'fvwm/'),
+        'aether-display': ('aether/',),
+        **{role: ('aether/LICENSE',) for role in NAMES},
+    }
+    paths = {r['input'].removeprefix('notices/'): path for path, r in rows.items()
+             if r['input'].startswith('notices/')}
+    programs = {Path(path).name for path, r in rows.items() if r['mode'] == '0755'}
+    require(programs == prefixes.keys(), 'unclassified executable')
+    result = {name: sorted(path for key, path in paths.items() if key.startswith(prefix))
+              for name, prefix in prefixes.items()}
+    require(all(result.values()) and set().union(*result.values()) == set(paths.values()),
+            'unmapped notices')
+    return result
+
+
+def audit(args):
+    ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
+    require(not args.output.exists() and not args.output.is_symlink(), 'fresh output required')
+    for root in (args.offline, args.network):
+        require(not args.output.resolve().is_relative_to(root.resolve()), 'output inside package')
+    if args.history:
+        replay(args.history, ledger['boots'])
+    texts = companion(args.crates, args.rust_docs)
+    trace = trace_workers(args.cargo_target, ledger['network'])
+    offline, manifest, offline_id, assets = capture(args.offline, PLANNED_OFFLINE)
+    network, network_manifest, network_id, _ = capture(args.network, PLANNED_NETWORK)
+    delta(offline, network, ledger['network'])
+    files = {row['input']: row['sha256'] for row in offline.values()}
+    history(ledger['boots'], files, offline_id, network_id, network_manifest, ledger['network'])
+    groups = sources(ledger, manifest, files)
+    report = dict(embedded=assets, scope='personal Slate host audit', release_qualified=False,
+                  offline=dict(pins=PLANNED_OFFLINE, snapshot=offline_id, payloads=131, exact_cold_boot=None,
+                               identical_payloads_to=602),
+                  network=dict(pins=PLANNED_NETWORK, snapshot=network_id, payloads=134, exact_cold_boot=603),
+                  plan=personal_plan(), input_pins=ledger,
+                  installed_notice_paths=notice_map(network),
+                  freetype_manager_terms='GPL version 2 route (later versions offered)',
+                  companion_for=[*NAMES, 'aether-display'], xvfb_sources=manifest['inputs'],
+                  host_compiler=manifest['host_compiler'], source_notices=groups,
+                  cargo_archives=locked_crates(), optimized_source_locations=trace,
+                  companion={k: digest(v) for k, v in texts.items()}, inventory=network)
+    args.output.mkdir(mode=0o700)
+    for name, raw in texts.items():
+        (args.output / name).write_bytes(raw)
+    (args.output / 'audit.json').write_bytes(encode(report))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--history', type=Path, help='also replay retained private boot receipts')
+    for option in ('offline', 'network', 'crates', 'rust-docs', 'cargo-target', 'output'):
+        parser.add_argument('--' + option, type=Path, required=True)
+    audit(parser.parse_args())

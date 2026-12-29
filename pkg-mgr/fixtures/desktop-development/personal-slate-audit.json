@@ -1,0 +1,195 @@
+{
+  "boots": {
+    "597": {
+      "boots": [
+        {
+          "disk": "5ce99eedd94eca46205909b892ecd81d132cc39af29e427cc1ef4245380cb3df",
+          "previous": "b61d47808356e7cb5d24d79b9f34666ce6e40300beab9587bcf3dae5e3a4247e",
+          "serial": "fe4ac433ee364823bc0a9fb7543746daa65d18f78b96c7ee423826b21748182c"
+        },
+        {
+          "disk": "825e884629cf18434fcd269e9295eed82e26ed8ee952a1b4be19937b79c5b68f",
+          "previous": "5ce99eedd94eca46205909b892ecd81d132cc39af29e427cc1ef4245380cb3df",
+          "serial": "2e578cb15b7a9ffe919c3bfa2c3a205f1b599575c806c372ca288a4c852c0f31"
+        }
+      ],
+      "export": "825e884629cf18434fcd269e9295eed82e26ed8ee952a1b4be19937b79c5b68f",
+      "install": "b61d47808356e7cb5d24d79b9f34666ce6e40300beab9587bcf3dae5e3a4247e",
+      "kit": "8a9d16d2b82b032deea7a826b4579668d2b56614d38693609e5ee09b06d50172",
+      "manifest": "7aa11cf9c8659e47ceb08b8373ba5217d2ac96da0aaa8b4c05cd694599cfcdea",
+      "receipt": "595d2fd5fe023cefbbe9f379112c59cdd4c01695e86e8496db985d05aec95cb4",
+      "snapshot": "9bf760a044500c901173cb0f5beb654c22bbb973c9ea2048ae3adcb5aacd9d37"
+    },
+    "600": {
+      "boots": [
+        {
+          "disk": "e77b22e8637ecc57d34851773c0c950c2a1f0ba938adf6fa4b100be469b5cadb",
+          "previous": "9fdf1eafb035a48726c98c4a0559e93f247fe2a6810dd0ebd45be5cfbe62603d",
+          "serial": "0229e37c9a073d628deb922b076f6b73c1a0ff7975dcc2749ed3bff3ce533f8a"
+        },
+        {
+          "disk": "11eaa73fbb5c1b9e81bd16f09628930d1f06e0db16c2a98c6a63b11e7707ad8f",
+          "previous": "e77b22e8637ecc57d34851773c0c950c2a1f0ba938adf6fa4b100be469b5cadb",
+          "serial": "0a4bbd1bfe3a38fdfabfeadc2a2686c3538953241e4047c0a87bae9279cc8c88"
+        }
+      ],
+      "export": "11eaa73fbb5c1b9e81bd16f09628930d1f06e0db16c2a98c6a63b11e7707ad8f",
+      "install": "9fdf1eafb035a48726c98c4a0559e93f247fe2a6810dd0ebd45be5cfbe62603d",
+      "kit": "3c8859b503fcf8004b7fe87381704d4dab7b32312997f0a2962296a4ac20dab7",
+      "manifest": "04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98",
+      "receipt": "de4926e0b17fb870d051a499678d24df36f921fbb9e3fd052611364c3f367408",
+      "snapshot": "1db8a8151f69d8ef5d8a707f17904eb28d68b9f5f205fae93b981a4c2b1b597d"
+    },
+    "602": {
+      "boots": [
+        {
+          "disk": "3e1435956e2e5bf8653f5bd07ea079805d773b2b24c0d7af0ab308647ae34cf7",
+          "previous": "a4af5e8b044b229761266d08a9361834e40c03ea3943b717fc5a7802b9681e64",
+          "serial": "c56f8a99e821d390b6647a3974e027252d92c6975f1b4c16903ecbe15cf93d71"
+        }
+      ],
+      "export": "3e1435956e2e5bf8653f5bd07ea079805d773b2b24c0d7af0ab308647ae34cf7",
+      "install": "a4af5e8b044b229761266d08a9361834e40c03ea3943b717fc5a7802b9681e64",
+      "kit": "215ccfd2365884f5757d3b0ded90701a05b9ceff443581827eac4a387736997d",
+      "manifest": "04eb0766e3571c305037f34e0640c757b7f8dbf1a6def104c265ec6080072f98",
+      "receipt": "a9e282a498a861e4f1dbc6bec32087bc530b883049f7d088d9ec8c4952047827",
+      "snapshot": "61cac3545da2a5cc2786e381c1ef1e83a4c391d33681101c2fe3a746afadb1df"
+    },
+    "603": {
+      "boots": [
+        {
+          "disk": "cbab5479a420b82b4503beb6260319d9cc99d65d00d30b90d587307c85e9b525",
+          "previous": "1c1f851bc112eafef37ce7b1d32d9f901ed8bbaae8ed03e97f37d0672f8e1b71",
+          "serial": "63afddb8e9ef710521ec75d7dfc598f299dc76d4f09d3b7ff5b4840ef2024390"
+        }
+      ],
+      "export": "cbab5479a420b82b4503beb6260319d9cc99d65d00d30b90d587307c85e9b525",
+      "install": "1c1f851bc112eafef37ce7b1d32d9f901ed8bbaae8ed03e97f37d0672f8e1b71",
+      "kit": "81101abb6bff0a6de8ef862e4a6d545122099bb520d4c0a0f2004453fc8f4e14",
+      "manifest": "e0312d6da07924b3e31150c49b9067bc441a20fec644fd66a085b1ae9f15dc45",
+      "receipt": "6a6768bcacab0e83f35bd20a9f0a6ff547aca64bf5cf6cc526f0fa90e5e189c3",
+      "snapshot": "4d42cab763d8ea01dcc346cc186b8122b4cb8211df6801822737014d8a4b1805"
+    }
+  },
+  "command": {
+    "compiler_archive": "76812b213b1b2302c978d28fa52fa92d541704b9e7d9d5db8002c50e4018c4c5",
+    "desktop": "1713b24d9823d2b412b92d6dcb8b96f3977ed19c",
+    "module": "40f229b395b9733abba06355282edfd50bfb6d43",
+    "patch": "1cd7874652a89603cf608fca266a8e32b119edb3235c5774b9dd2aa559dc7271",
+    "sha256": "5e507933885d7719aa3fe4baa0898cc9269216caac4cdc43a8b5e7d272f9e150",
+    "sources": {
+      "fit.py": "fcf5b710166634fb85108f3d9910f09bdcba6ccf1a91d178a78896f53c5e49f6",
+      "freestanding/runtime/bytes.go": "c533aa347333559755dff7698e527da533b06fd3e6cb80a4e2c1939d18458b76",
+      "freestanding/runtime/command.s": "d1499b65b1564610ac7f0fc0dd65cffcbda28048cd1931fb62257c8a3d89992c",
+      "freestanding/runtime/entry.s": "b203fd8aa2e8e938f8cd704fbb1f09738beefebf0c66f8c97011b4d4f865976a",
+      "freestanding/runtime/heap.go": "61405a76935d16889c51a5170dd91b0faefa9656b9825d441f2f928ea31b51fc",
+      "freestanding/runtime/heap_test.go": "d3eb50dc91188a22bb90d11036aeea29a6a54cc7f5dd7782577b2340f7f8b236",
+      "freestanding/runtime/host.go.in": "16e3aee7140bc0c504846fc65dd5d2f75e9c97935099faa957648f318773101f",
+      "freestanding/runtime/native.go": "c1d04715a5e9c11e418ca57a0c5f3f98739201ea7cafea95066d678e8f65b393",
+      "freestanding/runtime/runtime.go": "adccdffb2d8b902b6791f6c989ddbe1448e50ebd89228795412e79b1ed9e38d8",
+      "freestanding/runtime/sched.go": "1bad7d0cfcdad0c4e84c27fe7f922bcac82cdf2c0ce39333c2547a4353a3a570",
+      "freestanding/runtime/sched.s": "9d02a08948d0c956b5270f428ddb53d3c845679195b9fd34791c9f2ab3143aa6",
+      "freestanding/runtime/stream.go": "aeb7d5fa7a8dfa56301dc1ed269bac10270201d41e7b3f1bb7d52666dcef84a7",
+      "fvwmcommand/bounded/exchange.go": "468e0c1d4541725050fea6ffd4e0dbcfd6ead3c8562ba1e8bbc6709c48088ec2",
+      "fvwmcommand/target/adapter.go": "61dec560ca1a7d4fede087e3baf7bb72cba2c81b8209ae5fc62c2a7cad0fa1fa",
+      "fvwmcommand/target/port.py": "2af272de89a7d9df3bcfcf62d7c9be9f01b5311795e52aef28ec6afd1d742cbc",
+      "installed/README.md": "d14b30caf675ef96d32f9bd427e6f845f3ca15d752f37d5cfd98c19b2f485ea8",
+      "installed/build.py": "bcd7967dbc6860c02ef5f713bb717eebb123b2574593bf5120fcc0a600c3385e",
+      "installed/client.go": "cfd023554f0394feb0fadf29e62b61bed8bd26967c82608bde6d3c4d53e56718",
+      "installed/client_test.go": "da5a25f688f69b5028e5e4288aa6baf4b3e2a18a3646097f32f1a2386d36f0bb",
+      "installed/entry.s": "e7a33544542160846425959df3329c210af1c1153da5134cd488c313e8651582",
+      "installed/host.go.in": "41e1e383c3733b86dea3a9e0cf5855405a1d80ba71a61239bf4158952b388562",
+      "installed/stream.go": "4d4834cbe42d0094c080e8965cca28c3f3d7836e837f19fd0a68a576ef0b103d",
+      "installed/sys.s": "d3dd724106b24e556cff17d7a94083a3de615278267a1daaa1633d8c90fd0771"
+    }
+  },
+  "desktop_sources": {
+    "expat-2.11.0.tar.xz": "61e7614b602201c28a189dafee78f5bceaee192bbde46a930752ff09cf5542fa",
+    "fontconfig-2.18.4.tar.gz": "cecf4125622ed674d5630b6deaeff43e3695afe197bdcc560363a1820d858112",
+    "freetype-2.14.3.tar.xz": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+    "libICE-1.1.2.tar.xz": "974e4ed414225eb3c716985df9709f4da8d22a67a2890066bc6dfc89ad298625",
+    "libSM-1.2.6.tar.xz": "be7c0abdb15cbfd29ac62573c1c82e877f9d4047ad15321e7ea97d1e43d835be",
+    "libX11-1.8.14.tar.gz": "ebb8a58549ddde50aa2e742b3b256557f451053d173be8dbfc2e8ac078eee1d6",
+    "libXau-1.0.12.tar.xz": "74d0e4dfa3d39ad8939e99bda37f5967aba528211076828464d2777d477fc0fb",
+    "libXcursor-1.2.3.tar.xz": "fde9402dd4cfe79da71e2d96bb980afc5e6ff4f8a7d74c159e1966afb2b2c2c0",
+    "libXext-1.3.7.tar.gz": "6564608dc3b816b0cfddf0c7ddc62bc579055dd70b2f28113a618df2acb64189",
+    "libXfixes-6.0.2.tar.xz": "39f115d72d9c5f8111e4684164d3d68cc1fd21f9b27ff2401b08fddfc0f409ba",
+    "libXft-2.3.9.tar.xz": "60a25b78945ed6932635b3bb1899a517d31df7456e69867ffba27f89ff3976f5",
+    "libXrandr-1.5.5.tar.xz": "72b922c2e765434e9e9f0960148070bd4504b288263e2868a4ccce1b7cf2767a",
+    "libXrender-0.9.13.tar.gz": "bf264b683d1e49ff9a6bc03af13baa430a556d943731a2b1ac2439dae4fea205",
+    "libXt-1.3.1.tar.xz": "e0a774b33324f4d4c05b199ea45050f87206586d81655f8bef4dba434d931288",
+    "libevent-2.1.13-stable.tar.gz": "f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c",
+    "libpng-1.6.59.tar.xz": "d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389",
+    "libxcb-1.17.0.tar.xz": "599ebf9996710fea71622e6e184f3a8ad5b43d0e5fa8c4e407123c88a59a6d55",
+    "xcb-proto-1.17.0.tar.xz": "2c1bacd2110f4799f74de6ebb714b94cf6f80fb112316b1219480fd22562148c",
+    "xorgproto-2026.1.tar.xz": "f9bfe4a9ed8c8ab9d2a3b0d49797f046052dadd06b7a8b45dbffaffb137e8290",
+    "xtrans-1.6.0.tar.xz": "faafea166bf2451a173d9d593352940ec6404145c5d1da5c213423ce4d359e92",
+    "zlib-1.3.2.tar.gz": "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+  },
+  "local_inputs": {
+    "user/display/desktop.rs": "2ed78137635ae94633af241f639bee08866d3437f3436805d8c33f597e3a2d0c",
+    "user/display/escape.rs": "f0dfb1214b233aa6271a9bff4ef67889dcdb584f97380ebd8ae49f7c78d43f9d",
+    "user/display/scanout.rs": "2998dc4a917e3cb68cade0b8e1544c0d724d0954a965d02014291997b4dae509",
+    "user/native-network/controls.rs": "48114fe28a2a3feba33d02eb33352976faa375286a70936eaf6d7bde5a739928",
+    "user/native-network/demo.rs": "ac5acd263a729c7523524361b223ed220c24d021f556bc605ebf9a03515397a8",
+    "user/native-network/desktop_startup.rs": "3a9e1bb6919eb101758b27616ae599909fafcf441456c54e2aa976593000dfe2",
+    "user/native-network/ipv4.rs": "35784eaec8f2b4f088777d348b582e0196f7926b9996a0b73c2202d8736c3957",
+    "user/native-network/live.rs": "e9a1791db37543c25e52abfeda17becf08a3baa5a8501778b4598e5a88302fb5",
+    "user/native-network/socket.rs": "ff0d7071988c11b6c7e99b1af00a10084bbe7e67a29e5e8b3e9d619f2471553d",
+    "user/native-network/supervisor.rs": "a063ef78f0746aa84854178663f1de5d0dcea401390d2fa32f2ae95ea8401b5e",
+    "user/native-network/tcp.rs": "e4353a1e0f52b45ddff61f238def60874beef1728d347aed01ec78fcbdc7645f",
+    "user/native-network/udp.rs": "834501d7dbd303bb1aa743cb01560e1c0f371492c05bf334de834f13bd6fc2f2",
+    "user/native-network/virtio.rs": "a7c30029a563a69a1e1aee7495db03e084a92c3aae50e5cfa47cb48ed45cf313",
+    "user/native-network/worker.ld": "c5de057ffb3271e3dacbfc7299c03ef4ffe7d6b58402b0df8520545481d2086c",
+    "user/native-network/worker.rs": "cc93dc4c8bd761848a435f98a5fdb986a3a7b72a9686e3033d98418a636cb821",
+    "userland/experiments/network/Cargo.toml": "babf9a31db82ee022ae6bdc67eece6223af0858f658554b78df7ea1a468d32cf",
+    "userland/experiments/network/src/client.rs": "e9c425781a6e5f3ba3a628b5832b9947824ae1489c6bacde095168975b7f8dce",
+    "userland/experiments/network/src/firewall.rs": "16b80f58603d6f6f548ac8a314d700cb97c569153e0d2ddec405876a2f3f24b9",
+    "userland/experiments/network/src/firewall/state.rs": "211b824bd381a1971e763e740a3398caf5a9053edecb7da022f064d1f1c11d78",
+    "userland/experiments/network/src/firewall/state/counters.rs": "fee48196a17d430d5602d529d509e2647db182ac2fcfbd4a054b8a76e305c8c4",
+    "userland/experiments/network/src/firewall/state/tests.rs": "e82afb71fd97ebc100db87ec61335aa1e053f40adfdc692a25326791920e9bfd",
+    "userland/experiments/network/src/firewall/tests.rs": "fe5445ebbc6715a66689fd982e074702020ca3af9cc5cb29e0577f6ff22b11ef",
+    "userland/experiments/network/src/ipv4.rs": "a3a83fbf3441cecf44e796a82f0b719bea28bbddfa8721de5598301b812c391e",
+    "userland/experiments/network/src/ipv4/tests.rs": "70c866172f350d27816bbd4edb329abadaeaa2d03539ddad614f67a2523e8662",
+    "userland/experiments/network/src/lib.rs": "27a2840c7abd2e0d3e5eb39133ade7dacfdc4cb6655349823b995c99677e77e9",
+    "userland/experiments/network/src/service.rs": "e4b735ba2647f4ae592054c7a1cd48b2dcb287e983a03723c83dc4509550ee05",
+    "userland/experiments/network/src/tcp.rs": "54bbe975a24b76db683aa8df594afd38882c0c63c27a807295c7dd4d3423b810",
+    "userland/experiments/network/src/tcp/control.rs": "d91276404ebc2e70ecdbb813d9495c6aa7053a89622ac9c48c3912b4557ce067",
+    "userland/experiments/network/src/tcp/control_tests.rs": "c8ccd25772d1966ebd238703e1e6e2a4d36da10e084768cc28b905b2805ec72b",
+    "userland/experiments/network/src/tcp/filter.rs": "bcd33234b1356888cc42883af2e7cab4e9eaa2431eebe6a7671fa1a27a599d9f",
+    "userland/experiments/network/src/tcp/restart_tests.rs": "2ee980ab5e1cb035354340694969cc71946db74b0d1cdd86d8d5168cca50b9d1",
+    "userland/experiments/network/src/tcp/tests.rs": "529eb114da8defa7233b60d6e1dea6178bd2a2e9d4a605195c6ebca4cb1f2c11",
+    "userland/experiments/network/src/tests.rs": "5e4937a98a34f43fd3753c77a67594abfd3ad5a784b2ceb55bfefbdad7be9416",
+    "userland/experiments/network/src/udp.rs": "0716d38567b6083ef99e08de82663931a580cd5da4d2631928de75efaf36b03a",
+    "userland/experiments/network/src/udp/tests.rs": "72805ef715725a9fa978634bc0cb2c352401f927090eec23ec0294fd9fb6ff1f",
+    "userland/experiments/x11/dependencies.py": "60c4c9d45cec3be5845c5fed32b66a0fabf0beb6729cdf52cc742dde5e6fdaef",
+    "userland/experiments/x11/keymap.py": "792425e9163fa9f0a23b53e106053b4098db17e1f2a1198e8bbb5b8eeaf18a69",
+    "userland/experiments/x11/precompiled-keymap.c": "566822f797bd6d139f4c2065ec371672773ae61975f0f98521877fe570671e30",
+    "userland/experiments/x11/runtime.c": "9222d35b2db5086f90fdb32c97a790ba8f896b9f5370fa2d02a6c1af5e9aac6f",
+    "userland/experiments/x11/server.py": "b4e8beec0f8db448b921e87525adebb074cd92df76f7955ee5767022a94b46c1",
+    "userland/experiments/x11/terminal-font.h": "0e52d007a46e40e6fb88d31dfb026b280bfdc3dac5ec4fecca1c807fc196164a",
+    "userland/experiments/x11/terminal-state.h": "cac66e19707427078c09f1d5602e1f45228ef9ba1623a74d7b7b8829505b6d13",
+    "userland/experiments/x11/terminal.py": "78c289cf6af297941f1be13fc5faf86a6e2ac0476d1b1f101f361b10bfed7367",
+    "userland/experiments/x11/xcb-terminal.c": "94ba71c6aff579e0b054f9375144a342aca061ce32ea1ebeffba8f209e7f112b"
+  },
+  "manager": {
+    "builtins": [
+      "udivti3",
+      "udivmodti4",
+      "ashlti3"
+    ],
+    "clients": "491ce492e97ca3e2b697bb151958190eb090827517660350a8505e09a6378411",
+    "compiler_rt": "dd54ae21aee1780fac59445b51ebff601ad016b31ac3a7de3b21126fd3ccb229",
+    "defaults_sha256": "5da2867485f5a185061ce79edd84f28966fc0fd3df9c44ed1d184348b26782ce",
+    "meson": "1.9.1",
+    "ninja": "1.13.0.git.kitware.jobserver-pipe-1",
+    "process_client": "970c40af2e1cb4e3b33f7b9d47bad1649573174ef7917bad14ca929df16a3f70",
+    "runtime": "bec00c5d0567052061f8e05372dea5119b9dd7f21fbde2c5fddf5a7b62d13286",
+    "sdk": "f6bc6d6da3b051e1e4617e60ae256cbd35d193b608631ac29f7c42dbe73b13dc"
+  },
+  "network": {
+    "netcheck": "0e2842aa9f4b62cc64425d3fd6ca940f507532d69a8d8d6cb7ba8ae13241152b",
+    "netdrv": "7841d1a75076e6ab5699da014e425cb4cfc31f304c0627d07ed497d3d7f0840c",
+    "netstack": "96e9d1c3bbc239f3a0a39f9b9f033f5e145552d3c9f3db84a0d6dfcbdb3ef45e"
+  }
+}

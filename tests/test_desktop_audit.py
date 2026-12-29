@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Host controls for the personal Slate evidence boundary."""
+import copy
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import audit_desktop as audit
+import desktop_notices as notices
+
+
+class Audit(unittest.TestCase):
+    def setUp(self):
+        self.ledger, _ = audit.PKG['load'](audit.FIXTURES / 'personal-slate-audit.json', audit.AUDIT_PIN)
+        self.boots = self.ledger['boots']
+        self.roles = self.ledger['network']
+        self.offline = {str(i): {'owner': 'a', 'mode': '0644'} for i in range(131)}
+        self.network = copy.deepcopy(self.offline)
+        for name, sha in self.roles.items():
+            self.network['usr/libexec/aether/' + name] = dict(owner='aether-private-network',
+                input='network/' + name, mode='0755', sha256=sha)
+
+    def test_exact_delta(self):
+        audit.delta(self.offline, self.network, self.roles)
+        for path, key in [('0', 'mode'), ('1', 'owner'), ('usr/libexec/aether/netdrv', 'sha256')]:
+            changed = copy.deepcopy(self.network)
+            changed[path][key] = 'wrong'
+            with self.assertRaises(ValueError):
+                audit.delta(self.offline, changed, self.roles)
+        self.network['extra'] = {}
+        with self.assertRaises(ValueError):
+            audit.delta(self.offline, self.network, self.roles)
+
+    def test_exact_trace_requires_original_workers(self):
+        from unittest.mock import patch
+        def relink(argv, **kwargs):
+            outputs = argv[-1].removeprefix('--emit=link=').split(',llvm-ir=')
+            Path(outputs[0]).write_bytes(b'wrong executable')
+            Path(outputs[1]).write_text('!DIFile(filename: "/library/core/src/lib.rs")')
+        with patch.object(notices.subprocess, 'run', relink), self.assertRaisesRegex(
+                ValueError, 'traced link changed netdrv'):
+            notices.trace_workers(Path('.'), self.roles)
+
+    def test_malformed_keymap_and_changed_glyphs(self):
+        from unittest.mock import patch
+        with self.assertRaisesRegex(ValueError, 'keymap'):
+            audit.check_assets(b'bad map', b'bad font')
+        marker = b'\x0fmkx\x16\x08\xff\x07'
+        fake = dict(OUTPUT_PIN=audit.digest(marker), check_xkm=lambda data: None)
+        with patch.object(audit.runpy, 'run_path', return_value=fake), self.assertRaisesRegex(
+                ValueError, 'glyphs'):
+            audit.check_assets(marker, bytes(665))
+
+    def test_reject_output_inside_stage_before_loading_tools(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp).resolve()
+            args = Namespace(offline=stage, network=stage, output=stage / 'companion')
+            with self.assertRaisesRegex(ValueError, 'inside package'):
+                audit.audit(args)
+            self.assertFalse(args.output.exists())
+
+    def test_no_cross_profile_or_extra_boot_credit(self):
+        for change in ('receipt', 'previous', 'serial', 'count', 'export', 'snapshot'):
+            records = copy.deepcopy(self.boots)
+            entry = records['603']
+            if change == 'count':
+                entry['boots'] *= 2
+            elif change in ('previous', 'serial'):
+                entry['boots'][0][change] = ''
+            else:
+                entry[change] = records['602'][change]
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'historical|chain|export|snapshot'):
+                audit.history(records, {}, audit.OFFLINE_SNAPSHOT, self.boots['603']['snapshot'], {}, self.roles)
+
+    def test_local_source_pins(self):
+        for path, pin in self.ledger['local_inputs'].items():
+            with self.subTest(path=path):
+                self.assertEqual(audit.digest(audit.regular(audit.ROOT / path)), pin)
+
+    def test_ledger_and_startup_pins(self):
+        self.assertEqual(len(audit.personal_plan()['files']), 8)
+        self.assertEqual(set(self.roles), set(audit.NAMES))
+        for key, (pins, n) in audit.HISTORY.items():
+            entry = self.boots[key]
+            self.assertEqual((entry['manifest'], entry['receipt']), pins)
+            self.assertEqual(len(entry['boots']), n)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / 'record'
+            path.write_bytes(audit.encode(self.ledger) + b' ')
+            with self.assertRaises(ValueError):
+                audit.PKG['load'](path, audit.AUDIT_PIN)
+
+    def test_elf_rejects_dynamic_interpreter_arch_and_truncation(self):
+        raw = bytearray(176)
+        raw[:6] = b'\x7fELF\x02\x01'
+        struct.pack_into('<HH', raw, 16, 2, 62)
+        struct.pack_into('<Q', raw, 32, 64)
+        struct.pack_into('<HH', raw, 54, 56, 2)
+        struct.pack_into('<I', raw, 64, 1)
+        audit.static_elf(raw)
+        for kind in (2, 3):
+            struct.pack_into('<I', raw, 120, kind)
+            with self.assertRaises(ValueError):
+                audit.static_elf(raw)
+        with self.assertRaises(ValueError):
+            audit.static_elf(raw[:100])
+        raw[18] = 3
+        with self.assertRaises(ValueError):
+            audit.static_elf(raw)
+
+    def test_notice_lock_and_modified_archive(self):
+        crates = notices.locked_crates()
+        self.assertEqual(len(crates), 8)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / 'changed.crate'
+            path.write_bytes(b'changed archive')
+            with self.assertRaisesRegex(ValueError, 'changed archive'):
+                notices.crate_notice(path, 'managed-0.8.0', crates['managed-0.8.0'])
+
+    def test_unmapped_notice_and_unknown_program(self):
+        rows = json.loads((audit.FIXTURES / 'personal-slate-plan.json').read_bytes())['files']
+        for role in audit.NAMES:
+            rows[role] = dict(mode='0755')
+        for row in rows.values():
+            row['input'] = 'installed/app'
+        rows['license'] = dict(mode='0644', input='notices/aether/LICENSE')
+        audit.notice_map(rows)
+        rows['gap'] = dict(mode='0644', input='notices/unknown/text')
+        with self.assertRaisesRegex(ValueError, 'unmapped'):
+            audit.notice_map(rows)
+        rows['gap']['mode'] = '0755'
+        with self.assertRaisesRegex(ValueError, 'unclassified'):
+            audit.notice_map(rows)
