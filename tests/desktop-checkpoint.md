@@ -246,8 +246,15 @@ retains its existing failure statuses. A successful drawing serial record requir
 client exit detail 0, server termination detail 143, supervisor result 100 and
 two reclaims.
 
-The dispatcher and seat preflights supply their own role records and mapped
-buffers. Their results do not establish installed admission, actual framebuffer
+The dispatcher and seat preflights supply their own role records and buffers.
+The seat uses one-word pixel and framebuffer slices to stay within the client
+budget. For the five malformed layout fields, a valid layout with those same
+short slices would also return error 33. These cases check rejection before
+acknowledgment only. The full-buffer host fixture isolates geometry rejection.
+Keep native geometry denial on complete mappings open even if this client
+succeeds. The input checks start from a modeled completed frame.
+
+These structural preflights do not establish installed admission, framebuffer
 grant revocation or real keyboard and pointer delivery. A later authorized
 checkpoint must independently account for those gaps, the previously rejected
 host qualification and the applicable isolation gate. Building these images does
