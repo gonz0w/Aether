@@ -250,7 +250,7 @@ and 40 observed objects. The desktop store separately caps
 and [ordered expectations](../sys-init/docs/DEVELOPMENT-IMAGE.md#check-the-file-and-local-package-limits)
 as test inputs. Preserve the desktop session's own launch and export rules.
 
-### What needs a fresh installed run
+### Limits of the original comparison
 
 The package integration, filesystem policy and store changed since
 #410. Each engine, envelope and ISO has a distinct digest. The desktop
@@ -259,14 +259,42 @@ precedes desktop installation. Neither desktop run listed packages
 before its first change. The 131 and 134 payload counts do not measure
 ALP1 occupancy. Bytecount is a catalog package outside those eight slots.
 
-Start with the audited offline profile on fresh disposable media.
-Record the baseline listing and establish directory headroom before
-filling the eight local slots. Keep the catalog package, note and Slate
-settings intact. Require refusal of a valid ninth candidate and verify
-the original eight after a clean cold reopen. Remove one, install the
-unchanged ninth and verify membership and execution after another cold
-reopen. Check the entire 65,536-byte ordinary file, refusal of byte
-65,537 and exact EOF alongside the note through each transition. Require
-same-disk continuity, serial recovery and clean exports. Qualify the
-network image separately if making the same capacity claim for it.
-Neither trial establishes whole-pool exhaustion or interruption recovery.
+The host audit compares the original three records only. The separate
+installed run below covers the offline profile.
+
+### Offline installed capacity result
+
+On 2026-12-30 the [installed capacity check](PERSONAL-VM.md#installed-capacity-check)
+passed on the 512 MiB offline profile from `78acb510`. Both rebuilt UEFI
+images matched their expected 11 files. The ISO timestamps and digests
+differ from #629. The 131 payloads, 159-entry snapshot, kernels and
+source maps matched. The kit SHA-256 was
+`421fb639e8a55d5fa55543f3b912758275021f4f0dc507af0f28d27e05a36eab`.
+
+The first [attempt](https://github.com/gonz0w/Aether/issues/29#issuecomment-8212737874)
+stopped before any package command because the controller expected host
+UTC. The corrected controller checked the fixed virtual clock on each
+open. One fresh installation and five serial sessions took 907 seconds
+under the 2,220-second aggregate limit. The installer took 644 seconds
+of its 1,500-second allowance. Each session had 180 seconds.
+
+| Export | Seconds including launcher | Local packages | Disk SHA-256 prefix | Serial SHA-256 prefix |
+| --- | ---: | --- | --- | --- |
+| Install | 647.78 | Unmeasured | `72a5173ffed5` | `7588f88fa96e` |
+| Seed | 106.03 | 1 | `93e19615704b` | `f265f428545e` |
+| Half | 40.66 | 1–4 | `79a2d1b44f44` | `50b571048676` |
+| Full | 46.84 | 1–8 | `ab7a3018021a` | `c5d92158eb24` |
+| Reuse | 33.16 | 2–9 | `57cca9f281c7` | `a3bc643f5a1c` |
+| Cold | 29.51 | 2–9 | `2616cd5e9430` | `54632f1af3a6` |
+
+The initial listing was empty. With bytecount and eight locals installed,
+slot9 failed with status 1 and a no-space diagnostic. All eight survived
+reboot. Removing slot1 allowed the unchanged slot9 to install. It ran
+again after a cold reopen. Each session verified bytecount, the note,
+the workdir preference and every byte of the 65,536-byte file through
+EOF. The initial writer also verified refusal of byte 65,537.
+
+All six exports used the same disk identity and chained hashes. The
+five sessions reclaimed 17 processes through 119 cleanup phases. The
+network profile, graphical startup, whole-pool exhaustion and interrupted
+writes remain outside this capacity result.

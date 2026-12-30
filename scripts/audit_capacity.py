@@ -185,7 +185,7 @@ def main():
     print('Shared ALP1 code, eight local slots, 16-entry directory guard, 65536-byte ordinary home limit.')
     print('Same initial disk. Distinct engines, AENFS018 envelopes and ISOs.')
     print('Offline listed one local then none. Network has no local listing. Initial occupancy unknown.')
-    print('Fresh desktop checks required for refusal, reuse, full-file readback and clean cold exports.')
+    print('These records alone cannot verify desktop capacity. See docs/DESKTOP-AUDIT.md for the separate offline run.')
 
 
 if __name__ == '__main__':

@@ -1536,7 +1536,8 @@ def check_runner(raw, mode, transport):
                 descendants=len(statuses), last_status=126, output=RUNNER_TEXT.decode())
 
 
-def check_serial_children(text, results, refusals, statuses, positions, cursor):
+def check_serial_children(text, results, refusals, statuses, positions, cursor, *, installed_desktop=False):
+    owner_pages = 16384 if installed_desktop else 8192
     admits = list(re.finditer(rb'(?m)^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) '
                               rb'used=(\d+) remaining=(\d+)\n', text))
     ends = list(re.finditer(rb'(?m)^NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', text))
@@ -1558,7 +1559,7 @@ def check_serial_children(text, results, refusals, statuses, positions, cursor):
             and [m.group(1, 2) for m in admits] == expected,
             'runner process identity differs')
     for admit in admits:
-        capacity = 8192 if admit[1] == b'0' else 640
+        capacity = owner_pages if admit[1] == b'0' else 640
         require(0 < int(admit[3]) <= capacity and int(admit[3]) + int(admit[4]) == capacity,
                 'runner admission pages differ')
     for index, (end, status) in enumerate(zip(ends, [*statuses, 0, 0])):
@@ -1570,7 +1571,7 @@ def check_serial_children(text, results, refusals, statuses, positions, cursor):
                 and end.end() <= steps[0].start(),
                 'runner terminal differs')
         slot, generation = identity
-        pages = 8192 if slot == b'0' else 640
+        pages = owner_pages if slot == b'0' else 640
         for phase, row in enumerate(steps, 1):
             selected = slot if phase == 1 else b'10'
             require(row.group() == b'NATIVE CLEANUP v=1 slot=%s generation=%s phase=%d '

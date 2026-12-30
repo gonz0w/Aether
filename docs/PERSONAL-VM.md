@@ -38,6 +38,59 @@ home program in place. Exit cleanly and reopen the same disk. Check
 `pkg run new < note` to return 126 or 127 without printing `COK`.
 Verify the unrelated package and home file before the final clean exit.
 
+## Installed capacity check
+
+Run the host controls from the public checkout with
+`python3 -B tests/test_desktop_capacity.py`. These tests never boot a VM.
+The [workload](../scripts/desktop_capacity.py) targets the
+[audited offline kit](DESKTOP-AUDIT.md#audited-offline-iso) at
+`78acb510`. Keep the controller separate from that frozen checkout.
+Require review and execution approval before using one new disposable
+installation and five cold serial sessions. Use the original 1,500-second
+installer bound and 180 seconds per session within the existing
+2,220-second aggregate. Keep networking off.
+Stop on any failure and retain the evidence.
+
+Feed each line from `commands(stage, quoted_source, READ_CLOCK)` after
+the serial prompt. Use the source quoting and clock command from
+[run-development.py](../sys-init/scripts/run-development.py).
+Check the first response with `boot_time(raw, elapsed)` using monotonic
+seconds since starting this open. The personal launcher starts its RTC
+at 2026-10-06 12:34:00 UTC on each open. Guest timestamps can repeat.
+Use disk identity, generation and export hashes to establish continuity.
+Check the command results before sending `exit 0`. Validate the complete
+UART with `session(raw, stage)`. Require the launcher's clean stop and
+one new export on the same disk before continuing. Keep the kit, device
+and inode fixed. Match each prior export digest and generation.
+
+| Stage | Expected state |
+| --- | --- |
+| seed | List an empty catalog before writing. Import bytecount, save the workdir preference and note, compile and install slot1. Fill the file, reject one more byte and read it back. |
+| half | Install slots 2 through 4 and run slot4. |
+| full | Install slots 5 through 8. Require a no-space error for slot9, list the original eight and run slot8. |
+| free | List the eight after reboot, require slot9 absent, remove slot1 and install the unchanged slot9 candidate. Run slot9. |
+| cold | Require slots 2 through 9, slot1 absent, and verify and run slot9 again. |
+
+The [probe](../sys-init/tests/desktop-capacity.c) uses the desktop's
+existing redirections. Compile with `/bin/cc < check.c > slot1`.
+With the exact note as input and a new ordinary output file, the installed
+probe writes sixteen distinct 4 KiB blocks, flushes, then requires the
+one-byte write to fail. With the saved file as input it checks each byte
+and exact EOF before printing `EXACT`. Check bytecount, the note and
+the prompt preference on every boot. This exercises serial Zsh on the
+desktop image. It does not start FVWM or exercise the network profile.
+
+Check directory headroom separately. The reviewed desktop seed tree
+must contain no top-level pkg or home paths. On the fresh fixture the
+[bootstrap](../userland/experiments/filesystem-service/native-development.rs)
+creates those directories if absent. Bytecount and eight completed
+local snapshots account for nine package files. Each successful stage
+renames its temporary file into place. Moving the home program to the
+next name does not alter package occupancy. Reject extra or pending
+entries. This bound uses the pinned starting state and operation sequence.
+The package list alone cannot prove the absence of hidden files on an
+arbitrary disk. Whole-pool exhaustion remains outside the check.
+
 ## Frozen ISO baseline
 
 Use the #574 two-terminal compiler profile with Desktop

@@ -708,9 +708,9 @@
       "reference": "docs/PERSONAL-VM.md",
       "owner": "kernel and sys-init integration",
       "budget_seconds": 2220,
-      "command": "Run python3 -B tests/test_personal_vm.py. After review use scripts/personal_vm.py prepare, create and open twice for persistence or once for the compiler check.",
+      "command": "Run python3 -B tests/test_personal_vm.py. After review use scripts/personal_vm.py prepare, create and open twice for persistence or once for the compiler check. For installed capacity use python3 -B tests/test_desktop_capacity.py, then one separately reviewed offline create and five serial opens within the same aggregate bound.",
       "invariants": "One private disk, offline QEMU, local Unix VNC, no replacement, exclusive custody and stopped media between boots.",
-      "oracle": "Check both consoles, working directory prompts, package and file persistence, private kernel halt signal, reclaims and verified clean exports.",
+      "oracle": "Check both consoles, working directory prompts, package and file persistence, private kernel halt signal, reclaims and verified clean exports. For serial capacity require eight originals after ninth refusal, slot reuse and exact 65536-byte ordinary file and note across cold boots.",
       "gaps": "Private inputs required. Compiler check requires graphical editing, compiler exit 0, COK and exit 6 from the runner. Automatic repair and workstation sizing remain open."
     },
     {
