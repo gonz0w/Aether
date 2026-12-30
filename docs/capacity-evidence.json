@@ -1,0 +1,136 @@
+{
+  "compiler": [
+    {
+      "after": "4589fe75302c14bbc2677351c0332c453cffc8024660bc79db9a2890edb185dc",
+      "before": "51d81033f4f9f411f80049a4a3c90f4648c36708fdfc7845fb83763c5234f5d2",
+      "count": 0,
+      "iso": "4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da",
+      "receipt": "d49f02e1476094c338ab9d43d09ee2f3dee824b288c3cbe244c5ea5948c8f65c",
+      "serial": "5c16e825eb308253e3153e8660034ecd0f3fbec02f61387c720d6336cc89cb8a"
+    },
+    {
+      "after": "23adaa84528ceb6b4daeb6c0446d742db4b49bd46fd223103d0c598bfacff9bd",
+      "before": "4589fe75302c14bbc2677351c0332c453cffc8024660bc79db9a2890edb185dc",
+      "count": 4,
+      "iso": "4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da",
+      "receipt": "20a8eaa67ca0424080ae70d006fcc494055280601ba87426729585f1b74e62ff",
+      "serial": "0a49ec9b015a42b7da92c9dc35429a87cccabe675170aee54c7a1a566f7ff95d"
+    },
+    {
+      "after": "9db8a75d9f507ac0e848964960e191e78b26b5b64164376d6534487a51105550",
+      "before": "23adaa84528ceb6b4daeb6c0446d742db4b49bd46fd223103d0c598bfacff9bd",
+      "count": 8,
+      "iso": "4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da",
+      "receipt": "e6457efa929fe243b8f5b763cdd4a6c4ea123fa6cbf57668ba3b7926767bcac9",
+      "serial": "dfca8edb7d2eabf479733d8b6450ce1dbf71f45bf6854b104860ef85d782bc74"
+    },
+    {
+      "after": "473ed149011cde54287e4456882bcb9aae86cab69caa86ced00e86a2e9b559ad",
+      "before": "9db8a75d9f507ac0e848964960e191e78b26b5b64164376d6534487a51105550",
+      "count": 8,
+      "iso": "4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da",
+      "receipt": "cf3b06ce9865fe20cad055ef7eb29bc35ecea94f418f92383cd4e12f3db204ad",
+      "serial": "0743a846114f3a52bd010628e36072a047d98fd44a3e28b79b0200c31b797781"
+    },
+    {
+      "after": "bfabc5f3b9a751d87cbac848bd48cab2a0f6cbbd5d06a1d7932513aa05aba964",
+      "before": "473ed149011cde54287e4456882bcb9aae86cab69caa86ced00e86a2e9b559ad",
+      "count": 8,
+      "iso": "4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da",
+      "receipt": "f64e59b3055279b80cdf9ed30a487ee5ba46659485f1bcf413dfa405fe702a76",
+      "serial": "78b28e20406704db42a4b46ceba890dd2636763ac8e52f1af26d003d5d0019ae"
+    }
+  ],
+  "iso29": {
+    "boots": [
+      {
+        "listings": [
+          [
+            "bytecount 0.1",
+            "new local"
+          ],
+          [
+            "bytecount 0.1"
+          ]
+        ],
+        "serial": "aa93e92f1b7cb2292c5d897183d3afb52eee529b96074ec9c0c30b1ea269b5f3"
+      },
+      {
+        "listings": [
+          [
+            "bytecount 0.1"
+          ]
+        ],
+        "serial": "fd7f0942b775413aeda7cdcaa2575f7c87c9bf82c721ec33498bfe7284a5b8e7"
+      }
+    ],
+    "engine": "aeb7bd3862df575d3c70e8fc374ab97cf335e3e8b2a6d2b24a69687c8b868f2a",
+    "envelope": "f18829ab85548df6eeeb00bf7220e125674555e818763b944faaf79743559074",
+    "initial": "51d81033f4f9f411f80049a4a3c90f4648c36708fdfc7845fb83763c5234f5d2",
+    "iso": "a8f33f4d2ea602bb5553e40c1d27a35d7c88710849870dd15aedd9cdabe50386",
+    "kit": "270c1a1686511702f7dc5fe1a23c2aec4a3b98bbbfd7f7c3d522a1d37164eab6",
+    "limits": {
+      "grant_rights": 31,
+      "grants": [
+        "/pkg",
+        "/home"
+      ],
+      "home_file_bytes": 65536,
+      "interactive": true,
+      "mutation_limit": 192,
+      "observed_objects": 40,
+      "package_file_bytes": {
+        "bytecount": 49152,
+        "local": 65600,
+        "make": 360448,
+        "toybox-dev": 200704,
+        "wc": 102400
+      },
+      "request_limit": 16384
+    },
+    "manifest": "7df74bde303863772dde119e5cc30d898bfd4cad7225afcda7bbef71e2f02aab",
+    "receipt": "8a5bf3e37fc7cfd5dea3e34c0168584ce8d6aab73b90690194c58d35a65a4145",
+    "shell": "5641b6e416021421eb75a03c9af653fb66b2653ef1afcd868b526796495e6b36",
+    "snapshot": "539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485"
+  },
+  "netiso246": {
+    "boots": [
+      {
+        "listings": [],
+        "serial": "918caff9879fcd4c8474cb6f77e29f76685134e90a63445e136ad5e0c118d844"
+      },
+      {
+        "listings": [],
+        "serial": "87950c68626f977d41c368bc06affff10c16c14a3df56ad082e4a02f214e2c80"
+      }
+    ],
+    "engine": "594d45a4e5ffb032c56d1db2a79c74ab10baab64cd0c098ad6b8c10ae101d1e2",
+    "envelope": "07fcf5805003c32b011b63c90fa056107ae67bede50cc5a8d6b363bc0223bf38",
+    "initial": "51d81033f4f9f411f80049a4a3c90f4648c36708fdfc7845fb83763c5234f5d2",
+    "iso": "b6be7d65fd335298c83d2b5c0d2b6c78f9f49057e1451664d2749e7d003e8927",
+    "kit": "a170a3f88d40db5286aa37403834abc33aa4f49b3fc6785db8ba4509c44ce8ef",
+    "limits": {
+      "grant_rights": 31,
+      "grants": [
+        "/pkg",
+        "/home"
+      ],
+      "home_file_bytes": 65536,
+      "interactive": true,
+      "mutation_limit": 192,
+      "observed_objects": 40,
+      "package_file_bytes": {
+        "bytecount": 49152,
+        "local": 65600,
+        "make": 360448,
+        "toybox-dev": 200704,
+        "wc": 102400
+      },
+      "request_limit": 16384
+    },
+    "manifest": "e0312d6da07924b3e31150c49b9067bc441a20fec644fd66a085b1ae9f15dc45",
+    "receipt": "6a6768bcacab0e83f35bd20a9f0a6ff547aca64bf5cf6cc526f0fa90e5e189c3",
+    "shell": "5641b6e416021421eb75a03c9af653fb66b2653ef1afcd868b526796495e6b36",
+    "snapshot": "4d42cab763d8ea01dcc346cc186b8122b4cb8211df6801822737014d8a4b1805"
+  }
+}
