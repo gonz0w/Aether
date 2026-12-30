@@ -211,3 +211,71 @@ Native acceptance still requires live authorized clients and services, real
 XKB and RandR replies, foreign-session denial, fault handling, resource cleanup
 and serial recovery under the applicable reviewed checkpoint. These fixtures
 supply no guest execution authority or installed acceptance on their own.
+
+## Separate native candidate
+
+The [candidate builder](native_candidate.py) assembles two offline images for
+this checkpoint. It consumes the retained file and drawing envelopes above and
+checks the boot manifest, SDK and XCB inputs. Set `SDK` to the pinned target SDK,
+`XCB` to the reviewed diskless XCB stage and `DEPS` to the directory containing
+the original pinned boot files and manifest. The manifest and its files must be
+regular files. Choose a fresh output directory directly under `zig-out`.
+
+```sh
+timeout 600 python3 -B tests/native_candidate.py \
+  --checkpoint zig-out/checkpoint-01 --sdk "$SDK" --xcb "$XCB" \
+  --deps "$DEPS" --output zig-out/native-r1-01
+```
+
+The builder emits `files.iso`, `drawing.iso` and a receipt. It checks loader
+admission and reads the kernel and native module back from each image. Keep the
+receipt and images together for separate review. The existing installed
+selections and their limits remain unchanged. The file image retains the ABI 9
+volatile-file fixture. Its expected serial record has two generations in slot
+order 2, 0, 1, with exit details 29, 29 and 17 for each generation, followed by
+supervisor result 100 and six reclaims.
+
+The separate ABI 17 drawing client runs the [dispatcher preflight](candidate_runtime.rs)
+and [seat preflight](candidate_seat.rs), then exercises pressure, partial
+transfer, timeout, drain and closure through the private native connection
+owner. It opens an X11 connection, checks a property notification and disconnects.
+A second connection runs the existing XKB, RandR and known-pixel drawing checks.
+The candidate entry returns 124, 125, 126 or 127 when the dispatcher, seat,
+transport or first X connection phase fails, respectively. The drawing phase
+retains its existing failure statuses. A successful drawing serial record requires
+client exit detail 0, server termination detail 143, supervisor result 100 and
+two reclaims.
+
+The dispatcher and seat preflights supply their own role records and mapped
+buffers. Their results do not establish installed admission, actual framebuffer
+grant revocation or real keyboard and pointer delivery. A later authorized
+checkpoint must independently account for those gaps, the previously rejected
+host qualification and the applicable isolation gate. Building these images does
+not authorize or establish a guest run.
+
+Run the focused host controls with
+`python3 -B -m unittest discover -s tests -p test_native_candidate.py -v`.
+They exercise the two preflight entries, the pressure sequence through the
+host bridge, fresh-output checks and rejection of changed inputs. The host
+bridge supplies the clock. Each build has a separate identity. Retain private
+images and the receipt together. A partial directory without a verified
+receipt is ineligible.
+
+For the retained pair, set `CANDIDATE` to its directory. Verify before reuse
+without rebuilding or starting a guest.
+
+```sh
+PYTHONPATH=tests python3 -B - "$CANDIDATE" <<'PY'
+from pathlib import Path
+import sys
+from native_candidate import verify
+verify(Path(sys.argv[1]), '94b941cc472da60363052037aa97d18cbc46accc9561da340b481823ec15ac20')
+PY
+```
+
+Host read-back matched both kernels and both native modules. The 425,712-byte
+client measured 96 of 128 pages including its stack. The server measured
+627 of 640 pages with its heap. The owner remained 11,200 bytes. Compiler
+reports summed 10,032 bytes of Rust frames and 440 bytes of probe C frames.
+These estimates cover the added preflight code. Native stack use and event
+delivery still require observation.
