@@ -13,13 +13,8 @@ const (
 	ErrInvalid int32 = -22
 )
 
-// Transfer moves up to len(data) bytes on an already admitted private channel.
-// Negative results use native error numbers. Zero progress is terminal here.
-type Transfer func(data []byte, writing bool) int32
-
 type Client struct {
-	transfer  Transfer
-	yield     func()
+	transport
 	reference uint32
 	fd        uint32
 	rights    uint32
@@ -27,21 +22,25 @@ type Client struct {
 	poisoned  bool
 }
 
+//go:nosplit
 func word(p []byte, at int) uint32 {
 	return uint32(p[at]) | uint32(p[at+1])<<8 | uint32(p[at+2])<<16 | uint32(p[at+3])<<24
 }
 
+//go:nosplit
 func put(p []byte, at int, value uint32) {
 	for i := 0; i < 4; i++ {
 		p[at+i] = byte(value >> uint(8*i))
 	}
 }
 
-// Bind validates the supervisor's exact parent or child bootstrap for the
+// bind validates the supervisor's exact parent or child bootstrap for the
 // supplied current round. Numeric reference values do not establish authority.
-func Bind(slot, generation uint32, bootstrap [32]byte, transfer Transfer, yield func()) (Client, int32) {
+//
+//go:nosplit
+func bind(slot, generation uint32, bootstrap [32]byte, link transport) (Client, int32) {
 	var client Client
-	if generation < 1 || generation > 2 || transfer == nil || yield == nil {
+	if generation < 1 || generation > 2 {
 		return client, ErrInvalid
 	}
 	reference, fd, rights := uint32(0x61000000)|generation, uint32(3), uint32(3)
@@ -59,11 +58,12 @@ func Bind(slot, generation uint32, bootstrap [32]byte, transfer Transfer, yield 
 			return client, ErrInvalid
 		}
 	}
-	client.transfer, client.yield = transfer, yield
+	client.transport = link
 	client.reference, client.fd, client.rights, client.live = reference, fd, rights, true
 	return client, 0
 }
 
+//go:nosplit
 func (c *Client) move(frame []byte, writing bool) bool {
 	limit := 5
 	if writing {
@@ -87,6 +87,7 @@ func (c *Client) move(frame []byte, writing bool) bool {
 	return len(frame) == 0
 }
 
+//go:nosplit
 func (c *Client) exchange(op, fd uint32, data []byte) int32 {
 	if !c.live || fd != c.fd {
 		return ErrBadFD
@@ -143,9 +144,14 @@ func (c *Client) exchange(op, fd uint32, data []byte) int32 {
 }
 
 // Read performs one read of at most 16 bytes. A zero result includes EOF.
+//
+//go:nosplit
 func (c *Client) Read(fd uint32, data []byte) int32 { return c.exchange(1, fd, data) }
 
 // Write performs one write of at most 16 bytes. Callers decide whether to continue.
+//
+//go:nosplit
 func (c *Client) Write(fd uint32, data []byte) int32 { return c.exchange(2, fd, data) }
 
+//go:nosplit
 func (c *Client) Close(fd uint32) int32 { return c.exchange(3, fd, nil) }
