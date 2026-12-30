@@ -924,6 +924,16 @@
       "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
     },
     {
+      "id": "AT-DESKTOP-NATIVE-CANDIDATE",
+      "reference": "tests/desktop-checkpoint.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 600,
+      "command": "Follow the separate native candidate recipe in tests/desktop-checkpoint.md and run python3 -B -m unittest discover -s tests -p test_native_candidate.py -v.",
+      "invariants": "Fresh isolated outputs only. No boot or installed selection change. Preserve the frozen file group and diskless X server and owner.",
+      "oracle": "Check target linkage, loader bounds, preflight behavior, private stream pressure and exact ISO read-back for both profiles.",
+      "gaps": "Native execution, real installed process admission, active seat grants and failure recovery remain open."
+    },
+    {
       "id": "AT-DESKTOP-LIVE-FAULTS",
       "reference": "tests/desktop-checkpoint.md",
       "owner": "Aether-userland",
