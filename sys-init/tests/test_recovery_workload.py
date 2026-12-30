@@ -4,6 +4,7 @@ import importlib
 from pathlib import Path
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -35,6 +36,11 @@ def uart(mode):
     admit(1)
     child = 0
     for marker in workload.markers(mode):
+        if marker == b'FULL 1':
+            out.append(b'pkg:50: no space left on device: /dev/pkg/install/slot9\n')
+        if marker == b'LIST 0':
+            numbers = {'capacity-half': range(1, 5), 'capacity-cold': range(2, 10)}.get(mode, range(1, 9))
+            out.extend(b'slot%d local\n' % n for n in reversed(numbers))
         if marker in workload.children(mode):
             child += 1
             admit(child + 1)
@@ -96,6 +102,36 @@ class RecoveryWorkload(unittest.TestCase):
             transport['input_bytes'] += 1
             with self.assertRaises(ValueError):
                 check(raw, mode, transport)
+
+    def test_capacity_boundaries_and_exact_saved_membership(self):
+        for mode, children in zip(workload.CAPACITY, (3, 1, 1, 1, 1)):
+            selected = inputs(mode)
+            self.assertTrue(all(line.endswith(b'\r') and len(line) <= 71 for line in selected))
+            self.assertLess(sum(map(len, selected)), 1900)
+            raw = uart(mode)
+            self.assertEqual(check(raw, mode)['reclaims'], children + 2)
+            self.assertEqual(runner.selection(SimpleNamespace(with_cc=True, with_terminal=True,
+                with_make=False, fixture=mode == 'capacity-seed'), mode), 'development-cc-terminal')
+            with self.assertRaises(ValueError):
+                check(raw.replace(b'READ 0', b'READ 23'), mode)
+            if mode == 'capacity-seed':
+                source = Path(__file__).with_name('capacity-files.c').read_bytes()
+                self.assertEqual(decode_source(selected), source)
+                with self.assertRaises(ValueError):
+                    check(raw.replace(b'FILL 0', b'FILL 14'), mode)
+            else:
+                for value in (b'slot2 pending', b'slot3 local', b'', b'slot2 local\nextra local'):
+                    with self.assertRaises(ValueError):
+                        check(raw.replace(b'slot2 local', value), mode)
+
+    def test_failed_install_must_be_full_and_unpublished(self):
+        raw = uart('capacity-full')
+        for wrong in (raw.replace(b'FULL 1', b'FULL 0'),
+                      raw.replace(b'no space left on device', b'file exists'),
+                      raw.replace(b'FULL 1', b'installed slot9 local\nFULL 1'),
+                      raw.replace(b'MOVE8 0', b'MOVE8 1')):
+            with self.assertRaises(ValueError):
+                check(wrong, 'capacity-full')
 
     def test_only_fixed_framed_make_install_gets_the_recovery_budget(self):
         import persistent_zsh_serial as serial

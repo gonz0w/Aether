@@ -372,7 +372,8 @@ ZPIPE_COPIES = tuple(f'/bin/run copy {size} < /src/{name} > {name}; print "SRC {
 PUFF_STAGES = ('puff-seed', 'puff-prepare', 'puff-source', 'puff-build', 'puff-cold')
 WRITER_STAGES = ('writer-seed', 'writer-source', 'writer-build', 'writer-cold')
 RECOVERY_COPIES = ('recovery-damage', 'recovery-cut', 'recovery-install')
-RECOVERY = ('recovery-seed', *RECOVERY_COPIES, 'recovery-cold')
+CAPACITY = recovery_workload.CAPACITY
+RECOVERY = ('recovery-seed', *RECOVERY_COPIES, 'recovery-cold', *CAPACITY)
 RECOVERY_ISO = '4d2ac5073fa4b0623e5e21246e2efa386bd644e39b5a7a2104d03071ee6418da'
 RUNNER_STAGES = ('runner-seed', 'runner-cold')
 RUNNER_TEXT = b'runner arguments and input'
@@ -1868,7 +1869,7 @@ def selection(args, mode):
         require(mode in RECOVERY and terminal_profile and compiler
                 and not any((disk_profile, args.with_make, choices_profile, package, choice,
                              getattr(args, 'zlib_archive', None)))
-                and (mode == 'recovery-seed') == bool(args.fixture)
+                and (mode in ('recovery-seed', 'capacity-seed')) == bool(args.fixture)
                 and (mode in RECOVERY_COPIES) == (checkpoint is not None),
                 'recovery requires the combined image and matching seed or checkpoint')
         return 'development-cc-terminal'
@@ -2365,6 +2366,12 @@ def run_selected(args, image, report, configured, role):
             previous = boot.read_json(state)
             require(previous.get('paired_counts', False) is paired, 'paired counts selection changed')
             require(previous.get('installed_identity') == pins, 'installed identity selection changed')
+            if mode in CAPACITY[1:]:
+                require(previous.get('mode') == CAPACITY[CAPACITY.index(mode) - 1]
+                        and previous.get('observed', {}).get('reader_status') == 0
+                        and type(previous.get('after')) is str
+                        and type(previous.get('guest_utc')) is int,
+                        'capacity check requires its previous verified stage')
             if mode == 'recovery-cold':
                 require(previous.get('mode') == 'recovery-install'
                         and previous.get('observed', {}).get('make') == 'installed'
@@ -2475,7 +2482,7 @@ def run_selected(args, image, report, configured, role):
             try:
                 result['observed'] = check_combined(raw, mode, transport, inputs)
                 if mode in CC_INPUTS or mode in RECOVERY:
-                    prior = None if mode in (*CC_SEEDS, 'recovery-seed') else previous['guest_utc']
+                    prior = None if mode in (*CC_SEEDS, 'recovery-seed', 'capacity-seed') else previous['guest_utc']
                     result['guest_utc'] = check_time(raw.replace(b'\r', b''), *result['utc_window'], prior)
                 require(boot.identity(disk) == identity, 'disk replaced')
                 result['after'] = boot.written_native_media_snapshot(disk)['sha256']
@@ -2552,7 +2559,7 @@ if __name__ == '__main__':
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
     combined_terminal = options.with_terminal and options.with_cc and options.check in ('terminal', 'hangup', 'pipeline')
-    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', 'recovery-seed', *CC_SEEDS)) != bool(options.fixture):
+    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', 'recovery-seed', 'capacity-seed', *CC_SEEDS)) != bool(options.fixture):
         parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)
