@@ -24,6 +24,30 @@ class Audit(unittest.TestCase):
             self.network['usr/libexec/aether/' + name] = dict(owner='aether-private-network',
                 input='network/' + name, mode='0755', sha256=sha)
 
+    def test_order_is_a_separate_manager_only_plan(self):
+        fixed, _ = audit.PKG['load'](audit.FIXTURES / 'installed-visible-personal-r1-defaults.json',
+                                     audit.OFFLINE_SLATE_DEFAULTS[1])
+        files = fixed['files'].copy()
+        files['installed/fvwm3'] = '141d033e36dce8c7028551136bc42877e175be80fe631f9f745b56bd8739bf01'
+        desktop = dict(commit='08e239042b8877de7c508edef0785f48858a0e5c',
+                       plan_sha256='9d4cc15282a9a12fa932cd069bd0cf9c023db14f850b68f3e5424c6da92ab60d')
+        original = audit.personal_plan()
+        plan = audit.startup_plan(audit.OFFLINE_SLATE_ORDER, desktop, files)
+        self.assertEqual(plan['argv'], original['argv'])
+        self.assertEqual(plan['files']['/usr/local/bin/fvwm3']['sha256'], files['installed/fvwm3'])
+        old = dict(commit=original['commit'], plan_sha256=audit.PLAN_SHA)
+        for pair in (audit.PLANNED_NETWORK, audit.PLANNED_OFFLINE):
+            self.assertEqual(audit.startup_plan(pair, old, fixed['files']), original)
+            with self.assertRaises(ValueError):
+                audit.startup_plan(pair, desktop, files)
+        with self.assertRaises(ValueError):
+            audit.startup_plan((audit.OFFLINE_SLATE_ORDER[0], audit.PLANNED_NETWORK[1]), desktop, files)
+        for name in ('installed/FvwmCommand', 'installed/aether-display', 'installed/fvwm3', 'extra'):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                audit.startup_plan(audit.OFFLINE_SLATE_ORDER, desktop, {**files, name: '0' * 64})
+        with self.assertRaises(ValueError):
+            audit.startup_plan(audit.OFFLINE_SLATE_ORDER, old, files)
+
     def test_exact_delta(self):
         audit.delta(self.offline, self.network, self.roles)
         for path, key in [('0', 'mode'), ('1', 'owner'), ('usr/libexec/aether/netdrv', 'sha256')]:

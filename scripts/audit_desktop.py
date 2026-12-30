@@ -9,7 +9,7 @@ import struct
 
 from desktop_notices import companion, locked_crates, trace_workers
 from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE_SLATE_R1,
-                               PLANNED_NETWORK, PLANNED_OFFLINE)
+                               OFFLINE_SLATE_ORDER, PLANNED_NETWORK, PLANNED_OFFLINE)
 from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
@@ -50,12 +50,43 @@ def check_assets(xserver, terminal):
     return dict(keymap=digest(xkm), terminal_font=digest(font))
 
 
+def startup_plan(pins, desktop, files):
+    require(pins in (PLANNED_OFFLINE, PLANNED_NETWORK, OFFLINE_SLATE_ORDER),
+            'unknown selection')
+    plan = personal_plan()
+    expected = PLAN_SHA
+    if pins == OFFLINE_SLATE_ORDER:
+        # Only the manager changed. Never attribute either original boot to this stage.
+        fixed, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-defaults.json',
+                               OFFLINE_SLATE_DEFAULTS[1])
+        manager = 'installed/fvwm3'
+        require(files.keys() == fixed['files'].keys() and
+                {k for k in files if files[k] != fixed['files'][k]} == {manager},
+                'unexpected order payload delta')
+        plan['commit'] = desktop['commit']
+        plan['files']['/usr/local/bin/fvwm3']['sha256'] = files[manager]
+        expected = '9d4cc15282a9a12fa932cd069bd0cf9c023db14f850b68f3e5424c6da92ab60d'
+    require(digest(encode(plan)) == expected and
+            desktop == dict(commit=plan['commit'], plan_sha256=expected), 'wrong startup plan')
+    return plan
+
+
+def order_providers(root):
+    rows, manifest, snapshot, assets = capture(root, OFFLINE_SLATE_ORDER)
+    require(len(rows) == 131 and
+            snapshot == '268c91d8b950a8d7699a20276a4887dd22386f6e063fa21bfde22d5d154fd114',
+            'unexpected order snapshot')
+    ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
+    sources(ledger, manifest, {row['input']: row['sha256'] for row in rows.values()})
+    return dict(snapshot=snapshot, embedded=assets, command=rows['usr/local/bin/FvwmCommand'],
+                display=rows['usr/libexec/aether/aether-display'])
+
+
 def capture(root, pins):
     evidence = root / 'desktop-evidence'
     manifest, _ = PKG['load'](evidence / 'origins.json', pins[0])
     receipt, _ = PKG['load'](evidence / 'payloads.json', pins[1])
-    require(manifest['desktop'] == dict(commit=personal_plan()['commit'], plan_sha256=PLAN_SHA),
-            'wrong startup plan')
+    plan = startup_plan(pins, manifest['desktop'], receipt['files'])
     files, _ = SNAP['capture'](root, *pins)
     rows = {}
     for package in manifest['packages']:
@@ -74,7 +105,7 @@ def capture(root, pins):
     require(set(rows) == {k for k in files if k.startswith('usr/')}, 'package membership')
     plan_files = {'/' + path: {key: row[key] for key in ('owner', 'sha256', 'mode')}
                   for path, row in rows.items() if row['input'].startswith('installed/')}
-    require(plan_files == personal_plan()['files'], 'startup inventory changed')
+    require(plan_files == plan['files'], 'startup inventory changed')
     assets = check_assets(files['usr/libexec/aether/Xvfb'][1], files['usr/local/bin/aether-terminal'][1])
     return rows, manifest, SNAP['identity'](files), assets
 

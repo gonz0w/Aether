@@ -72,6 +72,36 @@ eliminate locations. Keep bitflags, cfg-if, hash32 and stable_deref_trait
 covered too. Neither archive membership nor a missing location establishes
 the exact surviving code of every static library.
 
+## Provider checks for the registered offline stage
+
+The separate [#632 offline stage](https://github.com/gonz0w/Aether/pull/632)
+contains the Desktop manager with the opening-order fix. It does not replace
+either #603 selection. With `ORDER_ROOT` set to the retained staged package,
+run the following from the repository root to check its pinned plan, package
+inventory and provider sources. The comparison against the #602 fixed receipt
+allows only the `installed/fvwm3` payload to differ.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.order_providers(a.Path(sys.argv[1])))' \
+  "$ORDER_ROOT"
+python3 -B -m unittest discover -s tests -p test_desktop_audit.py
+python3 -B -m unittest discover -s tests -p test_native_seat.py
+(cd userland/experiments/go-runtime/fileio && \
+  GO111MODULE=off GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off \
+  CGO_ENABLED=0 go test .)
+```
+
+The seat test exercises kernel seat paths with substituted hardware and host
+state. The Go test exercises the inherited-file protocol client on the host.
+That protocol uses one volatile 64-byte record with bounded transfers. It does
+not provide persistent storage or a general filesystem interface. These checks
+do not establish native Go file I/O, live display and input isolation, or a new
+boot result for the #632 stage. The remaining native work belongs to
+[#411](https://github.com/gonz0w/Aether/issues/411),
+[#249](https://github.com/gonz0w/Aether/issues/249) and
+[#246](https://github.com/gonz0w/Aether/issues/246).
+
 ## Cold evidence and limits
 
 The default check compares the pinned compact record, package digests,
