@@ -21,6 +21,7 @@ SOURCE_NAMES = (
     'userland/experiments/native-channel/channel.h',
     'user/native-process/helper.c', 'user/native-memory/adapter.c',
     'user/native-memory/adapter.h', 'user/native-files/service.rs',
+    'user/native-files/streams.rs', 'user/native-command/cat-input.bin',
     'user/native-connections/supervisor.rs', 'user/native-shared/owner.rs',
     'user/native-process/program-linker.ld',
     'userland/experiments/x11/build.py', 'tests/desktop_checkpoint_files.py',
