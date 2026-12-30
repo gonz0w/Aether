@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: BSD-2-Clause
+
+package main
+
+import (
+	"aether/fileio"
+	"aether/runtime"
+)
+
+//go:nosplit
+func main() { runtime.Exit(fileio.Run()) }

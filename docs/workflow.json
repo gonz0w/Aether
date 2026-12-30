@@ -924,6 +924,16 @@
       "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
     },
     {
+      "id": "AT-GO-FILE-PARENT",
+      "reference": "userland/experiments/go-runtime/fileio/README.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Use the documented offline Go and Python controls and fileio_build.py with the pinned Go archive and fresh output.",
+      "invariants": "Uninstalled ABI 9 volatile parent with two inherited channels. No desktop selection, grant, kernel or limit changes.",
+      "oracle": "Verify shared position, child collection, bounded writes, EOF, consuming close, malformed replies and exact slot order. Inspect the linked traps and verify loader admission.",
+      "gaps": "Native execution with the existing C child and Rust broker awaits a shared checkpoint. No persistent storage qualification."
+    },
+    {
       "id": "AT-GO-RUNTIME-IO",
       "reference": "userland/experiments/go-runtime/README.md",
       "owner": "Aether-userland",

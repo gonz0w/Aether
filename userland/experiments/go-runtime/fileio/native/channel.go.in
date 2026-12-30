@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: BSD-2-Clause
+
+package runtime
+
+var fileInput, fileOutput uintptr
+
+//go:noescape
+func FileRead(p *byte, n int32) int32
+
+//go:noescape
+func FileWrite(p *byte, n int32) int32
+
+func FileYield()
+func FileGeneration() uint32
