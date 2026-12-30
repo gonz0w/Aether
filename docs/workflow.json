@@ -385,6 +385,11 @@
       "manual": "excluded-internal",
       "reason": "Private installed desktop worker preparation."
     },
+    "scripts/audit_capacity.py": {
+      "reference": "docs/DESKTOP-AUDIT.md",
+      "manual": "excluded-internal",
+      "reason": "Offline comparison of compiler and installed desktop capacity evidence."
+    },
     "scripts/audit_desktop.py": {
       "reference": "docs/DESKTOP-AUDIT.md",
       "manual": "excluded-internal",

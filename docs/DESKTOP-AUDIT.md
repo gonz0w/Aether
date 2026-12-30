@@ -171,3 +171,72 @@ generated inputs, build scripts and installation instructions. Confirm
 the companion accompanies the selected artifact and review compiler
 contributions and attribution. This host check cannot grant distribution
 approval or establish source delivery.
+
+## Capacity evidence for the two desktop ISOs
+
+Run these host checks from a public Git checkout with the three source
+commits below available locally. No guest, disk image, SDK or download
+is required. A shallow checkout missing a commit cannot complete the audit.
+
+```sh
+python3 -B scripts/audit_capacity.py
+python3 -B -m unittest discover -s tests -p test_capacity_audit.py
+```
+
+The [compact observations](capacity-evidence.json) record SHA-256
+identities, reported limits and complete package listings from the
+retained trials. The check pins those observations, the
+[compiler outputs](../sys-init/docs/r1-combined-outputs.json) and the
+[Slate ledger](../pkg-mgr/fixtures/desktop-development/personal-slate-audit.json).
+It compares selected sources at the three revisions and checks the
+current package and storage files against the desktop revisions.
+For a private replay, append `--replay "$QUAL410" "$DESKTOP_RUNS"` to
+the first command. Supply the retained capacity result and UART directory
+and the parent of iso29 and netiso246. This compares the projection again
+from receipts, engine reports, pack recipes and serial logs. The public
+check cannot authenticate retired binaries or replay missing raw logs.
+
+| Trial | System source | ISO digest prefix | Observed local packages |
+| --- | --- | --- | --- |
+| [#410](https://github.com/gonz0w/Aether/issues/410#issuecomment-8204084023), 256 MiB | `970cf280` | `4d2ac507` | Five exports with 0, 4, 8, 8 and 8 locals. The last eight were slots 2 through 9. |
+| #629 offline, 512 MiB | `78acb510` | `a8f33f4d` cold | Listed new alongside bytecount, then bytecount alone after removal and again after reboot. |
+| #631 private network, 512 MiB | `04cff183` | `b6be7d65` cold | Verified bytecount on both boots. No local listing was captured. |
+
+### What transfers
+
+The [ALP1 implementation](../pkg-mgr/development_local.rs), local name
+rules and [OpenZFS fixture intake](../scripts/openzfs_namespace.py) match
+byte for byte. Each trial started from the same disk digest
+`51d81033` before guest writes. All use the development-cc AENFS018
+boot envelope format. ALP1 stores a 64-byte header and up to 65,536
+program bytes. Eight local or pending removal records fill the local
+allowance. A separate guard can refuse installation at 16 directory
+entries. A no-space error alone cannot identify the cause.
+
+Both desktop engine reports confirm 65,600 bytes per local record,
+65,536 bytes per ordinary home file, 192 mutations, 16,384 requests
+and 40 observed objects. The desktop store separately caps
+`fvwm/config` at 4,095 bytes. Reuse the [ordinary-file probe](../sys-init/tests/capacity-files.c)
+and [ordered expectations](../sys-init/docs/DEVELOPMENT-IMAGE.md#check-the-file-and-local-package-limits)
+as test inputs. Preserve the desktop session's own launch and export rules.
+
+### What needs a fresh installed run
+
+The package integration, filesystem policy and store changed since
+#410. Each engine, envelope and ISO has a distinct digest. The desktop
+Zsh recipe also pins a different executable. The shared initial disk
+precedes desktop installation. Neither desktop run listed packages
+before its first change. The 131 and 134 payload counts do not measure
+ALP1 occupancy. Bytecount is a catalog package outside those eight slots.
+
+Start with the audited offline profile on fresh disposable media.
+Record the baseline listing and establish directory headroom before
+filling the eight local slots. Keep the catalog package, note and Slate
+settings intact. Require refusal of a valid ninth candidate and verify
+the original eight after a clean cold reopen. Remove one, install the
+unchanged ninth and verify membership and execution after another cold
+reopen. Check the entire 65,536-byte ordinary file, refusal of byte
+65,537 and exact EOF alongside the note through each transition. Require
+same-disk continuity, serial recovery and clean exports. Qualify the
+network image separately if making the same capacity claim for it.
+Neither trial establishes whole-pool exhaustion or interruption recovery.
