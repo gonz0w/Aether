@@ -924,6 +924,16 @@
       "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
     },
     {
+      "id": "AT-DESKTOP-LIVE-FAULTS",
+      "reference": "tests/desktop-checkpoint.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 480,
+      "command": "python3 -B -m unittest discover -s tests -p test_live_faults.py -v",
+      "invariants": "Four isolated host fixtures, each limited to 120 seconds and 80 MiB of temporary output. No guest, installed changes or new grants.",
+      "oracle": "Both adapter pairs recover and close. The dispatcher rejects stale generations. The seat rejects malformed frames and retired input. The mapping diagnostic detects incomplete teardown.",
+      "gaps": "Native admission, server traffic, actual grant revocation and recovery remain open."
+    },
+    {
       "id": "AT-DESKTOP-NATIVE-CHECKPOINT",
       "reference": "tests/desktop-checkpoint.md",
       "owner": "Aether-userland",

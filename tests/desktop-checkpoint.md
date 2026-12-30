@@ -171,3 +171,43 @@ cca83cd37d0a704e40ed3aa82558b952ddb7fbedefc5006cb4c82f0a23ed1232  files.bin
 e349627ed48759e0b9e616c5d8d8624c3ae2f4e0b5a88c00044b2df477ebc7b4  drawing.bin
 SUMS
 ```
+
+## Host fault diagnostics
+
+Run the separate fault fixtures from the repository root with Python 3,
+Clang, Rust 1.98.0 with the `x86_64-unknown-none` target and the project's
+Zig toolchain installed. The dispatcher also compiles as a freestanding library.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_live_faults.py -v
+```
+
+The [adapter phases](live_adapter.c) run in four host processes with separate
+C adapter descriptor tables. The [host controller](live_adapter.rs) assigns
+fixture roles and routes synchronous wire requests to the visible socket. The
+phases exercise both endpoint paths, queue pressure, short writes, a monotonic
+wait and a signal-interrupted wait, peer closure and reconnection. A successful
+restart requires all endpoints to have closed. The processes and role records
+are host fixtures. They do not establish installed process admission or native
+wait behavior.
+
+The [dispatcher diagnostic](live_streams.rs) separately calls the visible
+owner's dispatcher with fixture process records. It exercises role and
+current-generation checks, both queues, peer retirement, stale handles and a
+fresh session. Its isolated runtime issues no kernel calls and does not launch
+peers. The [host runner](live_stream_check.py) stages the owner for this check.
+
+The [display helper](live_seat.h) takes caller-owned producer state and mapped
+buffer pointers. Its fault injection is confined to the request mapping. The
+[host seat checks](live_seat.rs) connect that C producer to the Rust seat service
+with arrays representing the mappings. They cover frame contents and repaint,
+geometry and stride rejection, input decoding, overflow and replacement without
+replaying old input. The [mapping diagnostic](live_mapping.zig) supplies a
+read-only predicate for checking retirement and tests mapping denial and modeled
+teardown. Host arrays and modeled cleanup cannot observe an actual kernel grant
+revocation or page-table flush.
+
+Native acceptance still requires live authorized clients and services, real
+XKB and RandR replies, foreign-session denial, fault handling, resource cleanup
+and serial recovery under the applicable reviewed checkpoint. These fixtures
+supply no guest execution authority or installed acceptance on their own.
