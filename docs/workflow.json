@@ -924,6 +924,16 @@
       "gaps": "No persistent runner, full Go runtime, desktop or R1 qualification. The separate ABI17 witness checks actual MFL local dispatch, read-only/action policy and paired teardown."
     },
     {
+      "id": "AT-DESKTOP-NATIVE-CHECKPOINT",
+      "reference": "tests/desktop-checkpoint.md",
+      "owner": "Aether-userland",
+      "budget_seconds": 300,
+      "command": "Follow tests/desktop-checkpoint.md for offline file peers, desktop_checkpoint.py and test_desktop_checkpoint.py with retained inputs.",
+      "invariants": "Host only. Keep ABI 9, ABI 17 and the spent installed baseline separate. No selection, limit or grant changes.",
+      "oracle": "Verify pinned inputs, loader page counts, negative controls and read-back hashes for both envelopes.",
+      "gaps": "Native execution, installed fault coverage and host qualification remain open."
+    },
+    {
       "id": "AT-GO-FILE-PARENT",
       "reference": "userland/experiments/go-runtime/fileio/README.md",
       "owner": "Aether-userland",

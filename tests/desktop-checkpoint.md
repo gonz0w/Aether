@@ -1,0 +1,173 @@
+# Consolidated desktop native checkpoint
+
+This checkpoint prepares evidence for [#411](https://github.com/gonz0w/Aether/issues/411),
+[#415](https://github.com/gonz0w/Aether/issues/415),
+[#247](https://github.com/gonz0w/Aether/issues/247) and
+[#249](https://github.com/gonz0w/Aether/issues/249). The installed session in
+[#246](https://github.com/gonz0w/Aether/issues/246) and
+[Desktop #52](https://github.com/gonz0w/aether-desktop/issues/52) consume
+their results. This preparation authorizes host checks and independent review.
+A guest campaign needs its own recorded scope, reviewed inputs and execution
+authority. Keep the previously rejected host observations and spent attempts.
+
+The three profiles below have different launch contracts and evidence. Keep
+their identities and results distinct in one checkpoint record. A success in
+one profile cannot fill another profile's acceptance item.
+
+## 1. Go volatile file service
+
+Use the [ABI 9 file parent](../userland/experiments/go-runtime/fileio/README.md)
+with the existing backend, read-only C child and broker. Record independently
+reviewed source and image hashes, loader admission, the frozen envelope and
+the applicable runtime limits. Preserve the Go build failure and corrected
+build receipt already recorded under #411.
+
+For each generation, the parent in slot 0 reads the initial `ab`, requests a
+read-only child in slot 2 and collects it once. The child continues at the
+shared file position, checks the remaining bytes and EOF, and exits. The
+parent appends 58 `X` bytes, checks capacity and EOF, and closes. The broker
+checks the complete 64-byte record and final backend handle closure. Record
+denial of wider child rights and ensure an uncertain reply cannot be replayed.
+
+The complete native oracle requires generations 1 and 2 in slot order 2, 0,
+1, child and parent exit detail 29, backend exit detail 17, supervisor result
+100 and six reclaims. The file is volatile. [#636](https://github.com/gonz0w/Aether/issues/636)
+tracks persistent Go storage separately.
+
+## 2. Private X.Org drawing profile
+
+The reviewed #448 drawing path uses the separate `AENDSK01` ABI 17 profile.
+Freeze the server, independent XCB client and owner with their source, SDK,
+keymap and license identities. The [drawing recipe](../userland/experiments/socket-libc/draw-build.py)
+checks the client and owner. The [desktop loader](../kernel/native_desktop.zig)
+enforces the existing server and client budgets, including the 256-page server
+heap. The bundle allows at most 1,536 KiB for the server, 1,024 KiB for the
+client and 16,384 bytes for the owner. Apply the existing measured page limits
+and retain actual values for the frozen artifacts.
+
+The native client must negotiate XKB and RandR 1.5 or newer, draw the known
+pattern and verify the 256 returned pixels. Retain exact client and server
+termination, supervisor result 100 and two reclaims. The prior pixel witness
+predated extension negotiation. A linked client or host-supplied reply does
+not establish native extension replies. This private profile has its own
+connection and does not establish installed-seat or installed-stream faults.
+
+## 3. Installed offline session and remaining faults
+
+Use the separately registered [#632 selection](https://github.com/gonz0w/Aether/pull/632)
+as the installed offline baseline. Keep both #603 selections and stock separate.
+The [selection code](../scripts/desktop_selection.py) pins its manifest and
+payload receipt. Check the 131 payloads, manager-only delta, source identities
+and snapshot before treating it as the same candidate. The prior combined
+run used one CPU, 512 MiB and no NIC, with a 1,500-second install limit and
+180 seconds per cold session. Its guest checks passed but host qualification
+failed. A later approved checkpoint must retain its own unchanged limits and
+the host gate, and must account for that rejection.
+
+The installed X server owns the `/tmp/X0` listener. The manager and admitted
+terminals use distinct X11 connections. The committed module owns `/tmp/f`
+for the Go command client and the existing manager probe. Preserve the
+authenticated roles and live generations at the dispatcher. Names, display
+numbers and caller-supplied identities do not grant authority. The visible
+profile has ten endpoint slots, 32-byte X11 queues, 16-byte other queues and
+at most two pending peers per listener. Transfers carry at most 16 bytes per
+request. Full queues return EAGAIN, readers drain queued bytes before EOF,
+and writes to a disconnected peer return EPIPE. The installed command reader
+uses its existing six-second monotonic deadline. See the
+[stream coverage map](desktop-streams.md) for the full contract and host limits.
+
+The existing joined host fixture uses simulated peers, roles and clock. The
+remaining live work needs reviewed fault instrumentation and authorization as
+part of a shared checkpoint. Capture, in order, authorized X11 and command
+traffic, partial transfer and backpressure, deadline and interrupted transfer,
+peer loss, disconnect and reconnect, and denial of foreign or stale endpoints.
+Check both service boundaries and account for descriptors, buffers and process
+reclaims. Verify event delivery and actual XKB and RandR replies under #247.
+Preserve the established channel ordering and never replay an uncertain write.
+
+The #249 [frame contract](https://github.com/gonz0w/Aether/issues/249#issuecomment-7930364102)
+and [reviewed implementation](https://github.com/gonz0w/Aether/issues/249#issuecomment-7930690175)
+place the sole framebuffer grant with the display service. The producer uses
+one 320×240 XRGB8888 frame, 1,280-byte stride and 307,200-byte extent, with
+one outstanding frame until acknowledgment. Check visible drawing and repaint,
+invalid geometry, out-of-range updates, denied mapping and stale buffers after
+producer exit. Check keyboard and pointer events, modifiers, clicks and focus,
+inactive-session denial, input overflow and disconnect. Replacement must not
+replay old input. The installed kernel admits only epochs 1 and 2 even though
+the generic producer supports a wider range. Record serial recovery and resource
+cleanup for both ordinary Quit and any selected failure path.
+
+## Review and stopping conditions
+
+Before any future native launch, reconcile the exact profile inputs, source and
+tool identities, applicable limits, separate review and owner authority. Obtain
+the required exclusive host handoff and service coordination for the selected
+campaign. Recheck the host gate and candidate identities at launch. Preserve
+the original attempt bounds and stop on an unexpected result or changed input.
+Record failures, missing checks, output identities and verified teardown.
+Host tests, public CI, an incomplete trace or an emulated pass do not by
+themselves establish the missing installed acceptance or physical hardware
+qualification. This plan changes no grants, selections or execution limits.
+
+## Offline preparation and retained evidence
+
+Use the public tree at c23a0076 with these tests. Set absolute paths for
+`SDK` (the SDK pinned by the X11 recipe), `INPUTS` (offline X11 archives),
+`STAGES` (reviewed keymap and size-optimized server dependencies), `PARENT`
+(the #637 Go output) and `INSTALLED` (retained #632 stage containing
+`serial-kit` and `visible-pkg`). Keep the latter read-only. Use fresh output
+directories. The installed libxcb archive differs from the diskless pin.
+For the latter use the #448 sources and their adapter inventory.
+
+```sh
+set -eu
+timeout 300 python3 -B tests/desktop_checkpoint_files.py --sdk "$SDK" --output zig-out/desk-files-01
+mkdir -m 700 zig-out/desk-x
+git archive 3a00995af882cadf05c69f1ece01c3777a22e6d9 userland/experiments/x11 \
+  userland/experiments/socket-libc user/native-memory/adapter.h | tar -x -C zig-out/desk-x
+(
+  cd zig-out/desk-x
+  mkdir userland/build
+  cp -R "$STAGES/keymap" "$STAGES/xvfb-deps-size" userland/build/
+  python3 -B - <<'PY'
+import hashlib, json, runpy
+from pathlib import Path
+names = runpy.run_path('userland/experiments/x11/server.py')['ADAPTER_FILES']
+files = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in sorted(names)}
+Path('adapter.json').write_text(json.dumps(dict(root=str(Path.cwd()), files=files)))
+PY
+  timeout 180 python3 -B userland/experiments/x11/build.py --inputs "$INPUTS" --sdk "$SDK"
+)
+timeout 180 python3 -B userland/experiments/socket-libc/draw-build.py \
+  --sdk "$SDK" --xcb zig-out/desk-x/userland/build/x11 --output zig-out/desk-x/draw
+(
+  cd zig-out/desk-x
+  timeout 180 python3 -B userland/experiments/x11/server.py --inputs "$INPUTS" \
+    --sdk "$SDK" --runtime-manifest adapter.json \
+    --manifest-sha256 "$(shasum -a256 adapter.json | cut -d' ' -f1)"
+)
+timeout 300 python3 -B tests/desktop_checkpoint.py --parent "$PARENT" \
+  --workers zig-out/desk-files-01 --draw zig-out/desk-x/draw \
+  --server zig-out/desk-x/userland/build/xvfb-runtime/Xvfb.elf \
+  --installed "$INSTALLED" --output zig-out/checkpoint-01
+python3 -B -m unittest discover -s tests -p test_desktop_checkpoint.py
+```
+
+The host loaders admitted 22, 66 and 22 pages with a 5,528-byte broker,
+and 627 and 91 pages with an 11,200-byte owner. Each rejected the other
+profile and a corrupted header. The worker build uses the current pinned SDK.
+The drawing outputs matched the three reviewed #448 hashes. The installed
+comparison covers the kit manifest, seed and cold ISOs and provider snapshot.
+It does not requalify the host or grant a new attempt.
+
+Verify the retained freeze in place. The file envelope includes fresh entropy,
+so a rebuild needs its own review and receipt. Keep the payloads private.
+
+```sh
+cd zig-out/checkpoint-01
+shasum -a256 -c <<'SUMS'
+cf7dbe64842acf6ae1791fc210426ba0240a5ec71468312d8e5ed5f58198b1e2  receipt.json
+cca83cd37d0a704e40ed3aa82558b952ddb7fbedefc5006cb4c82f0a23ed1232  files.bin
+e349627ed48759e0b9e616c5d8d8624c3ae2f4e0b5a88c00044b2df477ebc7b4  drawing.bin
+SUMS
+```
