@@ -4,9 +4,11 @@ from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
-import os
+import secrets
+import uuid
 
 import storage_claim as claim
 import storage_gpt as gpt
@@ -153,11 +155,15 @@ def verify_metadata(stream, plan):
 
 
 def cold_media(stack, media_root, manifest):
+    return readonly_media(stack, media_root, manifest, media_root / 'cold-image/aether.iso')
+
+
+def readonly_media(stack, media_root, manifest, iso):
     """Hold a writable lock handle, inheriting only read-only media descriptors."""
     lock = stack.enter_context(open(media_root / 'blank.raw', 'r+b', opener=inventory.open_direct))
     claim.lock_target(lock)
     files = [stack.enter_context(open(path, 'rb', opener=inventory.open_direct)) for path in (
-        media_root / 'cold-image/aether.iso', media_root / 'namespace-pool.img', media_root / 'blank.raw')]
+        iso, media_root / 'namespace-pool.img', media_root / 'blank.raw')]
     if inventory.identity(os.fstat(lock.fileno())) != inventory.identity(os.fstat(files[2].fileno())):
         raise ValueError('Target replaced during read-only descriptor binding')
     fds = tuple(file.fileno() for file in files)
@@ -232,3 +238,84 @@ def cold_handoff(media_root, reviewed, plan, iso_sha, plan_sha, receipt, reconci
                 raise
             finally:
                 claim.write_new(out / 'reconcile.json', (json.dumps(result) + '\n').encode())
+
+
+INSPECTION = inventory.ROOT / 'userland/build/partition530'
+
+
+def inspection_snapshot(records, generation):
+    if type(generation) is not int or not 0 < generation < 2**64:
+        raise ValueError('Expected a fresh inspection generation')
+    raw, _ = inventory.describe(records, (1, 2), generation)
+    return raw[:104] + bytes([6, 9, 2, 0, 0, 0, 0, 0])
+
+
+def inspection_review(records, snapshot, creation):
+    validate_records(records)
+    generation = int.from_bytes(snapshot[8:16], 'little')
+    if snapshot != inspection_snapshot(records, generation) or snapshot[8:16] == creation[16:24]:
+        raise ValueError('Invalid inspection roles or reused generation')
+    pin = hashlib.sha256(creation).hexdigest()
+    verify_plan(creation, records, pin)
+    review = dict(media=records, creation_sha256=pin, inspection_sha256=hashlib.sha256(snapshot).hexdigest())
+    return (json.dumps(review, sort_keys=True) + '\n').encode()
+
+
+def prepare_inspection(root=INSPECTION):
+    inventory.prepare_fixture(root, archive=inventory.ROOT / '.deps/source-inputs/testpool_zstd.tar.gz')
+    guids = b''.join(uuid.uuid4().bytes_le for _ in range(3))
+    with (root / 'blank.raw').open('xb') as disk:
+        disk.truncate(gpt.DISK_BYTES)
+        metadata = gpt.metadata(guids)
+        for index, lba in enumerate(gpt.WRITE_LBAS):
+            disk.seek(lba * 512)
+            disk.write(metadata[index * 512:(index + 1) * 512])
+        disk.flush()
+        os.fsync(disk.fileno())
+    with ExitStack() as stack:
+        files, _, _ = readonly_media(stack, root, root / 'snapshot.bin', root / 'image/aether.iso')
+        records = inventory.observe(files)
+        snapshot = inspection_snapshot(records, secrets.randbelow(2**64 - 1) + 1)
+        creation = make_plan(records, secrets.randbelow(2**64 - 1) + 1, guids)
+        review = inspection_review(records, snapshot, creation)
+        if gpt.verify_disk(files[2], creation)['target_sha256'] != records[2][4]:
+            raise ValueError('Prepared GPT changed during verification')
+    claim.write_new(root / 'snapshot.bin', snapshot)
+    claim.write_new(root / 'creation.bin', creation)
+    claim.write_new(root / 'review.json', review)
+    print('Inspection review SHA-256', hashlib.sha256(review).hexdigest())
+
+
+def launch_inspection(boot, iso_sha, review_sha, root=INSPECTION):
+    out = root / 'inspection'
+    out.mkdir(mode=0o700)
+    iso = root / 'image/aether.iso'
+    snapshot = claim.read_fixed(root / 'snapshot.bin', 112)
+    creation = claim.read_fixed(root / 'creation.bin', PLAN_BYTES)
+    with ExitStack() as stack:
+        files, args, fds = readonly_media(stack, root, out / 'snapshot.bin', iso)
+        before = inventory.observe(files)
+        validate_records(before, iso_sha)
+        review = inspection_review(before, snapshot, creation)
+        if (hashlib.sha256(review).hexdigest() != review_sha
+                or claim.read_fixed(root / 'review.json', len(review)) != review):
+            raise ValueError('Inspection differs from reviewed media or records')
+        if gpt.verify_disk(files[2], creation)['target_sha256'] != before[2][4]:
+            raise ValueError('Target changed during inspection')
+        # Only inventory and GUIDs cross fw_cfg. Never publish the creation record.
+        guids = creation[120:168]
+        claim.write_new(out / 'snapshot.bin', snapshot)
+        claim.write_new(out / 'guids.bin', guids)
+        args.extend(['-fw_cfg', f'name=opt/org.aether/gpt,file={out / "guids.bin"}'])
+        result = dict(before=before, review_sha256=review_sha, boot_completed=False)
+        try:
+            boot(iso_sha, False, out=out, iso=iso, media=args, fds=fds, inspection=(snapshot, guids))
+            result['boot_completed'] = True
+        finally:
+            try:
+                result['after'] = inventory.observe(files)
+                if result['after'] != before:
+                    raise ValueError('Read-only inspection media changed')
+            finally:
+                claim.write_new(out / 'reconcile.json', (json.dumps(result) + '\n').encode())
+    (out / 'passed').touch(exist_ok=False)
