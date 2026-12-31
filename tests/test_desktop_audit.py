@@ -167,6 +167,61 @@ class Audit(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.static_elf(raw)
 
+    def test_source_tree_requires_exact_paths_and_bytes(self):
+        import subprocess
+        git = ['git', '--no-replace-objects']
+        names = subprocess.check_output([*git, 'ls-tree', '-r', '--name-only', 'HEAD:boot'],
+                                        cwd=audit.ROOT, text=True).splitlines()
+        sources = {name: audit.digest(subprocess.check_output(
+            [*git, 'show', 'HEAD:boot/' + name], cwd=audit.ROOT)) for name in names}
+        audit.check_source_tree('HEAD:boot', sources)
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            audit.check_source_tree('HEAD:boot', dict(sources, extra='unexpected'))
+        sources[names[0]] = audit.digest(b'changed')
+        with self.assertRaisesRegex(ValueError, 'source drift'):
+            audit.check_source_tree('HEAD:boot', sources)
+        del sources[names[0]]
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            audit.check_source_tree('HEAD:boot', sources)
+
+    def test_offline_baseline_checks_each_artifact_before_source_replay(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            kit = dict(inputs={})
+            paths = []
+            for stage, role, payload in [('seed', 'package-seed', 'seed'), ('cold', 'visible', 'system')]:
+                files = {}
+                for name in ('install/aether.iso', 'install/bin/aether', 'native-c.bin', 'code.fd', 'vars-seed.fd'):
+                    path = root / stage / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes((stage + name).encode())
+                    files[name] = audit.digest(path.read_bytes())
+                    paths.append(path)
+                kit['inputs'][payload] = files['native-c.bin']
+                record = audit.encode(dict(role=role, files=files, sources={'example': 'pin'}))
+                path = root / stage / 'candidate.json'
+                path.write_bytes(record)
+                paths.append(path)
+                kit[stage] = audit.digest(record)
+            owner = root / 'cold/owner.bin'
+            owner.write_bytes(b'owner')
+            kit['inputs']['peer'] = audit.digest(owner.read_bytes())
+            manifest = root / 'kit.json'
+            manifest.write_bytes(audit.encode(kit))
+            with patch.object(audit, 'BASELINE_KIT', audit.digest(manifest.read_bytes())), \
+                    patch.object(audit, 'check_source_tree') as replay:
+                audit.verify_offline_baseline(root)
+                replay.assert_called_once_with(audit.BASELINE_COMMIT, {'example': 'pin'})
+                replay.reset_mock()
+                for path in [*paths, owner, manifest]:
+                    original = path.read_bytes()
+                    path.write_bytes(b'changed')
+                    with self.subTest(path=path), self.assertRaises(ValueError):
+                        audit.verify_offline_baseline(root)
+                    path.write_bytes(original)
+                replay.assert_not_called()
+
     def saved_companion(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

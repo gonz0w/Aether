@@ -239,6 +239,34 @@ markers, export digests and serial evidence. The original driver checked
 the rendered frames. This covers only the controlled peer. Internet
 access, DNS and remote package sources remain outside this result.
 
+### Verify the offline baseline source
+
+The [#583 offline kit](PERSONAL-VM.md#frozen-iso-baseline) matches
+[`ee97b178`](https://github.com/gonz0w/Aether/commit/ee97b178958ba0fdebbfacf064c4676ab4d83000),
+the first commit of [PR #589](https://github.com/gonz0w/Aether/pull/589).
+Its parent `da64b077` lacks seven files and differs at another 31 paths.
+The final squash includes later edits.
+
+Use a public Git checkout with that commit available locally. If needed,
+fetch the PR history once with `git fetch origin refs/pull/589/head`.
+Set `KIT` to the direct path of the retained private kit with SHA-256
+`b2edd27cb9b370e478f0a370dbc05a2d680c2798908c0a5bf293a1a2ea1222d6`.
+Run from the repository root.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; a.verify_offline_baseline(a.Path(sys.argv[1]))' "$KIT"
+```
+
+The retained kit passed with silent exit 0. The check follows the
+pinned kit to both candidate records and verifies the two ISOs, kernels,
+native payloads, firmware pairs and graphical owner. Both source maps
+matched all 5,161 paths and SHA-256 hashes in the public commit. Git
+reads the blobs offline without switching branches or writing a source
+copy. The maps record file contents, not executable bits. This comparison
+does not rebuild external dependencies, reproduce the binaries or
+qualify a guest boot.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set

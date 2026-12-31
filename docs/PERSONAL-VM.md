@@ -128,7 +128,8 @@ and cold ISO was
 `b5f27e5a0ff2fecd0f79de5af62afd0c68e2cd32f62f02ceee6e986c4b7d79c6`.
 Keep the same 130 payloads and offline flags. The refreshed supervisor
 and recipe records change the image. The frozen offline input set from
-the #583 integration on da64b077 has SHA-256
+the [#583 source snapshot](DESKTOP-AUDIT.md#verify-the-offline-baseline-source)
+at `ee97b178` has SHA-256
 `32c37593b38fdcb6bcd0c7be4c997ac617e55ae4bdfd4355f8ff8a47275c3aff`.
 Its seed, system and graphical owner hashes are respectively
 
