@@ -267,6 +267,37 @@ copy. The maps record file contents, not executable bits. This comparison
 does not rebuild external dependencies, reproduce the binaries or
 qualify a guest boot.
 
+### Repeat the offline ISO assembly
+
+Use the same frozen `KIT` and Git history as above. The checkout also
+needs the [boot dependencies](../boot/DEPENDENCIES.md) and pinned
+xorriso. Allow 128 MiB of temporary disk space. From the checkout root run
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.repack_offline_baseline(a.Path(sys.argv[1])))' "$KIT"
+```
+
+The check verifies the kit and source first. It compares the four loose
+boot modules against each original ISO, then runs the existing
+[image builder](../scripts/image.py) twice per role in fresh temporary
+directories with `AETHER_R1_SOURCE_IMAGE=1`. Each build must preserve the
+exact paths and bytes of all eleven files from its original ISO. The
+generated boot catalog is excluded from this file comparison. The two
+new images for each role must match byte for byte, including the catalog.
+
+Both pairs passed on one host with xorriso 1.5.8.pl02. The command
+prints the two SHA-256 values and removes the temporary outputs.
+
+| Role | Fixed-date ISO SHA-256 |
+| --- | --- |
+| seed | `f295662e2026e85b75cbe0b884db09203debfce4e8a2b91f4aed78a11f30e6bb` |
+| cold | `322ead0a4de37674faf362e90dc2b80726360b0ae251f16333c06c54f252bbdd` |
+
+The originals used different image metadata. Keep their recorded digests
+for kit verification. This check reuses the #583 binaries. It does not
+compile them from source, establish independent reproduction or boot a VM.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
