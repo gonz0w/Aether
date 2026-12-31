@@ -317,8 +317,13 @@ def boot_usb(expected, out=OUT, *, controllers=False, sata=None):
                     or claim.read_fixed(out / 'sata-review.json', len(review)) != review):
                 raise ValueError('SATA media differs from review')
             result['sata_before'] = json.loads(review)[1]
-            fds += (disk.fileno(),)
+            # QEMU probes read-only before opening the same raw disk writable.
+            probe = stack.enter_context(open(path, 'rb', opener=storage.open_direct))
+            if not os.path.samestat(os.fstat(disk.fileno()), os.fstat(probe.fileno())):
+                raise ValueError('SATA probe differs from locked disk')
+            fds += (disk.fileno(), probe.fileno())
             media.extend(['-nodefaults', '-add-fd', f'fd={disk.fileno()},set=2',
+                          '-add-fd', f'fd={probe.fileno()},set=2',
                           '-drive', 'if=none,id=probe,format=raw,file=/dev/fdset/2',
                           '-device', 'ide-hd,bus=ide.2,drive=probe,serial=AETHER664'])
         completed = False

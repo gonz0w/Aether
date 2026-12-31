@@ -173,7 +173,8 @@ controller initialization and physical machine qualification remain open.
 Use the [USB prerequisites](#boot-the-installer-as-removable-uefi-media)
 and a fresh private `userland/build/installer231` with no outside writers.
 The SATA profile adds one disposable 64 MiB raw disk to the controller
-fixture. QEMU opens this disk for writing. Never substitute existing
+fixture. QEMU probes the disk read-only before opening it for writing.
+Both descriptors in fdset 2 must refer to the same locked file. Never substitute existing
 media. The USB drive remains read-only.
 
 ```sh
