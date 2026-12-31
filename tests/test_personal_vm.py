@@ -418,6 +418,63 @@ class PersonalVM(unittest.TestCase):
                 app.publish(self.home, fd, self.record)
         self.assertFalse(self.state.exists())
 
+    def begin_export(self):
+        self.claim = self.state.rename(self.home / 'running.json')
+        self.original = self.claim.read_bytes()
+        self.pending = self.home / 'next.json'
+        self.disk.write_bytes(b'changed export')
+        self.export = dict(self.record, generation=1, disk=app.vm.digest(self.disk))
+
+    def assert_export_blocked(self):
+        with patch.object(app.subprocess, 'check_output') as version, \
+             patch.object(app, 'spawn') as spawn:
+            with self.assertRaisesRegex(ValueError, 'incomplete session'):
+                app.reopen(self.args)
+            version.assert_not_called()
+            spawn.assert_not_called()
+        self.assertEqual(self.claim.read_bytes(), self.original)
+        self.assertEqual(app.vm.digest(self.disk), self.export['disk'])
+
+    def test_failed_state_replace_preserves_pending_export(self):
+        self.begin_export()
+        with app.exclusive(self.home) as fd, \
+             patch.object(app.pool, 'media', return_value=self.export['disk']), \
+             patch.object(os, 'replace', side_effect=OSError('replace failed')) as replace:
+            with self.assertRaisesRegex(OSError, 'replace failed'):
+                app.publish(self.home, fd, self.record)
+            replace.assert_called_once_with(self.pending, self.state)
+        self.assert_export_blocked()
+        self.assertFalse(self.state.exists())
+        self.assertEqual(self.pending.read_bytes(), app.vm.packed(self.export))
+
+    def test_failed_directory_sync_keeps_replaced_state_blocked(self):
+        self.begin_export()
+        fsync = os.fsync
+
+        def fail_directory_sync(target):
+            if target == fd:
+                raise OSError('directory sync failed')
+            fsync(target)
+
+        with app.exclusive(self.home) as fd, \
+             patch.object(app.pool, 'media', return_value=self.export['disk']), \
+             patch.object(os, 'fsync', side_effect=fail_directory_sync):
+            with self.assertRaisesRegex(OSError, 'directory sync failed'):
+                app.publish(self.home, fd, self.record)
+        self.assert_export_blocked()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.state.read_bytes(), app.vm.packed(self.export))
+
+    def test_successful_export_advances_once_and_releases_claim(self):
+        self.begin_export()
+        with app.exclusive(self.home) as fd, \
+             patch.object(app.pool, 'media', return_value=self.export['disk']) as media:
+            app.publish(self.home, fd, self.record)
+            self.assertFalse(self.pending.exists())
+            self.assertFalse(self.claim.exists())
+            self.assertEqual(app.stopped(self.home), self.export)
+            media.assert_called_with(self.home, self.export['disk'], pristine=False)
+
     def test_real_pipes_need_private_signal_and_clean_suffix(self):
         # A child substitutes only the emulator. Use actual UART pipes, stop
         # handling and receipt publication. Fake media hashing for this tiny disk.
