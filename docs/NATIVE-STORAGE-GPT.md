@@ -112,6 +112,32 @@ retain their exit codes. Host exits are 0 for success, 1 for failure or
 incomplete inspection, 2 for blocked prerequisites, 64 for usage and
 130 for host interruption.
 
+## Inspect a partitioned target without write access
+
+For [#530](https://github.com/gonz0w/Aether/issues/530), the ABI22 GPT
+worker and kernel accept a second, inspection-only inventory. Keep the
+live ISO and protected 1 GiB seed in their original roles. Slot 6 must
+be a distinct 512 MiB direct device with 512-byte sectors. Its final
+eight inventory bytes are `06 09 02 00 00 00 00 00` for read-only,
+direct, two partitions, no pool and no verified-zero flag. The VirtIO
+device must also advertise read-only mode. Ordinary inventory and claim
+workers retain their existing input restrictions.
+
+The worker uses the existing inspection and close operations. Inspection
+reads both GPT copies and checks the array tails. The worker compares the
+five returned sectors with the layout built from the supplied GUIDs.
+A blank or damaged layout cannot enable preview or apply. The kernel
+denies both claim and apply with -13 regardless of the observed bytes.
+The blank-target workflow above is unchanged.
+
+Run `python3 -B scripts/native_installer.py gpt check` and
+`python3 -B scripts/native_installer.py inventory check` for the host
+controls. The existing preview launcher still requires a blank disk.
+This inspection does not verify free space outside the metadata or
+deliver a [creation record](NATIVE-STORAGE-PARTITION.md) to the installer.
+The launcher must verify the whole target independently. The read-only
+inventory cannot substitute for a creation grant.
+
 ## Enforcement and recovery
 
 The default-off `-Dnative-storage-gpt=true` profile requires inventory

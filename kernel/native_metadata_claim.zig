@@ -77,6 +77,12 @@ pub const Owner = struct {
     plan: Plan = undefined,
     identifiers: [48]u8 = undefined,
 
+    pub fn readOnlyInspection(self: *const Owner) bool {
+        const raw = &(self.reviewed orelse return false).snapshot;
+        return Claim.directTarget(raw, sectors * 512) and
+            std.mem.eql(u8, raw[104..112], &.{ 6, 9, 2, 0, 0, 0, 0, 0 });
+    }
+
     pub fn revoke(self: *Owner, driver: anytype) void {
         if (self.attached) driver.stop();
         self.attached = false;
@@ -109,7 +115,11 @@ pub const Owner = struct {
         if (self.phase == .pending or self.phase == .unknown) return -5;
         const review = &(self.reviewed orelse return -13);
         const raw = &review.snapshot;
-        if (!Claim.eligible(raw, sectors * 512)) return -13;
+        const readonly = self.readOnlyInspection();
+        if (driver.readonly != readonly) return -13;
+        if (readonly) {
+            if (op != 0x27020) return -13;
+        } else if (!Claim.eligible(raw, sectors * 512)) return -13;
         if (op == 0x27020) {
             if (b != inspection) return -22;
             if (!memory.writable(a, inspection)) return -14;
@@ -127,7 +137,7 @@ pub const Owner = struct {
                 return -74;
             }
             if (self.phase == .idle or self.phase == .blank)
-                self.phase = if (std.mem.allEqual(u8, self.plan[168..], 0)) .blank else .spent;
+                self.phase = if (!readonly and std.mem.allEqual(u8, self.plan[168..], 0)) .blank else .spent;
             memory.publish(a, self.plan[120..]);
             return inspection;
         }
@@ -168,6 +178,7 @@ pub const Owner = struct {
 
 const Fixture = struct {
     owner: Owner = .{ .reviewed = Claim.testObservation(sectors * 512) },
+    readonly: bool = false,
     permit: bool = true,
     unchanged: bool = true,
     exact: bool = true,
@@ -271,5 +282,31 @@ test "ordered metadata commits stop at every failed write or flush without repla
         try std.testing.expectEqual(0, f.call(0x27023, 0xf105, 0, 0));
         try std.testing.expect(f.stopped);
         try std.testing.expectEqual(-9, f.call(0x27020, 0xf105, 0, inspection));
+    }
+}
+
+test "partitioned read-only inspection never grants a claim even on a blank scan" {
+    var f = Fixture{ .readonly = true };
+    const raw = &f.owner.reviewed.?.snapshot;
+    @memcpy(raw[104..112], &[_]u8{ 6, 9, 2, 0, 0, 0, 0, 0 });
+    try f.preview();
+    try std.testing.expectEqual(-13, f.call(0x27021, 0xf106, 3, 7));
+    try std.testing.expectEqual(-13, f.call(0x27022, 0xf107, 0, payload));
+    try std.testing.expectEqual(0, f.checks);
+    try std.testing.expectEqual(0, f.count);
+    f.tail = true;
+    try std.testing.expectEqual(-74, f.call(0x27020, 0xf105, 0, inspection));
+    try std.testing.expectEqual(0, f.call(0x27023, 0xf105, 0, 0));
+    try std.testing.expect(f.stopped);
+}
+
+test "partitioned inspection rejects mode mismatch and protected role drift before reads" {
+    for ([_]usize{ 0, 72, 73, 75, 80, 89, 104, 105, 106, 107, 108 }) |at| {
+        var f = Fixture{ .readonly = at != 0 };
+        const raw = &f.owner.reviewed.?.snapshot;
+        @memcpy(raw[104..112], &[_]u8{ 6, 9, 2, 0, 0, 0, 0, 0 });
+        if (at != 0) raw[at] ^= 1;
+        try std.testing.expectEqual(-13, f.call(0x27020, 0xf105, 0, inspection));
+        try std.testing.expectEqual(0, f.reads);
     }
 }

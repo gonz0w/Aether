@@ -236,7 +236,8 @@ fn command(
     }
     let snapshot = storage::Snapshot::decode(&snapshot).map_err(|_| ())?;
     let disk = snapshot.row(2);
-    if disk.flags != 24
+    let readonly = disk.flags == 9 && disk.partitions == 2;
+    if (!readonly && disk.flags != 24)
         || disk.pool != 0
         || disk.slot != 6
         || geometry(disk.bytes, disk.logical, disk.physical, &PARTS).is_err()
@@ -262,7 +263,7 @@ fn command(
                         state(console, b"inspect", word, disk.id, snapshot.generation())?;
                         // A preview authorizes no effects. Pin the exact newly
                         // observed GUIDs locally until a later apply request.
-                        if key == b'p' && current == State::Blank && !spent {
+                        if key == b'p' && current == State::Blank && !spent && !readonly {
                             let mut guids = [0; 48];
                             guids.copy_from_slice(&raw[..48]);
                             refs(console, &guids)?;
@@ -586,6 +587,28 @@ mod tests {
                 .contains("preview writes 1048543,1048575,2,1,0 sectors 1 each")
         );
     }
+    #[test]
+    fn partitioned_inspection_reports_layout_without_preview_or_claim() {
+        for state in ["valid", "blank", "partial"] {
+            let mut io = Io::new(b"ipa2");
+            io.input[105] = 9;
+            io.input[106] = 2;
+            let mut disk = Disk::new();
+            if state != "blank" {
+                build(&guids(), &mut disk.metadata).unwrap();
+                if state == "partial" {
+                    disk.metadata[512] ^= 1;
+                }
+            }
+            assert_eq!(run(&mut io, |o, c, a, b| disk.invoke(o, c, a, b)), 0);
+            assert_eq!(disk.calls, vec![0x27020, 0x27020, 0x27023]);
+            let text = String::from_utf8(io.output).unwrap();
+            assert!(text.contains(&format!("state {state}")));
+            assert!(!text.contains("preview writes"));
+            assert!(text.contains("state denied"));
+        }
+    }
+
     #[test]
     fn applied_map_is_reread_and_second_apply_never_submits() {
         let mut io = Io::new(b"paai2");

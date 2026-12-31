@@ -52,7 +52,7 @@ impl<'a> Snapshot<'a> {
                 || row.physical != 512
                 || row.bytes % 512 != 0
                 || row.flags & 2 != 0
-                || row.partitions != 0
+                || (row.partitions != 0 && !snapshot.read_only_gpt(i))
                 || row.pool > 1
                 || (row.pool == 1 && (row.flags & 4 == 0 || row.flags & 16 != 0))
                 || (row.flags & 16 != 0 && row.pool != 0)
@@ -66,6 +66,21 @@ impl<'a> Snapshot<'a> {
             }
         }
         Ok(snapshot)
+    }
+
+    // Only the GPT worker accepts the partitioned inspection profile.
+    fn read_only_gpt(self, index: usize) -> bool {
+        let seed = self.row(1);
+        let disk = self.row(2);
+        cfg!(storage_gpt)
+            && index == 2
+            && seed.flags == 13
+            && seed.bytes == 1 << 30
+            && seed.pool == 1
+            && disk.flags == 9
+            && disk.bytes == 1 << 29
+            && disk.partitions == 2
+            && disk.pool == 0
     }
 
     pub fn generation(self) -> u64 {
@@ -147,6 +162,19 @@ mod tests {
         let mut raw = original;
         raw[105] &= !8;
         assert!(Snapshot::decode(&raw).is_err());
+    }
+
+    #[test]
+    fn partitioned_target_requires_gpt_worker_and_exact_protected_roles() {
+        let mut raw = fixture();
+        raw[88..96].copy_from_slice(&(1u64 << 29).to_le_bytes());
+        raw[105..107].copy_from_slice(&[9, 2]);
+        assert_eq!(Snapshot::decode(&raw).is_ok(), cfg!(storage_gpt));
+        for at in [56, 73, 74, 75, 90, 104, 105, 106, 107] {
+            let mut changed = raw;
+            changed[at] ^= 1;
+            assert!(Snapshot::decode(&changed).is_err(), "offset {at}");
+        }
     }
 
     #[test]

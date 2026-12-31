@@ -4609,7 +4609,7 @@ fn blockOperation(f: *const Frame) *const Frame {
 }
 
 fn metadataDriver() Metadata.Driver {
-    return .{ .physical = physical, .virtual = virtual };
+    return .{ .physical = physical, .virtual = virtual, .readonly = metadata_owner.readOnlyInspection() };
 }
 
 const MetadataMemory = struct {
