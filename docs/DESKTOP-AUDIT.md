@@ -47,6 +47,30 @@ modes, embedded US keymap and original 95-glyph terminal font. It checks
 the local source pins separately from installed binary identity. Source
 hashes alone cannot prove a reproducible link.
 
+## Verify a saved notice companion
+
+The audit reads back its output before returning success. To check a
+retained copy later, set `COMPANION` to its directory and use the report
+SHA-256 recorded separately for that build. Run from the repository root
+with a direct path and no linked files. This example uses the
+[original #626 report](https://github.com/gonz0w/Aether/issues/29#issuecomment-8172458867).
+
+```sh
+pin=ce8cf2d2a52bfe624dc3132e1960502c93bad047e12de7959e994f292114123c
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; a.verify_companion(a.Path(sys.argv[1]), sys.argv[2])' \
+  "$COMPANION" "$pin"
+```
+
+Expect silent exit 0. The checker verifies `audit.json` against the
+supplied digest before reading its inventory. It requires exactly that
+report and the twelve listed notice files, each with its recorded digest.
+Keep the digest outside the copy being checked. Later boot evidence
+changed the report, so a new audit needs its own reviewed digest.
+
+This check covers the saved notice directory. It cannot establish that
+an ISO ships with those notices or that corresponding source is available.
+
 ## Source and notice boundaries
 
 The [ledger](../pkg-mgr/fixtures/desktop-development/personal-slate-audit.json)

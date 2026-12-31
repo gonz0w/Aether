@@ -261,6 +261,19 @@ def notice_map(rows):
     return result
 
 
+def verify_companion(root, report_sha256):
+    """Read back the exact Slate notice set against a separately held report pin."""
+    report, _ = PKG['load'](root / 'audit.json', report_sha256)
+    notices = report['companion']
+    require(report['scope'] == 'personal Slate host audit' and
+            isinstance(notices, dict) and len(notices) == 12 and 'audit.json' not in notices,
+            'expected the Slate report and twelve notices')
+    require({path.name for path in root.iterdir()} == {'audit.json', *notices},
+            'companion inventory mismatch')
+    for name, expected in notices.items():
+        require(digest(regular(root / name)) == expected, 'changed companion notice ' + name)
+
+
 def audit(args):
     ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
     require(not args.output.exists() and not args.output.is_symlink(), 'fresh output required')
@@ -290,7 +303,9 @@ def audit(args):
     args.output.mkdir(mode=0o700)
     for name, raw in texts.items():
         (args.output / name).write_bytes(raw)
-    (args.output / 'audit.json').write_bytes(encode(report))
+    encoded = encode(report)
+    (args.output / 'audit.json').write_bytes(encoded)
+    verify_companion(args.output, digest(encoded))
 
 
 if __name__ == '__main__':

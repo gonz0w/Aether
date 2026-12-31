@@ -167,6 +167,57 @@ class Audit(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.static_elf(raw)
 
+    def saved_companion(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        entries = {}
+        for i in range(12):
+            path = root / f'notice-{i}.txt'
+            path.write_bytes(path.name.encode())
+            entries[path.name] = audit.digest(path.read_bytes())
+        report = audit.encode(dict(scope='personal Slate host audit', companion=entries))
+        (root / 'audit.json').write_bytes(report)
+        return root, audit.digest(report)
+
+    def test_companion_requires_original_report_and_notice_bytes(self):
+        root, pin = self.saved_companion()
+        audit.verify_companion(root, pin)
+        notice = root / 'notice-0.txt'
+        notice.write_bytes(b'changed')
+        with self.assertRaisesRegex(ValueError, 'changed companion notice'):
+            audit.verify_companion(root, pin)
+        path = root / 'audit.json'
+        report = json.loads(path.read_bytes())
+        report['companion'][notice.name] = audit.digest(notice.read_bytes())
+        path.write_bytes(audit.encode(report))
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            audit.verify_companion(root, pin)
+
+    def test_companion_requires_exact_inventory(self):
+        root, pin = self.saved_companion()
+        extra = root / 'extra'
+        extra.mkdir()
+        with self.assertRaisesRegex(ValueError, 'inventory mismatch'):
+            audit.verify_companion(root, pin)
+        extra.rmdir()
+        (root / 'notice-0.txt').unlink()
+        with self.assertRaisesRegex(ValueError, 'inventory mismatch'):
+            audit.verify_companion(root, pin)
+
+    def test_companion_rejects_linked_notice_with_matching_bytes(self):
+        root, pin = self.saved_companion()
+        with tempfile.TemporaryDirectory() as other:
+            notice = root / 'notice-0.txt'
+            source = notice.rename(Path(other).resolve() / 'original')
+            notice.symlink_to(source)
+            with self.assertRaisesRegex(ValueError, 'symlink'):
+                audit.verify_companion(root, pin)
+            notice.unlink()
+            notice.hardlink_to(source)
+            with self.assertRaisesRegex(ValueError, 'non-private'):
+                audit.verify_companion(root, pin)
+
     def test_notice_lock_and_modified_archive(self):
         crates = notices.locked_crates()
         self.assertEqual(len(crates), 8)
