@@ -273,6 +273,57 @@ class Audit(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'ISO input'):
                     audit.check_iso_receipt(**inputs)
 
+    def test_boot_readback_requires_independent_image_pin(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp).resolve() / 'candidate.iso'
+            image.write_bytes(b'cold')
+            with patch.object(notices.subprocess, 'run') as run:
+                with self.assertRaisesRegex(ValueError, 'unexpected ISO'):
+                    notices.verify_boot_assets(image, audit.digest(b'installer'))
+                run.assert_not_called()
+
+    def test_boot_readback_requires_both_notices_and_uefi_files(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            image = root / 'candidate.iso'
+            image.write_bytes(b'installer')
+            pin = audit.digest(image.read_bytes())
+            (root / 'LICENSE').write_bytes(b'Aether')
+            (root / 'boot').mkdir()
+            (root / 'boot/dependencies.json').write_text('{"xorriso":"test"}')
+            lock = root / 'sys-init/scripts/r1-combined-lock.json'
+            lock.parent.mkdir(parents=True)
+            inputs = {'limine/' + name: audit.digest(name.encode())
+                      for name in ('LICENSE', 'limine-uefi-cd.bin', 'BOOTX64.EFI')}
+            lock.write_text(json.dumps(dict(inputs=inputs)))
+            files = {'/boot/LICENSE-Aether.txt': b'Aether', '/boot/LICENSE-Limine.txt': b'LICENSE',
+                     '/boot/limine-uefi-cd.bin': b'limine-uefi-cd.bin', '/EFI/BOOT/BOOTX64.EFI': b'BOOTX64.EFI'}
+
+            def extract(command, **kwargs):
+                if command == ['xorriso', '-version']:
+                    return notices.subprocess.CompletedProcess(command, 0, 'xorriso version   :  test')
+                self.assertEqual(command[:5], ['xorriso', '-osirrox', 'on', '-indev', image])
+                self.assertEqual(set(command[6::3]), set(files))
+                for option, name, target in zip(command[5::3], command[6::3], command[7::3]):
+                    self.assertEqual(option, '-extract_single')
+                    if name != missing:
+                        target.write_bytes(files[name] if name != changed else b'changed')
+                if changed == 'image':
+                    image.write_bytes(b'replaced')
+
+            with patch.object(notices, 'ROOT', root), patch.object(notices.subprocess, 'run', extract):
+                missing = changed = None
+                notices.verify_boot_assets(image, pin)
+                missing = '/boot/LICENSE-Limine.txt'
+                with self.assertRaises(FileNotFoundError):
+                    notices.verify_boot_assets(image, pin)
+                missing = None
+                for changed in (*files, 'image'):
+                    with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'changed'):
+                        notices.verify_boot_assets(image, pin)
+
     def test_notice_lock_and_modified_archive(self):
         crates = notices.locked_crates()
         self.assertEqual(len(crates), 8)

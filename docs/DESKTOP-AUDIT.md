@@ -239,6 +239,34 @@ markers, export digests and serial evidence. The original driver checked
 the rendered frames. This covers only the controlled peer. Internet
 access, DNS and remote package sources remain outside this result.
 
+### Read boot notices and UEFI files from an ISO
+
+Use a frozen local ISO and its independently recorded SHA-256. Set
+`IMAGE` to the direct path of one regular file and `ISO_SHA256` to the
+matching installer or cold digest. For the two Slate profiles use the
+tables above. Run from the checkout root with the
+[pinned xorriso](../boot/dependencies.json).
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, desktop_notices as n; n.verify_boot_assets(n.Path(sys.argv[1]), sys.argv[2])' \
+  "$IMAGE" "$ISO_SHA256"
+```
+
+Silent exit 0 means the image matched before and after readback.
+The checker extracts only four named files into a temporary directory.
+It compares `boot/LICENSE-Aether.txt` to the [project license](../LICENSE)
+and checks `boot/LICENSE-Limine.txt`, `boot/limine-uefi-cd.bin` and
+`EFI/BOOT/BOOTX64.EFI` against the [combined input lock](../sys-init/scripts/r1-combined-lock.json).
+Keep the image unchanged throughout the check.
+
+Both images from the [earlier offline #583 baseline](PERSONAL-VM.md#frozen-iso-baseline)
+passed with the installer and cold digests recorded in
+[#29](https://github.com/gonz0w/Aether/issues/29). The original #629 and
+#631 images were unavailable for this check. Their receipt comparisons
+remain separate. This readback covers four files only. It does not boot
+the image or establish full source and notice delivery.
+
 ### Remaining release work
 
 Preserve the separate F9 diagnostic. Under
