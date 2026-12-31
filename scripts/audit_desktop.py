@@ -49,10 +49,15 @@ def check_assets(xserver, terminal):
     xkm = xserver[pos:pos + 12224]
     require(digest(xkm) == keymap['OUTPUT_PIN'], 'embedded keymap changed')
     keymap['check_xkm'](xkm)
+    return dict(keymap=digest(xkm), terminal_font=check_terminal_font(terminal))
+
+
+def check_terminal_font(terminal):
+    sources = ROOT / 'userland/experiments/x11'
     rows = re.findall(r'= \{([0-9, ]+)\}', (sources / 'terminal-font.h').read_text())
     font = bytes(7) + bytes(int(v) for row in rows for v in row.split(','))
     require(len(font) == 95 * 7 and font in terminal, 'embedded terminal glyphs changed')
-    return dict(keymap=digest(xkm), terminal_font=digest(font))
+    return digest(font)
 
 
 def startup_plan(pins, desktop, files):
@@ -384,6 +389,34 @@ def verify_kernel_rebuild(original, rebuilt):
     require(digest(regular(rebuilt / 'cold/owner.bin')) == kit['inputs']['peer'], 'rebuilt owner drift')
     require(regular(rebuilt / 'kit.json') == packed(kit), 'rebuilt kit drift')
     return digest(packed(kit))
+
+
+TERMINAL_ARCHIVE = '3a0caf62b3a90f0ce5565dbdd599a3e5a57e3e0e91053ad31b902da6419bc9b9'
+
+
+def verify_program_rebuild(base, work):
+    receipt, _ = PKG['load'](base / 'payloads.json', PAYLOADS)
+    require(receipt['manifest_sha256'] == ORIGINS, 'wrong package origins')
+    plan = personal_plan()['files']
+    for run in ('a', 'b'):
+        require(digest(regular(work / run / 'terminal.a')) == TERMINAL_ARCHIVE,
+                'terminal descriptor archive changed')
+    results = {}
+    for path in ('/usr/libexec/aether/aether-display', '/usr/local/bin/aether-terminal'):
+        name = Path(path).name
+        source = 'installed/' + name
+        raw = regular(work / 'a' / name)
+        require(raw == regular(work / 'b' / name) == regular(base / 'visible-bundle' / source),
+                f'{name} rebuild differs')
+        sha = digest(raw)
+        require(receipt['files'][source] == sha and
+                plan[path] == dict(owner=name, mode='0755', sha256=sha),
+                f'{name} package mismatch')
+        static_elf(raw)
+        results[name] = sha
+        if name == 'aether-terminal':
+            results['terminal_font'] = check_terminal_font(raw)
+    return results
 
 
 def verify_owner_rebuild(kit_root, work):
