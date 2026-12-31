@@ -218,6 +218,61 @@ class Audit(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'non-private'):
                 audit.verify_companion(root, pin)
 
+    def iso_inputs(self, key):
+        network = key == 'netiso246'
+        row = copy.deepcopy(self.boots[key])
+        selection = dict(pins=[row['manifest'], row['receipt']], snapshot=row['snapshot'])
+        visible = dict(origins=row['manifest'], receipt=row['receipt'], snapshot=row['snapshot'],
+                       desktop_personal=True, desktop_network=network)
+        installer, system = audit.ISO_PAIRS[key]
+        boot = {'install/aether.iso': system, 'code.fd': 'code', 'vars-seed.fd': 'vars'}
+        cold = dict(role='visible', files={**boot, 'native-c.bin': 'system'})
+        seed = dict(role='package-seed', files={'install/aether.iso': installer, 'native-c.bin': 'seed'})
+        kit = dict(inputs=dict(seed='seed', system='system'))
+        if network:
+            kit['private_peer'] = boot['private_peer'] = 'peer'
+        row['kit'] = audit.digest((json.dumps(kit, sort_keys=True, separators=(',', ':')) + '\n').encode())
+        base = 'userland/build/' + ('netiso246/combined-kit' if network else 'iso29/serial-kit')
+        receipt = dict(kit=kit, pin=row['kit'], boot=boot, files={
+            base + '/seed/install/aether.iso': installer, base + '/cold/install/aether.iso': system})
+        state = dict(kit=row['kit'], generation=2, disk=row['export'], boot=boot.copy())
+        return dict(key=key, selection=selection, row=row, visible=visible, receipt=receipt,
+                    seed=seed, cold=cold, state=state)
+
+    def test_companion_matches_only_its_recorded_iso_profiles(self):
+        offline = self.iso_inputs('iso29')
+        network = self.iso_inputs('netiso246')
+        audit.check_iso_receipt(**offline)
+        audit.check_iso_receipt(**network)
+        for field in ('selection', 'visible', 'receipt', 'seed', 'cold', 'state'):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                audit.check_iso_receipt(**{**offline, field: network[field]})
+
+    def test_iso_receipt_drift(self):
+        for path in ('selection/snapshot', 'receipt/kit/inputs/system', 'seed/files/native-c.bin',
+                     'cold/files/native-c.bin', 'state/boot/private_peer', 'state/disk', 'state/generation'):
+            inputs = self.iso_inputs('netiso246')
+            parts = path.split('/')
+            obj = inputs
+            for part in parts[:-1]:
+                obj = obj[part]
+            obj[parts[-1]] = 'changed'
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                audit.check_iso_receipt(**inputs)
+
+    def test_iso_hashes_must_match_published_pair(self):
+        guide = (audit.ROOT / 'docs/DESKTOP-AUDIT.md').read_text()
+        for key, section in [('iso29', 'offline'), ('netiso246', 'private network')]:
+            table = guide.split('### Audited ' + section + ' ISO')[1].split('###')[0]
+            for role, label, pin in zip(('seed', 'cold'), ('Installer', 'Cold'), audit.ISO_PAIRS[key]):
+                self.assertIn(f'| {label} ISO | `{pin}` |', table)
+                inputs = self.iso_inputs(key)
+                inputs[role]['files']['install/aether.iso'] = 'changed'
+                files = inputs['receipt']['files']
+                files[next(name for name in files if '/' + role + '/' in name)] = 'changed'
+                with self.assertRaisesRegex(ValueError, 'ISO input'):
+                    audit.check_iso_receipt(**inputs)
+
     def test_notice_lock_and_modified_archive(self):
         crates = notices.locked_crates()
         self.assertEqual(len(crates), 8)

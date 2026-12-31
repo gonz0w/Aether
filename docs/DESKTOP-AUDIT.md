@@ -71,6 +71,30 @@ changed the report, so a new audit needs its own reviewed digest.
 This check covers the saved notice directory. It cannot establish that
 an ISO ships with those notices or that corresponding source is available.
 
+### Match the companion to both ISO receipt sets
+
+Use the same `COMPANION` and `pin` as above. Set `HISTORY` to the private
+directory containing `iso29` and `netiso246`. Each must contain the original
+`engine.log`, `receipt.json`, `seed-inputs.json`, `cold-inputs.json` and
+`state.json`. Keep these records private.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; a.verify_iso_receipts(a.Path(sys.argv[1]), sys.argv[2], a.Path(sys.argv[3]))' \
+  "$COMPANION" "$pin" "$HISTORY"
+```
+
+Silent exit 0 means both package selections and snapshots match the
+verified report and pinned boot ledger. The check recomputes each kit
+digest, compares the installer and cold payload identities, checks the
+four ISO digests in the tables below and verifies the final boot files,
+generation and exported disk digest. The private peer belongs only to
+the network kit.
+
+These are retained summaries. They omit the full candidate source maps.
+The check cannot rehash the original images, establish the contents of
+a new build or confirm that a recipient received the companion.
+
 ## Source and notice boundaries
 
 The [ledger](../pkg-mgr/fixtures/desktop-development/personal-slate-audit.json)
