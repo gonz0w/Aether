@@ -425,7 +425,7 @@ class PersonalVM(unittest.TestCase):
         self.disk.write_bytes(b'changed export')
         self.export = dict(self.record, generation=1, disk=app.vm.digest(self.disk))
 
-    def assert_export_blocked(self):
+    def assert_reopen_blocked(self, disk_digest):
         with patch.object(app.subprocess, 'check_output') as version, \
              patch.object(app, 'spawn') as spawn:
             with self.assertRaisesRegex(ValueError, 'incomplete session'):
@@ -433,7 +433,53 @@ class PersonalVM(unittest.TestCase):
             version.assert_not_called()
             spawn.assert_not_called()
         self.assertEqual(self.claim.read_bytes(), self.original)
-        self.assertEqual(app.vm.digest(self.disk), self.export['disk'])
+        self.assertEqual(app.vm.digest(self.disk), disk_digest)
+
+    def interrupt_after_directory_sync(self, stage):
+        # Exit without unwinding the launcher lock or running Python cleanup.
+        script = """
+import json, os, stat, sys
+from pathlib import Path
+from types import SimpleNamespace
+import personal_vm as a
+
+home = Path(sys.argv[1])
+fsync = os.fsync
+def interrupt(fd):
+    fsync(fd)
+    if stat.S_ISDIR(os.fstat(fd).st_mode):
+        os._exit(71)
+
+os.fsync = interrupt
+a.pool.media = lambda home, expected, pristine: a.vm.digest(home / a.DISK)
+if sys.argv[2] == 'claim':
+    a.subprocess.check_output = lambda *args, **kwargs: ('QEMU emulator version ' + a.vm.LOCK['qemu']).encode()
+    a.spawn = lambda *args: sys.exit('unexpected emulator launch')
+    a.reopen(SimpleNamespace(directory=home))
+else:
+    with a.exclusive(home) as fd:
+        a.publish(home, fd, json.loads((home / 'running.json').read_bytes()))
+"""
+        result = subprocess.run([sys.executable, '-B', '-c', script, str(self.home), stage],
+                                cwd=app.vm.ROOT / 'scripts', capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 71, result.stderr)
+        self.assertNotIn(b'Clean stop', result.stderr)
+
+    def test_process_exit_after_claim_blocks_restart(self):
+        self.claim = self.home / 'running.json'
+        self.original = self.state.read_bytes()
+        self.interrupt_after_directory_sync('claim')
+        self.assert_reopen_blocked(self.record['disk'])
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.home / 'next.json').exists())
+        self.assertFalse((self.home / 'vars.fd').exists())
+
+    def test_process_exit_after_state_sync_blocks_restart(self):
+        self.begin_export()
+        self.interrupt_after_directory_sync('publish')
+        self.assert_reopen_blocked(self.export['disk'])
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.state.read_bytes(), app.vm.packed(self.export))
 
     def test_failed_state_replace_preserves_pending_export(self):
         self.begin_export()
@@ -443,7 +489,7 @@ class PersonalVM(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'replace failed'):
                 app.publish(self.home, fd, self.record)
             replace.assert_called_once_with(self.pending, self.state)
-        self.assert_export_blocked()
+        self.assert_reopen_blocked(self.export['disk'])
         self.assertFalse(self.state.exists())
         self.assertEqual(self.pending.read_bytes(), app.vm.packed(self.export))
 
@@ -461,7 +507,7 @@ class PersonalVM(unittest.TestCase):
              patch.object(os, 'fsync', side_effect=fail_directory_sync):
             with self.assertRaisesRegex(OSError, 'directory sync failed'):
                 app.publish(self.home, fd, self.record)
-        self.assert_export_blocked()
+        self.assert_reopen_blocked(self.export['disk'])
         self.assertFalse(self.pending.exists())
         self.assertEqual(self.state.read_bytes(), app.vm.packed(self.export))
 

@@ -464,8 +464,15 @@ independent fixed pin. Only the personal kernel enables the private QEMU
 debug port at 0x505. It writes byte 0x53 after all existing halt checks.
 No task gets an I/O grant.
 
-Run `python3 -B tests/test_personal_vm.py` for host controls. The persistence
-check uses a fresh target, one seed and two bounded operator boots
+Run `python3 -B tests/test_personal_vm.py` for host controls. Two tests
+stop a launcher process without cleanup just after it syncs the directory.
+One stops after the launcher claims the disk and the other after it saves
+the new state, before removing the claim. In both cases the next opener
+must acquire the lock and refuse startup while preserving the records
+and disk. These tests use temporary files and simulated media checks.
+They do not exercise QEMU, OpenZFS recovery or host power loss.
+
+The persistence check uses a fresh target, one seed and two bounded operator boots
 (1500/360/360 seconds). Verify local VNC framebuffer access, serial and
 graphical commands, both prompts, same-disk handoff and clean stop on
 each boot. Stop at first failure. The operator path has no idle limit.
