@@ -308,6 +308,49 @@ class Audit(unittest.TestCase):
                             audit.verify_kernel_rebuild(original, rebuilt)
                         path.write_bytes(saved)
 
+    def test_program_rebuild_binds_both_runs_receipt_and_plan(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            installed = root / 'visible-bundle/installed'
+            installed.mkdir(parents=True)
+            plan = audit.personal_plan()
+            files = {}
+            for run in ('a', 'b'):
+                (root / run).mkdir()
+                (root / run / 'terminal.a').write_bytes(b'archive')
+            for path in ('/usr/libexec/aether/aether-display', '/usr/local/bin/aether-terminal'):
+                name = Path(path).name
+                raw = name.encode()
+                for folder in (installed, root / 'a', root / 'b'):
+                    (folder / name).write_bytes(raw)
+                files['installed/' + name] = plan['files'][path]['sha256'] = audit.digest(raw)
+            receipt = audit.encode(dict(files=files, manifest_sha256=audit.ORIGINS))
+            (root / 'payloads.json').write_bytes(receipt)
+            with (patch.object(audit, 'PAYLOADS', audit.digest(receipt)),
+                  patch.object(audit, 'TERMINAL_ARCHIVE', audit.digest(b'archive')),
+                  patch.object(audit, 'personal_plan', return_value=plan),
+                  patch.object(audit, 'static_elf') as elf,
+                  patch.object(audit, 'check_terminal_font') as font):
+                audit.verify_program_rebuild(root, root)
+                self.assertEqual(elf.call_count, 2)
+                font.assert_called_once_with(b'aether-terminal')
+                for path in (root / 'a/aether-display', root / 'b/aether-terminal',
+                             installed / 'aether-terminal', root / 'b/terminal.a'):
+                    original = path.read_bytes()
+                    path.write_bytes(b'changed')
+                    with self.subTest(path=path), self.assertRaises(ValueError):
+                        audit.verify_program_rebuild(root, root)
+                    path.write_bytes(original)
+                entry = plan['files']['/usr/local/bin/aether-terminal']
+                entry['sha256'] = audit.digest(b'changed')
+                with self.assertRaises(ValueError):
+                    audit.verify_program_rebuild(root, root)
+                for folder in (installed, root / 'a', root / 'b'):
+                    (folder / 'aether-terminal').write_bytes(b'changed')
+                with self.assertRaises(ValueError):
+                    audit.verify_program_rebuild(root, root)
+
     def test_owner_rebuild_requires_both_outputs_and_exact_roles(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

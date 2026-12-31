@@ -396,6 +396,56 @@ does not measure interrupt-time peak use. Remove the generated stage,
 reports and binaries after review. The six packaged programs remain
 prebuilt inputs. No guest ran.
 
+### Rebuild the interactive display and terminal
+
+Use the same #574 checkout and absolute `BASE` as in the supervisor rebuild.
+Set `SDK` to the absolute path of the locked native SDK (seal SHA-256
+`f6bc6d6da3b051e1e4617e60ae256cbd35d193b608631ac29f7c42dbe73b13dc`).
+Provide the retained X11 headers and libraries at `userland/build/x11`.
+The historical terminal recipe checks the XCB, Xau and descriptor archive
+digests and builds the service runtime during each link.
+
+```sh
+set -eu
+work="$PWD/userland/build/programs-29"
+mkdir -m 700 "$work"
+for run in a b; do
+  (
+    d="$work/$run"
+    mkdir -m 700 "$d"
+    export TMPDIR="$d"
+    timeout 120 rustup run 1.98.0 rustc --target=x86_64-unknown-none \
+      --edition=2024 --cfg native_interactive -Dwarnings -C opt-level=z \
+      -C panic=abort -C relocation-model=static -C lto=fat -C codegen-units=1 \
+      -C link-arg=-Tuser/native-init/sustained-worker.ld -C strip=symbols \
+      user/display/desktop.rs -o "$d/aether-display"
+    cmp "$d/aether-display" "$BASE/visible-bundle/installed/aether-display"
+    timeout 120 python3 -B userland/experiments/filesystem-service/desktop-service.py \
+      --sdk "$SDK" --terminal --output "$d/terminal.a"
+    timeout 180 python3 -B userland/experiments/x11/terminal.py \
+      --sdk "$SDK" --descriptor "$d/terminal.a" --output "$d/aether-terminal"
+    cmp "$d/aether-terminal" "$BASE/visible-bundle/installed/aether-terminal"
+  )
+done
+```
+
+Return to the current audit checkout with `work` still set.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_program_rebuild(*map(a.Path, sys.argv[1:])))' \
+  "$BASE" "$work"
+```
+
+Both runs matched the original package bytes, pinned receipt and
+[#603 plan](../pkg-mgr/fixtures/desktop-development/personal-slate-plan.json)
+for the 6,544-byte display and 156,176-byte terminal. Both passed the
+static x86_64 ELF checks. The terminal contained all 95 glyphs.
+Each descriptor archive matched the recipe pin. Remove the generated
+work directory and any temporary X11 link after review. Preserve its target.
+This check reused the SDK and X11 libraries. It excludes Xvfb, the window
+manager, its module and FvwmCommand. No guest ran.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
