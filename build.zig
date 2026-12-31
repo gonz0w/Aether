@@ -177,6 +177,9 @@ pub fn build(b: *std.Build) void {
     if (controllers and (!native_init_sustained or release_artifact or inventory))
         @panic("controller discovery requires private sustained init without inventory");
     options.addOption(bool, "native_storage_controllers", controllers);
+    const sata = b.option(bool, "native-sata-link", "Private Q35 AHCI link observation") orelse false;
+    if (sata and !controllers) @panic("SATA link probe requires private controller discovery");
+    options.addOption(bool, "native_sata_link", sata);
     const claim = b.option(bool, "native-storage-claim", "One approved ABI22 QEMU sector claim") orelse false;
     if (claim and !inventory) @panic("claim requires the private storage inventory profile");
     options.addOption(bool, "native_storage_claim", claim);

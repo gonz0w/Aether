@@ -103,3 +103,78 @@ class RemovableBoot(unittest.TestCase):
                         rows.replace(b'false', b'true'), rows.replace(b'2922', b'ffff')):
             with self.assertRaises(RuntimeError):
                 installer.check_controllers(invalid)
+
+    def sata(self, port=b'04', change=False):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+
+        def run(expected, live, *, out, iso, media, fds, usb):
+            stick, disk, probe = fds
+            self.assertTrue(os.path.sameopenfile(disk, probe))
+            self.assertEqual([fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE for fd in fds],
+                             [os.O_RDONLY, os.O_RDWR, os.O_RDONLY])
+            self.assertEqual([media[i + 1] for i, arg in enumerate(media) if arg == '-add-fd'],
+                             [f'fd={stick},set=1', f'fd={disk},set=2', f'fd={probe},set=2'])
+            self.assertIn('if=none,id=probe,format=raw,file=/dev/fdset/2', media)
+            self.assertIn('-nodefaults', media)
+            self.assertIn('ide-hd,bus=ide.2,drive=probe,serial=AETHER664', media)
+            self.assertEqual(os.fstat(disk).st_size, 64 << 20)
+            if change:
+                os.pwrite(disk, b'x', 512)
+            (out / 'serial.log').write_bytes(
+                b'STORAGE PCI 00:1f.2 ahci 8086:2922\n'
+                b'STORAGE PCI 01:00.0 nvme 1b36:0010\n'
+                b'STORAGE controllers=2 truncated=false\n'
+                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n'
+                b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
+                + installer.BOUNDARY)
+        with patch.object(installer, 'boot', side_effect=run):
+            installer.boot_usb(self.pin, self.root, sata=pin)
+
+    def test_sata_matches_one_active_port(self):
+        self.sata()
+        receipt = json.loads((self.root / 'usb.json').read_bytes())
+        self.assertTrue(receipt['passed'])
+        self.assertEqual(receipt['sata_before'], receipt['sata_after'])
+
+    def test_sata_rejects_extra_link(self):
+        with self.assertRaisesRegex(RuntimeError, 'port 2'):
+            self.sata(b'05')
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sata_rejects_changed_content_after_guest(self):
+        with self.assertRaisesRegex(ValueError, 'disk changed'):
+            self.sata(change=True)
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sata_rejects_wrong_pin_and_same_size_replacement(self):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+        with patch.object(installer, 'boot') as run:
+            with self.assertRaises(ValueError):
+                installer.boot_usb(self.pin, self.root, sata='0' * 64)
+            other = self.root / 'other'
+            with other.open('xb') as disk:
+                disk.truncate(64 << 20)
+            other.replace(self.root / 'sata.raw')
+            with self.assertRaises(ValueError):
+                installer.boot_usb(self.pin, self.root, sata=pin)
+            run.assert_not_called()
+
+    def test_sata_rejects_replacement_between_disk_and_probe_open(self):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+        path = self.root / 'sata.raw'
+
+        def swap_before_probe(file, mode, **kwargs):
+            if file == path and mode == 'rb':
+                path.rename(self.root / 'locked')
+                with path.open('xb') as replacement:
+                    replacement.truncate(64 << 20)
+            return open(file, mode, **kwargs)
+
+        with patch.object(installer, 'open', side_effect=swap_before_probe, create=True), \
+                patch.object(installer, 'boot') as run:
+            with self.assertRaisesRegex(ValueError, 'probe differs'):
+                installer.boot_usb(self.pin, self.root, sata=pin)
+            run.assert_not_called()
