@@ -81,6 +81,48 @@ and 130 a host keyboard interruption. A failed attempt consumes the image.
 Preserve compact evidence, diagnose and review a correction before any
 further authorized run. Remove only owned outputs after review.
 
+## Boot the installer as removable UEFI media
+
+Use the same prerequisites and a fresh standalone preparation above.
+This is an alternative to the optical launch. It consumes the same
+single attempt. The command accepts a digest only. It never opens a
+physical USB device or an installation target.
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+iso=userland/build/installer231/image/aether.iso
+shasum -a 256 "$iso"
+xorriso -indev "$iso" -report_system_area plain -report_el_torito plain
+```
+
+Review the protective MBR and GPT. The EFI system partition must point
+to the pinned Limine UEFI image at `/boot/limine-uefi-cd.bin`. Compare
+the partition bytes with the pinned file using the reported start and
+length in 512-byte sectors. Substitute those counts for START and COUNT.
+
+```sh
+dd if="$iso" bs=512 skip=START count=COUNT | cmp - .deps/limine/limine-uefi-cd.bin
+```
+
+After review and approval, set ISO_SHA256 to the reviewed digest and run
+
+```sh
+python3 -B scripts/native_installer.py usb "$ISO_SHA256"
+```
+
+The launcher holds one read-only raw image descriptor. OVMF boots it
+through emulated xHCI and USB mass storage with no optical fallback.
+Require the 800×600 framebuffer marker with pitch 3200 and RGB shifts
+16, 8, 0, the serial menu, blocked inventory, cancellation, halt and
+one reclaim within the same limits. Check qemu.json and stop.json as
+above. In usb.json require passed true and identical before and after
+arrays of backing ID, size, modification and change times in nanoseconds
+and SHA-256. A missing or incomplete receipt leaves the run unverified.
+Stop and preserve diagnostics on failure.
+
+This checks firmware loading of the hybrid image. Native USB input,
+disk discovery, physical display and NVIDIA drivers remain separate.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)
