@@ -286,10 +286,13 @@ exact paths and bytes of all eleven files from its original ISO. The
 generated boot catalog is excluded from this file comparison. The two
 new images for each role must match byte for byte, including the catalog.
 
-Both pairs passed on one host with xorriso 1.5.8.pl02. The command
-prints the two SHA-256 values and removes the temporary outputs.
+The command prints both SHA-256 values and removes temporary outputs.
+It now sets the builder process mask to `077` to match the personal VM
+launcher. The earlier [#650 run](https://github.com/gonz0w/Aether/pull/650)
+inherited `022` and produced the historical values below. Both pairs
+were repeatable, but file permissions in the images differed.
 
-| Role | Fixed-date ISO SHA-256 |
+| Role | Historical fixed-date ISO SHA-256 with mask 022 |
 | --- | --- |
 | seed | `f295662e2026e85b75cbe0b884db09203debfce4e8a2b91f4aed78a11f30e6bb` |
 | cold | `322ead0a4de37674faf362e90dc2b80726360b0ae251f16333c06c54f252bbdd` |
@@ -297,6 +300,52 @@ prints the two SHA-256 values and removes the temporary outputs.
 The originals used different image metadata. Keep their recorded digests
 for kit verification. This check reuses the #583 binaries. It does not
 compile them from source, establish independent reproduction or boot a VM.
+
+### Recompile the offline kernels and boot modules
+
+Use the verified #583 kit above and a clean public checkout at
+`ee97b178` with the pinned tools and boot dependencies. Keep the current
+audit code available for the comparison. Set `KIT` to the absolute path
+of the original kit and `REBUILT` to a fresh absolute path outside the
+checkout. Allow 4 GiB for the new kit and compiler caches.
+
+Run the historical preparation from the root of `ee97b178`.
+
+```sh
+AETHER_R1_SOURCE_IMAGE=1 python3 -B scripts/personal_vm.py prepare "$REBUILT" \
+  --seed "$KIT/seed/native-c.bin" --system "$KIT/cold/native-c.bin" \
+  --peer "$KIT/cold/owner.bin" --fixture "$KIT/fixture.tar.gz" \
+  --sha256 32c37593b38fdcb6bcd0c7be4c997ac617e55ae4bdfd4355f8ff8a47275c3aff
+```
+
+After successful preparation, run from the current audit checkout with
+the historical commit available in Git.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_kernel_rebuild(*map(a.Path, sys.argv[1:])))' \
+  "$KIT" "$REBUILT"
+```
+
+The check compares both candidate records and the kit manifest byte for
+byte after substituting only the ISO digests from the fixed-date repacks
+and their resulting candidate hashes. It also checks the files on disk.
+Keep compact results and remove the generated kit and caches after review.
+Preserve the original kit.
+
+On one host with Zig 0.16.0, Rust 1.98.0 and xorriso 1.5.8.pl02, both
+kernels and all four boot modules per role matched the retained binaries.
+The first comparison against the #650 hashes differed. Matching the
+launcher mask in the repack reproduced both newly compiled images exactly.
+
+| Output | SHA-256 with mask 077 |
+| --- | --- |
+| Installer ISO | `7cec8ad7c2bf4aed425bc9ebc05ec0203e5bbbe810988db41774749b77884fc0` |
+| Cold ISO | `f90caf5ef524b1cf2a4d30d1a9319d2eb3abe2c2c97f52c6d9f2678610081fd3` |
+| Kit manifest | `40e5737c63d2da9220577ec01ce9be874a3c727ed058d7d944d9c277a4f41a6d` |
+
+The preparation reuses the native payloads, graphical owner and firmware.
+It does not establish a full independent source build or guest acceptance.
 
 ### Read boot notices and UEFI files from an ISO
 
