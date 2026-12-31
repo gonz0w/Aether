@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Collect companion notices without changing either installed selection."""
 import io
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -22,6 +23,32 @@ RUST_NOTICES = {
     'COPYRIGHT-library.html': '68129500b616d5838629e68f55ff3aed5e096dacf60ce9eb41bbe599a563afa6',
     'licenses/MIT.txt': 'b85dcd3e453d05982552c52b5fc9e0bdd6d23c6f8e844b984a88af32570b0cc0',
 }
+
+
+def verify_boot_assets(image, expected):
+    """Check the four named boot files on a frozen, independently pinned ISO."""
+    image = image.absolute()
+    require(digest(regular(image)) == expected, 'unexpected ISO digest')
+    lock = json.loads(regular(ROOT / 'sys-init/scripts/r1-combined-lock.json'))['inputs']
+    assets = {
+        '/boot/LICENSE-Aether.txt': digest(regular(ROOT / 'LICENSE')),
+        '/boot/LICENSE-Limine.txt': lock['limine/LICENSE'],
+        '/boot/limine-uefi-cd.bin': lock['limine/limine-uefi-cd.bin'],
+        '/EFI/BOOT/BOOTX64.EFI': lock['limine/BOOTX64.EFI'],
+    }
+    version = json.loads(regular(ROOT / 'boot/dependencies.json'))['xorriso']
+    tool = subprocess.run(['xorriso', '-version'], capture_output=True, text=True,
+                          check=True, timeout=10)
+    require(f'xorriso version   :  {version}' in tool.stdout.splitlines(), 'wrong xorriso version')
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        command = ['xorriso', '-osirrox', 'on', '-indev', image]
+        for name in assets:
+            command.extend(['-extract_single', name, root / Path(name).name])
+        subprocess.run(command, capture_output=True, check=True, timeout=30)
+        for name, pin in assets.items():
+            require(digest(regular(root / Path(name).name)) == pin, 'changed boot asset ' + name)
+    require(digest(regular(image)) == expected, 'ISO changed during readback')
 
 
 def locked_crates():
