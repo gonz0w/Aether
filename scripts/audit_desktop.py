@@ -272,6 +272,58 @@ def verify_companion(root, report_sha256):
             'companion inventory mismatch')
     for name, expected in notices.items():
         require(digest(regular(root / name)) == expected, 'changed companion notice ' + name)
+    return report
+
+
+# Published installer and cold ISO identities in docs/DESKTOP-AUDIT.md.
+ISO_PAIRS = {
+    'iso29': ('750115395922e3db361ecb1a6e2c2d76cc06b3f8c7786ed523995564dcc96782',
+              'a8f33f4d2ea602bb5553e40c1d27a35d7c88710849870dd15aedd9cdabe50386'),
+    'netiso246': ('2877fc4bbd8e86b29201d8948766c18a95f2387b7d52f27e706edd51cd1d8f3f',
+                  'b6be7d65fd335298c83d2b5c0d2b6c78f9f49057e1451664d2749e7d003e8927'),
+}
+
+
+def check_iso_receipt(key, selection, row, visible, receipt, seed, cold, state):
+    network = key == 'netiso246'
+    pins = (row['manifest'], row['receipt'])
+    require(tuple(selection['pins']) == pins == HISTORY[key][0] ==
+            (visible['origins'], visible['receipt']) and
+            selection['snapshot'] == row['snapshot'] == visible['snapshot'] and
+            visible['desktop_personal'] is True and visible['desktop_network'] is network,
+            'companion selection mismatch ' + key)
+    kit = receipt['kit']
+    packed = (json.dumps(kit, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    require(digest(packed) == receipt['pin'] == row['kit'] == state['kit'] and
+            ('private_peer' in kit) == network, 'kit mismatch ' + key)
+    installer, system = ISO_PAIRS[key]
+    folder = 'combined-kit' if network else 'serial-kit'
+    base = f'userland/build/{key}/{folder}'
+    require(seed['role'] == 'package-seed' and cold['role'] == 'visible' and
+            seed['files']['native-c.bin'] == kit['inputs']['seed'] and
+            cold['files']['native-c.bin'] == kit['inputs']['system'] and
+            seed['files']['install/aether.iso'] == installer ==
+            receipt['files'][base + '/seed/install/aether.iso'] and
+            cold['files']['install/aether.iso'] == system ==
+            receipt['files'][base + '/cold/install/aether.iso'], 'ISO input mismatch ' + key)
+    boot = {name: cold['files'][name] for name in ('code.fd', 'vars-seed.fd', 'install/aether.iso')}
+    if network:
+        boot['private_peer'] = kit['private_peer']
+    require(state['boot'] == receipt['boot'] == boot and state['disk'] == row['export']
+            and state['generation'] == len(row['boots']), 'final boot mismatch ' + key)
+
+
+def verify_iso_receipts(root, report_sha256, history_root):
+    """Compare saved notices with both retained kit summaries, without opening images."""
+    report = verify_companion(root, report_sha256)
+    ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
+    for key, profile in [('iso29', 'offline'), ('netiso246', 'network')]:
+        def read(name):
+            return json.loads(regular(history_root / key / name))
+
+        check_iso_receipt(key, report[profile], ledger['boots'][key], read('engine.log')['visible'],
+                          read('receipt.json'), read('seed-inputs.json'), read('cold-inputs.json'),
+                          read('state.json'))
 
 
 def audit(args):
