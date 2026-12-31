@@ -914,6 +914,16 @@
       "gaps": "No hotplug, host device discovery, target selection, installation or general disk parser."
     },
     {
+      "id": "AT-NATIVE-INSTALLER-SATA-GPT-HOST",
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "owner": "kernel and installer launcher",
+      "budget_seconds": 180,
+      "command": "zig test kernel/arch/x86_64/ahci_probe.zig and PYTHONPATH=tests python3 -B -m unittest test_installer_usb",
+      "invariants": "Host-only simulated AHCI. Fixed metadata addresses, one sector per transfer, stopped engines before reuse. No guest or disk grant.",
+      "oracle": "Verify both GPT copies and protective MBR across 67 sectors. Reject any mismatch, missed DMA, short transfer, timeout or failed stop.",
+      "gaps": "No guest SATA GPT path, general parser, installation or hardware qualification."
+    },
+    {
       "id": "AT-NATIVE-INSTALLER-SECTOR",
       "reference": "docs/NATIVE-INSTALLER.md",
       "owner": "kernel and installer launcher",

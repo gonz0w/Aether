@@ -319,6 +319,32 @@ halt, reclaim, stop and full unchanged-media checks. Stop on any failure
 and reconcile both files. No hardware, general disk access or installation
 is qualified.
 
+## Check SATA partition metadata on the host
+
+Run from the repository root. These tests start no guest.
+
+```sh
+zig test kernel/arch/x86_64/ahci_probe.zig
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+```
+
+The simulated AHCI controller returns the existing [512 MiB GPT layout](NATIVE-STORAGE-GPT.md).
+The private inspection routine requires the expected identity, both capacity
+fields and DMA support. It uses the same one-sector transfer path as the SATA
+probe and checks the stopped engines before reusing the page. It compares
+LBAs 1048543–1048575, 2–33, 1 and 0, in that order. No address comes from
+disk contents. A missing transfer into an empty array sector must fail,
+so the test starts each metadata receive buffer with nonzero bytes.
+
+The trusted reference in `kernel/arch/x86_64/sata_gpt.hex` stores the five
+nonempty sectors in `storage_gpt.WRITE_LBAS` order, one hex line per sector,
+with trailing zero bytes omitted. The Python test reconstructs them with
+the fixed test GUIDs and checks the encoder, both header and full array CRCs,
+and EFI and ZFS extents. The Zig test checks those bytes and all 62 zero
+sectors and injects corruption at each location. Partition interpretation
+stays outside the kernel. The boot profiles do not call this inspection.
+Guest execution, installation and physical controller support remain unverified.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)
