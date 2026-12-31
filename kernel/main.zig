@@ -64,15 +64,18 @@ export fn _start() callconv(.c) noreturn {
         const offset = (direct.response orelse @panic("missing HHDM")).offset;
         const image = executable.response orelse @panic("missing executable address");
         const identify = @import("build_options").native_ata_identify;
-        const ports = @import("arch/x86_64/storage_inventory.zig").sataLinks(identify, entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
+        const sector = @import("build_options").native_ata_sector;
+        const ports = @import("arch/x86_64/storage_inventory.zig").sataLinks(identify, sector, entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
         if (ports) |masks| {
             log("AHCI 00:1f.2 active-ports=0x{x:0>2}\n", .{masks.active});
             log("AHCI 00:1f.2 ata-signatures=0x{x:0>2}\n", .{masks.ata});
             if (identify) {
                 const disk = masks.identity orelse @panic("missing ATA identity");
                 log("AHCI port=2 serial={s} sectors={d} logical=512 stopped=1\n", .{ disk.serial, disk.sectors });
+                if (sector) serial.write("AHCI port=2 lba=2048 bytes=512 match=1 stopped=1\n");
             }
         } else {
+            if (sector) @panic("ATA sector verification failed");
             if (identify) @panic("ATA identification unavailable");
             serial.write("AHCI 00:1f.2 unavailable\n");
         }

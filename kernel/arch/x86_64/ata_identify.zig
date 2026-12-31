@@ -9,11 +9,22 @@ const fis = 1024;
 const table = 1280;
 const data = 2048;
 
-fn prepare(page: *Page, base: u32) void {
+const Command = enum { identify, read_sector };
+const lba = 2048;
+
+fn prepare(page: *Page, base: u32, comptime command: Command) void {
     page.* = @splat(0);
     page[0] = (1 << 16) | 5; // One PRD, device to host, five DWORD FIS.
     page[2] = base + table;
-    page[table / 4] = 0x00ec8027; // Register H2D, command, IDENTIFY DEVICE.
+    // Register H2D FIS. Only these two fixed device-to-host transfers exist.
+    switch (command) {
+        .identify => page[table / 4] = 0x00ec8027,
+        .read_sector => {
+            page[table / 4] = 0x00258027; // READ DMA EXT
+            page[table / 4 + 1] = 0x40000000 | lba;
+            page[table / 4 + 3] = 1;
+        },
+    }
     page[(table + 128) / 4] = base + data;
     page[(table + 128) / 4 + 3] = 511;
 }
@@ -54,11 +65,11 @@ fn idle(regs: anytype) bool {
     return regs.load(ci) == 0 and regs.load(0x234) == 0 and regs.load(tfd) & 0xa9 == 0;
 }
 
-fn issue(regs: anytype, page: *Page, base: u32, limit: usize) ?Identity {
+fn transfer(regs: anytype, page: *Page, base: u32, limit: usize, comptime command: Command) ?*[512]u8 {
     if (regs.load(4) & 0x80000001 != 0x80000000 or !idle(regs)) return null;
     regs.store(0x214, 0); // Poll with port interrupts masked.
     if (!stop(regs, limit) or !idle(regs)) return null;
-    prepare(page, base);
+    prepare(page, base, command);
     regs.barrier();
     regs.store(0x200, base);
     regs.store(0x204, 0);
@@ -84,13 +95,26 @@ fn issue(regs: anytype, page: *Page, base: u32, limit: usize) ?Identity {
         regs.load(status) & 0xfd800000 != 0 or regs.load(serr) != 0) return null;
     regs.barrier();
     if (page[1] != 512) return null;
-    return decode(@ptrCast(&page[data / 4]));
+    return @ptrCast(&page[data / 4]);
 }
 
-pub fn run(regs: anytype, physical: u64, virtual: u64) ?Identity {
+fn issue(regs: anytype, page: *Page, base: u32, limit: usize, comptime read_sector: bool) ?Identity {
+    const response = transfer(regs, page, base, limit, .identify) orelse return null;
+    const words: *const [256]u16 = @ptrCast(@alignCast(response));
+    const disk = decode(words) orelse return null;
+    if (read_sector) {
+        if (words[49] & 0x100 == 0 or lba >= disk.sectors) return null;
+        // The identity is copied out. Both engines stopped before page reuse.
+        const sector = transfer(regs, page, base, limit, .read_sector) orelse return null;
+        for (sector, 0..) |byte, i| if (byte != 1 + i % 251) return null;
+    }
+    return disk;
+}
+
+pub fn run(regs: anytype, physical: u64, virtual: u64, comptime read_sector: bool) ?Identity {
     const base = physical + (@intFromPtr(&reserved) - virtual);
     if (base == 0 or base > 0xfffff000 or base & 4095 != 0) return null;
-    return issue(regs, &reserved, @intCast(base), 100000);
+    return issue(regs, &reserved, @intCast(base), 100000, read_sector);
 }
 
 fn fixture() [256]u16 {
@@ -137,6 +161,12 @@ const Fake = struct {
         link_error,
         running,
         fis_running,
+        bad_identity,
+        no_dma,
+        corrupt,
+        short_read,
+        read_timeout,
+        read_running,
     } = .none,
 
     fn barrier(_: *@This()) void {}
@@ -148,7 +178,8 @@ const Fake = struct {
             0x228 => 0x113,
             0x234 => @intFromBool(self.fault == .queued),
             cmd => self.control,
-            ci => @intFromBool(self.fault == .pending or (self.fault == .stuck and self.issued != 0)),
+            ci => @intFromBool(self.fault == .pending or (self.fault == .stuck and self.issued != 0) or
+                (self.fault == .read_timeout and self.issued == 2)),
             tfd => if (self.fault == .busy) 0x80 else @intFromBool(self.fault == .task_error and self.issued != 0),
             status => if (self.fault == .host_error and self.issued != 0) 1 << 29 else 0,
             serr => @intFromBool(self.fault == .link_error and self.issued != 0),
@@ -163,6 +194,7 @@ const Fake = struct {
             0x208 => std.debug.assert(value == 0x100400 and self.control == 0),
             0x204, 0x20c, 0x214, serr, status => std.debug.assert(value == 0),
             cmd => {
+                if (self.fault == .read_running and self.issued == 2) return;
                 if (self.fault == .running and self.issued != 0) return;
                 if (self.fault == .fis_running and self.issued != 0 and value & 0x10 == 0) return;
                 self.control = value & 0x11;
@@ -174,7 +206,21 @@ const Fake = struct {
                 self.issued += 1;
                 self.page[1] = if (self.fault == .short) 510 else 512;
                 const response: *[256]u16 = @ptrCast(&self.page[data / 4]);
-                response.* = fixture();
+                if (self.issued == 1) {
+                    std.debug.assert(self.page[320] == 0xec8027);
+                    response.* = fixture();
+                    if (self.fault == .bad_identity) response[10] = 0;
+                    if (self.fault == .no_dma) response[49] = 0x200;
+                } else {
+                    std.debug.assert(self.issued == 2 and self.page[320] == 0x258027);
+                    const bytes = std.mem.asBytes(response);
+                    for (bytes, 0..) |*byte, i| {
+                        std.debug.assert(byte.* == 0);
+                        byte.* = @intCast(1 + i % 251);
+                    }
+                    if (self.fault == .corrupt) bytes[511] ^= 1;
+                    if (self.fault == .short_read) self.page[1] = 511;
+                }
             },
             else => unreachable,
         }
@@ -184,7 +230,7 @@ const Fake = struct {
 test "one non-write slot uses a single in-page PRD and stops before returning identity" {
     var page: Page = undefined;
     var regs = Fake{ .page = &page };
-    const disk = issue(&regs, &page, 0x100000, 3).?;
+    const disk = issue(&regs, &page, 0x100000, 3, false).?;
     try std.testing.expectEqualStrings("AETHER664", &disk.serial);
     try std.testing.expectEqual(131072, disk.sectors);
     try std.testing.expectEqual(1, regs.issued);
@@ -207,17 +253,40 @@ test "no replay or result on busy, timeout, partial transfer, device error or fa
     var page: Page = undefined;
     inline for (.{ .busy, .queued, .pending, .reset }) |fault| {
         var blocked = Fake{ .page = &page, .fault = fault };
-        try std.testing.expect(issue(&blocked, &page, 0x100000, 3) == null);
+        try std.testing.expect(issue(&blocked, &page, 0x100000, 3, false) == null);
         try std.testing.expectEqual(0, blocked.writes);
     }
     var regs = Fake{ .page = &page, .fault = .changed };
-    try std.testing.expect(issue(&regs, &page, 0x100000, 3) == null);
+    try std.testing.expect(issue(&regs, &page, 0x100000, 3, false) == null);
     try std.testing.expectEqual(0, regs.issued);
     try std.testing.expectEqual(0, regs.control);
     inline for (.{ .stuck, .short, .task_error, .host_error, .link_error, .running, .fis_running }) |fault| {
         regs = .{ .page = &page, .fault = fault };
-        try std.testing.expect(issue(&regs, &page, 0x100000, 3) == null);
+        try std.testing.expect(issue(&regs, &page, 0x100000, 3, false) == null);
         try std.testing.expectEqual(1, regs.issued);
         if (fault != .running and fault != .fis_running) try std.testing.expectEqual(0, regs.control);
+    }
+}
+
+test "only a completed DMA-capable identity admits one fixed sector read" {
+    var page: Page = undefined;
+    var regs = Fake{ .page = &page };
+    const disk = issue(&regs, &page, 0x100000, 3, true).?;
+    try std.testing.expectEqualStrings("AETHER664", &disk.serial);
+    try std.testing.expectEqual(2, regs.issued);
+    try std.testing.expectEqual(0, regs.control);
+    try std.testing.expectEqual(0x10005, page[0]);
+    try std.testing.expectEqualSlices(u32, &.{ 0x258027, 0x40000800, 0, 1, 0 }, page[320..325]);
+    try std.testing.expectEqualSlices(u32, &.{ 0x100800, 0, 0, 511 }, page[352..356]);
+    inline for (.{ .bad_identity, .no_dma, .short, .running, .task_error }) |fault| {
+        regs = .{ .page = &page, .fault = fault };
+        try std.testing.expect(issue(&regs, &page, 0x100000, 3, true) == null);
+        try std.testing.expectEqual(1, regs.issued);
+    }
+    inline for (.{ .corrupt, .short_read, .read_timeout, .read_running }) |fault| {
+        regs = .{ .page = &page, .fault = fault };
+        try std.testing.expect(issue(&regs, &page, 0x100000, 3, true) == null);
+        try std.testing.expectEqual(2, regs.issued);
+        if (fault != .read_running) try std.testing.expectEqual(0, regs.control);
     }
 }

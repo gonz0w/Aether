@@ -82,7 +82,7 @@ def check():
             run(tests)
 
 
-def prepare(out=OUT, *, inventory=False, claim=False, gpt=False, controllers=False, sata=False, identify=False):
+def prepare(out=OUT, *, inventory=False, claim=False, gpt=False, controllers=False, sata=False, identify=False, sector=False):
     image = out / 'image'
     verify()
     out.mkdir(mode=0o700, parents=True)
@@ -116,6 +116,7 @@ def prepare(out=OUT, *, inventory=False, claim=False, gpt=False, controllers=Fal
         *(['-Dnative-storage-controllers=true'] if controllers or sata else []),
         *(['-Dnative-sata-link=true'] if sata else []),
         *(['-Dnative-ata-identify=true'] if identify else []),
+        *(['-Dnative-ata-sector=true'] if sector else []),
         *(['-Dnative-storage-inventory=true'] if inventory else []),
         *(['-Dnative-storage-claim=true'] if claim else []),
         *(['-Dnative-storage-gpt=true'] if gpt else []),
@@ -261,35 +262,40 @@ def check_controllers(startup):
         raise RuntimeError('Unexpected PCI storage controller inventory')
 
 
-def sata_review(image, disk):
+def sata_review(image, disk, *, sector):
     import storage_inventory as storage
 
     records = storage.observe([image, disk])
-    zero = hashlib.sha256()
-    for _ in range(64):
-        zero.update(bytes(1024 * 1024))
-    if records[1][1] != 64 << 20 or records[1][4] != zero.hexdigest():
-        raise ValueError('Expected a disposable blank 64 MiB SATA disk')
+    expected = ('326443b8a23a561d868e719983d1d06cf68574d17c3ffd86467ffccd65a5bce2' if sector else
+                '3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351')
+    if records[1][1] != 64 << 20 or records[1][4] != expected:
+        raise ValueError('Wrong 64 MiB SATA fixture for this profile')
     return (json.dumps(records) + '\n').encode()
 
 
-def prepare_sata(out=OUT):
+def prepare_sata(out=OUT, *, sector=False):
     import storage_claim as claim
     import storage_inventory as storage
 
     with open(out / 'image/aether.iso', 'rb', opener=storage.open_direct) as image, \
             open(out / 'sata.raw', 'x+b', opener=storage.open_direct) as disk:
         disk.truncate(64 << 20)
+        if sector:
+            pattern = bytes(1 + i % 251 for i in range(512))
+            if os.pwrite(disk.fileno(), pattern, 2048 * 512) != 512:
+                raise OSError('Short SATA fixture write')
         os.fsync(disk.fileno())
-        review = sata_review(image, disk)
+        review = sata_review(image, disk, sector=sector)
     claim.write_new(out / 'sata-review.json', review)
     print('SATA review SHA-256', hashlib.sha256(review).hexdigest())
 
 
-def boot_usb(expected, out=OUT, *, controllers=False, sata=None, identify=False):
+def boot_usb(expected, out=OUT, *, controllers=False, sata=None, identify=False, sector=False):
     """Boot the reviewed hybrid image as the only removable disk."""
     import storage_inventory as storage
 
+    if sector and not identify:
+        raise ValueError('Sector read requires ATA IDENTIFY')
     if identify and sata is None:
         raise ValueError('ATA IDENTIFY requires reviewed SATA media')
     iso = out / 'image/aether.iso'
@@ -315,7 +321,7 @@ def boot_usb(expected, out=OUT, *, controllers=False, sata=None, identify=False)
             storage.identity(path.lstat())
             disk = stack.enter_context(open(path, 'r+b', opener=storage.open_direct))
             claim.lock_target(disk)
-            review = sata_review(image, disk)
+            review = sata_review(image, disk, sector=sector)
             if (hashlib.sha256(review).hexdigest() != sata
                     or claim.read_fixed(out / 'sata-review.json', len(review)) != review):
                 raise ValueError('SATA media differs from review')
@@ -329,7 +335,9 @@ def boot_usb(expected, out=OUT, *, controllers=False, sata=None, identify=False)
                           '-add-fd', f'fd={probe.fileno()},set=2',
                           '-drive', 'if=none,id=probe,format=raw,file=/dev/fdset/2',
                           '-device', 'ide-hd,bus=ide.2,drive=probe,serial=AETHER664'])
-        if identify:
+        if sector:
+            media.extend(['-fw_cfg', 'name=opt/org.aether/ata-sector,string=READ2048'])
+        elif identify:
             media.extend(['-fw_cfg', 'name=opt/org.aether/ata-identify,string=Q35PORT2'])
         completed = False
         with (out / 'usb.json').open('x') as receipt:
@@ -347,7 +355,11 @@ def boot_usb(expected, out=OUT, *, controllers=False, sata=None, identify=False)
                                 b'AHCI 00:1f.2 ata-signatures=0x04']
                     if identify:
                         required.append(b'AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=1')
+                    if sector:
+                        required.append(b'AHCI port=2 lba=2048 bytes=512 match=1 stopped=1')
                     if rows != required:
+                        if sector:
+                            raise RuntimeError('Expected exact SATA identity and verified sector read')
                         raise RuntimeError('Expected only SATA port 2 active with an ATA signature')
                 completed = True
             finally:
@@ -415,7 +427,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
 
 
 USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256 | usb SHA256\n'
-         '       python3 -B scripts/native_installer.py sata|identify prepare | boot ISO_SHA256 REVIEW_SHA256\n'
+         '       python3 -B scripts/native_installer.py sata|identify|sector prepare | boot ISO_SHA256 REVIEW_SHA256\n'
          '       python3 -B scripts/native_installer.py controllers prepare | boot SHA256\n'
          '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
          '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256\n'
@@ -431,6 +443,7 @@ def main(args):
               'usb boots the same reviewed image as read-only removable media without a target disk.',
               'sata checks link status on one disposable Q35 disk without an installer disk grant.',
               'identify requests one ATA IDENTIFY transfer on that disposable disk.',
+              'sector verifies one known 512-byte sector after identification on seeded disposable media.',
               'controllers checks PCI storage identities on USB boot without attaching a target.',
               'Partition inspect reads GPT, compares the ZFS record and closes without a write claim.',
               'GPT boot writes five approved sectors. See docs/NATIVE-STORAGE-GPT.md.',
@@ -438,12 +451,12 @@ def main(args):
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
     elif args == ['--version']:
         print('aether-installer-experiment 1')
-    elif args in (['sata', 'prepare'], ['identify', 'prepare']):
-        prepare(sata=True, identify=args[0] == 'identify')
-        prepare_sata()
-    elif (len(args) == 4 and args[:2] in (['sata', 'boot'], ['identify', 'boot'])
+    elif len(args) == 2 and args[0] in ('sata', 'identify', 'sector') and args[1] == 'prepare':
+        prepare(sata=True, identify=args[0] != 'sata', sector=args[0] == 'sector')
+        prepare_sata(sector=args[0] == 'sector')
+    elif (len(args) == 4 and args[0] in ('sata', 'identify', 'sector') and args[1] == 'boot'
           and all(re.fullmatch('[0-9a-f]{64}', pin) for pin in args[2:])):
-        boot_usb(args[2], sata=args[3], identify=args[0] == 'identify')
+        boot_usb(args[2], sata=args[3], identify=args[0] != 'sata', sector=args[0] == 'sector')
     elif args == ['controllers', 'prepare']:
         prepare(controllers=True)
     elif (len(args) == 3 and args[:2] == ['controllers', 'boot']

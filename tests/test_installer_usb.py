@@ -104,8 +104,8 @@ class RemovableBoot(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 installer.check_controllers(invalid)
 
-    def sata(self, port=b'04', change=False, identity=None, signatures=b'AHCI 00:1f.2 ata-signatures=0x04\n'):
-        installer.prepare_sata(self.root)
+    def sata(self, port=b'04', change=False, identity=None, sector=False, signatures=b'AHCI 00:1f.2 ata-signatures=0x04\n'):
+        installer.prepare_sata(self.root, sector=sector)
         pin = installer.digest(self.root / 'sata-review.json')
 
         def run(expected, live, *, out, iso, media, fds, usb):
@@ -117,7 +117,10 @@ class RemovableBoot(unittest.TestCase):
                              [f'fd={stick},set=1', f'fd={disk},set=2', f'fd={probe},set=2'])
             self.assertIn('if=none,id=probe,format=raw,file=/dev/fdset/2', media)
             self.assertEqual('-fw_cfg' in media, identity is not None)
-            if identity is not None:
+            if sector:
+                self.assertEqual(media[-2:], ['-fw_cfg', 'name=opt/org.aether/ata-sector,string=READ2048'])
+                self.assertEqual(os.pread(disk, 514, 1048575), bytes(1) + (bytes(range(1, 252)) * 3)[:512] + bytes(1))
+            elif identity is not None:
                 self.assertEqual(media[-2:], ['-fw_cfg', 'name=opt/org.aether/ata-identify,string=Q35PORT2'])
             self.assertIn('-nodefaults', media)
             self.assertIn('ide-hd,bus=ide.2,drive=probe,serial=AETHER664', media)
@@ -132,7 +135,35 @@ class RemovableBoot(unittest.TestCase):
                 b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
                 + installer.BOUNDARY)
         with patch.object(installer, 'boot', side_effect=run):
-            installer.boot_usb(self.pin, self.root, sata=pin, identify=identity is not None)
+            installer.boot_usb(self.pin, self.root, sata=pin, identify=identity is not None, sector=sector)
+
+    def test_sector_after_identify(self):
+        self.sata(sector=True, identity=b'AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=1\n'
+                                        b'AHCI port=2 lba=2048 bytes=512 match=1 stopped=1\n')
+        self.assertTrue(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sector_rejects_wrong_lba(self):
+        with self.assertRaisesRegex(RuntimeError, 'verified sector'):
+            self.sata(sector=True, identity=b'AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=1\n'
+                                            b'AHCI port=2 lba=2049 bytes=512 match=1 stopped=1\n')
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sector_rejects_blank_media_and_missing_identify(self):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+        with patch.object(installer, 'boot') as run:
+            for identify in (False, True):
+                with self.assertRaises(ValueError):
+                    installer.boot_usb(self.pin, self.root, sata=pin, identify=identify, sector=True)
+            run.assert_not_called()
+
+    def test_seeded_media_rejected_by_identify_only(self):
+        installer.prepare_sata(self.root, sector=True)
+        pin = installer.digest(self.root / 'sata-review.json')
+        with patch.object(installer, 'boot') as run:
+            with self.assertRaisesRegex(ValueError, 'fixture'):
+                installer.boot_usb(self.pin, self.root, sata=pin, identify=True)
+            run.assert_not_called()
 
     def test_identify_requires_reviewed_media(self):
         with self.assertRaisesRegex(ValueError, 'reviewed SATA'):

@@ -914,6 +914,16 @@
       "gaps": "No hotplug, host device discovery, target selection, installation or general disk parser."
     },
     {
+      "id": "AT-NATIVE-INSTALLER-SECTOR",
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "owner": "kernel and installer launcher",
+      "budget_seconds": 180,
+      "command": "Run the SATA host checks, then python3 -B scripts/native_installer.py sector prepare. After approval and review run sector boot ISO_SHA256 REVIEW_SHA256 once.",
+      "invariants": "Single BSP, distinct Q35 marker, verified IDENTIFY and quiescence before one LBA 2048 read, no write commands or client grant.",
+      "oracle": "Exact identity, 512 matching bytes at LBA 2048, stopped engines, unchanged seeded media, cancellation, reclaim and exit.",
+      "gaps": "No arbitrary LBAs, write access, physical DMA isolation or installation."
+    },
+    {
       "id": "AT-NATIVE-INSTALLER-IDENTIFY",
       "reference": "docs/NATIVE-INSTALLER.md",
       "owner": "kernel and installer launcher",

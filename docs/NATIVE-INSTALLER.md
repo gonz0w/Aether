@@ -275,6 +275,50 @@ stays reserved until VM exit even on success. This relies on the emulated
 controller honoring its descriptors. It provides no IOMMU guarantee, disk
 grant, general drive selection, hotplug or recovery.
 
+## Verify one SATA sector
+
+Use only a fresh disposable Q35 disk. This separate experiment adds
+`-Dnative-ata-sector=true` to the [IDENTIFY profile](#read-the-disposable-ata-identity).
+The ordinary IDENTIFY build still issues no sector command.
+
+```sh
+zig test kernel/arch/x86_64/ahci_probe.zig
+zig test kernel/arch/x86_64/storage_inventory.zig
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+python3 -B scripts/native_installer.py sector prepare
+```
+
+Preparation writes a pattern to the new host file at LBA 2048 (1 MiB).
+Byte `i` of the 512-byte sector is `1 + (i % 251)` for zero-based `i`.
+All other bytes are zero. Review the USB and EFI payloads and both
+identities as in the [SATA procedure](#check-for-an-active-sata-link).
+For this profile the 64 MiB disk SHA-256 must be
+`326443b8a23a561d868e719983d1d06cf68574d17c3ffd86467ffccd65a5bce2`.
+The launcher rejects blank media and the older profiles reject seeded media.
+Use the reviewed ISO and JSON digests. After separate approval run once.
+
+```sh
+python3 -B scripts/native_installer.py sector boot "$ISO_SHA256" "$REVIEW_SHA256"
+```
+
+Require all IDENTIFY results followed by this additional row.
+
+```text
+AHCI port=2 lba=2048 bytes=512 match=1 stopped=1
+```
+
+The launcher supplies `opt/org.aether/ata-sector` with value `READ2048`.
+After the exact identity, DMA support, capacity and stopped engines
+are verified, the kernel clears the retained page and prepares a fresh
+single-slot READ DMA EXT (0x25) for that one sector. The same polling,
+transfer length, error and shutdown checks apply to each command. Require
+every byte to match before continuing. Failure halts without replay and
+the page remains reserved until VM exit. No disk grant or guest write
+command exists in this profile. Keep the usual blocked inventory, cancel,
+halt, reclaim, stop and full unchanged-media checks. Stop on any failure
+and reconcile both files. No hardware, general disk access or installation
+is qualified.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)
