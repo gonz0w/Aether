@@ -446,6 +446,49 @@ work directory and any temporary X11 link after review. Preserve its target.
 This check reused the SDK and X11 libraries. It excludes Xvfb, the window
 manager, its module and FvwmCommand. No guest ran.
 
+### Rebuild the installed FvwmCommand client
+
+Use the #574 checkout and absolute `BASE` from the supervisor rebuild.
+Set `DESKTOP` to a local [Desktop repository](https://github.com/gonz0w/aether-desktop)
+containing commit `1713b24d9823d2b412b92d6dcb8b96f3977ed19c`. Set
+`GO_ARCHIVE` to the pinned `go1.27.2.darwin-arm64.tar.gz` described in the
+[Go recipe](../userland/experiments/go-runtime/README.md#installed-fvwmcommand-for-the-visible-session).
+Use Zig 0.16.0 and a fresh output directory. The recipe checks the module
+tree and archive, applies the read-only patch and runs host controls before
+building the freestanding client.
+
+```sh
+set -eu
+work="$PWD/userland/build/command-29"
+mkdir -m 700 "$work"
+tool=userland/experiments/go-runtime/fvwmcommand/check.py
+for run in a b; do
+  timeout 300 python3 -Bu "$tool" "$DESKTOP" "$GO_ARCHIVE" --output "$work/$run/FvwmCommand"
+  cmp "$work/$run/FvwmCommand" "$BASE/visible-bundle/installed/FvwmCommand"
+done
+```
+
+Return to the current audit checkout with `work` still set.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_command_rebuild(*map(a.Path, sys.argv[1:])))' \
+  "$BASE" "$work"
+```
+
+Both 45,555-byte clients matched the original package, audit ledger and
+Slate plan. The Zig loader test admitted each image at 58 pages including
+startup, entry `0x201a60`. It rejected the raw image and the displaced TLS
+template. All six installed host cases passed in each run.
+
+A direct comparison of the JSON receipts failed because the compiler paths
+and trim arguments contained different temporary directories. The audit
+pins the complete report after replacing only the Go executable, trim
+mapping and two Zig source arguments with checkout-relative or scratch-relative
+forms. This retains all 14 command results, source hashes, loader output
+and profile selection. Remove both output directories and their parent after
+review. No guest ran. Xvfb, FVWM and FvwmMFL remain separate rebuilds.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
