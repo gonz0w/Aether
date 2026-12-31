@@ -920,7 +920,7 @@
       "budget_seconds": 180,
       "command": "zig test kernel/arch/x86_64/ahci_probe.zig and controller checks, then python3 -B scripts/native_installer.py sata prepare. After approval and review run sata boot ISO_SHA256 REVIEW_SHA256 once.",
       "invariants": "Single BSP, transient read-only AHCI window, no device commands, one disposable 64 MiB SATA file and read-only USB.",
-      "oracle": "Stable active port 2 only, no inventory grant, unchanged media, cancellation, reclaim and stop.",
+      "oracle": "Stable active link and ATA signature on port 2 only, no inventory grant, unchanged media, cancellation, reclaim and stop.",
       "gaps": "No disk identification, sector access, hotplug or physical hardware."
     },
     {

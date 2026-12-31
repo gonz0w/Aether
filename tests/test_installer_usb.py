@@ -104,7 +104,7 @@ class RemovableBoot(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 installer.check_controllers(invalid)
 
-    def sata(self, port=b'04', change=False):
+    def sata(self, port=b'04', change=False, signatures=b'AHCI 00:1f.2 ata-signatures=0x04\n'):
         installer.prepare_sata(self.root)
         pin = installer.digest(self.root / 'sata-review.json')
 
@@ -125,7 +125,7 @@ class RemovableBoot(unittest.TestCase):
                 b'STORAGE PCI 00:1f.2 ahci 8086:2922\n'
                 b'STORAGE PCI 01:00.0 nvme 1b36:0010\n'
                 b'STORAGE controllers=2 truncated=false\n'
-                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n'
+                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n' + signatures +
                 b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
                 + installer.BOUNDARY)
         with patch.object(installer, 'boot', side_effect=run):
@@ -136,6 +136,11 @@ class RemovableBoot(unittest.TestCase):
         receipt = json.loads((self.root / 'usb.json').read_bytes())
         self.assertTrue(receipt['passed'])
         self.assertEqual(receipt['sata_before'], receipt['sata_after'])
+
+    def test_sata_requires_exact_ata_signature(self):
+        with self.assertRaisesRegex(RuntimeError, 'ATA signature'):
+            self.sata(signatures=b'AHCI 00:1f.2 ata-signatures=0x00\n')
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
 
     def test_sata_rejects_extra_link(self):
         with self.assertRaisesRegex(RuntimeError, 'port 2'):

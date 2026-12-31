@@ -20,11 +20,18 @@ test "stable link mask excludes empty ports and refuses uncertain states" {
     const Fake = struct {
         pi: u32 = 0x3f,
         status: u32 = 0x113,
+        signature: u32 = 0x00000101,
+        signature_reads: usize = 0,
+        change_signature: bool = false,
         changed: bool = false,
         reads: usize = 0,
 
         fn load(self: *@This(), offset: usize) u32 {
             if (offset == 0xc) return self.pi;
+            if (offset == 0x224) {
+                self.signature_reads += 1;
+                return if (self.change_signature and self.signature_reads > 1) 0 else self.signature;
+            }
             std.debug.assert(offset >= 0x128 and offset <= 0x3a8 and (offset - 0x128) % 128 == 0);
             if (offset != 0x228) return 0;
             self.reads += 1;
@@ -32,17 +39,26 @@ test "stable link mask excludes empty ports and refuses uncertain states" {
         }
     };
     var device: Fake = .{};
-    try std.testing.expectEqual(@as(?u8, 4), links(&device));
+    try std.testing.expectEqualDeep(Ports{ .active = 4, .ata = 4 }, links(&device).?);
+    try std.testing.expectEqual(2, device.signature_reads);
+    // Packet device, port multiplier, enclosure bridge and unknown signatures.
+    for ([_]u32{ 0xeb140101, 0x96690101, 0xc33c0101, 0, 0xffffffff, 0x10101 }) |sig| {
+        device = .{ .signature = sig };
+        try std.testing.expectEqualDeep(Ports{ .active = 4, .ata = 0 }, links(&device).?);
+    }
+    device = .{ .change_signature = true };
+    try std.testing.expect(links(&device) == null);
     device = .{ .status = 0 };
-    try std.testing.expectEqual(@as(?u8, 0), links(&device));
+    try std.testing.expectEqualDeep(Ports{}, links(&device).?);
+    try std.testing.expectEqual(0, device.signature_reads);
     for ([_]u32{ 1, 3, 0x103, 0x213, 0xffffffff }) |bad| {
         device = .{ .status = bad };
-        try std.testing.expectEqual(@as(?u8, null), links(&device));
+        try std.testing.expectEqual(@as(?Ports, null), links(&device));
     }
     device = .{ .changed = true };
-    try std.testing.expectEqual(@as(?u8, null), links(&device));
+    try std.testing.expectEqual(@as(?Ports, null), links(&device));
     device = .{ .pi = 0xffffffff };
-    try std.testing.expectEqual(@as(?u8, null), links(&device));
+    try std.testing.expectEqual(@as(?Ports, null), links(&device));
     try std.testing.expectEqual(0, device.reads);
 }
 
@@ -57,20 +73,45 @@ fn validWindow(bar: u32, entries: anytype) bool {
     return true;
 }
 
-fn links(device: anytype) ?u8 {
-    // Q35 ICH9 implements exactly six ports. Sample only PI and PxSSTS.
+test "mixed ports keep packet links separate from ATA signatures" {
+    const Fake = struct {
+        fn load(_: @This(), offset: usize) u32 {
+            return switch (offset) {
+                0x0c => 0x3f,
+                0x128, 0x3a8 => 0x133,
+                0x124 => 0xeb140101,
+                0x3a4 => 0x00000101,
+                0x1a8, 0x228, 0x2a8, 0x328 => 0,
+                else => unreachable,
+            };
+        }
+    };
+    try std.testing.expectEqualDeep(Ports{ .active = 0x21, .ata = 0x20 }, links(Fake{}).?);
+}
+
+pub const Ports = struct { active: u8 = 0, ata: u8 = 0 };
+
+fn links(device: anytype) ?Ports {
+    // Q35 ICH9 implements exactly six ports.
     if (device.load(0x0c) != 0x3f) return null;
-    var mask: u8 = 0;
+    var ports: Ports = .{};
     for (0..6) |port| {
         const offset = 0x128 + port * 0x80;
         const status = device.load(offset);
-        if (device.load(offset) != status) return null;
-        if (status == 0) continue;
+        if (status == 0) {
+            if (device.load(offset) != 0) return null;
+            continue;
+        }
         const speed = (status >> 4) & 15;
         if (status & 0xf0f != 0x103 or speed < 1 or speed > 3) return null;
-        mask |= @as(u8, 1) << @intCast(port);
+        // PxSIG immediately precedes PxSSTS. Bracket both reads with link checks.
+        const signature = device.load(offset - 4);
+        if (device.load(offset - 4) != signature or device.load(offset) != status) return null;
+        const bit = @as(u8, 1) << @intCast(port);
+        ports.active |= bit;
+        if (signature == 0x00000101) ports.ata |= bit;
     }
-    return if (device.load(0x0c) == 0x3f) mask else null;
+    return if (device.load(0x0c) == 0x3f) ports else null;
 }
 
 const Page = [512]u64;
@@ -98,7 +139,7 @@ fn switchRoot(root: u64) void {
 
 // Single BSP before user mappings. Keep the inherited higher half and
 // install one non-global, supervisor-only, read-only UC/NX leaf temporarily.
-pub fn observe(comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?u8 {
+pub fn observe(comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?Ports {
     const bdf = 0xfa;
     if (config(bdf, 0) != 0x29228086 or config(bdf, 8) >> 8 != 0x010601 or
         config(bdf, 4) & 2 == 0) return null;

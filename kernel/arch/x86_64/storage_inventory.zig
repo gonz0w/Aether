@@ -44,7 +44,7 @@ const Controllers = struct {
     truncated: bool = false,
 };
 
-pub fn sataLinks(entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?u8 {
+pub fn sataLinks(entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?@import("ahci_probe.zig").Ports {
     return @import("ahci_probe.zig").observe(config, entries, hhdm, physical, virtual);
 }
 
