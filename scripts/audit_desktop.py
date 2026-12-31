@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Audit two staged personal Slate profiles without booting or modifying them."""
 import argparse
+import io
 import json
 from pathlib import Path
 import re
 import runpy
 import struct
+import subprocess
 
 from desktop_notices import companion, locked_crates, trace_workers
 from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE_SLATE_R1,
@@ -259,6 +261,53 @@ def notice_map(rows):
     require(all(result.values()) and set().union(*result.values()) == set(paths.values()),
             'unmapped notices')
     return result
+
+
+BASELINE_KIT = 'b2edd27cb9b370e478f0a370dbc05a2d680c2798908c0a5bf293a1a2ea1222d6'
+BASELINE_COMMIT = 'ee97b178958ba0fdebbfacf064c4676ab4d83000'
+
+
+def check_source_tree(commit, sources):
+    """Compare the recorded path and byte inventory without a checkout or archive."""
+    git = ['git', '--no-replace-objects', '--no-lazy-fetch']
+    listing = subprocess.check_output([*git, 'ls-tree', '-rz', commit], cwd=ROOT, timeout=30)
+    blobs = {}
+    for entry in listing.split(b'\0')[:-1]:
+        meta, path = entry.split(b'\t', 1)
+        mode, kind, oid = meta.split()
+        require(kind == b'blob' and mode in (b'100644', b'100755'), 'unexpected source type')
+        blobs[path.decode()] = oid
+    require(blobs.keys() == sources.keys(), 'source path inventory mismatch')
+    # The frozen baseline has about 40 MB of source. Read the blobs in one Git call.
+    data = subprocess.check_output([*git, 'cat-file', '--batch'], cwd=ROOT, timeout=30,
+                                   input=b'\n'.join(blobs.values()) + b'\n')
+    stream = io.BytesIO(data)
+    for path, oid in blobs.items():
+        actual, kind, length = stream.readline().split()
+        require(actual == oid and kind == b'blob', 'unexpected source object')
+        raw = stream.read(int(length))
+        require(stream.read(1) == b'\n' and digest(raw) == sources[path], 'source drift ' + path)
+    require(not stream.read(1), 'unexpected trailing Git output')
+
+
+def verify_offline_baseline(root):
+    """Replay the #583 offline kit against the public #589 source, without booting."""
+    kit, _ = PKG['load'](root / 'kit.json', BASELINE_KIT)
+    sources = None
+    for stage, role, payload in [('seed', 'package-seed', 'seed'), ('cold', 'visible', 'system')]:
+        directory = root / stage
+        record, _ = PKG['load'](directory / 'candidate.json', kit[stage])
+        require(record['role'] == role and record['files']['native-c.bin'] == kit['inputs'][payload],
+                'wrong baseline role or payload')
+        for name in ('install/aether.iso', 'install/bin/aether', 'native-c.bin', 'code.fd', 'vars-seed.fd'):
+            require(digest(regular(directory / name)) == record['files'][name],
+                    'baseline artifact drift ' + stage + '/' + name)
+        if stage == 'seed':
+            sources = record['sources']
+        else:
+            require(record['sources'] == sources, 'different baseline source maps')
+    require(digest(regular(root / 'cold/owner.bin')) == kit['inputs']['peer'], 'baseline owner drift')
+    check_source_tree(BASELINE_COMMIT, sources)
 
 
 def verify_companion(root, report_sha256):
