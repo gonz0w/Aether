@@ -65,6 +65,10 @@ pub fn metadataIds() ?[48]u8 {
     return file("opt/org.aether/gpt", 48);
 }
 
+pub fn metadataObservation(bytes: *[2728]u8) bool {
+    return readFile("opt/org.aether/gpt-observation", bytes);
+}
+
 pub fn metadataApproval(bytes: *[2728]u8) bool {
     return readFile("opt/org.aether/claim", bytes);
 }

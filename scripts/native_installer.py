@@ -162,6 +162,8 @@ def gpt_commands(plan, preview, inspection=None):
             f'AEGPT1 partition ZFS guid {guids[32:].hex()} start 526336 sectors 520192\r\n')
     if inspection is not None:
         yield b'i', 'inspect', f'AEGPT1 inspect {binding}valid\r\n{refs}Choice> '
+        yield b'Z', 'compare', ('AEGPT1 Z match ZFS #2 start 526336 sectors 520192 '
+                                 'EFI excluded read-only\r\nChoice> ')
     else:
         blank = f'AEGPT1 inspect {binding}blank\r\n'
         yield b'i', 'inspect', blank + 'Choice> '
@@ -300,7 +302,7 @@ def main(args):
     if args == ['--help']:
         print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
               'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
-              'Partition inspect reads the prepared GPT and closes without a write claim.',
+              'Partition inspect reads GPT, compares the ZFS record and closes without a write claim.',
               'GPT boot writes five approved sectors. See docs/NATIVE-STORAGE-GPT.md.',
               'Claim boot writes one approved sector. See docs/NATIVE-STORAGE-CLAIM.md.',
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')

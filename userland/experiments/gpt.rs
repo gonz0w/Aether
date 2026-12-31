@@ -220,6 +220,24 @@ fn inspect(
     Ok(classify(&raw[48..], expected))
 }
 
+const RECORD_BYTES: usize = 120 + INSPECT_BYTES;
+
+fn creation_matches(
+    inventory: &[u8; storage::BYTES],
+    inspected: &[u8; INSPECT_BYTES],
+    record: &[u8; RECORD_BYTES],
+) -> bool {
+    // Only the generation and the read-only flag differ between the two inventories.
+    &record[..8] == b"AEZFS001"
+        && record[8..16] == inventory[..8]
+        && record[16..24] != [0; 8]
+        && record[16..24] != inventory[8..16]
+        && record[24..113] == inventory[16..105]
+        && record[113] == 8
+        && record[114..120] == inventory[106..]
+        && &record[120..] == inspected
+}
+
 pub fn run(console: &mut impl Console, mut invoke: impl FnMut(u64, u64, u64, u64) -> i64) -> u64 {
     match command(console, &mut invoke) {
         Ok(()) => 0,
@@ -230,11 +248,11 @@ fn command(
     console: &mut impl Console,
     invoke: &mut impl FnMut(u64, u64, u64, u64) -> i64,
 ) -> Result<(), ()> {
-    let mut snapshot = [0; storage::BYTES];
-    for byte in &mut snapshot {
+    let mut inventory = [0; storage::BYTES];
+    for byte in &mut inventory {
         *byte = console.read()?.ok_or(())?;
     }
-    let snapshot = storage::Snapshot::decode(&snapshot).map_err(|_| ())?;
+    let snapshot = storage::Snapshot::decode(&inventory).map_err(|_| ())?;
     let disk = snapshot.row(2);
     let readonly = disk.flags == 9 && disk.partitions == 2;
     if (!readonly && disk.flags != 24)
@@ -248,11 +266,13 @@ fn command(
     let mut expected = [0; PLAN_BYTES];
     let mut reviewed = None;
     let mut spent = false;
+    let mut inspected = false;
     console.write(b"AEGPT1 ready\r\nChoice> ")?;
     loop {
         match console.read()?.ok_or(())? {
             key @ (b'i' | b'p') => {
                 reviewed = None;
+                inspected = false;
                 match inspect(invoke, &mut raw, &mut expected) {
                     Ok(current) => {
                         let word = match current {
@@ -273,10 +293,27 @@ fn command(
                             reviewed = Some(guids);
                         }
                         if current == State::Valid {
+                            inspected = readonly && key == b'i';
                             refs(console, raw[..48].try_into().unwrap())?;
                         }
                     }
                     Err(word) => state(console, b"inspect", word, disk.id, snapshot.generation())?,
+                }
+            }
+            b'Z' if readonly => {
+                let mut record = [0; RECORD_BYTES];
+                if inspected
+                    && invoke(
+                        0x27020,
+                        0xf105,
+                        record.as_mut_ptr() as u64,
+                        RECORD_BYTES as u64,
+                    ) == RECORD_BYTES as i64
+                    && creation_matches(&inventory, &raw, &record)
+                {
+                    console.write(b"AEGPT1 Z match ZFS #2 start 526336 sectors 520192 EFI excluded read-only\r\n")?;
+                } else {
+                    console.write(b"AEGPT1 Z rejected\r\n")?;
                 }
             }
             b'a' => {
@@ -512,6 +549,7 @@ mod tests {
     struct Disk {
         calls: Vec<u64>,
         metadata: [u8; PLAN_BYTES],
+        observation: Option<[u8; RECORD_BYTES]>,
         held: bool,
         deny: bool,
         interrupt: bool,
@@ -521,6 +559,7 @@ mod tests {
             Self {
                 calls: Vec::new(),
                 metadata: [0; PLAN_BYTES],
+                observation: None,
                 held: false,
                 deny: false,
                 interrupt: false,
@@ -529,6 +568,17 @@ mod tests {
         fn invoke(&mut self, op: u64, cap: u64, a: u64, b: u64) -> i64 {
             self.calls.push(op);
             match op {
+                0x27020 if b == RECORD_BYTES as u64 => {
+                    assert_eq!(cap, 0xf105);
+                    let Some(record) = &self.observation else {
+                        return -5;
+                    };
+                    // The synchronous Z request supplies a live RECORD_BYTES array.
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(record.as_ptr(), a as *mut u8, RECORD_BYTES)
+                    };
+                    RECORD_BYTES as i64
+                }
                 0x27020 => {
                     assert_eq!((cap, b), (0xf105, INSPECT_BYTES as u64));
                     // The tested command owns this exact writable array for
@@ -606,6 +656,60 @@ mod tests {
             assert!(text.contains(&format!("state {state}")));
             assert!(!text.contains("preview writes"));
             assert!(text.contains("state denied"));
+        }
+    }
+
+    #[test]
+    fn z_compares_only_a_valid_inspection_with_an_independent_creation_record() {
+        let mut inventory = storage::fixture();
+        inventory[88..96].copy_from_slice(&(SECTORS * 512).to_le_bytes());
+        inventory[105..107].copy_from_slice(&[9, 2]);
+        let mut disk = Disk::new();
+        build(&guids(), &mut disk.metadata).unwrap();
+        let mut record = [0; RECORD_BYTES];
+        record[..8].copy_from_slice(b"AEZFS001");
+        record[8..120].copy_from_slice(&inventory);
+        record[16] = 2;
+        record[113] = 8;
+        record[120..168].copy_from_slice(&guids());
+        record[168..].copy_from_slice(&disk.metadata);
+        for case in [
+            "valid", "missing", "blank", "damaged", "stale", "cold", "other",
+        ] {
+            let mut io = Io::new(b"ZiZpZa2");
+            io.input[105] = 9;
+            io.input[106] = 2;
+            let mut target = Disk::new();
+            target.metadata = disk.metadata;
+            let mut supplied = record;
+            match case {
+                "blank" => target.metadata.fill(0),
+                "damaged" => target.metadata[512] ^= 1,
+                "cold" => supplied[..8].copy_from_slice(b"AEZFR001"),
+                "stale" => supplied[16] = 1,
+                "other" => supplied[88] ^= 1,
+                _ => (),
+            }
+            target.observation = (case != "missing").then_some(supplied);
+            assert_eq!(run(&mut io, |o, c, a, b| target.invoke(o, c, a, b)), 0);
+            let text = String::from_utf8(io.output).unwrap();
+            let matches = usize::from(case == "valid");
+            assert_eq!(text.matches("Z match ZFS #2").count(), matches, "{case}");
+            assert_eq!(text.matches("Z rejected").count(), 3 - matches, "{case}");
+            assert!(
+                target
+                    .calls
+                    .iter()
+                    .all(|op| matches!(op, 0x27020 | 0x27023))
+            );
+        }
+        let inspected = record[120..].try_into().unwrap();
+        for at in [
+            0, 8, 16, 24, 48, 72, 80, 88, 96, 112, 113, 114, 120, 136, 152, 328, 2727,
+        ] {
+            let mut bad = record;
+            bad[at] ^= 2;
+            assert!(!creation_matches(&inventory, inspected, &bad), "{at}");
         }
     }
 

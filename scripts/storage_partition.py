@@ -302,11 +302,13 @@ def launch_inspection(boot, iso_sha, review_sha, root=INSPECTION):
             raise ValueError('Inspection differs from reviewed media or records')
         if gpt.verify_disk(files[2], creation)['target_sha256'] != before[2][4]:
             raise ValueError('Target changed during inspection')
-        # Only inventory and GUIDs cross fw_cfg. Never publish the creation record.
+        # This observation is separate from both claim and engine approval files.
         guids = creation[120:168]
         claim.write_new(out / 'snapshot.bin', snapshot)
         claim.write_new(out / 'guids.bin', guids)
         args.extend(['-fw_cfg', f'name=opt/org.aether/gpt,file={out / "guids.bin"}'])
+        claim.write_new(out / 'observation.bin', creation)
+        args.extend(['-fw_cfg', f'name=opt/org.aether/gpt-observation,file={out / "observation.bin"}'])
         result = dict(before=before, review_sha256=review_sha, boot_completed=False)
         try:
             boot(iso_sha, False, out=out, iso=iso, media=args, fds=fds, inspection=(snapshot, guids))

@@ -137,6 +137,7 @@ Use the same prerequisites as the blank profile and a fresh private
 outside writers and hotplug excluded. Run from the repository root.
 
 ```sh
+python3 -B scripts/native_installer.py gpt check
 PYTHONPATH=tests python3 -B -m unittest test_storage_partition test_root_pool test_offline_install
 python3 -B scripts/native_installer.py partition prepare
 ```
@@ -158,18 +159,47 @@ python3 -B scripts/native_installer.py partition inspect "$ISO_SHA256" "$REVIEW_
 
 The launcher locks slot 6 and rechecks the exact media, records and whole
 target. It passes only read-only media descriptors to QEMU. Firmware
-receives the inspection inventory and three GUIDs. The creation record
-stays on the host. No claim, root engine or writable disk is supplied.
+receives the inspection inventory, three GUIDs and the reviewed creation
+record through `opt/org.aether/gpt-observation`. This separate file conveys
+no claim or engine grant. The launcher supplies neither `opt/org.aether/roots`
+nor `opt/org.aether/claim`.
 
 Expect one `inspect` reporting `state valid`, matching disk and partition
-GUIDs, EFI at 2048 and ZFS at 526336. The launcher sends `2` to close.
+GUIDs, EFI at 2048 and ZFS at 526336. The launcher then sends uppercase
+`Z` to compare the record and requires this response before sending `2`
+to close.
+
+```text
+AEGPT1 Z match ZFS #2 start 526336 sectors 520192 EFI excluded read-only
+```
+
 Require `[OK] GPT session closed`, halt with `reclaimed=1`, confirmed QEMU
 stop and identical before/after bindings. Check `inspection/serial.log`,
 `stop.json`, `reconcile.json` and the final `passed` marker under
 `inspection/`. The 30-second offline run is single-use. Stop and inspect
 any failure. After confirmed stop and review retain compact receipts and
 remove generated media and caches. The existing blank preview is separate.
-Installer delivery of the record and the **Z** comparison remain open.
+
+### Compare the creation observation
+
+The Aether ABI22 serial installer requests the record only after a valid
+`i` inspection. A new inspection or preview invalidates the previous
+result. For the read-only profile, length 2728 on the existing inspection
+selector requests the complete `AEZFS001` observation. The kernel requires
+a completed nonblank metadata scan, checks the output mapping and current
+device binding, and reuses its private buffer. Missing or incorrectly sized
+firmware data returns -5 without publishing any bytes. No completed scan
+returns -9. The ordinary 2608-byte inspection remains unchanged.
+
+The Rust worker compares the version, all three backing identities,
+geometry and protected roles against its inventory. Only the nonzero
+generation and slot 6 read-only flag may differ, and both must differ.
+The record must describe the direct two-partition target with flags 8.
+Its remaining 2608 bytes must exactly equal the GUIDs and canonical
+metadata from the validated disk read. A missing, short, cold-import or
+mismatched record yields `AEGPT1 Z rejected`. The match covers ZFS #2
+only and never permits writes or pool creation. The separate installer
+project can use this same interface without importing an engine grant.
 
 ## Enforcement and recovery
 
@@ -184,6 +214,7 @@ operations are synchronous on one BSP. R10, R8 and R9 must be zero.
 | RAX | RDI | RSI and RDX | Success |
 | --- | --- | --- | --- |
 | 0x27020 | 0xf105 | writable address, 2608 | 48 GUID bytes and five sectors, 2608 bytes total |
+| 0x27020 | 0xf105 | writable address, 2728 | read-only profile only, 2728 observation bytes |
 | 0x27021 | 0xf106 | backing ID, generation | 0xf107 after exclusive revalidation |
 | 0x27022 | 0xf107 | readable address, 2560 | 2560 after both flushes |
 | 0x27023 | 0xf105 | zero, zero | 0 after retirement |
