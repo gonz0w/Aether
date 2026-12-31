@@ -43,13 +43,17 @@ def static_elf(raw):
 
 
 def check_assets(xserver, terminal):
+    return dict(keymap=check_keymap(xserver), terminal_font=check_terminal_font(terminal))
+
+
+def check_keymap(xserver):
     sources = ROOT / 'userland/experiments/x11'
     keymap = runpy.run_path(str(sources / 'keymap.py'))
     pos = xserver.find(b'\x0fmkx\x16\x08\xff\x07')
     xkm = xserver[pos:pos + 12224]
     require(digest(xkm) == keymap['OUTPUT_PIN'], 'embedded keymap changed')
     keymap['check_xkm'](xkm)
-    return dict(keymap=digest(xkm), terminal_font=check_terminal_font(terminal))
+    return digest(xkm)
 
 
 def check_terminal_font(terminal):
@@ -466,6 +470,44 @@ def verify_command_rebuild(base, work):
         require(report['bytes'] == len(original) and all(report[k] == v for k, v in client.items()),
                 'command ledger mismatch')
     return sha
+
+
+XVFB_OUTPUTS = '14dfb2f0da0cdf16a9d7c66d36fec539a96e8fa2026b563fb1638b92bb6eaef0'
+XVFB_DESCRIPTOR = 'b3045914e07fe8a014cee7c0c9cfdbe4d6450a423c89f26f0cadaa1206a2e0a8'
+
+
+def xvfb_outputs(run):
+    report = json.loads(regular(run / 'server.json'))
+    require(report['display_service'] is True and report['five_worker_server'] is False and
+            report['launch_abi'] == 'aether-installed-af-unix-v1' and
+            report['runtime']['profile'] == 'desktop-runtime-v1' and
+            report['compile_failures'] == [] and len(report['checks']) == 568 and
+            all(check['status'] == 0 for check in report['checks']), 'wrong Xvfb build profile or checks')
+    require(digest(regular(run / 'descriptor.a')) == XVFB_DESCRIPTOR, 'changed Xvfb descriptor')
+    outputs = {}
+    for path in (run / 'server').iterdir():
+        raw = regular(path)
+        outputs[path.name] = dict(bytes=len(raw), sha256=digest(raw))
+    require(outputs == report['outputs'], 'Xvfb receipt differs from files')
+    # The link map includes absolute paths to the recipe's temporary directory.
+    require(outputs.pop('Xvfb.map', {}).get('bytes'), 'missing Xvfb link map')
+    require(digest(encode(outputs)) == XVFB_OUTPUTS, 'changed Xvfb outputs')
+    return outputs
+
+
+def verify_xvfb_rebuild(base, work):
+    receipt, _ = PKG['load'](base / 'payloads.json', PAYLOADS)
+    source = 'installed/Xvfb'
+    original = regular(base / 'visible-bundle' / source)
+    sha = digest(original)
+    require(receipt['manifest_sha256'] == ORIGINS and receipt['files'][source] == sha and
+            personal_plan()['files']['/usr/libexec/aether/Xvfb'] ==
+            dict(owner='xvfb-aether', mode='0755', sha256=sha), 'Xvfb package mismatch')
+    static_elf(original)
+    for run in ('a', 'b'):
+        outputs = xvfb_outputs(work / run)
+        require(regular(work / run / 'server/Xvfb.elf') == original, 'Xvfb rebuild differs')
+    return dict(server=sha, archive=outputs['libxvfb-server.a']['sha256'], keymap=check_keymap(original))
 
 
 def verify_owner_rebuild(kit_root, work):
