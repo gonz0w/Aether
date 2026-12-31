@@ -489,6 +489,64 @@ forms. This retains all 14 command results, source hashes, loader output
 and profile selection. Remove both output directories and their parent after
 review. No guest ran. Xvfb, FVWM and FvwmMFL remain separate rebuilds.
 
+### Rebuild the installed Xvfb display service
+
+Use the same #574 checkout, absolute `BASE` and locked `SDK` as the display
+and terminal rebuild. Set `INPUTS` to the directory of pinned X.Org archives
+for the [server recipe](../userland/experiments/x11/README.md#full-xvfb-static-link-experiment).
+Provide the retained `x11`, `xvfb-deps-size` and `keymap` directories
+under `userland/build`. This reuses Xau, the rendering libraries and the
+precompiled US keymap. Start with no `server-*.json` receipts or
+`xvfb-installed-display` output there. Run sequentially in a dedicated
+checkout so each invocation produces exactly one new receipt.
+
+```sh
+set -eu
+build="$PWD/userland/build"
+work="$build/xvfb-29"
+mkdir -m 700 "$work"
+X=userland/experiments/x11
+for run in a b; do
+  d="$work/$run"
+  mkdir -m 700 "$d"
+  timeout 120 python3 -B userland/experiments/filesystem-service/desktop-service.py \
+    --sdk "$SDK" --output "$d/descriptor.a" > "$d/descriptor.json"
+  sha=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' < "$d/descriptor.json")
+  pin=$(python3 -B "$X/installed.py" --descriptor "$d/descriptor.a" \
+    --descriptor-sha256 "$sha" --output "$d/installed.json")
+  timeout 300 python3 -Bu "$X/server.py" --inputs "$INPUTS" --sdk "$SDK" \
+    --installed-manifest "$d/installed.json" --installed-sha256 "$pin" \
+    --display-service > "$d/build.log"
+  cat "$d/build.log"
+  mv "$build/xvfb-installed-display" "$d/server"
+  mv "$build"/server-*.json "$d/server.json"
+  cmp "$d/server/Xvfb.elf" "$BASE/visible-bundle/installed/Xvfb"
+done
+cmp "$work/a/server/libxvfb-server.a" "$work/b/server/libxvfb-server.a"
+```
+
+Return to the current audit checkout with `work` still set.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_xvfb_rebuild(*map(a.Path, sys.argv[1:])))' \
+  "$BASE" "$work"
+```
+
+Each build compiled 244 units and recorded 568 successful commands.
+Both 1,361,552-byte static executables matched the original installed
+file, pinned receipt and Slate plan. The embedded US map passed its
+format and digest checks. The 2,715,020-byte server archives matched.
+
+The audit checks the descriptor digest, installed display profile, command
+statuses and every output against its run receipt. It pins the names, sizes
+and digests of 258 outputs together. The remaining file, `Xvfb.map`,
+differed only in scratch and run paths between these builds. Its bytes are
+checked against its own receipt. The audit does not pin the command lines
+or compare map contents across runs. Remove the work directory and any
+temporary dependency links after review. Preserve the linked inputs.
+No guest ran. FVWM and FvwmMFL remain separate rebuilds.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set

@@ -423,6 +423,62 @@ class Audit(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.verify_command_rebuild(root, root)
 
+    def test_xvfb_checks_both_output_sets_and_local_maps(self):
+        from unittest.mock import patch
+
+        def record(raw):
+            return dict(bytes=len(raw), sha256=audit.digest(raw))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            installed = root / 'visible-bundle/installed'
+            installed.mkdir(parents=True)
+            files = {'Xvfb.elf': b'server', 'libxvfb-server.a': b'archive'}
+            outputs = {k: record(v) for k, v in files.items()}
+            (installed / 'Xvfb').write_bytes(files['Xvfb.elf'])
+            sha = outputs['Xvfb.elf']['sha256']
+            plan = audit.personal_plan()
+            plan['files']['/usr/libexec/aether/Xvfb']['sha256'] = sha
+            receipt = audit.encode(dict(files={'installed/Xvfb': sha}, manifest_sha256=audit.ORIGINS))
+            (root / 'payloads.json').write_bytes(receipt)
+            for run in ('a', 'b'):
+                server = root / run / 'server'
+                server.mkdir(parents=True)
+                (server.parent / 'descriptor.a').write_bytes(b'descriptor')
+                for name, data in files.items():
+                    (server / name).write_bytes(data)
+                (server / 'Xvfb.map').write_bytes(run.encode())
+                report = dict(display_service=True, five_worker_server=False,
+                              launch_abi='aether-installed-af-unix-v1',
+                              runtime=dict(profile='desktop-runtime-v1'), compile_failures=[],
+                              checks=[dict(status=0) for _ in range(568)],
+                              outputs={**outputs, 'Xvfb.map': record(run.encode())})
+                (server.parent / 'server.json').write_bytes(audit.encode(report))
+            with (patch.object(audit, 'PAYLOADS', audit.digest(receipt)),
+                  patch.object(audit, 'personal_plan', return_value=plan),
+                  patch.object(audit, 'static_elf'), patch.object(audit, 'check_keymap') as keymap,
+                  patch.object(audit, 'XVFB_OUTPUTS', audit.digest(audit.encode(outputs))),
+                  patch.object(audit, 'XVFB_DESCRIPTOR', audit.digest(b'descriptor'))):
+                self.assertEqual(audit.verify_xvfb_rebuild(root, root)['server'], sha)
+                keymap.assert_called_once_with(b'server')
+                for name in ('a/server/Xvfb.elf', 'b/descriptor.a', 'b/server/Xvfb.map'):
+                    path = root / name
+                    saved = path.read_bytes()
+                    path.write_bytes(b'drift')
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        audit.verify_xvfb_rebuild(root, root)
+                    path.write_bytes(saved)
+                for change in (dict(display_service=False), dict(compile_failures=['unit']),
+                               dict(checks=[]), dict(checks=[dict(status=1)] * 568)):
+                    (root / 'b/server.json').write_bytes(audit.encode({**report, **change}))
+                    with self.assertRaises(ValueError):
+                        audit.xvfb_outputs(root / 'b')
+                (server / 'libxvfb-server.a').write_bytes(b'drift')
+                report['outputs']['libxvfb-server.a'] = record(b'drift')
+                (root / 'b/server.json').write_bytes(audit.encode(report))
+                with self.assertRaisesRegex(ValueError, 'changed Xvfb outputs'):
+                    audit.xvfb_outputs(root / 'b')
+
     def test_owner_rebuild_requires_both_outputs_and_exact_roles(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:
