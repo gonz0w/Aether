@@ -8,10 +8,36 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import uuid
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import native_installer as installer
+import storage_gpt as gpt
+
+
+class SataGptFixture(unittest.TestCase):
+    def test_canonical_sata_metadata_and_both_array_checksums(self):
+        path = Path(__file__).resolve().parents[1] / 'kernel/arch/x86_64/sata_gpt.hex'
+        lines = path.read_text(encoding='ascii').splitlines()
+        self.assertEqual(len(lines), len(gpt.WRITE_LBAS))
+        sectors = [bytes.fromhex(line).ljust(512, bytes(1)) for line in lines]
+        ids = b''.join(uuid.UUID(f'67200000-0000-4000-8000-{i:012}').bytes_le for i in (1, 2, 3))
+        self.assertEqual(b''.join(sectors), gpt.metadata(ids))
+        disk = dict(zip(gpt.WRITE_LBAS, sectors, strict=True))
+        for header, table in ((1, 2), (1048575, 1048543)):
+            actual, crc = gpt.decode_header(disk[header], header, ids)
+            self.assertEqual(actual, table)
+            entries = disk[table] + bytes(31 * 512)
+            partitions = gpt.decode_entries(entries, crc, ids)
+            self.assertEqual([(p['first_lba'], p['last_lba']) for p in partitions],
+                             [(2048, 526335), (526336, 1046527)])
+            with self.assertRaisesRegex(ValueError, 'array checksum'):
+                gpt.decode_entries(entries[:-1] + bytes([1]), crc, ids)
+            damaged = bytearray(disk[header])
+            damaged[16] ^= 1
+            with self.assertRaisesRegex(ValueError, 'header checksum'):
+                gpt.decode_header(damaged, header, ids)
 
 
 class RemovableBoot(unittest.TestCase):
