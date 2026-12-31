@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause
-//! Private Q35 boot probe. No controller writes, commands or DMA.
+//! Private Q35 boot probe. Only the explicit IDENTIFY profile programs a port.
 
 const std = @import("std");
 
@@ -89,7 +89,12 @@ test "mixed ports keep packet links separate from ATA signatures" {
     try std.testing.expectEqualDeep(Ports{ .active = 0x21, .ata = 0x20 }, links(Fake{}).?);
 }
 
-pub const Ports = struct { active: u8 = 0, ata: u8 = 0 };
+const identify = @import("ata_identify.zig");
+pub const Ports = struct {
+    active: u8 = 0,
+    ata: u8 = 0,
+    identity: ?identify.Identity = null,
+};
 
 fn links(device: anytype) ?Ports {
     // Q35 ICH9 implements exactly six ports.
@@ -117,7 +122,16 @@ fn links(device: anytype) ?Ports {
 const Page = [512]u64;
 var tables: [4]Page align(4096) = @splat(@splat(0));
 const Registers = struct {
-    fn load(_: @This(), offset: usize) u32 {
+    pub fn barrier(_: @This()) void {
+        asm volatile ("mfence" ::: .{ .memory = true });
+    }
+
+    pub fn store(_: @This(), offset: usize, value: u32) void {
+        const reg: *volatile u32 = @ptrFromInt(0x400000 + offset);
+        reg.* = value;
+    }
+
+    pub fn load(_: @This(), offset: usize) u32 {
         const reg: *const volatile u32 = @ptrFromInt(0x400000 + offset);
         return reg.*;
     }
@@ -138,11 +152,12 @@ fn switchRoot(root: u64) void {
 }
 
 // Single BSP before user mappings. Keep the inherited higher half and
-// install one non-global, supervisor-only, read-only UC/NX leaf temporarily.
-pub fn observe(comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?Ports {
+// install one non-global, supervisor-only, UC/NX leaf. Only IDENTIFY needs write access.
+pub fn observe(comptime request_identity: bool, comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?Ports {
     const bdf = 0xfa;
     if (config(bdf, 0) != 0x29228086 or config(bdf, 8) >> 8 != 0x010601 or
         config(bdf, 4) & 2 == 0) return null;
+    if (request_identity and config(bdf, 4) & 4 == 0) return null;
     const bar = config(bdf, 0x24);
     if (!validWindow(bar, entries)) return null;
     const cr4 = asm volatile ("mov %%cr4, %[v]"
@@ -157,11 +172,17 @@ pub fn observe(comptime config: anytype, entries: anytype, hhdm: u64, physical: 
     if (inherited[0] & 1 != 0) return null;
     const base = physical + (@intFromPtr(&tables) - virtual);
     for (256..512) |i| tables[0][i] = inherited[i] & ~@as(u64, 4);
-    tables[0][0] = (base + 4096) | 1;
-    tables[1][0] = (base + 8192) | 1;
-    tables[2][2] = (base + 12288) | 1;
-    tables[3][0] = @as(u64, bar) | 0x8000000000000019;
+    const flags: u64 = if (request_identity) 3 else 1;
+    tables[0][0] = (base + 4096) | flags;
+    tables[1][0] = (base + 8192) | flags;
+    tables[2][2] = (base + 12288) | flags;
+    tables[3][0] = @as(u64, bar) | 0x8000000000000018 | flags;
     switchRoot(base);
     defer switchRoot(saved);
-    return links(Registers{});
+    var ports = links(Registers{}) orelse return null;
+    if (request_identity) {
+        if (ports.active != 4 or ports.ata != 4) return null;
+        ports.identity = identify.run(Registers{}, physical, virtual) orelse return null;
+    }
+    return ports;
 }

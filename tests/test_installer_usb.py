@@ -104,7 +104,7 @@ class RemovableBoot(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 installer.check_controllers(invalid)
 
-    def sata(self, port=b'04', change=False, signatures=b'AHCI 00:1f.2 ata-signatures=0x04\n'):
+    def sata(self, port=b'04', change=False, identity=None, signatures=b'AHCI 00:1f.2 ata-signatures=0x04\n'):
         installer.prepare_sata(self.root)
         pin = installer.digest(self.root / 'sata-review.json')
 
@@ -116,6 +116,9 @@ class RemovableBoot(unittest.TestCase):
             self.assertEqual([media[i + 1] for i, arg in enumerate(media) if arg == '-add-fd'],
                              [f'fd={stick},set=1', f'fd={disk},set=2', f'fd={probe},set=2'])
             self.assertIn('if=none,id=probe,format=raw,file=/dev/fdset/2', media)
+            self.assertEqual('-fw_cfg' in media, identity is not None)
+            if identity is not None:
+                self.assertEqual(media[-2:], ['-fw_cfg', 'name=opt/org.aether/ata-identify,string=Q35PORT2'])
             self.assertIn('-nodefaults', media)
             self.assertIn('ide-hd,bus=ide.2,drive=probe,serial=AETHER664', media)
             self.assertEqual(os.fstat(disk).st_size, 64 << 20)
@@ -125,11 +128,24 @@ class RemovableBoot(unittest.TestCase):
                 b'STORAGE PCI 00:1f.2 ahci 8086:2922\n'
                 b'STORAGE PCI 01:00.0 nvme 1b36:0010\n'
                 b'STORAGE controllers=2 truncated=false\n'
-                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n' + signatures +
+                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n' + signatures + (identity or b'') +
                 b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
                 + installer.BOUNDARY)
         with patch.object(installer, 'boot', side_effect=run):
-            installer.boot_usb(self.pin, self.root, sata=pin)
+            installer.boot_usb(self.pin, self.root, sata=pin, identify=identity is not None)
+
+    def test_identify_requires_reviewed_media(self):
+        with self.assertRaisesRegex(ValueError, 'reviewed SATA'):
+            installer.boot_usb(self.pin, self.root, identify=True)
+
+    def test_identify_exact_result(self):
+        self.sata(identity=b'AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=1\n')
+        self.assertTrue(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_identify_missing_stop(self):
+        with self.assertRaises(RuntimeError):
+            self.sata(identity=b'AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=0\n')
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
 
     def test_sata_matches_one_active_port(self):
         self.sata()

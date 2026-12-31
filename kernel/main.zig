@@ -63,11 +63,19 @@ export fn _start() callconv(.c) noreturn {
         const executable: *volatile limine.Request(limine.ExecutableAddressResponse) = &address_request;
         const offset = (direct.response orelse @panic("missing HHDM")).offset;
         const image = executable.response orelse @panic("missing executable address");
-        const ports = @import("arch/x86_64/storage_inventory.zig").sataLinks(entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
+        const identify = @import("build_options").native_ata_identify;
+        const ports = @import("arch/x86_64/storage_inventory.zig").sataLinks(identify, entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
         if (ports) |masks| {
             log("AHCI 00:1f.2 active-ports=0x{x:0>2}\n", .{masks.active});
             log("AHCI 00:1f.2 ata-signatures=0x{x:0>2}\n", .{masks.ata});
-        } else serial.write("AHCI 00:1f.2 unavailable\n");
+            if (identify) {
+                const disk = masks.identity orelse @panic("missing ATA identity");
+                log("AHCI port=2 serial={s} sectors={d} logical=512 stopped=1\n", .{ disk.serial, disk.sectors });
+            }
+        } else {
+            if (identify) @panic("ATA identification unavailable");
+            serial.write("AHCI 00:1f.2 unavailable\n");
+        }
     }
     const fb_request: *volatile limine.Request(limine.FramebufferResponse) = &framebuffer_request;
     const response = fb_request.response orelse @panic("missing framebuffer response");

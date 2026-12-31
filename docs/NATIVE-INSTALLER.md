@@ -223,6 +223,58 @@ No controller programming, command submission or DMA setup occurs in
 the probe. A link gives no disk identity, capacity or write authority.
 Physical controllers and hotplug remain outside the experiment.
 
+## Read the disposable ATA identity
+
+Use only the isolated Q35 fixture. The separate `-Dnative-ata-identify=true`
+build requires the SATA profile. The ordinary `sata` procedure above stays
+read-only at the register level. Never boot this experiment on hardware.
+
+```sh
+zig test kernel/arch/x86_64/ahci_probe.zig
+zig test kernel/arch/x86_64/storage_inventory.zig
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+python3 -B scripts/native_installer.py identify prepare
+```
+
+Review the new image, EFI partition and both file identities using the
+[SATA procedure](#check-for-an-active-sata-link). Require the same blank
+64 MiB disk digest. Set ISO_SHA256 and REVIEW_SHA256 from this preparation.
+After separate approval, run once.
+
+```sh
+python3 -B scripts/native_installer.py identify boot "$ISO_SHA256" "$REVIEW_SHA256"
+```
+
+Require the same controller, link and signature rows followed by exactly
+
+```text
+AHCI port=2 serial=AETHER664 sectors=131072 logical=512 stopped=1
+```
+
+Require the same framebuffer, blocked inventory, cancellation, reclaim,
+halt, stop and unchanged-media receipts. Stop on failure, retain diagnostics
+and reconcile both files. Never retry the directory.
+
+The launcher adds the eight-byte `Q35PORT2` fw_cfg marker for this experiment.
+It prevents accidental use of the ordinary launcher and provides no hardware
+isolation. The boot probe requires the fixed AHCI function with memory and
+bus mastering already enabled, and only port 2 active with an ATA signature.
+Only this profile maps the supervisor UC/NX register page writable. It masks
+port interrupts, stops both engines and programs one kernel-owned 4 KiB page
+below 4 GiB. The command list, received FIS, command table and 512-byte
+response start at offsets 0, 1024, 1280 and 2048. Slot zero issues one
+IDENTIFY DEVICE (0xec). No sector command or PCI reconfiguration is allowed.
+
+Each poll is bounded to 100000 reads. Require completion, stopped command
+and FIS engines, no transfer errors and exactly 512 bytes before consuming
+the response. The kernel checks the word-swapped serial, LBA support,
+logical sector geometry and matching 28-bit and 48-bit capacities against
+the fixture. It restores the original page table before reporting. Failure
+halts before user launch, including an uncertain stop. The dedicated page
+stays reserved until VM exit even on success. This relies on the emulated
+controller honoring its descriptors. It provides no IOMMU guarantee, disk
+grant, general drive selection, hotplug or recovery.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)
