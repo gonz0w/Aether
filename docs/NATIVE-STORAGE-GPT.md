@@ -130,13 +130,46 @@ A blank or damaged layout cannot enable preview or apply. The kernel
 denies both claim and apply with -13 regardless of the observed bytes.
 The blank-target workflow above is unchanged.
 
-Run `python3 -B scripts/native_installer.py gpt check` and
-`python3 -B scripts/native_installer.py inventory check` for the host
-controls. The existing preview launcher still requires a blank disk.
-This inspection does not verify free space outside the metadata or
-deliver a [creation record](NATIVE-STORAGE-PARTITION.md) to the installer.
-The launcher must verify the whole target independently. The read-only
-inventory cannot substitute for a creation grant.
+### Prepare and inspect the disposable fixture
+
+Use the same prerequisites as the blank profile and a fresh private
+`userland/build/partition530` directory created by the launcher. Keep
+outside writers and hotplug excluded. Run from the repository root.
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest test_storage_partition test_root_pool test_offline_install
+python3 -B scripts/native_installer.py partition prepare
+```
+
+Preparation builds the GPT image, unpacks the pinned seed and writes both
+GPT copies to a new sparse 512 MiB file. The historical name `blank.raw`
+identifies slot 6. This file now contains the layout above. The launcher
+verifies every other byte is zero. Review the ISO SHA-256 and the printed
+SHA-256 of `review.json`. This binds the three media identities, timestamps,
+sizes and hashes, the inspection inventory and a separate 2,728-byte
+[creation record](NATIVE-STORAGE-PARTITION.md) in `creation.bin`.
+The two generations must be distinct and nonzero.
+
+After independent review, supply those two digests from the same preparation.
+
+```sh
+python3 -B scripts/native_installer.py partition inspect "$ISO_SHA256" "$REVIEW_SHA256"
+```
+
+The launcher locks slot 6 and rechecks the exact media, records and whole
+target. It passes only read-only media descriptors to QEMU. Firmware
+receives the inspection inventory and three GUIDs. The creation record
+stays on the host. No claim, root engine or writable disk is supplied.
+
+Expect one `inspect` reporting `state valid`, matching disk and partition
+GUIDs, EFI at 2048 and ZFS at 526336. The launcher sends `2` to close.
+Require `[OK] GPT session closed`, halt with `reclaimed=1`, confirmed QEMU
+stop and identical before/after bindings. Check `inspection/serial.log`,
+`stop.json`, `reconcile.json` and the final `passed` marker under
+`inspection/`. The 30-second offline run is single-use. Stop and inspect
+any failure. After confirmed stop and review retain compact receipts and
+remove generated media and caches. The existing blank preview is separate.
+Installer delivery of the record and the **Z** comparison remain open.
 
 ## Enforcement and recovery
 

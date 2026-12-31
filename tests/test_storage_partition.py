@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Creation-plan bindings and locked handoff over synthetic media."""
 from contextlib import ExitStack
+import fcntl
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +14,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import native_installer as installer
 import storage_gpt as gpt
 import storage_inventory as inventory
 import storage_partition as partition
@@ -106,6 +109,75 @@ class Partition(unittest.TestCase):
             partition.validate_records(self.records, 'a' * 64)
         with self.assertRaises(ValueError):
             partition.make_plan(self.records, 42, bytes(48))
+
+    def test_inspection_requires_distinct_generation_and_canonical_creation(self):
+        snapshot = partition.inspection_snapshot(self.records, 41)
+        for invalid in (partition.inspection_snapshot(self.records, 42), self.plan[8:120],
+                        inventory.describe(self.records, (1, 2), 41)[0]):
+            with self.assertRaises(ValueError):
+                partition.inspection_review(self.records, invalid, self.plan)
+        for offset in (0, 16, 72, 88, 112, 120, 168, 2727):
+            bad = bytearray(self.plan)
+            bad[offset] ^= 42
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                partition.inspection_review(self.records, snapshot, bytes(bad))
+        cold = partition.make_plan(self.records, 42, self.guids, readonly=True)
+        with self.assertRaises(ValueError):
+            partition.inspection_review(self.records, snapshot, cold)
+
+    def test_inspection_only_sends_readonly_descriptors_and_public_observations(self):
+        snapshot = partition.inspection_snapshot(self.records, 41)
+        review = partition.inspection_review(self.records, snapshot, self.plan)
+        pin = hashlib.sha256(review).hexdigest()
+
+        def boot(iso_sha, live, *, out, iso, media, fds, inspection):
+            self.assertEqual(inspection, (snapshot, self.guids))
+            self.assertEqual(len(fds), 3)
+            for fd in fds:
+                self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            self.assertEqual(sum('readonly=on' in arg for arg in media), 3)
+            self.assertEqual([arg.split(',')[0] for arg in media if arg.startswith('name=')],
+                             ['name=opt/org.aether/storage', 'name=opt/org.aether/gpt'])
+            self.assertEqual((out / 'snapshot.bin').read_bytes(), snapshot)
+            self.assertEqual((out / 'guids.bin').read_bytes(), self.guids)
+            steps = list(installer.gpt_commands(None, False, inspection))
+            self.assertEqual([s[0] for s in steps], [b'i', b'2'])
+            self.assertIn('generation 0000000000000029 state valid', steps[0][2])
+            self.assertIn(self.guids[32:].hex(), steps[0][2])
+
+        for case in ('pass', 'changed', 'stale', 'corrupt'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'image').mkdir()
+                for name in ('image/aether.iso', 'namespace-pool.img', 'blank.raw'):
+                    (root / name).touch()
+                (root / 'snapshot.bin').write_bytes(snapshot)
+                (root / 'creation.bin').write_bytes(self.plan)
+                (root / 'review.json').write_bytes(review)
+                after = self.records_copy()
+                if case == 'changed':
+                    after[2][4] = 'a' * 64
+                with (patch.object(inventory, 'observe', side_effect=[self.records, after]),
+                      patch.object(gpt, 'verify_disk', return_value={'target_sha256': self.records[2][4]}) as verify,
+                      patch.object(installer, 'boot', side_effect=boot) as start):
+                    if case == 'corrupt':
+                        verify.side_effect = ValueError('bad GPT')
+                    args = (start, self.records[0][4], '0' * 64 if case == 'stale' else pin, root)
+                    if case == 'pass':
+                        partition.launch_inspection(*args)
+                        with self.assertRaises(FileExistsError):
+                            partition.launch_inspection(*args)
+                    else:
+                        with self.assertRaises(ValueError):
+                            partition.launch_inspection(*args)
+                    self.assertEqual(start.call_count, int(case in ('pass', 'changed')))
+                    self.assertEqual((root / 'inspection/passed').exists(), case == 'pass')
+
+    def test_blank_gpt_serial_sequences_remain_separate(self):
+        plan = gpt.make_plan(self.records, 42, self.guids)
+        for preview, keys in ((True, b'ip2'), (False, b'ipai2')):
+            steps = installer.gpt_commands(plan, preview)
+            self.assertEqual(b''.join(key for key, _, _ in steps), keys)
 
     def context(self, root, *, after=None, before=None):
         stack = ExitStack()

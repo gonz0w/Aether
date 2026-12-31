@@ -864,6 +864,16 @@
       "gaps": "Host controls only. The separately reviewed QEMU sequence requires fresh prepared inputs."
     },
     {
+      "id": "AT-STORAGE-GPT-INSPECT",
+      "reference": "docs/NATIVE-STORAGE-GPT.md",
+      "owner": "userland, kernel and sys-init",
+      "budget_seconds": 180,
+      "command": "PYTHONPATH=tests python3 -B -m unittest test_storage_partition test_root_pool test_offline_install then python3 -B scripts/native_installer.py partition prepare. After review and approval run partition inspect ISO_SHA256 REVIEW_SHA256 once within 30 seconds.",
+      "invariants": "Only read-only media descriptors, inventory and GUIDs. No write claim or root grant.",
+      "oracle": "Exact GPT references, distinct generations, unchanged media, worker reclaim, halt and confirmed stop.",
+      "gaps": "Host retains the creation record. Installer Z comparison and physical hardware remain open."
+    },
+    {
       "id": "AT-STORAGE-GPT",
       "reference": "docs/NATIVE-STORAGE-GPT.md",
       "owner": "userland, kernel and sys-init",
