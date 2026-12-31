@@ -31,12 +31,40 @@ pkg list
 
 Expect `new local` only while installed, `COK` and status 6 from the
 installed program, and no pending entry after removal. Only this offline
-profile admits a single installed name from serial Zsh with redirected
-home input. No extra arguments or file grants are accepted. Leave the
-home program in place. Exit cleanly and reopen the same disk. Check
+profile supports this serial `pkg run` check. Pass one installed name
+per invocation and redirect home input. No extra arguments or file
+grants are accepted. Leave the home program in place. Exit cleanly
+and reopen the same disk. Check
 `pkg list` again, expect `pkg verify new` to return 1 and
 `pkg run new < note` to return 126 or 127 without printing `COK`.
 Verify the unrelated package and home file before the final clean exit.
+
+### If a local install reports no space
+
+In offline serial Zsh, run `print $?` immediately after the failed
+`pkg install`, then run `pkg list`. The [installed trial](DESKTOP-AUDIT.md#offline-installed-capacity-result)
+returned status 1 for the ninth local program. All eight originals
+survived a clean exit and reopen.
+
+Count rows marked `local` or `pending`. Together they use up to eight
+slots. The catalog package bytecount uses none. A separate limit of
+16 package directory entries can also block an install. The listing
+may omit hidden files, so the error alone cannot tell you which limit
+you reached or how much space remains on disk.
+
+- If the list shows eight `local` rows and the new name is absent,
+  choose a program you no longer need. For example, run `pkg remove new`
+  only if you intend to delete the installed copy of `new`. Its home
+  file stays in place. Require status 0 and confirm the name is absent
+  with `pkg list` before installing the replacement. Verify it with
+  `pkg verify` followed by its name. Check the list after a clean reopen.
+- If listing fails, a removal is pending, the count is lower than eight
+  or the result is uncertain, stop and preserve the disk. Follow
+  [Recovery and limits](#recovery-and-limits) before further changes.
+
+Ordinary home files have a separate 65,536-byte limit. Removing a
+package cannot make a single file larger. The offline trial verified
+the entire file after the guest refused one more byte and after reboot.
 
 ## Installed capacity check
 
