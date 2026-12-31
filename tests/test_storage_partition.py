@@ -137,11 +137,14 @@ class Partition(unittest.TestCase):
                 self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
             self.assertEqual(sum('readonly=on' in arg for arg in media), 3)
             self.assertEqual([arg.split(',')[0] for arg in media if arg.startswith('name=')],
-                             ['name=opt/org.aether/storage', 'name=opt/org.aether/gpt'])
+                             ['name=opt/org.aether/storage', 'name=opt/org.aether/gpt',
+                              'name=opt/org.aether/gpt-observation'])
+            self.assertEqual((out / 'observation.bin').read_bytes(), self.plan)
             self.assertEqual((out / 'snapshot.bin').read_bytes(), snapshot)
             self.assertEqual((out / 'guids.bin').read_bytes(), self.guids)
             steps = list(installer.gpt_commands(None, False, inspection))
-            self.assertEqual([s[0] for s in steps], [b'i', b'2'])
+            self.assertEqual([s[0] for s in steps], [b'i', b'Z', b'2'])
+            self.assertIn('EFI excluded read-only', steps[1][2])
             self.assertIn('generation 0000000000000029 state valid', steps[0][2])
             self.assertIn(self.guids[32:].hex(), steps[0][2])
 

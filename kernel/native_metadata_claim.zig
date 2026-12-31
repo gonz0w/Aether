@@ -34,6 +34,9 @@ pub const Driver = struct {
     fn ids(_: Driver) ?[48]u8 {
         return Inventory.metadataIds();
     }
+    fn observation(_: Driver, bytes: *Plan) bool {
+        return Inventory.metadataObservation(bytes);
+    }
     fn approved(_: Driver, plan: *Plan) bool {
         return Inventory.metadataApproval(plan);
     }
@@ -72,7 +75,7 @@ fn scan(driver: anytype, bytes: *[payload]u8) bool {
 pub const Owner = struct {
     reviewed: ?Inventory.Observation = null,
     attached: bool = false,
-    phase: enum { idle, blank, held, pending, spent, unknown, closed } = .idle,
+    phase: enum { idle, blank, inspected, held, pending, spent, unknown, closed } = .idle,
     // Single BSP, IF=0. No buffer here is DMA-visible or shared with the caller.
     plan: Plan = undefined,
     identifiers: [48]u8 = undefined,
@@ -119,6 +122,17 @@ pub const Owner = struct {
         if (driver.readonly != readonly) return -13;
         if (readonly) {
             if (op != 0x27020) return -13;
+            // The installer compares this inert record with its own GPT read.
+            // This branch cannot issue a claim or read the engine grant.
+            if (b == self.plan.len) {
+                if (self.phase != .inspected) return -9;
+                if (!memory.writable(a, self.plan.len)) return -14;
+                if (!driver.current(review, true)) return -116;
+                if (!driver.observation(&self.plan)) return -5;
+                memory.publish(a, &self.plan);
+                return self.plan.len;
+            }
+            self.phase = .spent;
         } else if (!Claim.eligible(raw, sectors * 512)) return -13;
         if (op == 0x27020) {
             if (b != inspection) return -22;
@@ -136,8 +150,11 @@ pub const Owner = struct {
                 self.phase = .spent;
                 return -74;
             }
-            if (self.phase == .idle or self.phase == .blank)
-                self.phase = if (!readonly and std.mem.allEqual(u8, self.plan[168..], 0)) .blank else .spent;
+            if (readonly) {
+                if (!std.mem.allEqual(u8, self.plan[168..], 0)) self.phase = .inspected;
+            } else if (self.phase == .idle or self.phase == .blank) {
+                self.phase = if (std.mem.allEqual(u8, self.plan[168..], 0)) .blank else .spent;
+            }
             memory.publish(a, self.plan[120..]);
             return inspection;
         }
@@ -183,6 +200,8 @@ const Fixture = struct {
     unchanged: bool = true,
     exact: bool = true,
     tail: bool = false,
+    populated: bool = false,
+    published: usize = 0,
     reads: usize = 0,
     checks: usize = 0,
     stopped: bool = false,
@@ -190,6 +209,10 @@ const Fixture = struct {
     count: usize = 0,
     fail_at: usize = 0,
 
+    fn observation(self: *Fixture, bytes: *Plan) bool {
+        @memset(bytes, 3);
+        return self.permit;
+    }
     fn current(self: *Fixture, _: *const Inventory.Observation, _: bool) bool {
         return self.unchanged;
     }
@@ -211,6 +234,7 @@ const Fixture = struct {
     fn read(self: *Fixture, at: u64, dest: *[512]u8) void {
         self.reads += 1;
         @memset(dest, 0);
+        if (self.populated and at == 1) dest[0] = 1;
         if (self.tail and at == 33) dest[511] = 1;
     }
     fn write(self: *Fixture, at: u64, bytes: *const [512]u8) bool {
@@ -224,10 +248,12 @@ const Fixture = struct {
         self.count += 1;
         return self.count != self.fail_at;
     }
-    fn writable(_: *Fixture, _: u64, _: usize) bool {
-        return true;
+    fn writable(_: *Fixture, address: u64, _: usize) bool {
+        return address == 0;
     }
-    fn publish(_: *Fixture, _: u64, _: []const u8) void {}
+    fn publish(self: *Fixture, _: u64, bytes: []const u8) void {
+        self.published = bytes.len;
+    }
     fn matches(self: *Fixture, _: u64, _: []const u8) bool {
         return self.exact;
     }
@@ -309,4 +335,33 @@ test "partitioned inspection rejects mode mismatch and protected role drift befo
         try std.testing.expectEqual(-13, f.call(0x27020, 0xf105, 0, inspection));
         try std.testing.expectEqual(0, f.reads);
     }
+}
+
+test "creation observation requires read-only scan, current binding and complete delivery" {
+    var f = Fixture{};
+    const length = @sizeOf(Plan);
+    try std.testing.expectEqual(-22, f.call(0x27020, 0xf105, 0, length));
+    f.readonly = true;
+    @memcpy(f.owner.reviewed.?.snapshot[104..112], &[_]u8{ 6, 9, 2, 0, 0, 0, 0, 0 });
+    try std.testing.expectEqual(-9, f.call(0x27020, 0xf105, 0, length));
+    try f.preview();
+    try std.testing.expectEqual(-9, f.call(0x27020, 0xf105, 0, length));
+    f.populated = true;
+    try std.testing.expectEqual(inspection, f.call(0x27020, 0xf105, 0, inspection));
+    try std.testing.expectEqual(-14, f.call(0x27020, 0xf105, 1, length));
+    f.unchanged = false;
+    try std.testing.expectEqual(-116, f.call(0x27020, 0xf105, 0, length));
+    f.unchanged = true;
+    f.permit = false;
+    try std.testing.expectEqual(-5, f.call(0x27020, 0xf105, 0, length));
+    try std.testing.expectEqual(inspection, f.published);
+    f.permit = true;
+    try std.testing.expectEqual(length, f.call(0x27020, 0xf105, 0, length));
+    try std.testing.expectEqual(length, f.published);
+    try std.testing.expectEqual(-13, f.call(0x27021, 0xf106, 3, 7));
+    try std.testing.expectEqual(-13, f.call(0x27022, 0xf107, 0, payload));
+    try std.testing.expectEqual(0, f.count);
+    try std.testing.expectEqual(0, f.checks);
+    f.owner.revoke(&f);
+    try std.testing.expectEqual(-9, f.call(0x27020, 0xf105, 0, length));
 }
