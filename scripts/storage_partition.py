@@ -241,6 +241,50 @@ def cold_handoff(media_root, reviewed, plan, iso_sha, plan_sha, receipt, reconci
 
 
 INSPECTION = inventory.ROOT / 'userland/build/partition530'
+REJECTIONS = INSPECTION.with_name('partition530-rejections')
+CASES = ('match', 'missing', 'stale', 'backing', 'guid', 'roles', 'cold', 'extent',
+         'blank', 'primary', 'backup')
+
+
+def observation(case, snapshot, creation):
+    # Mutate only the inert firmware observation, never the approved source.
+    if case not in CASES:
+        raise ValueError('Unknown inspection case')
+    if case == 'missing':
+        return None
+    record = bytearray(creation)
+    if case == 'stale':
+        record[16:24] = snapshot[8:16]
+    elif case == 'backing':
+        record[88] ^= 1
+    elif case == 'guid':
+        record[152] ^= 1
+        record[168:] = gpt.metadata(bytes(record[120:168]))
+    elif case == 'roles':
+        record[24:32], record[56:64] = record[56:64], record[24:32]
+    elif case == 'cold':
+        record[:8] = b'AEZFR001'
+    elif case == 'extent':
+        # First LBA of entry two in each copy of the partition array.
+        for offset in (168 + 128 + 32, 168 + 1024 + 128 + 32):
+            record[offset] ^= 1
+    return bytes(record)
+
+
+def fixture_metadata(case, guids):
+    data = bytearray(gpt.metadata(guids))
+    if case == 'blank':
+        return bytes(len(data))
+    if case in ('primary', 'backup'):
+        data[1536 if case == 'primary' else 512] ^= 1
+    return bytes(data)
+
+
+def target_digest(stream, creation, case):
+    if case in ('blank', 'primary', 'backup'):
+        return gpt.verify_contents(stream, fixture_metadata(case, creation[120:168]))
+    return gpt.verify_disk(stream, creation)['target_sha256']
+
 
 
 def inspection_snapshot(records, generation):
@@ -250,7 +294,7 @@ def inspection_snapshot(records, generation):
     return raw[:104] + bytes([6, 9, 2, 0, 0, 0, 0, 0])
 
 
-def inspection_review(records, snapshot, creation):
+def inspection_review(records, snapshot, creation, case=None):
     validate_records(records)
     generation = int.from_bytes(snapshot[8:16], 'little')
     if snapshot != inspection_snapshot(records, generation) or snapshot[8:16] == creation[16:24]:
@@ -258,60 +302,99 @@ def inspection_review(records, snapshot, creation):
     pin = hashlib.sha256(creation).hexdigest()
     verify_plan(creation, records, pin)
     review = dict(media=records, creation_sha256=pin, inspection_sha256=hashlib.sha256(snapshot).hexdigest())
+    if case is not None:
+        payload = observation(case, snapshot, creation)
+        review.update(case=case, observation_sha256=hashlib.sha256(payload).hexdigest() if payload else None)
     return (json.dumps(review, sort_keys=True) + '\n').encode()
 
 
 def prepare_inspection(root=INSPECTION):
+    _prepare(root, root / 'image/aether.iso', None)
+
+
+def _prepare(root, iso, case):
     inventory.prepare_fixture(root, archive=inventory.ROOT / '.deps/source-inputs/testpool_zstd.tar.gz')
     guids = b''.join(uuid.uuid4().bytes_le for _ in range(3))
     with (root / 'blank.raw').open('xb') as disk:
         disk.truncate(gpt.DISK_BYTES)
-        metadata = gpt.metadata(guids)
+        metadata = fixture_metadata(case, guids)
         for index, lba in enumerate(gpt.WRITE_LBAS):
             disk.seek(lba * 512)
             disk.write(metadata[index * 512:(index + 1) * 512])
         disk.flush()
         os.fsync(disk.fileno())
     with ExitStack() as stack:
-        files, _, _ = readonly_media(stack, root, root / 'snapshot.bin', root / 'image/aether.iso')
+        files, _, _ = readonly_media(stack, root, root / 'snapshot.bin', iso)
         records = inventory.observe(files)
         snapshot = inspection_snapshot(records, secrets.randbelow(2**64 - 1) + 1)
         creation = make_plan(records, secrets.randbelow(2**64 - 1) + 1, guids)
-        review = inspection_review(records, snapshot, creation)
-        if gpt.verify_disk(files[2], creation)['target_sha256'] != records[2][4]:
+        review = inspection_review(records, snapshot, creation, case)
+        if target_digest(files[2], creation, case) != records[2][4]:
             raise ValueError('Prepared GPT changed during verification')
     claim.write_new(root / 'snapshot.bin', snapshot)
     claim.write_new(root / 'creation.bin', creation)
     claim.write_new(root / 'review.json', review)
-    print('Inspection review SHA-256', hashlib.sha256(review).hexdigest())
+    pin = hashlib.sha256(review).hexdigest()
+    print(case or 'Inspection', 'review SHA-256', pin)
+    return pin
+
+
+def prepare_rejections(root=REJECTIONS):
+    pins = {}
+    for case in CASES:
+        (root / case).mkdir(mode=0o700)
+        pins[case] = _prepare(root / case, root / 'image/aether.iso', case)
+    manifest = (json.dumps(pins, sort_keys=True) + '\n').encode()
+    claim.write_new(root / 'cases.json', manifest)
+    print('Cases SHA-256', hashlib.sha256(manifest).hexdigest())
+
+
+def launch_rejections(boot, iso_sha, cases_sha, root=REJECTIONS):
+    manifest = (root / 'cases.json').read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != cases_sha:
+        raise ValueError('Different rejection set')
+    pins = json.loads(manifest)
+    if set(pins) != set(CASES):
+        raise ValueError('Incomplete rejection set')
+    (root / 'started').touch(exist_ok=False)
+    for case in CASES:
+        print('Checking', case, flush=True)
+        _launch(boot, iso_sha, pins[case], root / case, root / 'image/aether.iso', case)
+    (root / 'passed').touch(exist_ok=False)
 
 
 def launch_inspection(boot, iso_sha, review_sha, root=INSPECTION):
+    _launch(boot, iso_sha, review_sha, root, root / 'image/aether.iso', None)
+
+
+def _launch(boot, iso_sha, review_sha, root, iso, case):
     out = root / 'inspection'
     out.mkdir(mode=0o700)
-    iso = root / 'image/aether.iso'
     snapshot = claim.read_fixed(root / 'snapshot.bin', 112)
     creation = claim.read_fixed(root / 'creation.bin', PLAN_BYTES)
     with ExitStack() as stack:
         files, args, fds = readonly_media(stack, root, out / 'snapshot.bin', iso)
         before = inventory.observe(files)
         validate_records(before, iso_sha)
-        review = inspection_review(before, snapshot, creation)
+        review = inspection_review(before, snapshot, creation, case)
         if (hashlib.sha256(review).hexdigest() != review_sha
                 or claim.read_fixed(root / 'review.json', len(review)) != review):
             raise ValueError('Inspection differs from reviewed media or records')
-        if gpt.verify_disk(files[2], creation)['target_sha256'] != before[2][4]:
+        if target_digest(files[2], creation, case) != before[2][4]:
             raise ValueError('Target changed during inspection')
         # This observation is separate from both claim and engine approval files.
         guids = creation[120:168]
         claim.write_new(out / 'snapshot.bin', snapshot)
         claim.write_new(out / 'guids.bin', guids)
         args.extend(['-fw_cfg', f'name=opt/org.aether/gpt,file={out / "guids.bin"}'])
-        claim.write_new(out / 'observation.bin', creation)
-        args.extend(['-fw_cfg', f'name=opt/org.aether/gpt-observation,file={out / "observation.bin"}'])
+        payload = creation if case is None else observation(case, snapshot, creation)
+        if payload is not None:
+            claim.write_new(out / 'observation.bin', payload)
+            args.extend(['-fw_cfg', f'name=opt/org.aether/gpt-observation,file={out / "observation.bin"}'])
         result = dict(before=before, review_sha256=review_sha, boot_completed=False)
         try:
-            boot(iso_sha, False, out=out, iso=iso, media=args, fds=fds, inspection=(snapshot, guids))
+            boot(iso_sha, False, out=out, iso=iso, media=args, fds=fds, inspection=(snapshot, guids),
+                 **({'case': case} if case else {}))
             result['boot_completed'] = True
         finally:
             try:

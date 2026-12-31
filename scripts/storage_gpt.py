@@ -161,7 +161,13 @@ def verify_disk(stream, plan):
     if (any(pmbr[:446]) or pmbr[446:462] != struct.pack('<B3sB3sII', 0, b'\0\2\0', 0xee,
             bytes.fromhex('450441'), 1, SECTORS - 1) or any(pmbr[462:510]) or pmbr[510:] != b'\x55\xaa'):
         raise ValueError('Invalid protective MBR')
+    return {'target_sha256': verify_contents(stream, plan[168:]), 'partitions': refs}
+
+
+def verify_contents(stream, metadata):
     # Check every other sector against the original all-zero target.
+    if len(metadata) != 512 * len(WRITE_LBAS):
+        raise ValueError('Unexpected metadata length')
     stream.seek(0)
     hashed = hashlib.sha256()
     cursor = 0
@@ -170,7 +176,7 @@ def verify_disk(stream, plan):
         for index, lba in enumerate(WRITE_LBAS):
             start = lba * SECTOR - cursor
             if 0 <= start < len(expected):
-                expected[start:start + SECTOR] = plan[168 + index * SECTOR:168 + (index + 1) * SECTOR]
+                expected[start:start + SECTOR] = metadata[index * SECTOR:(index + 1) * SECTOR]
         actual = stream.read(len(expected))
         if actual != expected:
             raise ValueError('Target changed outside or inside approved GPT metadata')
@@ -179,7 +185,7 @@ def verify_disk(stream, plan):
     if stream.read(1):
         raise ValueError('Target grew beyond its approved capacity')
     stream.seek(0)
-    return {'target_sha256': hashed.hexdigest(), 'partitions': refs}
+    return hashed.hexdigest()
 
 
 def inspect_disk(stream, plan):

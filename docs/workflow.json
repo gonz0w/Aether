@@ -874,6 +874,16 @@
       "gaps": "Aether ABI22 serial installer only. Separate installer project integration and physical hardware remain open."
     },
     {
+      "id": "AT-STORAGE-GPT-REJECTIONS",
+      "reference": "docs/NATIVE-STORAGE-GPT.md",
+      "owner": "userland, kernel and sys-init",
+      "budget_seconds": 600,
+      "command": "Run the GPT inspection host checks, then python3 -B scripts/native_installer.py partition prepare-rejections. After separate review and approval run partition reject ISO_SHA256 CASES_SHA256 once.",
+      "invariants": "Eleven sequential offline boots with independent disposable targets. Read-only descriptors, 30 seconds each plus bounded stop. Stop on first failure.",
+      "oracle": "One match and ten exact rejections with unchanged media, close, reclaim, halt and confirmed stop.",
+      "gaps": "Fixed ABI22 serial guest only. No engine, writes or physical hardware."
+    },
+    {
       "id": "AT-STORAGE-GPT",
       "reference": "docs/NATIVE-STORAGE-GPT.md",
       "owner": "userland, kernel and sys-init",

@@ -176,6 +176,67 @@ class Partition(unittest.TestCase):
                     self.assertEqual(start.call_count, int(case in ('pass', 'changed')))
                     self.assertEqual((root / 'inspection/passed').exists(), case == 'pass')
 
+    def test_rejections_bind_specific_observations_and_serial_outcomes(self):
+        snapshot = partition.inspection_snapshot(self.records, 41)
+        expected = {'match': 'valid', 'blank': 'blank', 'primary': 'partial', 'backup': 'partial',
+                    'missing': 'valid', 'stale': 'valid', 'backing': 'valid', 'guid': 'valid',
+                    'roles': 'valid', 'cold': 'valid', 'extent': 'valid'}
+        self.assertCountEqual(partition.CASES, expected)
+        for case, state in expected.items():
+            with self.subTest(case=case):
+                observation = partition.observation(case, snapshot, self.plan)
+                if case == 'missing':
+                    self.assertIsNone(observation)
+                elif case in ('match', 'blank', 'primary', 'backup'):
+                    self.assertEqual(observation, self.plan)
+                else:
+                    self.assertEqual(len(observation), 2728)
+                    self.assertNotEqual(observation, self.plan)
+                steps = list(installer.gpt_commands(None, False, (snapshot, self.guids), case))
+                self.assertEqual([s[0] for s in steps], [b'p' if case == 'blank' else b'i', b'Z', b'2'])
+                self.assertIn('state ' + state, steps[0][2])
+                self.assertNotIn('preview writes', steps[0][2])
+                if case == 'match':
+                    self.assertIn('Z match ZFS #2', steps[1][2])
+                else:
+                    self.assertEqual(steps[1][2], 'AEGPT1 Z rejected\r\nChoice> ')
+        with self.assertRaises(ValueError):
+            partition.observation('other', snapshot, self.plan)
+
+    def test_rejection_set_stops_on_failure_and_cannot_resume(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(partition, '_launch') as launch:
+            root = Path(tmp)
+            pins = {case: self.pin for case in partition.CASES}
+            manifest = json.dumps(pins).encode()
+            (root / 'cases.json').write_bytes(manifest)
+            pin = hashlib.sha256(manifest).hexdigest()
+            with self.assertRaises(ValueError):
+                partition.launch_rejections(None, self.records[0][4], '0' * 64, root)
+            launch.assert_not_called()
+            launch.side_effect = [None, RuntimeError('unexpected output')]
+            with self.assertRaises(RuntimeError):
+                partition.launch_rejections(None, self.records[0][4], pin, root)
+            self.assertEqual([call.args[-1] for call in launch.call_args_list], ['match', 'missing'])
+            self.assertFalse((root / 'passed').exists())
+            with self.assertRaises(FileExistsError):
+                partition.launch_rejections(None, self.records[0][4], pin, root)
+            self.assertEqual(launch.call_count, 2)
+
+    def test_damaged_media_fixtures_are_exact_and_do_not_pass_normal_inspection(self):
+        for case, changed in [('primary', [1536]), ('backup', [512]), ('blank', None)]:
+            data = partition.fixture_metadata(case, self.guids)
+            if changed is None:
+                self.assertEqual(data, bytes(2560))
+            else:
+                self.assertEqual([i for i, b in enumerate(data) if b != self.plan[168 + i]], changed)
+            disk = SyntheticDisk(self.plan[:168] + data)
+            with self.assertRaises(ValueError):
+                partition.target_digest(disk, self.plan, None)
+            partition.target_digest(disk, self.plan, case)
+            disk.changes[4096] = 1
+            with self.assertRaises(ValueError):
+                partition.target_digest(disk, self.plan, case)
+
     def test_blank_gpt_serial_sequences_remain_separate(self):
         plan = gpt.make_plan(self.records, 42, self.guids)
         for preview, keys in ((True, b'ip2'), (False, b'ipai2')):

@@ -149,7 +149,7 @@ def keyboard(fd):
         termios.tcsetattr(fd, termios.TCSANOW, saved)
 
 
-def gpt_commands(plan, preview, inspection=None):
+def gpt_commands(plan, preview, inspection=None, case=None):
     if inspection is not None:
         snapshot, guids = inspection
     else:
@@ -161,9 +161,15 @@ def gpt_commands(plan, preview, inspection=None):
             f'AEGPT1 partition EFI guid {guids[16:32].hex()} start 2048 sectors 524288\r\n'
             f'AEGPT1 partition ZFS guid {guids[32:].hex()} start 526336 sectors 520192\r\n')
     if inspection is not None:
-        yield b'i', 'inspect', f'AEGPT1 inspect {binding}valid\r\n{refs}Choice> '
-        yield b'Z', 'compare', ('AEGPT1 Z match ZFS #2 start 526336 sectors 520192 '
-                                 'EFI excluded read-only\r\nChoice> ')
+        state = {'blank': 'blank', 'primary': 'partial', 'backup': 'partial'}.get(case, 'valid')
+        key = b'p' if case == 'blank' else b'i'
+        details = refs if state == 'valid' else ''
+        yield key, 'inspect', f'AEGPT1 inspect {binding}{state}\r\n{details}Choice> '
+        if case in (None, 'match'):
+            yield b'Z', 'compare', ('AEGPT1 Z match ZFS #2 start 526336 sectors 520192 '
+                                     'EFI excluded read-only\r\nChoice> ')
+        else:
+            yield b'Z', 'reject', 'AEGPT1 Z rejected\r\nChoice> '
     else:
         blank = f'AEGPT1 inspect {binding}blank\r\n'
         yield b'i', 'inspect', blank + 'Choice> '
@@ -244,10 +250,10 @@ def interact(process, live, log, keys, reply, claim, steps):
 
 
 def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED,
-         claim=False, gpt=None, gpt_preview=False, inspection=None):
+         claim=False, gpt=None, gpt_preview=False, inspection=None, case=None):
     steps = None
     if gpt is not None or inspection is not None:
-        steps = gpt_commands(gpt, gpt_preview, inspection)
+        steps = gpt_commands(gpt, gpt_preview, inspection, case)
     verify()
     if digest(iso) != expected:
         raise ValueError('Image differs from the reviewed SHA-256')
@@ -295,7 +301,8 @@ USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot S
          '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
          '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256\n'
          '       python3 -B scripts/native_installer.py gpt check | prepare | inspect | preview|boot ISO_SHA256 PLAN_SHA256\n'
-         '       python3 -B scripts/native_installer.py partition prepare | inspect ISO_SHA256 REVIEW_SHA256')
+         '       python3 -B scripts/native_installer.py partition prepare | inspect ISO_SHA256 REVIEW_SHA256\n'
+         '       python3 -B scripts/native_installer.py partition prepare-rejections | reject ISO_SHA256 CASES_SHA256')
 
 
 def main(args):
@@ -313,9 +320,15 @@ def main(args):
         if args[1:] == ['prepare']:
             prepare(storage_partition.INSPECTION, inventory=True, gpt=True)
             storage_partition.prepare_inspection()
-        elif (len(args) == 4 and args[1] == 'inspect'
+        elif args[1:] == ['prepare-rejections']:
+            prepare(storage_partition.REJECTIONS, inventory=True, gpt=True)
+            storage_partition.prepare_rejections()
+        elif (len(args) == 4 and args[1] in ('inspect', 'reject')
               and all(re.fullmatch('[0-9a-f]{64}', value) for value in args[2:])):
-            storage_partition.launch_inspection(boot, args[2], args[3])
+            if args[1] == 'reject':
+                storage_partition.launch_rejections(boot, args[2], args[3])
+            else:
+                storage_partition.launch_inspection(boot, args[2], args[3])
         else:
             print(USAGE, file=sys.stderr)
             return 64

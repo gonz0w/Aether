@@ -201,6 +201,50 @@ mismatched record yields `AEGPT1 Z rejected`. The match covers ZFS #2
 only and never permits writes or pool creation. The separate installer
 project can use this same interface without importing an engine grant.
 
+## Exercise rejection in QEMU
+
+Use the inspection prerequisites above and a fresh private
+`userland/build/partition530-rejections` directory created by the launcher.
+The set shares one read-only ISO. Each case gets a separate seed, target,
+inventory, creation record and independent generations.
+
+```sh
+python3 -B scripts/native_installer.py partition prepare-rejections
+cd userland/build/partition530-rejections
+shasum -a 256 image/aether.iso cases.json */review.json
+cd ../../..
+```
+
+Review the actual ISO, worker and all eleven entries in cases.json.
+Each entry pins the case name, complete media bindings, snapshot,
+canonical creation and the exact firmware observation through review.json.
+Missing means no observation file. Check the intended differences against
+creation.bin. Only the blank and damaged-header fixtures use noncanonical
+disks. The launcher verifies every sector against the specified fixture.
+The normal inspect command still requires both valid copies.
+
+After separate review and approval of the entire set, substitute the
+reviewed ISO and cases.json hashes. Run once, offline, in order.
+
+```sh
+python3 -B scripts/native_installer.py partition reject "$ISO_SHA256" "$CASES_SHA256"
+```
+
+Expect the first case to match ZFS #2. For missing, stale generation,
+changed backing ID, changed ZFS GUID, exchanged protected IDs, cold
+import and wrong extent, require valid disk inspection followed by
+`AEGPT1 Z rejected`. Request preview on a blank target under the
+read-only profile and require blank without a proposal. Each damaged
+GPT header must report partial. All three must also reject Z.
+
+Each case must close, halt, reclaim one worker and stop with unchanged
+media. Check the same inspection receipts as above for each case and
+the final top-level passed marker. Each guest has 30 seconds plus
+bounded stop. The first error ends the set. Preserve diagnostics,
+reconcile any incomplete stop and never resume a started directory.
+Retire the disposable media after review. No write or engine grant is
+part of the set.
+
 ## Enforcement and recovery
 
 The default-off `-Dnative-storage-gpt=true` profile requires inventory
