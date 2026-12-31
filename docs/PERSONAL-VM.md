@@ -421,6 +421,11 @@ The capacity check does not boot Zsh or exercise hardware page invalidation.
 
 ## Recovery and limits
 
+If saving a clean export fails, you may see `running.json` alongside
+`next.json` or even a new `state.json`. The launcher refuses to reopen
+either combination. Preserve both records with the disk. A new state
+file alone does not confirm that the directory update reached storage.
+
 Never edit or delete `running.json` to bypass a refusal. Only a clean
 export, kernel halt signal, stopped QEMU and verified media transition
 publish a new `state.json`. Serial text alone cannot authorize it.
