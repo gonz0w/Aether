@@ -347,6 +347,55 @@ launcher mask in the repack reproduced both newly compiled images exactly.
 The preparation reuses the native payloads, graphical owner and firmware.
 It does not establish a full independent source build or guest acceptance.
 
+### Rebuild the offline graphical supervisor
+
+The #583 offline kit reused the interactive supervisor from
+[PR #574](https://github.com/gonz0w/Aether/pull/574). Use a clean public
+checkout at `4c0771e168b7b50bfb24ab4e8b5434a0bcc59edf` for the build.
+Set `BASE` to the private directory containing the original `manifest.json`,
+`payloads.json` and `visible-bundle`. Set `KIT` to the retained #583 kit.
+Use absolute paths. Keep the package inputs and kit unchanged.
+
+The first attempt rejected the retained stage before compilation because
+its package state recorded the later #580 recipe. Stage the same 130
+payloads afresh with the #574 recipe. Run from the historical checkout
+with Rust 1.98.0, Zig 0.16.0 and LLVM 21.1.8.
+
+```sh
+set -eu
+work="$PWD/userland/build/owner-rebuild-29"
+mkdir -m 700 "$work"
+origins=d4a2835b2d0eae06dbe3dbb9d98ba472b7bf7102400db21203a26c5bea9c6778
+payloads=277af1a1eae3b1e091db4187fc6672118d63e89fa677525a30851e27a66c03e1
+timeout 180 python3 -B pkg-mgr/tools/desktop-development.py \
+  --manifest "$BASE/manifest.json" --manifest-sha256 "$origins" \
+  --payload-receipt "$BASE/payloads.json" --payload-sha256 "$payloads" \
+  --bundle "$BASE/visible-bundle" --root "$work/stage"
+for run in a b; do
+  python3 -B sys-init/scripts/measure-desktop-owner.py --interactive \
+    --visible-root "$work/stage" --package-pins "$origins" "$payloads" \
+    --output "$work/$run.bin" > "$work/$run.json"
+  cmp "$work/$run.bin" "$KIT/cold/owner.bin"
+done
+```
+
+From the current audit checkout, keep `work` pointing to that directory.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_owner_rebuild(*map(a.Path, sys.argv[1:])))' \
+  "$KIT" "$work"
+```
+
+Both builds produced identical reports and matched the
+[frozen supervisor digest](PERSONAL-VM.md#frozen-iso-baseline). All six
+program names, sizes and digests matched the staged selection. The owner
+used 46,224 of 65,536 code bytes and 2,408 of 4,096 resident bytes. The
+static stack estimate was 16,120 of 65,528 usable bytes. This estimate
+does not measure interrupt-time peak use. Remove the generated stage,
+reports and binaries after review. The six packaged programs remain
+prebuilt inputs. No guest ran.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
