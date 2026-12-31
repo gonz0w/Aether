@@ -15,7 +15,7 @@ import tempfile
 from desktop_notices import companion, locked_crates, trace_workers
 from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE_SLATE_R1,
                                OFFLINE_SLATE_ORDER, PLANNED_NETWORK, PLANNED_OFFLINE)
-from stage_desktop_network import NAMES, PKG, PLAN_SHA, ROOT, encode, personal_plan
+from stage_desktop_network import NAMES, ORIGINS, PAYLOADS, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
 AUDIT_PIN = 'ed8a9e0efe0eac1d2edbe942c58e0f8907509255f4a57a4313c056cf6f5c8831'
@@ -384,6 +384,30 @@ def verify_kernel_rebuild(original, rebuilt):
     require(digest(regular(rebuilt / 'cold/owner.bin')) == kit['inputs']['peer'], 'rebuilt owner drift')
     require(regular(rebuilt / 'kit.json') == packed(kit), 'rebuilt kit drift')
     return digest(packed(kit))
+
+
+def verify_owner_rebuild(kit_root, work):
+    """Compare the two #574 cross-links to the supervisor retained in the #583 kit."""
+    kit, _ = PKG['load'](kit_root / 'kit.json', BASELINE_KIT)
+    owner = regular(kit_root / 'cold/owner.bin')
+    require(digest(owner) == kit['inputs']['peer'], 'wrong baseline supervisor')
+    programs = PKG['installed_programs'](work / 'stage', ORIGINS, PAYLOADS)
+    require(set(programs) == {'manager', 'module', 'xserver', 'goclient', 'display', 'terminal'},
+            'wrong desktop roles')
+    expected = {role: dict(bytes=len(raw), sha256=digest(raw)) for role, raw in programs.items()}
+    first = regular(work / 'a.json')
+    require(first == regular(work / 'b.json'), 'different supervisor reports')
+    for name in ('a.bin', 'b.bin'):
+        require(regular(work / name) == owner, 'different supervisor binary ' + name)
+    report = json.loads(first)
+    require(report['raw_sha256'] == kit['inputs']['peer'] and report['installed'] == expected and
+            report['entry'] == 'joint' and report['native_executed'] is False, 'wrong supervisor selection')
+    stack = report['stack']
+    require(0 < len(owner) == report['code_bytes'] <= report['code_budget'] == 65536 and
+            0 < report['runtime_bytes'] <= 4096 and stack['status'] == 'pass' and
+            0 < stack['entry_stack_bytes'] <= stack['usable_stack_bytes'] == 65528,
+            'supervisor measurement outside limits')
+    return report['raw_sha256']
 
 
 def verify_companion(root, report_sha256):

@@ -308,6 +308,49 @@ class Audit(unittest.TestCase):
                             audit.verify_kernel_rebuild(original, rebuilt)
                         path.write_bytes(saved)
 
+    def test_owner_rebuild_requires_both_outputs_and_exact_roles(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp).resolve()
+            (work / 'cold').mkdir()
+            owner = b'graphical supervisor'
+            for name in ('cold/owner.bin', 'a.bin', 'b.bin'):
+                (work / name).write_bytes(owner)
+            pin = audit.digest(owner)
+            manifest = audit.encode(dict(inputs=dict(peer=pin)))
+            (work / 'kit.json').write_bytes(manifest)
+            programs = {key: key.encode() for key in
+                        ('manager', 'module', 'xserver', 'goclient', 'display', 'terminal')}
+            roles = {k: dict(bytes=len(v), sha256=audit.digest(v)) for k, v in programs.items()}
+            report = dict(raw_sha256=pin, installed=roles, entry='joint', native_executed=False,
+                          code_bytes=len(owner), code_budget=65536, runtime_bytes=2408,
+                          stack=dict(entry_stack_bytes=16120, usable_stack_bytes=65528, status='pass'))
+
+            def save(record):
+                for name in ('a.json', 'b.json'):
+                    (work / name).write_bytes(audit.encode(record))
+
+            with patch.object(audit, 'BASELINE_KIT', audit.digest(manifest)), \
+                    patch.dict(audit.PKG, installed_programs=lambda *args: programs):
+                save(report)
+                self.assertEqual(audit.verify_owner_rebuild(work, work), pin)
+                for name in ('a.bin', 'b.bin', 'cold/owner.bin', 'b.json'):
+                    path = work / name
+                    original = path.read_bytes()
+                    path.write_bytes(b'changed')
+                    with self.subTest(name=name), self.assertRaises(ValueError):
+                        audit.verify_owner_rebuild(work, work)
+                    path.write_bytes(original)
+                for key, value in [('installed', dict(roles, manager=roles['module'])),
+                                   ('installed', dict(roles, netdrv=roles['display'])),
+                                   ('native_executed', True), ('raw_sha256', 'changed'),
+                                   ('code_budget', 65537), ('runtime_bytes', 4097),
+                                   ('stack', dict(report['stack'], entry_stack_bytes=65529)),
+                                   ('stack', dict(report['stack'], status='failed'))]:
+                    save({**report, key: value})
+                    with self.subTest(field=key), self.assertRaises(ValueError):
+                        audit.verify_owner_rebuild(work, work)
+
     def saved_companion(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
