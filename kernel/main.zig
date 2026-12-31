@@ -49,6 +49,15 @@ export fn _start() callconv(.c) noreturn {
     }
     // No allocator or reclaim yet: every boot region remains untouched.
     log("MEM entries={d} usable={d} bytes; no memory reclaimed\n", .{ memory.count, usable });
+    if (@import("build_options").native_storage_controllers) {
+        const list = @import("arch/x86_64/storage_inventory.zig").controllers();
+        for (list.rows[0..list.count]) |row| {
+            log("STORAGE PCI {x:0>2}:{x:0>2}.{x} {s} {x:0>4}:{x:0>4}\n", .{
+                row.bdf >> 8, (row.bdf >> 3) & 31, row.bdf & 7, @tagName(row.kind), row.id & 0xffff, row.id >> 16,
+            });
+        }
+        log("STORAGE controllers={d} truncated={}\n", .{ list.count, list.truncated });
+    }
     const fb_request: *volatile limine.Request(limine.FramebufferResponse) = &framebuffer_request;
     const response = fb_request.response orelse @panic("missing framebuffer response");
     if (response.count == 0) @panic("no framebuffer");

@@ -82,7 +82,7 @@ def check():
             run(tests)
 
 
-def prepare(out=OUT, *, inventory=False, claim=False, gpt=False):
+def prepare(out=OUT, *, inventory=False, claim=False, gpt=False, controllers=False):
     image = out / 'image'
     verify()
     out.mkdir(mode=0o700, parents=True)
@@ -113,6 +113,7 @@ def prepare(out=OUT, *, inventory=False, claim=False, gpt=False):
     run('zig', 'test', '--test-filter', 'installer admission', '--dep', 'bundle',
         '-Mroot=kernel/native_installer_fit.zig', f'-Mbundle={bundle}', *cache)
     run('zig', 'build', '-Dsmp=false', '-Dnative-init-sustained=true',
+        *(['-Dnative-storage-controllers=true'] if controllers else []),
         *(['-Dnative-storage-inventory=true'] if inventory else []),
         *(['-Dnative-storage-claim=true'] if claim else []),
         *(['-Dnative-storage-gpt=true'] if gpt else []),
@@ -249,7 +250,16 @@ def interact(process, live, log, keys, reply, claim, steps):
     raise TimeoutError('Installer did not halt within 30 seconds')
 
 
-def boot_usb(expected, out=OUT):
+def check_controllers(startup):
+    # Q35 chipset function and one namespace-free endpoint behind the root port.
+    rows = [line for line in startup.splitlines() if line.startswith(b'STORAGE ')]
+    if rows != [b'STORAGE PCI 00:1f.2 ahci 8086:2922',
+                b'STORAGE PCI 01:00.0 nvme 1b36:0010',
+                b'STORAGE controllers=2 truncated=false']:
+        raise RuntimeError('Unexpected PCI storage controller inventory')
+
+
+def boot_usb(expected, out=OUT, *, controllers=False):
     """Boot the reviewed hybrid image as the only removable disk."""
     import storage_inventory as storage
 
@@ -263,6 +273,9 @@ def boot_usb(expected, out=OUT):
                  '-drive', 'if=none,id=stick,format=raw,readonly=on,file=/dev/fdset/1',
                  '-device', 'qemu-xhci,id=xhci',
                  '-device', 'usb-storage,bus=xhci.0,drive=stick,removable=on,bootindex=1']
+        if controllers:
+            media.extend(['-device', 'pcie-root-port,id=storageport,addr=4.0,chassis=1',
+                          '-device', 'nvme,bus=storageport,addr=0.0,serial=AETHER662'])
         result = dict(before=before, passed=False)
         completed = False
         with (out / 'usb.json').open('x') as receipt:
@@ -272,6 +285,8 @@ def boot_usb(expected, out=OUT):
                 if not startup.endswith(b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\n'
                                         b'AETHER M1 PASS\n'):
                     raise RuntimeError('Expected the installer boot framebuffer')
+                if controllers:
+                    check_controllers(startup)
                 completed = True
             finally:
                 try:
@@ -332,6 +347,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
 
 
 USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256 | usb SHA256\n'
+         '       python3 -B scripts/native_installer.py controllers prepare | boot SHA256\n'
          '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
          '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256\n'
          '       python3 -B scripts/native_installer.py gpt check | prepare | inspect | preview|boot ISO_SHA256 PLAN_SHA256\n'
@@ -344,12 +360,18 @@ def main(args):
         print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
               'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
               'usb boots the same reviewed image as read-only removable media without a target disk.',
+              'controllers checks PCI storage identities on USB boot without attaching a target.',
               'Partition inspect reads GPT, compares the ZFS record and closes without a write claim.',
               'GPT boot writes five approved sectors. See docs/NATIVE-STORAGE-GPT.md.',
               'Claim boot writes one approved sector. See docs/NATIVE-STORAGE-CLAIM.md.',
               'See docs/NATIVE-INSTALLER.md for the single-use policy and limits.', sep='\n')
     elif args == ['--version']:
         print('aether-installer-experiment 1')
+    elif args == ['controllers', 'prepare']:
+        prepare(controllers=True)
+    elif (len(args) == 3 and args[:2] == ['controllers', 'boot']
+          and re.fullmatch('[0-9a-f]{64}', args[2])):
+        boot_usb(args[2], controllers=True)
     elif args[:1] == ['partition']:
         import storage_partition
         if args[1:] == ['prepare']:

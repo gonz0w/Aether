@@ -79,3 +79,27 @@ class RemovableBoot(unittest.TestCase):
         with patch.object(installer, 'boot'), self.assertRaises(RuntimeError):
             self.launch()
         self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_controllers_require_both_functions_and_no_storage_backend(self):
+        rows = (b'STORAGE PCI 00:1f.2 ahci 8086:2922\n'
+                b'STORAGE PCI 01:00.0 nvme 1b36:0010\n'
+                b'STORAGE controllers=2 truncated=false\n')
+
+        def run(expected, live, *, out, iso, media, fds, usb):
+            self.assertTrue(usb)
+            self.assertFalse(live)
+            self.assertEqual(len(fds), 1)
+            self.assertEqual(media.count('-drive'), 1)
+            self.assertEqual(media[-4:], [
+                '-device', 'pcie-root-port,id=storageport,addr=4.0,chassis=1',
+                '-device', 'nvme,bus=storageport,addr=0.0,serial=AETHER662'])
+            (out / 'serial.log').write_bytes(
+                rows + b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
+                + installer.BOUNDARY)
+        with patch.object(installer, 'boot', side_effect=run):
+            installer.boot_usb(self.pin, self.root, controllers=True)
+        self.assertTrue(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+        for invalid in (b'', rows + rows, rows.replace(b'01:00', b'00:00'),
+                        rows.replace(b'false', b'true'), rows.replace(b'2922', b'ffff')):
+            with self.assertRaises(RuntimeError):
+                installer.check_controllers(invalid)

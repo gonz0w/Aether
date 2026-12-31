@@ -173,6 +173,10 @@ pub fn build(b: *std.Build) void {
     const inventory = b.option(bool, "native-storage-inventory", "Private ABI22 read-only QEMU inventory") orelse false;
     if (inventory and (!native_init_sustained or release_artifact)) @panic("inventory requires private sustained init");
     options.addOption(bool, "native_storage_inventory", inventory);
+    const controllers = b.option(bool, "native-storage-controllers", "Private read-only PCI storage controller probe") orelse false;
+    if (controllers and (!native_init_sustained or release_artifact or inventory))
+        @panic("controller discovery requires private sustained init without inventory");
+    options.addOption(bool, "native_storage_controllers", controllers);
     const claim = b.option(bool, "native-storage-claim", "One approved ABI22 QEMU sector claim") orelse false;
     if (claim and !inventory) @panic("claim requires the private storage inventory profile");
     options.addOption(bool, "native_storage_claim", claim);

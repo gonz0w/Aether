@@ -35,6 +35,64 @@ fn config(function: u32, offset: u8) u32 {
     );
 }
 
+// Controller sightings are not disk inventory or authority to access a device.
+const Kind = enum { ahci, nvme };
+const Controller = struct { bdf: u16, id: u32, kind: Kind };
+const Controllers = struct {
+    rows: [16]Controller = undefined,
+    count: usize = 0,
+    truncated: bool = false,
+};
+
+pub fn controllers() Controllers {
+    return discover(config);
+}
+
+// Segment zero, rooted at bus zero. Visit each reachable bus once, in
+// ascending order, without recursion or reprogramming firmware bus numbers.
+fn discover(comptime configuration: anytype) Controllers {
+    var result: Controllers = .{};
+    var limits: [256]u8 = @splat(0);
+    limits[0] = 255;
+    for (0..256) |bus| {
+        const limit = limits[bus];
+        if (limit == 0) continue;
+        for (0..32) |slot| {
+            var multiple = false;
+            for (0..8) |function| {
+                if (function != 0 and !multiple) break;
+                const bdf: u16 = @intCast(bus << 8 | slot << 3 | function);
+                const id = configuration(bdf, 0);
+                if (id & 0xffff == 0xffff or id & 0xffff == 0) continue;
+                const header: u8 = @truncate(configuration(bdf, 12) >> 16);
+                if (function == 0) multiple = header & 0x80 != 0;
+                const class = configuration(bdf, 8) >> 8;
+                if (header & 0x7f == 1 and class >> 8 == 0x0604) {
+                    const buses = configuration(bdf, 24);
+                    const secondary: u8 = @truncate(buses >> 8);
+                    const last: u8 = @truncate(buses >> 16);
+                    if (buses & 0xff == bus and secondary > bus and secondary <= last and
+                        last <= limit and limits[secondary] == 0) limits[secondary] = last;
+                    continue;
+                }
+                if (header & 0x7f != 0) continue;
+                const kind: Kind = switch (class) {
+                    0x010601 => .ahci,
+                    0x010802 => .nvme,
+                    else => continue,
+                };
+                if (result.count == result.rows.len) {
+                    result.truncated = true;
+                    return result;
+                }
+                result.rows[result.count] = .{ .bdf = bdf, .id = id, .kind = kind };
+                result.count += 1;
+            }
+        }
+    }
+    return result;
+}
+
 fn readFile(comptime path: []const u8, bytes: []u8) bool {
     selectFile(0x19);
     var count_bytes: [4]u8 = undefined;
@@ -206,4 +264,59 @@ test "installed inventory requires one stable legacy disk at slot six" {
     try std.testing.expect(!installedConsistent(current, &raw, current, &next));
     raw[0] ^= 1;
     try std.testing.expect(!installedConsistent(current, &raw, current, &raw));
+}
+
+test "controller discovery follows configured bridges and multifunction headers only" {
+    const Fake = struct {
+        fn read(bdf: u32, offset: u8) u32 {
+            // A root port, multifunction chipset, nested bridge and two controllers.
+            const class: u32 = switch (bdf) {
+                0x20, 0x100, 0x108, 0x110 => 0x060400,
+                0xf8 => 0x060100,
+                0xfa => 0x010601,
+                0x200, 0x209, 0x300 => 0x010802,
+                0x208 => 0x010801,
+                0x210 => 0x010600,
+                else => return 0xffffffff,
+            };
+            return switch (offset) {
+                0 => if (bdf == 0xfa) 0x29228086 else 0x00101b36,
+                8 => class << 8,
+                12 => if (bdf == 0xf8) 0x800000 else if (class == 0x060400) 0x10000 else 0,
+                24 => switch (bdf) {
+                    0x20 => 0x020100,
+                    0x100 => 0x020201,
+                    0x108 => 0x010101, // self-loop
+                    0x110 => 0x030301, // outside parent window
+                    else => unreachable,
+                },
+                else => unreachable,
+            };
+        }
+    };
+    const list = discover(Fake.read);
+    try std.testing.expectEqual(2, list.count);
+    try std.testing.expect(!list.truncated);
+    try std.testing.expectEqual(0xfa, list.rows[0].bdf);
+    try std.testing.expectEqual(0x29228086, list.rows[0].id);
+    try std.testing.expectEqual(Kind.ahci, list.rows[0].kind);
+    try std.testing.expectEqual(0x200, list.rows[1].bdf);
+    try std.testing.expectEqual(Kind.nvme, list.rows[1].kind);
+}
+
+test "controller discovery bounds results and ignores absent vendors" {
+    const Fake = struct {
+        fn read(bdf: u32, offset: u8) u32 {
+            return switch (offset) {
+                0 => if (bdf == 0) 0x1234ffff else 0x12340001,
+                8 => 0x01080200,
+                12 => 0,
+                else => unreachable,
+            };
+        }
+    };
+    const list = discover(Fake.read);
+    try std.testing.expectEqual(list.rows.len, list.count);
+    try std.testing.expect(list.truncated);
+    try std.testing.expectEqual(8, list.rows[0].bdf);
 }
