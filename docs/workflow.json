@@ -914,6 +914,16 @@
       "gaps": "No hotplug, host device discovery, target selection, installation or general disk parser."
     },
     {
+      "id": "AT-NATIVE-INSTALLER-CONTROLLERS",
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "owner": "kernel and installer launcher",
+      "budget_seconds": 180,
+      "command": "zig test kernel/arch/x86_64/storage_inventory.zig and PYTHONPATH=tests python3 -B -m unittest test_installer_usb then python3 -B scripts/native_installer.py controllers prepare. After review and approval run controllers boot SHA256 once.",
+      "invariants": "Bounded configuration reads on one CPU. Read-only USB, no target, namespace, disk claim or network.",
+      "oracle": "Require chipset AHCI and bridged NVMe, no truncation, firmware framebuffer, blocked disk inventory, cancel, reclaim, halt, unchanged media and stop.",
+      "gaps": "Controller presence only. No disk enumeration or physical hardware qualification."
+    },
+    {
       "id": "AT-NATIVE-INSTALLER-USB",
       "reference": "docs/NATIVE-INSTALLER.md",
       "owner": "sys-init and userland",

@@ -123,6 +123,51 @@ Stop and preserve diagnostics on failure.
 This checks firmware loading of the hybrid image. Native USB input,
 disk discovery, physical display and NVIDIA drivers remain separate.
 
+## Discover PCI storage controllers on USB boot
+
+Use the standalone prerequisites and a fresh `userland/build/installer231`.
+This profile reports controller locations on the serial console before the
+framebuffer marker. It does not identify disks or give the client disk access.
+
+```sh
+zig test kernel/arch/x86_64/storage_inventory.zig
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+python3 -B scripts/native_installer.py controllers prepare
+```
+
+Follow the [USB media review](#boot-the-installer-as-removable-uefi-media)
+on this image. After approval, set ISO_SHA256 to its reviewed digest.
+Run once with no target disk or network.
+
+```sh
+python3 -B scripts/native_installer.py controllers boot "$ISO_SHA256"
+```
+
+Q35 supplies the chipset SATA controller. The launcher adds a PCIe root
+port and one NVMe controller without a namespace. Expect these rows in
+serial.log, followed by the usual framebuffer and installer checks.
+
+```text
+STORAGE PCI 00:1f.2 ahci 8086:2922
+STORAGE PCI 01:00.0 nvme 1b36:0010
+STORAGE controllers=2 truncated=false
+```
+
+The first field after PCI gives bus, slot and function in hexadecimal.
+The final pair identifies vendor and device. Require the same cancellation,
+reclaim, stop and unchanged USB receipts as above. Preserve a failed
+attempt and stop on unexpected output. No retry on the same image.
+
+The opt-in `-Dnative-storage-controllers=true` build requires private
+single-core sustained init and excludes the virtual disk inventory.
+The kernel uses PCI configuration mechanism 1 on segment zero, starting
+at bus zero. It follows increasing secondary bus numbers within configured
+bridge windows and checks additional functions on multifunction devices.
+It reports at most 16 AHCI or NVMe endpoints and marks overflow. It writes
+only the configuration address selector for those reads. It never sizes
+BARs, enables bus mastering or submits commands. Other roots, hotplug,
+controller initialization and physical machine qualification remain open.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)
