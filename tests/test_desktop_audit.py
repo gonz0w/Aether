@@ -222,6 +222,51 @@ class Audit(unittest.TestCase):
                     path.write_bytes(original)
                 replay.assert_not_called()
 
+    def test_repack_rejects_changed_contents_and_unstable_container(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = {}
+            for role in ('seed', 'cold'):
+                boot = root / role / 'install/boot'
+                boot.mkdir(parents=True)
+                for name in audit.BOOT_MODULES:
+                    (boot / name).write_bytes(name.encode())
+                    files['boot/' + name] = audit.digest(name.encode())
+            outputs = []
+
+            def build(command, **kwargs):
+                if command == ['xorriso', '-version']:
+                    version = json.loads((audit.ROOT / 'boot/dependencies.json').read_bytes())['xorriso']
+                    return audit.subprocess.CompletedProcess(command, 0, 'xorriso version   :  ' + version)
+                self.assertEqual(kwargs['env']['AETHER_R1_SOURCE_IMAGE'], '1')
+                output = command[4]
+                self.assertFalse(output.exists())
+                outputs.append(output)
+                output.write_bytes(b'different' if unstable and len(outputs) == 2 else b'fixed')
+
+            with patch.object(audit, 'verify_offline_baseline') as verify, \
+                    patch.object(audit.subprocess, 'run', build), \
+                    patch.object(audit, 'image_contents', return_value=files) as contents:
+                unstable = False
+                self.assertEqual(audit.repack_offline_baseline(root),
+                                 dict(seed=audit.digest(b'fixed'), cold=audit.digest(b'fixed')))
+                verify.assert_called_once_with(root)
+                self.assertEqual(len(set(outputs)), 4)
+                self.assertTrue(all(not path.exists() for path in outputs))
+                outputs.clear()
+                unstable = True
+                with self.assertRaisesRegex(ValueError, 'unstable ISO'):
+                    audit.repack_offline_baseline(root)
+                self.assertTrue(all(not path.exists() for path in outputs))
+                contents.side_effect = [files, dict(files, extra='unexpected')]
+                with self.assertRaisesRegex(ValueError, 'changed ISO contents'):
+                    audit.repack_offline_baseline(root)
+                contents.side_effect = None
+                (root / 'seed/install/boot/display.bin').write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, 'changed module'):
+                    audit.repack_offline_baseline(root)
+
     def saved_companion(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

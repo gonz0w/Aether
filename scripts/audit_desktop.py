@@ -3,11 +3,14 @@
 import argparse
 import io
 import json
+import os
 from pathlib import Path
 import re
 import runpy
 import struct
 import subprocess
+import sys
+import tempfile
 
 from desktop_notices import companion, locked_crates, trace_workers
 from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE_SLATE_R1,
@@ -308,6 +311,53 @@ def verify_offline_baseline(root):
             require(record['sources'] == sources, 'different baseline source maps')
     require(digest(regular(root / 'cold/owner.bin')) == kit['inputs']['peer'], 'baseline owner drift')
     check_source_tree(BASELINE_COMMIT, sources)
+
+
+BOOT_MODULES = ('protection.bin', 'display.bin', 'lifecycle.bin', 'smp-supervisor.bin')
+
+
+def image_contents(image):
+    """Hash the original ISO payloads, leaving the generated boot catalog out."""
+    with tempfile.TemporaryDirectory() as temp:
+        tree = Path(temp).resolve() / 'tree'
+        subprocess.run(['xorriso', '-osirrox', 'on', '-indev', image, '-extract', '/', tree],
+                       check=True, capture_output=True, timeout=30)
+        files = {path.relative_to(tree).as_posix(): digest(regular(path))
+                 for path in tree.rglob('*') if path.is_symlink() or not path.is_dir()}
+    files.pop('boot.catalog', None)
+    expected = {'boot/aether', 'boot/native-c.bin', 'boot/LICENSE-Aether.txt',
+                'boot/LICENSE-Limine.txt', 'boot/limine-uefi-cd.bin', 'EFI/BOOT/BOOTX64.EFI',
+                'limine.conf', *('boot/' + name for name in BOOT_MODULES)}
+    require(files.keys() == expected, 'unexpected desktop ISO inventory')
+    return files
+
+
+def repack_offline_baseline(root):
+    """Check repeatable assembly from retained binaries. Never launch a guest."""
+    verify_offline_baseline(root)
+    version = json.loads(regular(ROOT / 'boot/dependencies.json'))['xorriso']
+    tool = subprocess.run(['xorriso', '-version'], capture_output=True, text=True,
+                          check=True, timeout=10)
+    require(f'xorriso version   :  {version}' in tool.stdout.splitlines(), 'wrong xorriso version')
+    results = {}
+    for stage in ('seed', 'cold'):
+        base = root.absolute() / stage
+        install = base / 'install'
+        original = image_contents(install / 'aether.iso')
+        modules = [install / 'boot' / name for name in BOOT_MODULES]
+        for path in modules:
+            require(digest(regular(path)) == original['boot/' + path.name], 'changed module ' + path.name)
+        for _ in range(2):
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp).resolve() / 'aether.iso'
+                subprocess.run([sys.executable, '-B', ROOT / 'scripts/image.py', install / 'bin/aether',
+                                output, *modules, base / 'native-c.bin'], cwd=ROOT, check=True,
+                               env=dict(os.environ, AETHER_R1_SOURCE_IMAGE='1'), timeout=60,
+                               capture_output=True)
+                require(image_contents(output) == original, 'changed ISO contents ' + stage)
+                pin = digest(regular(output))
+                require(results.setdefault(stage, pin) == pin, 'unstable ISO assembly ' + stage)
+    return results
 
 
 def verify_companion(root, report_sha256):
