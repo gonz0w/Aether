@@ -197,9 +197,14 @@ With separate approval, run once.
 python3 -B scripts/native_installer.py sata boot "$ISO_SHA256" "$REVIEW_SHA256"
 ```
 
-Require both controller records and exactly
-`AHCI 00:1f.2 active-ports=0x04`. Bit 2 means the only active link
-is on port 2. Check usb.json for matching sata_before and sata_after
+Require both controller records and exactly these two AHCI records in order.
+
+```text
+AHCI 00:1f.2 active-ports=0x04
+AHCI 00:1f.2 ata-signatures=0x04
+```
+
+Only port 2 has an active link and an ATA signature. Check usb.json for matching sata_before and sata_after
 as well as the normal USB, framebuffer, blocked inventory, cancel,
 halt, reclaim and stop results. On failure stop and reconcile both
 files before cleanup. Do not retry the directory.
@@ -209,7 +214,10 @@ discovery. Before launching user space it checks the fixed Q35 chipset,
 memory decoding and BAR5 in the low PCI window outside the boot map.
 It temporarily maps one supervisor-only read-only, uncached, non-executable
 page, reads the six-port implementation mask and samples each port's
-SATA status twice. It restores the original page table before reporting.
+SATA status twice. For active links, two matching PxSIG reads between
+status samples must equal `0x00000101` to set the corresponding ATA bit.
+Other stable signatures retain only the link bit. A changed signature
+invalidates the whole sample. It restores the original page table before reporting.
 Unexpected hardware or uncertain readings produce an unavailable result.
 No controller programming, command submission or DMA setup occurs in
 the probe. A link gives no disk identity, capacity or write authority.

@@ -63,9 +63,10 @@ export fn _start() callconv(.c) noreturn {
         const executable: *volatile limine.Request(limine.ExecutableAddressResponse) = &address_request;
         const offset = (direct.response orelse @panic("missing HHDM")).offset;
         const image = executable.response orelse @panic("missing executable address");
-        const mask = @import("arch/x86_64/storage_inventory.zig").sataLinks(entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
-        if (mask) |active| {
-            log("AHCI 00:1f.2 active-ports=0x{x:0>2}\n", .{active});
+        const ports = @import("arch/x86_64/storage_inventory.zig").sataLinks(entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
+        if (ports) |masks| {
+            log("AHCI 00:1f.2 active-ports=0x{x:0>2}\n", .{masks.active});
+            log("AHCI 00:1f.2 ata-signatures=0x{x:0>2}\n", .{masks.ata});
         } else serial.write("AHCI 00:1f.2 unavailable\n");
     }
     const fb_request: *volatile limine.Request(limine.FramebufferResponse) = &framebuffer_request;

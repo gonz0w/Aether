@@ -338,8 +338,9 @@ def boot_usb(expected, out=OUT, *, controllers=False, sata=None):
                     check_controllers(startup)
                 if sata is not None:
                     rows = [line for line in startup.splitlines() if line.startswith(b'AHCI ')]
-                    if rows != [b'AHCI 00:1f.2 active-ports=0x04']:
-                        raise RuntimeError('Expected only SATA port 2 active')
+                    if rows != [b'AHCI 00:1f.2 active-ports=0x04',
+                                b'AHCI 00:1f.2 ata-signatures=0x04']:
+                        raise RuntimeError('Expected only SATA port 2 active with an ATA signature')
                 completed = True
             finally:
                 try:
