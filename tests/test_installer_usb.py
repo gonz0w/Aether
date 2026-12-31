@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Host controls for the removable UEFI installer path. No guest."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import native_installer as installer
+
+
+class RemovableBoot(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.iso = self.root / 'image/aether.iso'
+        self.iso.parent.mkdir()
+        self.iso.write_bytes(b'fixture')
+        self.pin = hashlib.sha256(b'fixture').hexdigest()
+
+    def launch(self):
+        installer.boot_usb(self.pin, self.root)
+
+    def test_only_reviewed_readonly_usb_and_framebuffer(self):
+        def run(expected, live, *, out, iso, media, fds, usb):
+            self.assertEqual((expected, live, out, iso, usb), (self.pin, False, self.root, self.iso, True))
+            fd, = fds
+            self.assertEqual(fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            self.assertEqual(os.read(fd, 7), b'fixture')
+            self.assertEqual(media, [
+                '-add-fd', f'fd={fd},set=1',
+                '-drive', 'if=none,id=stick,format=raw,readonly=on,file=/dev/fdset/1',
+                '-device', 'qemu-xhci,id=xhci',
+                '-device', 'usb-storage,bus=xhci.0,drive=stick,removable=on,bootindex=1'])
+            (out / 'serial.log').write_bytes(
+                b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
+                + installer.BOUNDARY)
+        with patch.object(installer, 'boot', side_effect=run):
+            self.launch()
+        receipt = json.loads((self.root / 'usb.json').read_bytes())
+        self.assertEqual(receipt['before'], receipt['after'])
+        self.assertTrue(receipt['passed'])
+        with patch.object(installer, 'boot') as run, self.assertRaises(FileExistsError):
+            self.launch()
+        run.assert_not_called()
+
+    def test_changed_or_linked_input_never_starts(self):
+        with patch.object(installer, 'boot') as run:
+            self.iso.write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                self.launch()
+            self.iso.write_bytes(b'fixture')
+            os.link(self.iso, self.root / 'alias')
+            with self.assertRaises(ValueError):
+                self.launch()
+            self.iso.unlink()
+            self.iso.symlink_to(self.root / 'alias')
+            with self.assertRaises(OSError):
+                self.launch()
+            run.assert_not_called()
+
+    def test_replacement_fails_even_with_identical_bytes(self):
+        def replace(*args, **kwargs):
+            other = self.root / 'other'
+            other.write_bytes(b'fixture')
+            other.replace(self.iso)
+        with patch.object(installer, 'boot', side_effect=replace), self.assertRaises(ValueError):
+            self.launch()
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_missing_framebuffer_never_passes(self):
+        (self.root / 'serial.log').write_bytes(installer.BOUNDARY)
+        with patch.object(installer, 'boot'), self.assertRaises(RuntimeError):
+            self.launch()
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])

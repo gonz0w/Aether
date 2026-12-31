@@ -914,6 +914,16 @@
       "gaps": "No hotplug, host device discovery, target selection, installation or general disk parser."
     },
     {
+      "id": "AT-NATIVE-INSTALLER-USB",
+      "reference": "docs/NATIVE-INSTALLER.md",
+      "owner": "sys-init and userland",
+      "budget_seconds": 180,
+      "command": "PYTHONPATH=tests python3 -B -m unittest test_installer_usb then python3 -B scripts/native_installer.py check and prepare. Review the hybrid image and after approval run usb SHA256 once within 30 seconds.",
+      "invariants": "One read-only removable USB drive, no optical fallback, target disk or network.",
+      "oracle": "Firmware framebuffer, exact menu, blocked inventory, cancellation, reclaim, halt, stop and unchanged media.",
+      "gaps": "Emulated firmware only. Physical boot, native USB input and installation remain open."
+    },
+    {
       "id": "AT-NATIVE-INSTALLER",
       "reference": "docs/NATIVE-INSTALLER.md",
       "owner": "sys-init and userland",

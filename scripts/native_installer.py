@@ -249,8 +249,42 @@ def interact(process, live, log, keys, reply, claim, steps):
     raise TimeoutError('Installer did not halt within 30 seconds')
 
 
+def boot_usb(expected, out=OUT):
+    """Boot the reviewed hybrid image as the only removable disk."""
+    import storage_inventory as storage
+
+    iso = out / 'image/aether.iso'
+    with open(iso, 'rb', opener=storage.open_direct) as image:
+        before, = storage.observe([image])
+        if before[4] != expected:
+            raise ValueError('USB image differs from the reviewed SHA-256')
+        fd = image.fileno()
+        media = ['-add-fd', f'fd={fd},set=1',
+                 '-drive', 'if=none,id=stick,format=raw,readonly=on,file=/dev/fdset/1',
+                 '-device', 'qemu-xhci,id=xhci',
+                 '-device', 'usb-storage,bus=xhci.0,drive=stick,removable=on,bootindex=1']
+        result = dict(before=before, passed=False)
+        completed = False
+        with (out / 'usb.json').open('x') as receipt:
+            try:
+                boot(expected, False, out=out, iso=iso, media=media, fds=(fd,), usb=True)
+                startup = (out / 'serial.log').read_bytes().partition(BOUNDARY)[0]
+                if not startup.endswith(b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\n'
+                                        b'AETHER M1 PASS\n'):
+                    raise RuntimeError('Expected the installer boot framebuffer')
+                completed = True
+            finally:
+                try:
+                    result['after'], = storage.observe([image])
+                    if result['after'] != before:
+                        raise ValueError('USB boot image changed')
+                    result['passed'] = completed
+                finally:
+                    receipt.write(json.dumps(result) + '\n')
+
+
 def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=(), reply=BLOCKED,
-         claim=False, gpt=None, gpt_preview=False, inspection=None, case=None):
+         claim=False, gpt=None, gpt_preview=False, inspection=None, case=None, usb=False):
     steps = None
     if gpt is not None or inspection is not None:
         steps = gpt_commands(gpt, gpt_preview, inspection, case)
@@ -271,7 +305,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
                 '-smp', '1', '-m', '256M', '-nic', 'none',
                 '-drive', f'if=pflash,format=raw,readonly=on,file={DEPS / "firmware/code.fd"}',
                 '-drive', f'if=pflash,format=raw,file={variables}', *media,
-                '-boot', 'order=d,strict=on', '-vga', 'std', '-display', 'none',
+                '-boot', 'strict=on' if usb else 'order=d,strict=on', '-vga', 'std', '-display', 'none',
                 '-serial', 'stdio', '-monitor', 'none', '-no-reboot', '-no-shutdown']
         keys = []
         (out / 'qemu.json').write_text(json.dumps(args) + '\n')
@@ -297,7 +331,7 @@ def boot(expected, live, *, out=OUT, iso=ISO, media=('-cdrom', str(ISO)), fds=()
                     raise RuntimeError('Unexpected QEMU stop status')
 
 
-USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256\n'
+USAGE = ('Usage: python3 -B scripts/native_installer.py check | prepare | boot SHA256 | live SHA256 | usb SHA256\n'
          '       python3 -B scripts/native_installer.py inventory check | prepare | boot SHA256 forward|reverse\n'
          '       python3 -B scripts/native_installer.py claim check | prepare | boot ISO_SHA256 PLAN_SHA256\n'
          '       python3 -B scripts/native_installer.py gpt check | prepare | inspect | preview|boot ISO_SHA256 PLAN_SHA256\n'
@@ -309,6 +343,7 @@ def main(args):
     if args == ['--help']:
         print(__doc__, USAGE, 'check runs host controls. prepare builds a fresh ISO.',
               'boot sends 1 and 2. live reads one key per prompt. Both require the ISO digest.',
+              'usb boots the same reviewed image as read-only removable media without a target disk.',
               'Partition inspect reads GPT, compares the ZFS record and closes without a write claim.',
               'GPT boot writes five approved sectors. See docs/NATIVE-STORAGE-GPT.md.',
               'Claim boot writes one approved sector. See docs/NATIVE-STORAGE-CLAIM.md.',
@@ -398,6 +433,8 @@ def main(args):
         check()
     elif args == ['prepare']:
         prepare()
+    elif len(args) == 2 and args[0] == 'usb' and re.fullmatch('[0-9a-f]{64}', args[1]):
+        boot_usb(args[1])
     elif len(args) == 2 and args[0] in ('boot', 'live') and re.fullmatch('[0-9a-f]{64}', args[1]):
         boot(args[1], args[0] == 'live')
     else:
