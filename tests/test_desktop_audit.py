@@ -240,6 +240,7 @@ class Audit(unittest.TestCase):
                     version = json.loads((audit.ROOT / 'boot/dependencies.json').read_bytes())['xorriso']
                     return audit.subprocess.CompletedProcess(command, 0, 'xorriso version   :  ' + version)
                 self.assertEqual(kwargs['env']['AETHER_R1_SOURCE_IMAGE'], '1')
+                self.assertEqual(kwargs['umask'], 0o077)
                 output = command[4]
                 self.assertFalse(output.exists())
                 outputs.append(output)
@@ -266,6 +267,46 @@ class Audit(unittest.TestCase):
                 (root / 'seed/install/boot/display.bin').write_bytes(b'changed')
                 with self.assertRaisesRegex(ValueError, 'changed module'):
                     audit.repack_offline_baseline(root)
+
+    def test_kernel_rebuild_permits_only_repacked_iso_digests(self):
+        from unittest.mock import patch
+        images = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            original, rebuilt = (Path(tmp).resolve() / name for name in ('original', 'rebuilt'))
+            for root in (original, rebuilt):
+                kit = dict(inputs=dict(peer=audit.digest(b'owner')))
+                for stage in ('seed', 'cold'):
+                    directory = root / stage
+                    (directory / 'install/boot').mkdir(parents=True)
+                    (directory / 'install/bin').mkdir()
+                    for name in audit.BOOT_MODULES:
+                        (directory / 'install/boot' / name).write_bytes(name.encode())
+                    files = {}
+                    for name in ('install/aether.iso', 'install/bin/aether', 'native-c.bin'):
+                        data = (stage + name).encode()
+                        if name.endswith('.iso') and root == rebuilt:
+                            data += b'fixed-date'
+                            images[stage] = audit.digest(data)
+                        (directory / name).write_bytes(data)
+                        files[name] = audit.digest(data)
+                    record = (json.dumps(dict(files=files), sort_keys=True, separators=(',', ':')) + '\n').encode()
+                    (directory / 'candidate.json').write_bytes(record)
+                    kit[stage] = audit.digest(record)
+                (root / 'cold/owner.bin').write_bytes(b'owner')
+                (root / 'kit.json').write_text(json.dumps(kit, sort_keys=True, separators=(',', ':')) + '\n')
+            with patch.object(audit, 'BASELINE_KIT', audit.digest((original / 'kit.json').read_bytes())), \
+                    patch.object(audit, 'repack_offline_baseline', return_value=images):
+                self.assertEqual(audit.verify_kernel_rebuild(original, rebuilt),
+                                 audit.digest((rebuilt / 'kit.json').read_bytes()))
+                with self.assertRaisesRegex(ValueError, 'separate'):
+                    audit.verify_kernel_rebuild(original, original)
+                for path in rebuilt.rglob('*'):
+                    if path.is_file():
+                        saved = path.read_bytes()
+                        path.write_bytes(b'changed')
+                        with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'rebuilt'):
+                            audit.verify_kernel_rebuild(original, rebuilt)
+                        path.write_bytes(saved)
 
     def saved_companion(self):
         temp = tempfile.TemporaryDirectory()

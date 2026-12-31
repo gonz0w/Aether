@@ -353,11 +353,37 @@ def repack_offline_baseline(root):
                 subprocess.run([sys.executable, '-B', ROOT / 'scripts/image.py', install / 'bin/aether',
                                 output, *modules, base / 'native-c.bin'], cwd=ROOT, check=True,
                                env=dict(os.environ, AETHER_R1_SOURCE_IMAGE='1'), timeout=60,
+                               umask=0o077,  # Match personal_vm.py even under a different shell mask.
                                capture_output=True)
                 require(image_contents(output) == original, 'changed ISO contents ' + stage)
                 pin = digest(regular(output))
                 require(results.setdefault(stage, pin) == pin, 'unstable ISO assembly ' + stage)
     return results
+
+
+def verify_kernel_rebuild(original, rebuilt):
+    """Require the original kit records with only fixed-date ISO hashes substituted."""
+    require(original.resolve() != rebuilt.resolve(), 'expected a separate rebuilt kit')
+    images = repack_offline_baseline(original)
+    kit, _ = PKG['load'](original / 'kit.json', BASELINE_KIT)
+
+    def packed(record):
+        return (json.dumps(record, sort_keys=True, separators=(',', ':')) + '\n').encode()
+
+    for stage in ('seed', 'cold'):
+        record, _ = PKG['load'](original / stage / 'candidate.json', kit[stage])
+        record['files']['install/aether.iso'] = images[stage]
+        expected = packed(record)
+        require(regular(rebuilt / stage / 'candidate.json') == expected, 'rebuilt candidate drift ' + stage)
+        kit[stage] = digest(expected)
+        for name, pin in record['files'].items():
+            require(digest(regular(rebuilt / stage / name)) == pin, 'rebuilt file drift ' + stage + '/' + name)
+        for name in BOOT_MODULES:
+            path = Path(stage) / 'install/boot' / name
+            require(regular(original / path) == regular(rebuilt / path), 'rebuilt module drift ' + str(path))
+    require(digest(regular(rebuilt / 'cold/owner.bin')) == kit['inputs']['peer'], 'rebuilt owner drift')
+    require(regular(rebuilt / 'kit.json') == packed(kit), 'rebuilt kit drift')
+    return digest(packed(kit))
 
 
 def verify_companion(root, report_sha256):
