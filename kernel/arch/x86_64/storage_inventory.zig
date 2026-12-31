@@ -49,7 +49,7 @@ pub fn sataLinks(comptime identify: bool, entries: anytype, hhdm: u64, physical:
         const marker = file("opt/org.aether/ata-identify", 8) orelse return null;
         if (!std.mem.eql(u8, &marker, "Q35PORT2")) return null;
     }
-    return @import("ahci_probe.zig").observe(identify, entries, hhdm, physical, virtual);
+    return @import("ahci_probe.zig").observe(identify, config, entries, hhdm, physical, virtual);
 }
 
 pub fn controllers() Controllers {
