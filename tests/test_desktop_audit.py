@@ -351,6 +351,78 @@ class Audit(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.verify_program_rebuild(root, root)
 
+    def test_command_report_only_relocates_build_paths(self):
+        from unittest.mock import patch
+
+        def fixture(tmp, root):
+            go = [tmp + '/go/bin/go', 'tool', 'compile', '-trimpath', tmp + '=>aether']
+            zig = ['zig', 'test', '-Mroot=' + root + '/userland/experiments/go-runtime/admission.zig',
+                   '-Mnative_elf=' + root + '/kernel/native_elf.zig']
+            return dict(checks=[[go.copy(), 0] for _ in range(13)] + [[zig, 0]], loader='passed')
+
+        def read(data):
+            return audit.command_report(json.dumps(data, indent=2).encode())
+
+        expected = fixture('$TMP', '$ROOT')
+        with patch.object(audit, 'COMMAND_REPORT', audit.digest(audit.encode(expected))):
+            for run in ('a', 'b'):
+                report = fixture('/tmp/fvwmcommand-' + run, '/source/' + run)
+                self.assertEqual(read(report), expected)
+            for index, arg, changed in ((0, 2, 'link'), (1, 0, '/other/go/bin/go'),
+                                        (2, 4, '/other=>aether'), (-1, 2, '-Mroot=/other'),
+                                        (3, 0, '$TMP/go/bin/go'), (4, 4, '$TMP=>aether')):
+                altered = copy.deepcopy(report)
+                altered['checks'][index][0][arg] = changed
+                with self.assertRaises(ValueError):
+                    read(altered)
+            report['checks'][0][1] = 1
+            with self.assertRaises(ValueError):
+                read(report)
+            report['checks'][0][1] = 0
+            report['command_faults'] = True
+            with self.assertRaises(ValueError):
+                read(report)
+
+    def test_command_rebuild_requires_both_binaries_and_ledger(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            installed = root / 'visible-bundle/installed'
+            installed.mkdir(parents=True)
+            raw = b'command'
+            sha = audit.digest(raw)
+            (installed / 'FvwmCommand').write_bytes(raw)
+            receipt = audit.encode(dict(files={'installed/FvwmCommand': sha},
+                                        manifest_sha256=audit.ORIGINS))
+            (root / 'payloads.json').write_bytes(receipt)
+            for run in ('a', 'b'):
+                (root / run).mkdir()
+                (root / run / 'FvwmCommand').write_bytes(raw)
+                (root / run / 'FvwmCommand.json').write_bytes(b'report')
+            plan = audit.personal_plan()
+            plan['files']['/usr/local/bin/FvwmCommand']['sha256'] = sha
+            self.ledger['command']['sha256'] = sha
+            ledger = audit.encode(self.ledger)
+            (root / 'personal-slate-audit.json').write_bytes(ledger)
+            report = dict(self.ledger['command'], bytes=len(raw))
+            with (patch.object(audit, 'FIXTURES', root),
+                  patch.object(audit, 'AUDIT_PIN', audit.digest(ledger)),
+                  patch.object(audit, 'PAYLOADS', audit.digest(receipt)),
+                  patch.object(audit, 'personal_plan', return_value=plan),
+                  patch.object(audit, 'static_elf'),
+                  patch.object(audit, 'command_report', return_value=report) as check):
+                self.assertEqual(audit.verify_command_rebuild(root, root), sha)
+                self.assertEqual(check.call_count, 2)
+                for run in ('a', 'b'):
+                    path = root / run / 'FvwmCommand'
+                    path.write_bytes(b'changed')
+                    with self.assertRaises(ValueError):
+                        audit.verify_command_rebuild(root, root)
+                    path.write_bytes(raw)
+                report['module'] = 'changed'
+                with self.assertRaises(ValueError):
+                    audit.verify_command_rebuild(root, root)
+
     def test_owner_rebuild_requires_both_outputs_and_exact_roles(self):
         from unittest.mock import patch
         with tempfile.TemporaryDirectory() as tmp:

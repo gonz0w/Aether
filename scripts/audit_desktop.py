@@ -419,6 +419,55 @@ def verify_program_rebuild(base, work):
     return results
 
 
+COMMAND_REPORT = '193e915c4aa6057183f3f1f15dc3c8ca9a61375d4beef7fb22562614447ab42e'
+
+
+def command_report(raw):
+    report = json.loads(raw)
+    require(json.dumps(report, indent=2).encode() == raw, 'unexpected command receipt encoding')
+    checks = report['checks']
+    require(len(checks) == 14, 'incomplete command checks')
+    go = checks[0][0][0]
+    scratch = go.removesuffix('/go/bin/go')
+    root_arg = checks[-1][0][-1]
+    kernel = '/kernel/native_elf.zig'
+    root = root_arg.removeprefix('-Mnative_elf=').removesuffix(kernel)
+    require(go == scratch + '/go/bin/go' and Path(scratch).is_absolute() and
+            Path(scratch).name.startswith('fvwmcommand-') and Path(root).is_absolute() and
+            root_arg == '-Mnative_elf=' + root + kernel, 'unknown command build paths')
+    # Replace only complete path-bearing arguments, keeping flags and inputs pinned.
+    admission = '/userland/experiments/go-runtime/admission.zig'
+    paths = {go: '$TMP/go/bin/go', scratch + '=>aether': '$TMP=>aether',
+             '-Mroot=' + root + admission: '-Mroot=$ROOT' + admission,
+             root_arg: '-Mnative_elf=$ROOT' + kernel}
+    for argv, status in checks:
+        require(status == 0, 'failed command check')
+        require(not any(arg in paths.values() for arg in argv), 'pre-normalized command path')
+        argv[:] = [paths.get(arg, arg) for arg in argv]
+    require(digest(encode(report)) == COMMAND_REPORT, 'changed command report')
+    return report
+
+
+def verify_command_rebuild(base, work):
+    ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
+    client = ledger['command']
+    receipt, _ = PKG['load'](base / 'payloads.json', PAYLOADS)
+    source = 'installed/FvwmCommand'
+    original = regular(base / 'visible-bundle' / source)
+    sha = digest(original)
+    require(receipt['manifest_sha256'] == ORIGINS and
+            receipt['files'][source] == sha == client['sha256'] and
+            personal_plan()['files']['/usr/local/bin/FvwmCommand'] ==
+            dict(owner='go-command-client', mode='0755', sha256=sha), 'command package mismatch')
+    static_elf(original)
+    for run in ('a', 'b'):
+        require(regular(work / run / 'FvwmCommand') == original, 'command rebuild differs')
+        report = command_report(regular(work / run / 'FvwmCommand.json'))
+        require(report['bytes'] == len(original) and all(report[k] == v for k, v in client.items()),
+                'command ledger mismatch')
+    return sha
+
+
 def verify_owner_rebuild(kit_root, work):
     """Compare the two #574 cross-links to the supervisor retained in the #583 kit."""
     kit, _ = PKG['load'](kit_root / 'kit.json', BASELINE_KIT)
