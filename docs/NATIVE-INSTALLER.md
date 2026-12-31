@@ -168,6 +168,52 @@ only the configuration address selector for those reads. It never sizes
 BARs, enables bus mastering or submits commands. Other roots, hotplug,
 controller initialization and physical machine qualification remain open.
 
+## Check for an active SATA link
+
+Use the [USB prerequisites](#boot-the-installer-as-removable-uefi-media)
+and a fresh private `userland/build/installer231` with no outside writers.
+The SATA profile adds one disposable 64 MiB raw disk to the controller
+fixture. QEMU opens this disk for writing. Never substitute existing
+media. The USB drive remains read-only.
+
+```sh
+zig test kernel/arch/x86_64/ahci_probe.zig
+zig test kernel/arch/x86_64/storage_inventory.zig
+PYTHONPATH=tests python3 -B -m unittest test_installer_usb
+python3 -B scripts/native_installer.py sata prepare
+dir=userland/build/installer231
+shasum -a 256 "$dir/image/aether.iso" "$dir/sata.raw" "$dir/sata-review.json"
+```
+
+Review the USB image and EFI partition as above. Check sata-review.json
+for the ISO and raw file in that order, using the USB identity fields.
+The blank file must hash to
+`3b6a07d0d404fab4e23b6d34bc6696a6a312dd92821332385e5af7c01c421351`.
+Set ISO_SHA256 and REVIEW_SHA256 to the reviewed ISO and JSON hashes.
+With separate approval, run once.
+
+```sh
+python3 -B scripts/native_installer.py sata boot "$ISO_SHA256" "$REVIEW_SHA256"
+```
+
+Require both controller records and exactly
+`AHCI 00:1f.2 active-ports=0x04`. Bit 2 means the only active link
+is on port 2. Check usb.json for matching sata_before and sata_after
+as well as the normal USB, framebuffer, blocked inventory, cancel,
+halt, reclaim and stop results. On failure stop and reconcile both
+files before cleanup. Do not retry the directory.
+
+The private `-Dnative-sata-link=true` profile requires controller
+discovery. Before launching user space it checks the fixed Q35 chipset,
+memory decoding and BAR5 in the low PCI window outside the boot map.
+It temporarily maps one supervisor-only read-only, uncached, non-executable
+page, reads the six-port implementation mask and samples each port's
+SATA status twice. It restores the original page table before reporting.
+Unexpected hardware or uncertain readings produce an unavailable result.
+No controller programming, command submission or DMA setup occurs in
+the probe. A link gives no disk identity, capacity or write authority.
+Physical controllers and hotplug remain outside the experiment.
+
 ## Ownership and failure behavior
 
 The [sys-init entry](../sys-init/prototypes/native-installer/init.rs)

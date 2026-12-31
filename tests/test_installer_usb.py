@@ -103,3 +103,55 @@ class RemovableBoot(unittest.TestCase):
                         rows.replace(b'false', b'true'), rows.replace(b'2922', b'ffff')):
             with self.assertRaises(RuntimeError):
                 installer.check_controllers(invalid)
+
+    def sata(self, port=b'04', change=False):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+
+        def run(expected, live, *, out, iso, media, fds, usb):
+            self.assertEqual(len(fds), 2)
+            self.assertIn('-nodefaults', media)
+            self.assertIn('ide-hd,bus=ide.2,drive=probe,serial=AETHER664', media)
+            self.assertEqual(os.fstat(fds[1]).st_size, 64 << 20)
+            self.assertEqual(fcntl.fcntl(fds[0], fcntl.F_GETFL) & os.O_ACCMODE, os.O_RDONLY)
+            if change:
+                os.pwrite(fds[1], b'x', 512)
+            (out / 'serial.log').write_bytes(
+                b'STORAGE PCI 00:1f.2 ahci 8086:2922\n'
+                b'STORAGE PCI 01:00.0 nvme 1b36:0010\n'
+                b'STORAGE controllers=2 truncated=false\n'
+                b'AHCI 00:1f.2 active-ports=0x' + port + b'\n'
+                b'FB width=800 height=600 pitch=3200 bpp=32 masks=16,8,0\nAETHER M1 PASS\n'
+                + installer.BOUNDARY)
+        with patch.object(installer, 'boot', side_effect=run):
+            installer.boot_usb(self.pin, self.root, sata=pin)
+
+    def test_sata_matches_one_active_port(self):
+        self.sata()
+        receipt = json.loads((self.root / 'usb.json').read_bytes())
+        self.assertTrue(receipt['passed'])
+        self.assertEqual(receipt['sata_before'], receipt['sata_after'])
+
+    def test_sata_rejects_extra_link(self):
+        with self.assertRaisesRegex(RuntimeError, 'port 2'):
+            self.sata(b'05')
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sata_rejects_changed_content_after_guest(self):
+        with self.assertRaisesRegex(ValueError, 'disk changed'):
+            self.sata(change=True)
+        self.assertFalse(json.loads((self.root / 'usb.json').read_bytes())['passed'])
+
+    def test_sata_rejects_wrong_pin_and_same_size_replacement(self):
+        installer.prepare_sata(self.root)
+        pin = installer.digest(self.root / 'sata-review.json')
+        with patch.object(installer, 'boot') as run:
+            with self.assertRaises(ValueError):
+                installer.boot_usb(self.pin, self.root, sata='0' * 64)
+            other = self.root / 'other'
+            with other.open('xb') as disk:
+                disk.truncate(64 << 20)
+            other.replace(self.root / 'sata.raw')
+            with self.assertRaises(ValueError):
+                installer.boot_usb(self.pin, self.root, sata=pin)
+            run.assert_not_called()

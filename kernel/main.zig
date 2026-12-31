@@ -58,6 +58,16 @@ export fn _start() callconv(.c) noreturn {
         }
         log("STORAGE controllers={d} truncated={}\n", .{ list.count, list.truncated });
     }
+    if (@import("build_options").native_sata_link) {
+        const direct: *volatile limine.Request(limine.HhdmResponse) = &hhdm_request;
+        const executable: *volatile limine.Request(limine.ExecutableAddressResponse) = &address_request;
+        const offset = (direct.response orelse @panic("missing HHDM")).offset;
+        const image = executable.response orelse @panic("missing executable address");
+        const mask = @import("arch/x86_64/storage_inventory.zig").sataLinks(entries[0..@intCast(memory.count)], offset, image.physical_base, image.virtual_base);
+        if (mask) |active| {
+            log("AHCI 00:1f.2 active-ports=0x{x:0>2}\n", .{active});
+        } else serial.write("AHCI 00:1f.2 unavailable\n");
+    }
     const fb_request: *volatile limine.Request(limine.FramebufferResponse) = &framebuffer_request;
     const response = fb_request.response orelse @panic("missing framebuffer response");
     if (response.count == 0) @panic("no framebuffer");
