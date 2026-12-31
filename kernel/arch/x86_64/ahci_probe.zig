@@ -153,7 +153,7 @@ fn switchRoot(root: u64) void {
 
 // Single BSP before user mappings. Keep the inherited higher half and
 // install one non-global, supervisor-only, UC/NX leaf. Only IDENTIFY needs write access.
-pub fn observe(comptime request_identity: bool, comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?Ports {
+pub fn observe(comptime request_identity: bool, comptime sector: bool, comptime config: anytype, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?Ports {
     const bdf = 0xfa;
     if (config(bdf, 0) != 0x29228086 or config(bdf, 8) >> 8 != 0x010601 or
         config(bdf, 4) & 2 == 0) return null;
@@ -182,7 +182,7 @@ pub fn observe(comptime request_identity: bool, comptime config: anytype, entrie
     var ports = links(Registers{}) orelse return null;
     if (request_identity) {
         if (ports.active != 4 or ports.ata != 4) return null;
-        ports.identity = identify.run(Registers{}, physical, virtual) orelse return null;
+        ports.identity = identify.run(Registers{}, physical, virtual, sector) orelse return null;
     }
     return ports;
 }

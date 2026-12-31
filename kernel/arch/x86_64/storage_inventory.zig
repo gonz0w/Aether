@@ -44,12 +44,12 @@ const Controllers = struct {
     truncated: bool = false,
 };
 
-pub fn sataLinks(comptime identify: bool, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?@import("ahci_probe.zig").Ports {
+pub fn sataLinks(comptime identify: bool, comptime sector: bool, entries: anytype, hhdm: u64, physical: u64, virtual: u64) ?@import("ahci_probe.zig").Ports {
     if (identify) {
-        const marker = file("opt/org.aether/ata-identify", 8) orelse return null;
-        if (!std.mem.eql(u8, &marker, "Q35PORT2")) return null;
+        const marker = file(if (sector) "opt/org.aether/ata-sector" else "opt/org.aether/ata-identify", 8) orelse return null;
+        if (!std.mem.eql(u8, &marker, if (sector) "READ2048" else "Q35PORT2")) return null;
     }
-    return @import("ahci_probe.zig").observe(identify, config, entries, hhdm, physical, virtual);
+    return @import("ahci_probe.zig").observe(identify, sector, config, entries, hhdm, physical, virtual);
 }
 
 pub fn controllers() Controllers {
