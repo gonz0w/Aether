@@ -42,12 +42,15 @@ def check_sources():
               'scripts/openzfs_namespace.py')
     changed = ('pkg-mgr/development.rs', FS + 'development-store.rs',
                FS + 'development-engine-policy.rs')
+    drift = []
     for path in shared + changed:
         reference = source(SYSTEM, path)
         offline, network = [source(commit, path) for commit in DESKTOP.values()]
-        require(offline == network == (ROOT / path).read_bytes(), 'desktop source drift ' + path)
+        require(offline == network, 'historical desktop source drift ' + path)
+        if offline != (ROOT / path).read_bytes():
+            drift.append(path)
         require((reference == offline) == (path in shared), 'unexpected source comparison ' + path)
-    local = (ROOT / shared[0]).read_bytes()
+    local = source(SYSTEM, shared[0])
     require(all(token in local for token in (
         b'const HEADER: usize = 64;', b'const PROGRAM: usize = 65536;',
         b'const LOCAL_COUNT: usize = 8;', b'b"ALP1"', b'if count >= 16 {',
@@ -68,6 +71,7 @@ def check_sources():
     require(digest((ROOT / 'sys-init/tests/capacity-files.c').read_bytes()) ==
             'fe358ccfda7b020fa6b25d47e6b055f5b8a0b37e2bf11b7ac00c38d7e0164335',
             'capacity probe drift')
+    require(not drift, 'current desktop source drift ' + ', '.join(drift))
 
 
 def listings(serial):
@@ -173,12 +177,12 @@ def main():
     data = RECORD.read_bytes()
     require(digest(data) == PIN, 'capacity evidence drift')
     records = json.loads(data)
-    check_sources()
     require(digest(OUTPUTS.read_bytes()) ==
             '2c75752f30058625142fa050b1e6bd08f1841a7be9609750dc2c0d228e7a7620', 'compiler pins')
     require(digest(LEDGER.read_bytes()) ==
             'a57e81089ab5e91f81cb2e170db9fc2ec0f0ba81c05856a6f4a2312ada8adbd6', 'Slate ledger')
     compare(records, read(OUTPUTS), read(LEDGER))
+    check_sources()
     if args.replay:
         require(replay(*args.replay) == records, 'private replay differs')
         print('Private receipt replay passed.')

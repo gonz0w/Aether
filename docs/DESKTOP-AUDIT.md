@@ -697,6 +697,10 @@ retained trials. The check pins those observations, the
 [Slate ledger](../pkg-mgr/fixtures/desktop-development/personal-slate-audit.json).
 It compares selected sources at the three revisions and checks the
 current package and storage files against the desktop revisions.
+After validating the compact records and historical comparisons, the
+check lists all selected source files that differ from the desktop builds
+and exits unsuccessfully on any difference. A historical match alone
+does not qualify the current checkout.
 For a private replay, append `--replay "$QUAL410" "$DESKTOP_RUNS"` to
 the first command. Supply the retained capacity result and UART directory
 and the parent of iso29 and netiso246. This compares the projection again
