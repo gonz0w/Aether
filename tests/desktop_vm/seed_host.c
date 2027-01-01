@@ -60,6 +60,10 @@ static void frame(void)
 {
 #ifdef DESKTOP_INSTALLED
     if (body) {
+#ifdef DESKTOP_STOCK_SEED
+        const u8 names[][64] = {"fvwm3", "FvwmDesktop", "Xvfb", "fvwm-desktop-worker"};
+        const u64 sizes[] = {MANAGER_BYTES, PANEL_BYTES, XSERVER_BYTES, WORKER_BYTES};
+#else
         const u8 names[][64] = {"fvwm3", "FvwmMFL", "Xvfb",
 #ifdef DISPLAY_BYTES
                                 "FvwmCommand",
@@ -75,6 +79,7 @@ static void frame(void)
 #endif
 #endif
         };
+#endif
         unsigned index = file_step / 2;
         assert(!(file_step % 2) && index < sizeof(sizes) / sizeof(sizes[0]));
         assert(!memcmp(incoming, names[index], 64));
@@ -127,7 +132,9 @@ static void frame(void)
 #ifdef DESKTOP_INSTALLED
     case 1:
         assert(command[3] == 1 && command[4] == 2);
-#ifdef DISPLAY_BYTES
+#ifdef DESKTOP_STOCK_SEED
+        assert(command[5] == ((unsigned[]){5, 11, 4, 19})[file_step / 2]);
+#elif defined(DISPLAY_BYTES)
         assert(command[5] == ((unsigned[]){5, 7, 4, 11, 14, 15})[file_step / 2]);
 #else
         assert(command[5] == ((unsigned[]){5, 7, 4, 17})[file_step / 2]);

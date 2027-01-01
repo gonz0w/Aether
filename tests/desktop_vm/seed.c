@@ -7,6 +7,17 @@
 #include "vm_abi.h"
 #endif
 
+#ifdef DESKTOP_STOCK_SEED
+#if !defined(DESKTOP_INSTALLED) || !defined(MANAGER_BYTES) || !defined(XSERVER_BYTES) || \
+    !defined(PANEL_BYTES) || \
+    !defined(WORKER_BYTES) || defined(MODULE_BYTES) || defined(GOCLIENT_BYTES) || \
+    defined(DISPLAY_BYTES) || defined(TERMINAL_BYTES) || defined(DESKTOP_PACKAGE_COLD)
+#error "stock seed requires only the four development programs"
+#endif
+#elif defined(PANEL_BYTES) || defined(WORKER_BYTES)
+#error "stock sizes require the stock seed"
+#endif
+
 #ifdef DESKTOP_PACKAGE_COLD
 #if !defined(DESKTOP_INSTALLED) || !defined(XSERVER_BYTES) || !defined(GOCLIENT_BYTES)
 #error "cold package verification requires the installed four-program selection"
@@ -70,6 +81,10 @@ static void check_installed(u64 writer, u64 reader, u64 epoch)
 #if defined(DISPLAY_BYTES) != defined(TERMINAL_BYTES)
 #error "visible session needs the display and terminal together"
 #endif
+#ifdef DESKTOP_STOCK_SEED
+    u8 names[][64] = {"fvwm3", "FvwmDesktop", "Xvfb", "fvwm-desktop-worker"};
+    const u64 sizes[] = {MANAGER_BYTES, PANEL_BYTES, XSERVER_BYTES, WORKER_BYTES};
+#else
     u8 names[][64] = {"fvwm3", "FvwmMFL",
 #ifdef XSERVER_BYTES
                       "Xvfb",
@@ -91,6 +106,7 @@ static void check_installed(u64 writer, u64 reader, u64 epoch)
 #endif
 #endif
     };
+#endif
     for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
         unsigned length = 0;
         while (names[i][length]) ++length;

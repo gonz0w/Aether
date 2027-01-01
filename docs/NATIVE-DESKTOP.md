@@ -2195,3 +2195,35 @@ package seed diagnostic and embeds the compressed chunks. Inspect each
 local `filesystem.json` for its loader result and ELF identity. Keep
 build records private. An engine link cannot establish a successful
 import, a working supervisor or a desktop session.
+
+### Check the stock seed supervisor
+
+Use the same stationary stock package root. Choose a fresh directory
+`seed_work` outside that root. From the source root run the host transcript
+and cross-link the supervisor.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_desktop_seed.py
+python3 -B - "$pkg_root" "$seed_work" <<'PYTHON'
+import os
+from pathlib import Path
+import runpy
+import sys
+
+sys.path.insert(0, 'tests')
+from check_desktop_vm import run_build
+from desktop_vm import package_tree
+
+snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+files, _ = snapshot['capture_stock'](Path(sys.argv[1]))
+code = package_tree.stock_seed_supervisor(Path(sys.argv[2]), files, run_build, dict(os.environ))
+print(len(code))
+PYTHON
+```
+
+Only the stock seed checks the four ordered names `fvwm3`,
+`FvwmDesktop`, `Xvfb` and `fvwm-desktop-worker` against sizes from the
+pinned snapshot. Each lookup must close before the next one. Use the
+separate stock Owner for cold launch. The package-cold verification
+supervisor and existing runner still require their original selections.
+This check never creates a pool or dispatches either payload.

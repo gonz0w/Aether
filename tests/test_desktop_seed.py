@@ -42,7 +42,34 @@ class Seed(unittest.TestCase):
         self.check_installed(['-DDESKTOP_PACKAGE_COLD', '-DXSERVER_BYTES=1358576',
                               '-DGOCLIENT_BYTES=28410'])
 
-    def check_installed(self, services):
+    def test_stock_seed_rejects_unverified_tree(self):
+        import check_desktop_vm
+        from desktop_vm import package_tree
+        with tempfile.TemporaryDirectory() as name:
+            target = Path(name) / 'seed'
+            with self.assertRaisesRegex(ValueError, 'wrong stock package tree'):
+                package_tree.stock_seed_supervisor(target, {}, check_desktop_vm.run_build, {})
+            self.assertFalse(target.exists())
+
+    def test_stock_seed_checks_panel_and_worker(self):
+        # Distinct sizes expose swapped roles even when the real Go ELFs match in size.
+        flags = ['-DDESKTOP_STOCK_SEED', '-DXSERVER_BYTES=1358576',
+                 '-DPANEL_BYTES=27837', '-DWORKER_BYTES=27839']
+        self.check_installed(flags, stock=True)
+        for extra in ('-DMODULE_BYTES=1', '-DGOCLIENT_BYTES=1', '-DDESKTOP_PACKAGE_COLD',
+                      '-DDISPLAY_BYTES=1'):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as name:
+                (Path(name) / 'program.h').touch()
+                result = subprocess.run([os.environ.get('CC', 'clang'), '-E', '-DSEED_HOST_TEST',
+                                         '-DDESKTOP_INSTALLED', '-DMANAGER_BYTES=3762264',
+                                         *flags, extra, '-I', name, str(ROOT / 'tests/desktop_vm/seed.c')],
+                                        capture_output=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'stock seed requires only the four development programs', result.stderr)
+
+    def check_installed(self, services, *, stock=False):
+        if not stock:
+            services = [*services, '-DMODULE_BYTES=324728']
         with tempfile.TemporaryDirectory() as name:
             work = Path(name)
             (work / 'program.h').write_text('')
@@ -50,7 +77,7 @@ class Seed(unittest.TestCase):
             executable = work / 'seed'
             subprocess.run([os.environ.get('CC', 'clang'), '-std=c11', '-Wall',
                             '-Wextra', '-Werror', '-DDESKTOP_INSTALLED',
-                            *services, '-DMANAGER_BYTES=3742048', '-DMODULE_BYTES=324728',
+                            *services, '-DMANAGER_BYTES=3742048',
                             '-I', str(work), str(ROOT / 'tests/desktop_vm/seed_host.c'),
                             '-o', str(executable)], check=True, timeout=60)
             for mode in range(6):
