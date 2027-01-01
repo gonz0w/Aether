@@ -1,0 +1,25 @@
+{
+  "artifacts": {
+    "combined/assets/vt100": "512924dc4f0c9d70e6628d63615884aa93fad7d7fc7a9f62ba3536db24702dc1",
+    "combined/cc-fit/cc.stripped.elf": "055603cb2c83cbe1faa9c3a2313072f03f484f18f2269b338d461cec3a3ba6b0",
+    "combined/cc-fit/runner.stripped.elf": "0e7926185cf89ccbde4a36367e18f19e525bb80cb24ad6e20152f84c329d647f",
+    "combined/engine/filesystem.elf": "5e08ff055ac255da09f222f4faedfb473ac177b8a585a4bd1fe657405b36b7c2",
+    "combined/inputs/artifacts.json": "1c27e725ca2f149a6b7d775fcdf5824ab2c1c1829c896dc0f37156d782eb62c6",
+    "combined/iso/envelope.bin": "8479a6c065e2df7628534754ab910c07ea3aab195148e1e2f9cb2ae18ab54f3b",
+    "combined/iso/image/aether.iso": "3a6fe2b074958832eb1298a39e33c69644b9440b9801d455a62436255a6b8d62",
+    "combined/iso/image/bin/aether": "d69935f22f189ddb3b956da213a852b1a49f71ee2d210fb39148ac20b46e2b04",
+    "combined/make-fit/make.stripped.elf": "746239c43150c6f554aeca526710951062b22afd88b60969a15ccaaac8650315",
+    "combined/owner/boot-data.bin": "24aa98cf6f86999c06a3be4e04d805a15dbbd9554cb2859e70c80e79c05d927d",
+    "combined/owner/owner.bin": "da9a093c8cdda20d70b87a7012837003cf155c0d48d97ade34eed50288094a57",
+    "combined/shell/development-bytecount.elf": "2ebcdd427afd0e8551144f551946e13bfcc2529906a4828df05d3832a25e1bdb",
+    "combined/shell/development-zsh.elf": "671f0aaadd37073abfc7bca3ae37c05dbfc322588bdfa89fac0c788a9d0ad7a3",
+    "combined/wc-fit/wc/wc.stripped.elf": "472e981280604c575e1b21c4c714774ae9559c2ddc4f11b450cbc6b34cd5a35c",
+    "runtime/libaether_runtime.a": "661a590b5779605008947559e76c9ff22229b62324aac9f4c937aca30e5fa440",
+    "sdk/sdk.json": "854ff5a254a994f31df4a6f22573565b3e6b7e21238aa0c7363886fca8b8e7cb",
+    "sdk/stage/usr/lib/libc.a": "d9785fc75004b12ddc277e786e216c32e4bfe8380da5046dd919babd0bf078a5",
+    "support/support.json": "27aa532a94f3c9381d78c844459e58dad95bb8c3e28dab42d32424fb818acbbd"
+  },
+  "lock_sha256": "87be2e2316aaa23195b53d6011bed0309aea31003b01ddcb410ebe2e3689a610",
+  "notices_sha256": "7ea2ac96fa7432e015bb9eb976d9e5fec04508b75df98e4a4146ff709e915762",
+  "profile": "development-cc-terminal"
+}

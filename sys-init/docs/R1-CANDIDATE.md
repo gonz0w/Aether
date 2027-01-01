@@ -9,6 +9,9 @@ open for qualification of the complete system.
 Check the [compatibility and recovery matrix](R1-COMPATIBILITY.md)
 before choosing a machine, reusing a pool or installing a package.
 
+For the later host selection, use [the separate #29 procedure](#reproduce-the-separate-29-host-selection).
+The instructions below identify the original #386 build.
+
 ## Identify the candidate
 
 Use the [frozen system commit](https://github.com/gonz0w/Aether/tree/970cf280f694574f345a4163ec152c7a6f00346c)
@@ -135,6 +138,108 @@ Keep the frozen pins unchanged. Use a host that passes the complete
 check for this reproduction. A new tool selection needs its own review
 and evidence. No compilation or signature verification ran during
 this check. The earlier two builds retain their original scope.
+
+### Trace a changed patch tool through the SDK receipt
+
+The [first current-host attempt](https://github.com/gonz0w/Aether/issues/29#issuecomment-8293074200)
+passed source verification and built the SDK, runtime and 55 support
+objects. Assembly stopped at `reviewed bytes differ: sdk.json` before
+the shell build. The SDK receipt includes the digest of the host
+`patch` executable under `candidate_musl.patch_tool_sha256`. A change
+there can alter the receipt even when every installed SDK file matches.
+
+Check the SDK stage and libc hashes independently. For this attempt all
+231 members matched the manifest, the stage digest matched the frozen pin,
+and libc, the runtime library and the support receipt matched the frozen
+outputs. Replacing only the patch-tool digest in memory reproduced the
+original receipt hash. Never use that diagnostic copy as build input.
+
+A separate host selection must bind the actual receipt in
+[`candidate-sdk.json`](../../userland/experiments/native-c/candidate-sdk.json)
+and the actual patch executable in the Zsh recipe. The
+[local source review](../scripts/r1-source-review.json) pins both files.
+Review those derived identities together before starting fresh builds.
+Keep the original source, tool lock and output record intact.
+
+## Reproduce the separate #29 host selection
+
+This selection keeps the [#386 source and outputs](#identify-the-candidate)
+intact. Use the [reviewed source](https://github.com/gonz0w/Aether/commit/336d46f7e8c8e11987e39854ba90d6b13c68fb6b)
+and [#29 lock](r1-host-29/r1-combined-lock.json) together. The
+[selection record](https://github.com/gonz0w/Aether/issues/29#issuecomment-8293113174)
+supplies the independent lock digest. The source changes the `make` and
+`patch` tool hashes, the resulting SDK receipt pin and two local review
+hashes. The external lock also binds the new identities of `xcrun`, `sh`,
+`bash` and `dash`. The other 24 offline inputs stay identical.
+
+Follow [the two-build procedure](#prepare-two-builds) with these changes.
+Use a trusted public clone containing the new commit from
+`codex/combined-host-source-29`. This branch preserves the standalone
+build inputs. Keep it separate from main. From the review
+checkout, put the unchanged verification scripts beside the new lock in
+a fresh directory named by `$review`. Use absolute, space-free paths.
+Do not overwrite the original inputs or the original lock.
+
+```sh
+pin=87be2e2316aaa23195b53d6011bed0309aea31003b01ddcb410ebe2e3689a610
+revision=336d46f7e8c8e11987e39854ba90d6b13c68fb6b
+set -e
+mkdir -m 700 "$review"
+cp sys-init/scripts/r1_candidate.py sys-init/scripts/r1_notices.py \
+   sys-init/scripts/bounded_tools.py sys-init/docs/r1-host-29/r1-combined-lock.json "$review/"
+```
+
+Set `$first` and `$second` to different new checkout paths. Each operator
+sets `$checkout` to their own path. Use one new `$inputs` directory with
+the 24 unchanged files from the lock. Before the first build, generate
+`$inputs/source-tools.json` once with the [tool preparation command](R1-ZSH-SOURCE.md)
+from the new source checkout. Use the original absolute tool paths and
+set `--output` to that new file. Require SHA-256
+`045bd0107158dde79f4fbb7690567e6c0ceacb081b8037665009ce759c5563cb`.
+
+```sh
+set -eu
+git clone --no-hardlinks --no-checkout "$repo" "$checkout"
+git -C "$checkout" switch --detach "$revision"
+# Only the first operator prepares the shared tool lock.
+if test "$checkout" = "$first"; then
+  python3 -B "$checkout/sys-init/scripts/prepare-r1-zsh-toolchain.py" \
+    --llvm-bin "$llvm_bin" --rust-root "$rust_root" --lld "$lld" \
+    --make /usr/bin/make --zig "$zig" --xorriso "$xorriso" --tic "$tic" \
+    --output "$inputs/source-tools.json"
+fi
+python3 -B "$review/r1_candidate.py" build "$checkout" \
+  --inputs "$inputs" --lock-sha256 "$pin"
+```
+
+Stop at the first failed command. After both builds, compare the two
+independent output trees before checking the recorded result.
+
+```sh
+python3 -B "$review/r1_candidate.py" compare "$first" --other "$second" \
+  --inputs "$inputs" --lock-sha256 "$pin" &&
+  cmp sys-init/docs/r1-host-29/outputs.json "$first/userland/build/r1/candidate-record.json"
+```
+
+Two separate Codex operators used independent clones and build caches on
+the same host. The verifier remeasured all 18 products and the complete
+notice inventory. Both builds matched the [output record](r1-host-29/outputs.json)
+with SHA-256 `c2b55b6fa6de105564eb3b85780b14a2aaa75f7f1bedff6b755e293787bf4609`.
+Both ISOs had SHA-256
+`3a6fe2b074958832eb1298a39e33c69644b9440b9801d455a62436255a6b8d62`.
+
+This covers the internal combined compiler and terminal profile only.
+Compared with #386, twelve products and the notice inventory matched.
+Six products changed.
+
+- The SDK receipt records the changed patch executable.
+- The [Owner builder](../scripts/build-r1-zsh-owner.py) supplies the tool
+  lock digest to the package builder. The new digest occurs three times
+  in `boot-data.bin`. The Owner binary contains the new boot-data digest.
+- The artifact manifest, envelope and ISO also changed.
+
+Do not transfer guest results from the old ISO to this selection. This
+procedure does not qualify the desktop image or authorize distribution.
 
 ## Review the source and notice boundaries
 

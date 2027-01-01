@@ -39,6 +39,35 @@ class Reproduction(unittest.TestCase):
         for digest in record['artifacts'].values():
             self.assertRegex(digest, '^[0-9a-f]{64}$')
 
+    def test_host_29_preserves_frozen_inputs_and_records_differences(self):
+        docs = rc.HERE.parent / 'docs'
+        folder = docs / 'r1-host-29'
+        lock_path = folder / 'r1-combined-lock.json'
+        rc.checked(lock_path, '87be2e2316aaa23195b53d6011bed0309aea31003b01ddcb410ebe2e3689a610')
+        frozen = json.loads(rc.LOCK.read_bytes())
+        current = json.loads(lock_path.read_bytes())
+        self.assertNotEqual(frozen.pop('source'), current.pop('source'))
+        self.assertNotEqual(frozen['inputs'].pop('source-tools.json'),
+                            current['inputs'].pop('source-tools.json'))
+        for name in ('patch', 'xcrun', 'sh', 'bash', 'dash'):
+            self.assertNotEqual(frozen['host']['helpers'].pop(name), current['host']['helpers'].pop(name))
+        self.assertEqual(frozen, current)
+
+        original = json.loads((docs / 'r1-combined-outputs.json').read_bytes())
+        rc.checked(folder / 'outputs.json', 'c2b55b6fa6de105564eb3b85780b14a2aaa75f7f1bedff6b755e293787bf4609')
+        data = (folder / 'outputs.json').read_bytes()
+        result = json.loads(data)
+        self.assertEqual(data, rc.encode(result))
+        self.assertEqual(result['lock_sha256'], rc.sha(lock_path))
+        self.assertEqual(result['profile'], original['profile'])
+        self.assertEqual(result['notices_sha256'], current['notices_sha256'])
+        self.assertEqual(set(result['artifacts']), set(rc.ARTIFACTS))
+        changed = {key for key, value in result['artifacts'].items() if original['artifacts'][key] != value}
+        self.assertEqual(changed, {
+            'sdk/sdk.json', 'combined/owner/owner.bin', 'combined/owner/boot-data.bin',
+            'combined/inputs/artifacts.json', 'combined/iso/envelope.bin', 'combined/iso/image/aether.iso',
+        })
+
     def test_archive_tool_or_lock_drift_stops_before_execution(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
