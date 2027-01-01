@@ -2105,5 +2105,29 @@ application discovery or persistent settings access.
 These commands check the Owner and its inputs on the host. They do not
 install the programs, validate executable behavior or authorize a guest.
 Keep the visible profiles, personal Slate, network and installed command
-checks separate. A matched manager, native Go socket consumers and
-a separately approved native observation remain required.
+checks separate. A native observation still requires separate approval.
+
+### Capture the stock development packages on the host
+
+Start with the [Desktop #773 private stage](https://github.com/gonz0w/aether-desktop/blob/838bc17e7ba495f2671c80a9dea2930748d5cd66/tools/maintenance/AETHER-PACKAGING.md#stage-the-four-stock-programs).
+Keep the temporary package root stationary and use its absolute path
+from the Aether source root.
+
+```sh
+python3 -B - "$pkg_root" <<'PYTHON'
+from pathlib import Path
+import runpy
+import sys
+
+snapshot = runpy.run_path('pkg-mgr/tools/desktop-snapshot.py')
+files, programs = snapshot['capture_stock'](Path(sys.argv[1]))
+print(snapshot['identity'](files), len(files), sorted(programs))
+PYTHON
+```
+
+The separate reader pins both local records and rebuilds package state in
+a fresh temporary directory. It compares the staged bytes and modes before
+returning the manager, panel, X server and worker from the reconstruction.
+The pinned stage yields 150 files including package state. The ordinary
+reader still rejects that selection. This host check does not write an
+OpenZFS seed, select a cold boot profile or run the four programs.

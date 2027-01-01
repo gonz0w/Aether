@@ -45,6 +45,46 @@ class Development(unittest.TestCase):
     def stage(self):
         return consumer.stage(self.manifest, self.manifest_sha, self.receipt, self.receipt_sha, self.bundle, self.root)
 
+    def test_separate_stock_capture(self):
+        spec = importlib.util.spec_from_file_location('snapshot', SOURCE.with_name('desktop-snapshot.py'))
+        snapshot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(snapshot)
+        self.data['launch_abi'] = 'aether-installed-af-unix-v1'
+        items = self.data['packages'][0]['files']
+        programs = {}
+        for role, path in snapshot.STOCK_PATHS.items():
+            items.append(dict(input=role, path=path, mode='0755'))
+            programs[role] = (b'\x7fELF\x02\x01\x01' + bytes(9) + b'\x02\0\x3e\0' +
+                              bytes(44) + role.encode())
+            (self.bundle / role).write_bytes(programs[role])
+        self.pin()
+        self.payload['files'].update({key: consumer.digest(data) for key, data in programs.items()})
+        self.pin_receipt()
+        self.stage()
+        pins = self.manifest_sha, self.receipt_sha
+        with self.assertRaisesRegex(ValueError, 'incomplete desktop'):
+            snapshot.capture(self.root, *pins)
+        with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+            snapshot.capture_stock(self.root)
+        with self.assertRaisesRegex(ValueError, 'stock stage pins'):
+            snapshot._capture(self.root, *pins, staged=True, stock=True)
+        # Only this isolated module sees the synthetic fixture pins.
+        snapshot.STOCK_PINS = pins
+        with self.assertRaisesRegex(ValueError, 'stock stage pins'):
+            snapshot._capture(self.root, *pins, staged=False, stock=True)
+        tree, actual = snapshot.capture_stock(self.root)
+        self.assertEqual(actual, programs)
+        self.assertEqual(tree['usr/local/libexec/fvwm3/1.1.6/FvwmDesktop'], (0o755, programs['panel']))
+        self.assertEqual(tree['usr/local/libexec/fvwm3/1.1.6/fvwm-desktop-worker'], (0o755, programs['worker']))
+        worker = self.root / 'stage/client' / snapshot.STOCK_PATHS['worker']
+        worker.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, 'payload mode'):
+            snapshot.capture_stock(self.root)
+        worker.chmod(0o755)
+        worker.write_bytes(programs['panel'])
+        with self.assertRaisesRegex(ValueError, 'payload mismatch'):
+            snapshot.capture_stock(self.root)
+
     def test_four_programs_are_bound_to_package_state_and_pins(self):
         self.data['launch_abi'] = 'aether-installed-af-unix-v1'
         items = self.data['packages'][0]['files']
