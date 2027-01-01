@@ -266,7 +266,9 @@ Check the working directory in both prompts. In a graphical terminal run
 `/pkg/bytecount --decimal<log`. Expect 12 including the newline.
 Return to serial, run `exit 0`, wait for clean stop and reopen. Run
 `pkg verify` and `cat log` before starting `desktop` again. Check both
-prompts and repeat the count.
+prompts and repeat the count. The examples here use the
+[Zsh text helper](../sys-init/docs/DEVELOPMENT-IMAGE.md#boundaries) for `cat`.
+They do not require a separately installed Toybox applet.
 
 ## Edit and run a C program
 
@@ -431,12 +433,21 @@ Never edit or delete `running.json` to bypass a refusal. Only a clean
 export, kernel halt signal, stopped QEMU and verified media transition
 publish a new `state.json`. Serial text alone cannot authorize it.
 A running VM holds an exclusive lock. Changed disk identity, digest,
-guards or boot files also prevent reuse. If interrupted, first establish
-that QEMU is stopped. Preserve the entire directory and last known clean
-backup separately for [offline recovery](../sys-init/docs/DEVELOPMENT-IMAGE.md#recover-from-an-isolated-checkpoint).
-Do not import the pool on the host or apply another profile's recovery
-commands to this disk. Automatic repair and in-place replacement are
-unsupported. A new VM requires a different empty target name.
+guards or boot files also prevent reuse.
+
+If installation or shutdown is interrupted, stop and confirm that QEMU
+has exited before handling the files. If you cannot confirm this, leave
+the directory untouched. After QEMU stops, preserve the entire directory
+in place, including any partial records. Keep any last known clean backup
+separate. Record the launcher error and the last action you attempted.
+
+The [personal launcher](../scripts/personal_vm.py) has no restore command.
+It checks the disk's device and inode as well as its digest, so even a
+byte-for-byte copy with a new inode will fail the identity check. Do not
+edit receipts, import the pool on the host or run the frozen serial
+image's checkpoint commands on this disk. If you need a fresh VM, use
+a different, unused target name. A fresh installation does not recover
+the original files.
 
 This is local development custody. Checks detect accidental substitution
 and incomplete runs. They cannot protect against an account that controls
