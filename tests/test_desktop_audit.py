@@ -679,6 +679,47 @@ class Audit(unittest.TestCase):
                     with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'changed'):
                         notices.verify_boot_assets(image, pin)
 
+    def test_source_notice_members(self):
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / 'fixture.tar'
+
+            def pack(names):
+                with tarfile.open(path, 'w') as archive:
+                    for name in names:
+                        info = tarfile.TarInfo('pkg/LICENSE')
+                        if name == 'link':
+                            info.type = tarfile.SYMTYPE
+                            info.linkname = 'other'
+                        else:
+                            info.size = 1024 * 1024 + 1 if name == 'large' else 4
+                        archive.addfile(info, io.BytesIO(b'text' if name == 'file' else bytes(info.size)))
+                return audit.digest(path.read_bytes())
+
+            pin = pack(['file'])
+            read = audit.notice_members
+            self.assertEqual(read(path, pin, {'pkg/LICENSE'}), {'pkg/LICENSE': b'text'})
+            with self.assertRaisesRegex(ValueError, 'archive'):
+                read(path, '0' * 64, {'pkg/LICENSE'})
+            for files in ([], ['file', 'file'], ['link'], ['large']):
+                with self.subTest(files=files), self.assertRaisesRegex(ValueError, 'member'):
+                    read(path, pack(files), {'pkg/LICENSE'})
+
+    def test_notice_source_and_bundle_must_both_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            path = root / 'COPYING'
+            path.write_bytes(b'text')
+            expected = {'COPYING': audit.digest(b'text')}
+            audit.compare_notices(root, expected, {'COPYING': b'text'})
+            for sources in ({}, {'COPYING': b'changed'}, {'COPYING': b'text', 'extra': b'x'}):
+                with self.assertRaises(ValueError):
+                    audit.compare_notices(root, expected, sources)
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'bundle'):
+                audit.compare_notices(root, expected, {'COPYING': b'text'})
+
     def test_notice_lock_and_modified_archive(self):
         crates = notices.locked_crates()
         self.assertEqual(len(crates), 8)

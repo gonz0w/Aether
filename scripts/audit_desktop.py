@@ -10,6 +10,7 @@ import runpy
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 
 from desktop_notices import companion, locked_crates, trace_workers
@@ -18,7 +19,7 @@ from desktop_selection import (NETWORK_SLATE_R1, OFFLINE_SLATE_DEFAULTS, OFFLINE
 from stage_desktop_network import NAMES, ORIGINS, PAYLOADS, PKG, PLAN_SHA, ROOT, encode, personal_plan
 
 FIXTURES = ROOT / 'pkg-mgr/fixtures/desktop-development'
-AUDIT_PIN = 'ed8a9e0efe0eac1d2edbe942c58e0f8907509255f4a57a4313c056cf6f5c8831'
+AUDIT_PIN = 'a57e81089ab5e91f81cb2e170db9fc2ec0f0ba81c05856a6f4a2312ada8adbd6'
 OFFLINE_SNAPSHOT = '539f8ade31abe3e5eff5ea8cf07374537fd1787a62b6860f135a7f874482a485'
 SNAP = runpy.run_path(str(ROOT / 'pkg-mgr/tools/desktop-snapshot.py'))
 require, regular, digest = PKG['require'], PKG['regular'], PKG['digest']
@@ -250,6 +251,76 @@ def sources(ledger, manifest, files):
             notices['notices/aether/LICENSE'] == digest(regular(ROOT / 'LICENSE')),
             'missing selected terms')
     return groups
+
+
+def notice_members(path, pin, names):
+    """Read only the requested regular files from the exact pinned archive."""
+    raw = regular(path)
+    require(digest(raw) == pin, 'changed archive ' + path.name)
+    found = {}
+    with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
+        for item in archive:
+            if item.name in names:
+                require(item.name not in found and item.isfile() and item.size <= 1024 * 1024,
+                        'invalid notice member ' + item.name)
+                found[item.name] = archive.extractfile(item).read()
+    require(names and found.keys() == names, 'missing notice member in ' + path.name)
+    return found
+
+
+def compare_notices(bundle, expected, sources):
+    require(sources.keys() == expected.keys(), 'notice source inventory changed')
+    for name, pin in expected.items():
+        require(digest(sources[name]) == pin, 'notice source changed ' + name)
+        require(regular(bundle / name) == sources[name], 'notice bundle changed ' + name)
+
+
+def verify_notice_sources(base, desktop, x11, clients, libraries, compiler_rt, musl, go):
+    """Check the shared #574 notice files against the personal Slate inventory."""
+    manifest, _ = PKG['load'](base / 'manifest.json', ORIGINS)
+    ledger, _ = PKG['load'](FIXTURES / 'personal-slate-audit.json', AUDIT_PIN)
+    fixed, _ = PKG['load'](FIXTURES / 'installed-visible-personal-r1-defaults.json',
+                           OFFLINE_SLATE_DEFAULTS[1])
+    expected = {k: v for k, v in fixed['files'].items() if k.startswith('notices/')}
+    texts = {}
+    server = {row['archive']: row['sha256'] for row in manifest['inputs']}
+    for group, archives in [('xvfb', server), ('fvwm', ledger['desktop_sources'])]:
+        prefix = 'notices/' + group + '/'
+        for name, pin in archives.items():
+            root = x11
+            if group == 'fvwm':
+                root = clients if (clients / name).exists() else libraries
+            directory = name.rsplit('.tar.', 1)[0] + '/'
+            members = {k[len(prefix):] for k in expected if k.startswith(prefix + directory)}
+            for key, raw in notice_members(root / name, pin, members).items():
+                texts[prefix + key] = raw
+
+    def single(path, pin, key):
+        return notice_members(path, pin, {key})[key]
+
+    def blob(commit, name):
+        return subprocess.check_output(['git', '--no-replace-objects', '-C', desktop, 'cat-file',
+                                        'blob', commit + ':' + name], timeout=15,
+                                       env=dict(os.environ, GIT_NO_LAZY_FETCH='1'))
+
+    manager = personal_plan()['commit']
+    package = 'notices/fvwm/aether-desktop/'
+    for name in ('COPYING', 'THIRD_PARTY_NOTICES.md', 'libs/queue.h'):
+        texts[package + Path(name).name] = blob(manager, name)
+    header, end, _ = blob(manager, 'libs/cJSON.c').partition(b'*/')
+    require(header.startswith(b'/*') and end, 'missing cJSON header')
+    texts['notices/aether/cJSON-LICENSE.txt'] = header + end + b'\n'
+    texts['notices/aether/LICENSE'] = regular(ROOT / 'LICENSE')
+    texts['notices/aether/compiler-rt-LICENSE.TXT'] = single(
+        compiler_rt, ledger['manager']['compiler_rt'], 'compiler-rt-21.1.8.src/LICENSE.TXT')
+    copyright_musl = single(musl, 'd585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a',
+                            'musl-1.2.6/COPYRIGHT')
+    texts[package + 'COPYRIGHT.musl'] = texts['notices/aether/COPYRIGHT.musl'] = copyright_musl
+    command = ledger['command']
+    texts['notices/go-command-client/COPYING.desktop'] = blob(command['desktop'], 'COPYING')
+    texts['notices/go-command-client/LICENSE.go'] = single(go, command['compiler_archive'], 'go/LICENSE')
+    compare_notices(base / 'visible-bundle', expected, texts)
+    return dict(paths=len(expected), distinct=len(set(expected.values())))
 
 
 def notice_map(rows):

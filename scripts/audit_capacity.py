@@ -177,7 +177,7 @@ def main():
     require(digest(OUTPUTS.read_bytes()) ==
             '2c75752f30058625142fa050b1e6bd08f1841a7be9609750dc2c0d228e7a7620', 'compiler pins')
     require(digest(LEDGER.read_bytes()) ==
-            'ed8a9e0efe0eac1d2edbe942c58e0f8907509255f4a57a4313c056cf6f5c8831', 'Slate ledger')
+            'a57e81089ab5e91f81cb2e170db9fc2ec0f0ba81c05856a6f4a2312ada8adbd6', 'Slate ledger')
     compare(records, read(OUTPUTS), read(LEDGER))
     if args.replay:
         require(replay(*args.replay) == records, 'private replay differs')

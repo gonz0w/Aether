@@ -602,6 +602,38 @@ This check covers the two packaged programs only. Independent reproduction
 of the complete ISO and distribution review remain open. Retire disposable
 outputs after review and keep the input archives separate.
 
+### Trace the installed notices to source files
+
+Use the original #574 `BASE` described in the [supervisor rebuild](#rebuild-the-offline-graphical-supervisor).
+Only its original manifest and shared notice files are used. The comparison
+uses the [personal defaults inventory](../pkg-mgr/fixtures/desktop-development/installed-visible-personal-r1-defaults.json)
+for the expected paths and hashes. It makes no comparison of manager binaries
+between these profiles.
+
+Set `DESKTOP` to the local Desktop Git repository containing both the
+manager and Go client revisions. Set `INPUTS` to the 15 Xvfb source
+archives' directory. Use `CLIENT_SOURCES` for the X11 client archives
+and `C_SOURCES` for the six supporting libraries listed in the
+[ledger](../pkg-mgr/fixtures/desktop-development/personal-slate-audit.json).
+Use the locked `SDK`, compiler-rt 21.1.8 archive in `COMPILER_RT` and
+Go 1.27.2 Darwin arm64 archive in `GO_ARCHIVE`. Use absolute paths to
+regular files with no symlinks. Keep the two X11 source sets separate.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_notice_sources(*map(a.Path, sys.argv[1:])))' \
+  "$BASE" "$DESKTOP" "$INPUTS" "$CLIENT_SOURCES" "$C_SOURCES" \
+  "$COMPILER_RT" "$SDK/musl-1.2.6.tar.gz" "$GO_ARCHIVE"
+python3 -B -m unittest discover -s tests -p test_desktop_audit.py
+```
+
+All 123 notice paths matched, representing 74 distinct file hashes.
+The checker reads pinned archives in memory, takes the cJSON header from
+the selected manager source and checks the two Desktop revisions separately.
+It compares each notice to both the fixed digest and the retained bundle.
+This establishes byte identity only. Source delivery, distribution review
+and the separate networking companion remain outside this check.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
@@ -642,6 +674,12 @@ contributions and attribution. This host check cannot grant distribution
 approval or establish source delivery.
 
 ## Capacity evidence for the two desktop ISOs
+
+The current package and filesystem sources changed after the recorded
+desktop trials. On `824e56d` the source check stops at
+`pkg-mgr/development.rs`. The store and engine policy also differ.
+Keep that refusal when evaluating new builds. The historical comparison
+does not qualify current package or storage behavior.
 
 Run these host checks from a public Git checkout with the three source
 commits below available locally. No guest, disk image, SDK or download
