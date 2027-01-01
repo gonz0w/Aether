@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import check_desktop_vm as vm
-from desktop_vm import persistent as pool
+from desktop_vm import persistent as pool, stock
 
 
 def trace(role):
@@ -155,6 +155,85 @@ class Persistent(TestCase):
                      complete.replace(reclaim(3, 2), reclaim(2, 2)), complete + b'PANIC'):
             with self.assertRaises(RuntimeError):
                 pool.observe('services', data, True)
+
+        panel = (done + ticks).replace(b'slot=4', b'slot=2')
+        worker = done + ticks
+        manager = stop(1)
+        collect = reclaim(2, 1)
+        tail = b''.join(lines[5:])
+        for start in (panel + collect + worker + manager, panel + worker + collect + manager,
+                      panel + worker + manager + collect, worker + panel + manager + collect,
+                      worker + manager + panel + collect):
+            session = setup + start + tail
+            self.assertTrue(pool.observe('stock-services', session, True))
+            with self.assertRaises(RuntimeError):
+                pool.observe('services', session, True)
+        for bad in (complete, session.replace(worker, b''), session.replace(panel, b''),
+                    session.replace(panel, panel + panel), session.replace(setup, b''),
+                    session.replace(b'detail=0', b'detail=74', 1),
+                    session.replace(panel, panel.replace(b'detail=0', b'detail=74')),
+                    session.replace(collect, b''), session[:-1]):
+            with self.assertRaises(RuntimeError):
+                pool.observe('stock-services', bad, True)
+
+    def test_stock_selection_is_exclusive(self):
+        for option in (dict(prefix=Path('root')), dict(joint=True), dict(package_check=True),
+                       dict(writer=Path('writer')), dict(package_pins=['a', 'b'])):
+            with self.assertRaisesRegex(ValueError, 'excludes other'):
+                vm.prepare_pool(None, None, stock_pair=Path('inputs'), **option)
+        self.assertEqual(vm.guest_seconds('stock-services', True), 180)
+        with self.assertRaises(ValueError):
+            vm.guest_seconds('stock-services', False)
+
+    def test_stock_pair_handoff(self):
+        def pin(data):
+            return hashlib.sha256(data).hexdigest()
+
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            inputs = root / 'inputs'
+            inputs.mkdir()
+            pins = {}
+            for role, key in zip(stock.ROLES, ('writer', 'reader')):
+                for suffix in ('engine', 'owner'):
+                    (inputs / f'{key}-{suffix}.bin').write_bytes((key + suffix).encode())
+                pins[role] = pin(pool.payload((key + 'engine').encode(), (key + 'owner').encode()))
+            with self.assertRaisesRegex(ValueError, 'reviewed pair'), patch.object(pool, 'prepare_native_fixture') as fixture:
+                stock.prepare(root, root, inputs)
+            fixture.assert_not_called()
+            with patch.dict(stock.PINS, pins), patch.object(vm, 'verify'), patch.object(vm, 'versions'), \
+                    patch.object(vm, 'source_hashes'), patch.object(vm, 'validate'), patch.object(vm, 'boot') as boot, \
+                    patch.object(pool, 'prepare_native_fixture', return_value={'sha256': pin(b'blank')}), \
+                    patch.object(vm, 'compile_guest', side_effect=[pin(b'seed'), pin(b'cold')]) as compile_guest, \
+                    patch.object(pool, 'media', side_effect=['blank', 'stopped', 'stopped', 'final']) as media:
+                directory = root / 'pair'
+                vm.prepare_pool(directory, root, stock_pair=inputs)
+                self.assertEqual([c.args[-1] for c in compile_guest.call_args_list], list(stock.ROLES))
+                self.assertTrue(all(c.kwargs['installed'] for c in compile_guest.call_args_list))
+                manifest = directory / 'pair.json'
+                pair = json.loads(manifest.read_bytes())
+                for role in stock.ROLES:
+                    (directory / role / 'result.json').write_bytes(b'{}')
+                with self.assertRaisesRegex(ValueError, 'explicit stock'):
+                    vm.boot_pool(directory, vm.digest(manifest))
+                for change in (dict(services=pin(b'other')), dict(installed={}), dict(payloads={}),
+                               {'stock-services': pair['package-seed']}):
+                    with self.assertRaises(ValueError):
+                        stock.validate(directory, pair | change)
+                for role in stock.ROLES:
+                    path = directory / role / 'native-c.bin'
+                    raw = path.read_bytes()
+                    path.write_bytes(raw + b'!')
+                    with self.assertRaisesRegex(ValueError, 'reviewed pair'):
+                        vm.boot_pool(directory, vm.digest(manifest), stock_pair=True)
+                    path.write_bytes(raw)
+                boot.assert_not_called()
+                self.assertFalse((directory / 'claimed.json').exists())
+                vm.boot_pool(directory, vm.digest(manifest), stock_pair=True)
+                self.assertEqual([c.kwargs['role'] for c in boot.call_args_list], list(stock.ROLES))
+                self.assertEqual(media.call_args_list[2].args, (directory, 'stopped'))
+                with self.assertRaises(FileExistsError):
+                    vm.boot_pool(directory, vm.digest(manifest), stock_pair=True)
 
     def test_package_only_handoff(self):
         self.check_handoff(pool.PACKAGE_CHECK)
