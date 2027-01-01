@@ -656,6 +656,31 @@ store, 159 screen bookkeeping, 160 allocation, 161 core devices,
 162 XTest and 163 server client creation. Other aborts retain status 1.
 No formatted messages or arguments cross the service boundary.
 
+### Retain installed build evidence
+
+Use one private checkout throughout. Regenerate the installed manifest
+after changing any source. The selection includes `build.py`,
+`dependencies.py`, `keymap.py`, `precompiled-keymap.c` and the display
+producer and decoder. The verifier rejects older selections and other
+checkout roots. Supply all 15 pinned archives even when intermediate
+libraries are already present.
+
+The server prints the path to its JSON receipt. Require a successful exit,
+no `failure` and an empty `compile_failures` list. Compare the following
+fields under `installed_inputs` before retiring disposable outputs.
+
+- Match `manifest_sha256` to the exact manifest bytes, `files` to the full
+  selection and `archives` to the original tarballs.
+- Check `generated`, `compile_units` and `link_inputs` against the build.
+  Link paths use the command log's `/xvfb` placeholder for temporary files.
+- Check the SDK and tool lock hashes against the runtime record and its
+  tool identities. Inspect `patches` for the selected X.Org overlays.
+
+Rehash `Xvfb.elf` and `Xvfb.map` against `outputs`, then compare the ELF
+digest with the matching installed package receipt. Keep compact receipts
+and failure diagnostics private. These hashes do not authenticate the
+builder, establish how prerequisite libraries were built or qualify a guest.
+
 For the application admission check, copy the resulting ELF to
 zig-out/installed/Xvfb and run the following focused controls.
 

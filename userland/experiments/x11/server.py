@@ -146,22 +146,63 @@ INSTALLED_WRAPS = ('sysconf','main','_exit','__aether_io','read','write','close'
     'chmod','unlink')
 
 
+def helper(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def archive_hashes(inputs, pins):
+    archives = {}
+    for name, pin in pins.items():
+        path = inputs / (name + '.tar.xz')
+        recipe.verify(path, pin)
+        archives[path.name] = pin
+    return archives
+
+
+def link_hashes(command, expected=None):
+    hashes = {str(arg): recipe.digest(Path(arg)) for arg in command
+              if str(arg).endswith(('.a', '.o'))}
+    recipe.check(expected is None or expected == hashes, 'installed link inputs changed')
+    return hashes
+
+
+def installed_outputs(stage):
+    for name in ('Xvfb.elf', 'Xvfb.map'):
+        path = stage / name
+        recipe.check(not path.is_symlink() and path.is_file() and path.stat().st_size,
+                     'missing installed output ' + name)
+
+
 def installed_inputs(path, pin, display_service=False):
-    recipe.verify(path, pin)
-    manifest = json.loads(path.read_text())
+    recipe.check(not path.is_symlink() and path.is_file() and path.stat().st_size <= 1048576,
+                 'expected regular installed manifest')
+    data = path.read_bytes()
+    recipe.check(hashlib.sha256(data).hexdigest() == pin, 'installed manifest digest mismatch')
+    manifest = json.loads(data)
     recipe.check(manifest.get('launch_abi') == 'aether-installed-af-unix-v1', 'installed descriptor ABI required')
     root = Path(manifest['root'])
-    recipe.check(root.is_absolute(), 'installed input root must be absolute')
+    installed = helper('installed')
+    recipe.check(root == installed.ROOT, 'installed manifest must name this checkout')
     files = manifest['files']
     if display_service:
         recipe.check(root == HERE.parents[2], 'display sources must belong to this checkout')
         for source in ('devices.c', 'devices-input.h', 'display-producer.h'):
             recipe.check(str((HERE / source).relative_to(root)) in files, 'unbound display source ' + source)
     descriptor = manifest['descriptor']
-    recipe.check(descriptor in files, 'descriptor archive pin missing')
+    recipe.check(descriptor in files and descriptor.endswith('.a'), 'descriptor archive pin missing')
+    recipe.check(not Path(descriptor).is_absolute() and '..' not in Path(descriptor).parts,
+                 'unsafe installed path')
+    selected = installed.selected_files(root / descriptor)
+    recipe.check(set(files) == {str(p.relative_to(root)) for p in selected},
+                 'incomplete installed input set')
     for name, digest in files.items():
         recipe.check(not Path(name).is_absolute() and '..' not in Path(name).parts, 'unsafe installed path')
-        recipe.verify(root / name, digest)
+        source = root / name
+        recipe.check(source.resolve() == source, 'indirect installed input')
+        recipe.verify(source, digest)
     return root, manifest
 
 
@@ -235,6 +276,11 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
         adapter = None
         if installed_manifest:
             adapter, manifest = installed_inputs(installed_manifest, installed_sha, display_service)
+            pins = {**recipe.PINS, **PINS, **helper('dependencies').PINS, **helper('keymap').PINS}
+            evidence = {'manifest_sha256': installed_sha, 'descriptor': manifest['descriptor'],
+                        'files': manifest['files'], 'archives': archive_hashes(inputs, pins),
+                        'sdk_sha256': recipe.SDK_PIN, 'tools_sha256': recipe.digest(sdk / 'tools.lock.json')}
+            RECEIPT['installed_inputs'] = evidence
         if runtime_manifest:
             adapter, manifest = adapter_inputs(runtime_manifest, manifest_sha)
             keymap = recipe.BUILD / 'keymap/aether-us.xkm'
@@ -245,6 +291,7 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             keymap = recipe.BUILD / 'keymap/aether-us.xkm'
             recipe.verify(keymap, '65353dcf03f394ad501c45dfada4ecd4d8c343816a6039a283c5fabf20ecc768')
             (work / 'embedded-keymap.h').write_text('static const unsigned char aether_keymap[]={' + ','.join(map(str,keymap.read_bytes())) + '};\n')
+            evidence['keymap_sha256'] = recipe.digest(keymap)
         RECEIPT['patches'] = apply_patches(
             work, bool(adapter), bool(installed_manifest), devices or display_service,
             modules or display_service)
@@ -315,6 +362,12 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
         objects = []
         replacements = {'@installed': HERE / 'installed.c', '@devices': HERE / 'devices.c', '@devicesstart': HERE / 'runtime-start.S', '@runtime': HERE / 'runtime.c', '@storage': HERE / 'runtime-storage.c', '@io': HERE / 'server-io.c', '@keymap': HERE / 'precompiled-keymap.c',
                         '@sha1': work / 'libmd-1.1.0/src/sha1.c'}
+        if installed_manifest:
+            generated_files = [work / 'embedded-keymap.h', *sorted(generated.rglob('*'))]
+            evidence['generated'] = {str(p.relative_to(work)): recipe.digest(p)
+                                     for p in generated_files if p.is_file()}
+            evidence['compile_units'] = {u: recipe.digest(replacements.get(u, server / u))
+                                         for u in units}
         for unit in units:
             target = stage / (unit.replace('/', '-') + '.o')
             try:
@@ -370,7 +423,17 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                 link += ['-e', '_aether_devices_start' if devices else '_aesp_start']
                 names=('socket','bind','listen','accept','close','poll','ioctl','shutdown','getsockname','getpeername','setsockopt','stat','lstat','mkdir','unlink','access','__libc_malloc','__libc_malloc_impl','__libc_calloc','__libc_realloc','__libc_free','malloc','calloc','realloc','free','reallocarray','posix_memalign','aligned_alloc','write','writev','clock_gettime','gettimeofday','getrlimit','setrlimit','sysconf')
                 link += ['--wrap='+name for name in names]
+            if installed_manifest:
+                before_link = link_hashes(link)
+                evidence['link_inputs'] = {name.replace(str(work), '/xvfb'): digest
+                                           for name, digest in before_link.items()}
+                expected = json.loads((runtime / 'build.json').read_text())
+                recipe.verify(runtime / 'libaether_runtime.a', expected['supplemental_sha256'])
+                recipe.verify(descriptor, manifest['files'][manifest['descriptor']])
             run(link)
+            if installed_manifest:
+                link_hashes(link, before_link)
+                installed_outputs(stage)
             recipe.check(not run([tools['nm'], '-u', '--extern-only', image]).strip(), 'server external imports')
             recipe.check('There are no relocations' in run([tools['readelf'], '-r', image]), 'server runtime relocations')
             linked_map = (stage / 'Xvfb.map').read_text()
@@ -395,7 +458,14 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
                              'installed display selection mismatch')
                 recipe.check('_aether_devices_start' not in linked_map, 'diskless device entry in installed server')
                 RECEIPT['launch_abi'] = 'aether-installed-af-unix-v1'
-                RECEIPT['runtime'] = json.loads((runtime / 'build.json').read_text())
+                recipe.sdk_tools(sdk)
+                recipe.verify(keymap, evidence['keymap_sha256'])
+                archive_hashes(inputs, pins)
+                for path, digest in evidence['generated'].items():
+                    recipe.verify(work / path, digest)
+                for unit, digest in evidence['compile_units'].items():
+                    recipe.verify(replacements.get(unit, server / unit), digest)
+                RECEIPT['runtime'] = expected
             inspect_transport(image, tools['objdump'], run)
             print('linked server', image.stat().st_size, recipe.digest(image))
 
@@ -403,6 +473,9 @@ def build(inputs, sdk, runtime_manifest=None, manifest_sha=None, devices=False, 
             notice = work / name / ('COPYING-x11proto' if name == recipe.PROTO else 'COPYING')
             (stage / ('COPYING-' + name)).write_bytes(notice.read_bytes())
         (stage / 'dix-config.h').write_text(CONFIG)
+        if installed_manifest:
+            recipe.check(not failures, 'installed compilation incomplete')
+            installed_outputs(stage)
         RECEIPT['outputs'] = {p.name: {'bytes': p.stat().st_size, 'sha256': recipe.digest(p)}
                           for p in sorted(stage.iterdir())}
         print('archive', RECEIPT['outputs']['libxvfb-server.a'])
