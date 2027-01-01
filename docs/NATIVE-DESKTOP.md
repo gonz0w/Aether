@@ -2018,3 +2018,45 @@ from both shells by title. Activate the rendered Quit item only after
 it is stable. Require the same serial Zsh PID and shell value, eight
 peer and four serial-side reclaims, and a clean stopped disk export.
 The diagnostic is separate from both personal plan selections.
+
+## Stock Go pair on the host
+
+Use an isolated public checkout and Rust 1.98.0. Run
+`python3 -B sys-init/scripts/check-desktop-owner.py --stock-pair` from its
+root. This checks a separate startup plan for FvwmDesktop (write fd 4,
+read fd 3) and its adjacent fvwm-desktop-worker (stdin and stdout).
+The module and worker each lose their pipe factory and unused ends.
+The early exit control checks reclamation and refusal of stale handles.
+
+For the status exchange set `desktop` to a clean
+[Desktop checkout](https://github.com/gonz0w/aether-desktop/tree/74d7aabe48dcb48a3c21b93c83f28ad1685e4272)
+at that revision and use Go 1.27.2. Keep the session offline.
+
+```sh
+export FVWM_SESSION_OWNER="$PWD/.desktop-scratch/owner/stock-pair/relay"
+export FVWM_SESSION_WORKER="$PWD/.desktop-scratch/owner/stock-pair/worker"
+export GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local
+export CGO_ENABLED=0 GOTELEMETRY=off
+(
+  cd "$desktop/bin/FvwmPrompt" &&
+  go test -mod=vendor -tags=aether_session_test -c \
+    -o "$FVWM_SESSION_WORKER" ./cmd/fvwmdesktopworker &&
+  go test -mod=vendor -tags=aether_session_test -count=1 -v \
+    -run '^TestSessionStatus$' ./internal/desktopcontroller
+)
+```
+
+Require two 52-byte requests, two exact 89-byte replies, EOF and reaping.
+The manager's queued byte must survive both generations. Retire the two
+generated binaries and their stock-pair directory after recording results.
+The builder refuses to reuse an existing directory.
+
+The host fixture models the panel in two contexts. It holds the manager
+pipes in one stream owner and gives the test driver access only to a second
+owner for worker traffic. References and process IDs can coincide. Route
+tags come from the trusted host test and cannot authenticate a native caller.
+The fixture stops on pending operations and limits each exchange to 128
+frames including termination. The test starts the Go worker test process.
+It does not execute the packed argument records or start a window manager.
+Native use still needs authenticated routing, process and resource admission,
+file access and checked installation. Existing FvwmMFL profiles stay fixed.
