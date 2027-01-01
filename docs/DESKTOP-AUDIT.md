@@ -634,6 +634,32 @@ It compares each notice to both the fixed digest and the retained bundle.
 This establishes byte identity only. Source delivery, distribution review
 and the separate networking companion remain outside this check.
 
+### Check the graphical Zsh source notice
+
+The [internal compiler and terminal candidate](../sys-init/docs/R1-CANDIDATE.md#frozen-outputs)
+has a separate notice companion. A host replay of the
+[collector](../sys-init/scripts/r1_notices.py) with the ten
+[locked archives](../sys-init/scripts/r1-combined-lock.json), frozen local
+inputs and installed runtime notices reproduced 1,306 records containing
+3,185,927 bytes. The directory digest matched both the input lock and the
+[output record](../sys-init/docs/r1-combined-outputs.json). This replay
+covered the companion alone. It did not rebuild the ISO.
+
+The offline and network desktop trials used the same
+[Zsh recipe at `78acb510`](https://github.com/gonz0w/Aether/blob/78acb5107bfecb6ce8faff05a64ea3478724a4ee/userland/experiments/filesystem-service/r1-zsh-source.py)
+and [graphical sizing patch at `04cff183`](https://github.com/gonz0w/Aether/blob/04cff1839c5f6d706f5022c4f58a8954001d2392/userland/experiments/filesystem-service/zsh-graphical-size.patch).
+Use those revisions for this comparison. The later recipe includes rescue
+options. Apply the patch to the locked Zsh 5.9.2 `Src/init.c` with
+`/usr/bin/patch --batch --fuzz=0` and a separate output file as in the
+recipe. The original, patch and output matched all three recipe digests.
+
+Calling the collector's `notice_bytes` with the name `Src/init.c` on
+each version returned identical license comments, 1,262 bytes with SHA-256
+`58f8e7db6d2d112c23f4a211ecb34a6c3f060f5b5461c3afb9141a9078a46009`.
+Keep the patch and build instructions with the modified source. This
+comparison covers one file and does not establish complete desktop notice
+coverage or source delivery.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
