@@ -176,6 +176,32 @@ Aether and Limine licenses. The Make, TinyCC and wc frames carry their own
 notices. The companion covers additional static dependencies without
 changing the boot filesystem or adding host access to the guest.
 
+### Verify the initial OpenZFS overlays
+
+The [overlay manifest](../../user/storage/openzfs-volume/r1-source-overlays/inputs.json)
+and its eight patches were identical at the frozen system revision
+`970cf280` and the [offline and network desktop revisions](../../docs/DESKTOP-AUDIT.md#capacity-evidence-for-the-two-desktop-isos)
+`78acb510` and `04cff183`. Only `lib/libspl/include/umem.h`
+passes through this stage unchanged.
+
+To check the initial adaptations without compiling, verify
+`openzfs-71a9f.tar.gz` against the [input lock](../scripts/r1-combined-lock.json).
+For each manifest row, locate the unique regular archive member under
+`zfs-71a9f9578616a90c3c14bb59629fb4d31bfd68d1/` and check its `sha256`.
+Where a patch is listed, check both file names and apply each hunk at
+its recorded position with exact context and line counts. Compare the
+result with `adapted_sha256` before any further transformations.
+
+All nine original and adapted hashes matched. Use the manifest source
+path and both versions of the file as separate inputs to the
+[notice collector](../scripts/r1_notices.py). For each pair,
+`notice_bytes` returned identical, nonempty license comments.
+The originals contributed 9,296 bytes in total. This comparison did
+not use the host patch executable or reproduce the complete engine. The
+[overlay renderer](../../scripts/r1_openzfs_overlays.py) makes additional
+changes, including to `umem.h`. Keep the generator inputs and review
+those later changes separately.
+
 ## Corresponding source and redistribution
 
 Use the following delivery plan for review before any distribution.
