@@ -302,6 +302,44 @@ against the report and inspect diagnostics. Preserve any partial output
 privately. Never resume a failed directory. This rehearsal neither runs
 the target nor authorizes a guest, installation or publication.
 
+## Build a private Toybox grep and cut stage
+
+Use a reviewed base/toybox-dev 0.8.14 preview. Default, lean and explicit
+`-line-read` keep the upstream source unchanged. Only `+line-read` selects
+the pinned read-error patch. Choose this in the preview. Environment
+variables cannot enable it. User overlay series remain inspection-only.
+
+Follow the [guarded SDK](BINARY-PACKAGE.md), single-writer, path and external
+offline sandbox requirements in the GNU Make section below. Use the three
+independent preview, base and selection pins and a separate source.kv pin.
+Run from pkg-mgr with a fresh output path under a private 0700 directory
+in userland/build. The recipe runs trusted build code. It never evaluates
+package templates or fetches inputs.
+
+```sh
+python3 -B origins_toybox_build.py \
+    --packages "$packages" --preview "$preview" \
+    --preview-sha256 "$preview_sha256" --base-sha256 "$base_sha256" \
+    --selection-sha256 "$selection_sha256" --record-sha256 "$record_sha256" \
+    --archive "$archive" --sdk "$sdk" --tools-lock "$tools_lock" \
+    --work "$private_parent/out"
+```
+
+The development-grep-cut builder checks the selected applets and the
+x86-64 Aether ELF. The private stage holds separate copies of the same
+stripped executable at usr/bin/grep and usr/bin/cut (0555), plus
+gpl-2.0.txt and license.txt under usr/share/licenses/toybox-dev (0600).
+Read stage/receipt.json for the selection, correction, SDK, tool and file
+digests. Its fit_sha256 covers the canonical JSON encoding of the fit
+receipt. Source authenticity remains deferred. On failure keep diagnostics,
+ignore pending files and retry in fresh scratch.
+
+A late read error can leave vanilla cut reporting success on partial
+input. A host manifest test published incomplete output in that case.
+With the correction selected, cut failed and the caller kept the old
+manifest. The development image still requires the correction. Staging
+does not register, install or run either command in a guest.
+
 ## Build a private GNU Make stage
 
 From pkg-mgr, run `python3 -B origins_make_build.py --help` for the separate

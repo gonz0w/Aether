@@ -68,6 +68,14 @@
       "gap": "Synthetic host stages. Real builds require separate offline verification."
     },
     {
+      "id": "origins-toybox-build",
+      "sources": ["origins_toybox_build.py", "development_bundle.py", "tests/origins_toybox_build_test.py"],
+      "references": ["docs/ORIGINS-CHOICES.md", "docs/BINARY-PACKAGE.md"],
+      "tests": ["tests/origins_toybox_build_test.py", "tests/development_bundle_test.py"],
+      "oracle": "Stage exactly grep, cut and both notices with the selected read behavior and verified receipt.",
+      "gap": "Synthetic fixtures. Actual cross-builds require an offline guarded SDK and reviewed archive."
+    },
+    {
       "id": "origins-make-build",
       "sources": ["origins_make_build.py", "tests/origins_make_build_test.py"],
       "references": ["docs/ORIGINS-CHOICES.md", "docs/BINARY-PACKAGE.md"],
@@ -583,6 +591,20 @@
       "oracle": "Reopen the selected registration and verify identity, ownership, modes, COPYING, executable and optional manual.",
       "forbidden": "Implicit changes to world or other packages, unpinned inputs, drift, replacement or adoption of a pending stage.",
       "limits": "Synthetic host inputs with a single writer. No power-loss recovery or guest activation."
+    },
+    {
+      "id": "ORIGINS-TOYBOX-BUILD",
+      "surface": "origins-toybox-build",
+      "owner": "pkg-mgr maintainer",
+      "family": "package choices",
+      "stage": "before-merge",
+      "layer": "host",
+      "test": "tests/origins_toybox_build_test.py",
+      "anchor": "def test_selection_and_stage(",
+      "clauses": ["#351 private Toybox stage"],
+      "oracle": "Keep default and explicit off vanilla. Apply the pinned correction only on request and keep image admission corrected-only.",
+      "forbidden": "Implicit patches, unreviewed applets, missing notices, drift, reuse or a successful stage after failure.",
+      "limits": "Synthetic inputs and one writer. No registration or guest execution."
     },
     {
       "id": "ORIGINS-MAKE-BUILD",
