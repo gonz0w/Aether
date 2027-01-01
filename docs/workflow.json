@@ -794,6 +794,16 @@
       "gaps": "Synthetic host stages, single writer. No power-loss recovery or guest activation."
     },
     {
+      "id": "AT-ORIGINS-TOYBOX-BUILD",
+      "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
+      "owner": "pkg-mgr",
+      "budget_seconds": 60,
+      "command": "python3 -B pkg-mgr/tests/origins_toybox_build_test.py",
+      "invariants": "Build vanilla grep and cut by default. Only an explicit selection permits the pinned read correction.",
+      "oracle": "Verify payloads, notices and selection. Reject drift and failed builds. Keep image admission corrected-only.",
+      "gaps": "Synthetic host checks. Real builds require the offline SDK. No registration or target execution."
+    },
+    {
       "id": "AT-ORIGINS-MAKE-BUILD",
       "reference": "pkg-mgr/docs/ORIGINS-CHOICES.md",
       "owner": "pkg-mgr",

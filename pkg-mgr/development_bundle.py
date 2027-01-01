@@ -182,8 +182,8 @@ def visible_pair_fit(fit, work):
                 commands=commands, provider_flags=list(map(mapped, fit['provider_flags'])))
 
 
-def pair_fit_members(binary, tools_sha256, fit):
-    """Bind the reviewed read correction and two selectors to one native ELF."""
+def pair_files(binary, tools_sha256, fit, *, corrected):
+    """Validate one private build without granting image admission."""
     _validate(binary, tools_sha256, 176 * 1024)
     recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
     source = fit.get('source', {})
@@ -199,8 +199,8 @@ def pair_fit_members(binary, tools_sha256, fit):
     if (fit.get('provider_profile') != 'development-grep-cut'
             or fit.get('tools_sha256') != tools_sha256
             or fit.get('builder_sha256') != _digest(recipe.read_bytes())
-            or source.get('sha256') != WC_SOURCE or source.get('patches') != [PAIR_PATCH]
-            or fit.get('line_read_patch') != expected_patch
+            or source.get('sha256') != WC_SOURCE or source.get('patches') != ([PAIR_PATCH] if corrected else [])
+            or (fit.get('line_read_patch') != expected_patch if corrected else 'line_read_patch' in fit)
             or fit.get('miniconfig_sha256') != PAIR_MINICONFIG
             or _digest(recipe.with_name('miniconfig-grep-cut').read_bytes()) != PAIR_MINICONFIG
             or set(candidates) != {'grep-cut'}
@@ -219,15 +219,23 @@ def pair_fit_members(binary, tools_sha256, fit):
             or not fit.get('commands')
             or any(step.get('status') != 'passed' for step in fit['commands'])
             or fit.get('status') != 'linked; command grants and native checks required'):
-        raise ValueError('toybox-dev does not match its corrected development build')
+        raise ValueError('toybox-dev does not match the selected development build')
     notice = (ROOT / 'recipes/wc/LICENSE').read_bytes()
     gpl = (ROOT / 'recipes/toybox-dev/gpl-2.0.txt').read_bytes()
     if (len(notice) != 666 or _digest(notice) != WC_LICENSE
             or len(gpl) != 17986 or _digest(gpl) != PAIR_GPL):
         raise ValueError('toybox-dev notices differ from the reviewed bytes')
-    files = ((binary, 'usr/bin/cut', '0555'), (binary, 'usr/bin/grep', '0555'),
+    return ((binary, 'usr/bin/cut', '0555'), (binary, 'usr/bin/grep', '0555'),
              (gpl, 'usr/share/licenses/toybox-dev/gpl-2.0.txt', '0600'),
              (notice, 'usr/share/licenses/toybox-dev/license.txt', '0600'))
+
+
+def pair_fit_members(binary, tools_sha256, fit):
+    """Bind the reviewed read correction and two selectors to one native ELF."""
+    files = pair_files(binary, tools_sha256, fit, corrected=True)
+    gpl, notice = files[2][0], files[3][0]
+    recipe = ROOT.parent / 'userland/experiments/package-hash-fit/build.py'
+    selection = fit['selection']
     manifest = ''.join(f'{_digest(raw)}\t{len(raw)}\t{path}\n'
                        for raw, path, _ in files).encode('ascii')
     recipe_path = str(recipe.relative_to(ROOT.parent))
