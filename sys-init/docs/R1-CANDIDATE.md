@@ -109,6 +109,33 @@ which legal terms apply or establish final linked coverage. Retain compact
 hashes, commands, results and failure records. Retire owned generated
 trees and disposable outputs after verification under the retention policy.
 
+### Diagnose a frozen host mismatch
+
+Run the `check` action above before building on a changed host. It stops
+at the first mismatch. In the [#29](https://github.com/gonz0w/Aether/issues/29)
+host check on 2027-01-01, a fresh checkout of `970cf280` passed the source
+and offline input checks, then stopped at `input changed at /usr/bin/make`.
+The [tool pins](../scripts/r1-zsh-tool-pins.json) require a SHA-256 starting
+with `19190d277cb1`. Its observed digest started with `fb99a1937cab`.
+
+A separate read-only comparison found the following differences. Use the
+[verification code](../scripts/r1_candidate.py) for the exact paths and
+directory hashing rules. Compare the installed files as well as the tool
+lock itself.
+
+| Input group | Result on this host |
+| --- | --- |
+| Combined lock inputs | All 25 matched, including `source-tools.json`. |
+| Installed tools | 13 of 14 matched. Only `make` differed. |
+| Rust native libraries and GNU sed | All three libraries and GNU sed matched. |
+| Host helpers | `patch`, `xcrun`, `sh`, `bash` and `dash` differed. Python, GPG, GPGV and SDK settings matched. |
+| Directory inventories | Clang headers and the Zig library tree matched. |
+
+Keep the frozen pins unchanged. Use a host that passes the complete
+check for this reproduction. A new tool selection needs its own review
+and evidence. No compilation or signature verification ran during
+this check. The earlier two builds retain their original scope.
+
 ## Review the source and notice boundaries
 
 The following review concerns this exact profile. The archive digests and
