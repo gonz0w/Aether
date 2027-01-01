@@ -173,13 +173,33 @@ def link(work, files, deps, run_build, env, *, cold, package_seed=False):
         raise ValueError('cold reader cannot select package seed diagnostics')
     work.mkdir()
     encode(work, files, cold)
+    visible_writer = package_seed and 'terminal' in PACKAGE['program_paths'](files)
+    return _link(work, deps, run_build, env, cold, package_seed, visible_writer)
+
+
+def link_stock_pair(directory, root, deps, run_build, env):
+    """Cross-link both engines from a single captured stage, without creating media."""
+    files, programs = _snapshot['capture_stock'](root)
+    directory.mkdir(mode=0o700)
+    engines = []
+    for cold in (False, True):
+        work = directory / ('reader' if cold else 'writer')
+        work.mkdir()
+        encode_stock(work, files, cold)
+        engine = _link(work, deps, run_build, env, cold, not cold, False)
+        if cold and (engine == engines[0] or any(image in engine for image in programs.values())):
+            raise ValueError('invalid stock cold engine')
+        engines.append(engine)
+    return tuple(engines)
+
+
+def _link(work, deps, run_build, env, cold, package_seed, visible_writer):
     objects = []
     if not cold:
         objects.append(work / 'images.o')
         run_build([str(LLVM / 'clang'), '--target=x86_64-unknown-none', '-c',
                    str(work / 'images.s'), '-o', str(objects[0])], work, 'pack', env)
     output = work / 'filesystem.elf'
-    visible_writer = package_seed and 'terminal' in PACKAGE['program_paths'](files)
     source = provider(work, cold, visible_writer=visible_writer)
     seed_engine.build(deps, source, objects, output, run_build, env,
                       package_seed=package_seed, package_tree=True)
