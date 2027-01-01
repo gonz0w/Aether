@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Separate notice supplement for direct upstream reads in r1_openzfs_overlays."""
+"""Separate notice supplement for OpenZFS overlay and support inputs."""
 import io
 import json
 import tarfile
@@ -19,10 +19,23 @@ NOTICES = {
     'lib/libzutil/zutil_import.c': 'b037480c773ceedd8716d7dfa991f950421e08765e6d4a66f621da2bf23d2343',
     'module/zfs/zfs_quota.c': '19bb06973995235b1e6d106f23eb2c1ea1794abb46a77c07d3cfacd198f20f15',
 }
+SUPPORT_HEADERS = {
+    'lib/libspl/include/os/linux/sys/vfs.h': '89c4ffa72fbb91cb801660f8fef90e5c8c68caf83c0e87b066e007a30528bc61',
+    'module/zstd/include/zstd_compat_wrapper.h': '0559431273eaaf838ff7f87ef543e7fbc6f1b81700c106a2a8c7635c1dc77c94',
+}
 
 
 def supplement(archive):
     """Return deterministic UTF-8 JSON without writing into the frozen companion."""
+    return _collect(archive, NOTICES)
+
+
+def support_headers(archive):
+    """Collect the two support headers separately from the overlay records."""
+    return _collect(archive, SUPPORT_HEADERS)
+
+
+def _collect(archive, expected):
     data = read_regular(archive, MAX_ARCHIVE)
     if digest(data) != ARCHIVE_SHA256:
         raise ValueError('unexpected OpenZFS archive')
@@ -31,17 +44,17 @@ def supplement(archive):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as source:
         for member in source:
             name = member.name.removeprefix(prefix)
-            if not member.name.startswith(prefix) or name not in NOTICES:
+            if not member.name.startswith(prefix) or name not in expected:
                 continue
             if name in files or not member.isfile() or not 0 < member.size <= MAX_MEMBER:
                 raise ValueError('invalid OpenZFS member ' + name)
             raw = source.extractfile(member).read(MAX_MEMBER + 1)
             body, kind = notice_bytes(name, raw)
-            if len(raw) != member.size or not body or digest(body) != NOTICES[name]:
+            if len(raw) != member.size or not body or digest(body) != expected[name]:
                 raise ValueError('changed OpenZFS notice ' + name)
             files[name] = dict(source=member.name, source_sha256=digest(raw),
                                extraction=kind, sha256=digest(body), text=body.decode('utf-8'))
-    if files.keys() != NOTICES.keys():
+    if files.keys() != expected.keys():
         raise ValueError('incomplete OpenZFS notice supplement')
     record = dict(archive=ARCHIVE, archive_sha256=ARCHIVE_SHA256, files=files)
     return (json.dumps(record, sort_keys=True, indent=2) + '\n').encode('utf-8')

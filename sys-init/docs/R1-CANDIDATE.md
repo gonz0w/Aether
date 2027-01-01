@@ -269,6 +269,41 @@ were unchanged. This includes both versions of the label reader derived
 from `zutil_import.c`. The supplement does not change the frozen index,
 establish complete attribution or deliver the corresponding sources.
 
+### Collect the OpenZFS support header notices
+
+The [support builder](../../scripts/r1_openzfs_support.py) also reads two
+headers absent from the frozen notice index. It removes the Linux
+filesystem include from `lib/libspl/include/os/linux/sys/vfs.h` to generate
+`sys/vfs.h` and forces inclusion of `module/zstd/include/zstd_compat_wrapper.h`
+when compiling zstd. Neither header belongs to the eight overlay records.
+
+Use the same locked archive and a separate new path in `$headers` outside
+the candidate. This command preserves the upstream comments in a second
+JSON file and leaves the overlay supplement unchanged.
+
+```sh
+PYTHONPATH=sys-init/scripts python3 -B - "$inputs" "$headers" <<'PY'
+from pathlib import Path
+import hashlib, sys
+from r1_openzfs_notices import ARCHIVE, support_headers
+
+data = support_headers(Path(sys.argv[1]) / 'source-inputs' / ARCHIVE)
+if hashlib.sha256(data).hexdigest() != '9c816461ed8bc588d209c6a509afda9fab19c9156be692fa78e305b64db6dac1':
+    raise SystemExit('unexpected OpenZFS support header notices')
+with Path(sys.argv[2]).open('xb') as stream:
+    stream.write(data)
+PY
+```
+
+The two records contain 949 and 1,677 bytes of selected comments,
+respectively. The generated VFS header retained the original comments.
+A separate comparison against an earlier support receipt
+(SHA-256 prefix `33213650e449`) matched the generated VFS header and all
+55 object source hashes. The frozen index covered all 38 OpenZFS, eleven
+zlib and six libtirpc source files in that receipt. The frozen combined
+receipt starts with `27aa532a94f3`. This source check does not reproduce
+that receipt or cover every transitive include.
+
 ## Corresponding source and redistribution
 
 Use the following delivery plan for review before any distribution.
