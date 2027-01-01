@@ -101,6 +101,35 @@ class NoticeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'changed'):
                 self.overlay_fixture(rows[:-1] + [(rows[-1][0], rows[1][1])], overlays.support_headers)
 
+    def test_tunables_headers_require_exact_independent_notices(self):
+        prefix = notices.ARCHIVES[overlays.ARCHIVE]
+        paths = ('lib/libspl/include/string.h', 'lib/libspl/include/stdlib.h',
+                 'lib/libspl/include/sys/tunables.h')
+        self.assertEqual(set(overlays.TUNABLES_HEADERS), set(paths))
+        self.assertTrue(set(paths).isdisjoint(overlays.NOTICES | overlays.SUPPORT_HEADERS))
+        bodies = {name: f'/* Copyright {name} */'.encode() for name in paths}
+        pins = {name: notices.digest(body) for name, body in bodies.items()}
+        rows = [(prefix + name, body + b'\nint example;') for name, body in bodies.items()]
+        unrelated = (prefix + next(iter(overlays.SUPPORT_HEADERS)), b'/* Copyright other */')
+        with patch.object(overlays, 'TUNABLES_HEADERS', pins):
+            collect = overlays.tunables_headers
+            data = self.overlay_fixture([unrelated, *rows], collect)
+            self.assertEqual(data, self.overlay_fixture([unrelated, *rows], collect))
+            record = json.loads(data)
+            reordered = json.loads(self.overlay_fixture(rows[::-1], collect))
+            self.assertNotEqual(record['archive_sha256'], reordered['archive_sha256'])
+            files = record['files']
+            self.assertEqual(files, reordered['files'])
+            self.assertEqual(set(files), set(paths))
+            for name, (source, raw) in zip(paths, rows):
+                self.assertEqual(files[name], dict(source=source, source_sha256=notices.digest(raw),
+                                                   extraction='license-comments', sha256=pins[name],
+                                                   text=bodies[name].decode()))
+            with self.assertRaisesRegex(ValueError, 'incomplete'):
+                self.overlay_fixture(rows[:-1] + [unrelated], collect)
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                self.overlay_fixture(rows[:-1] + [(rows[-1][0], rows[0][1])], collect)
+
     def test_overlay_supplement_refuses_archive_before_parsing(self):
         with patch.object(tarfile, 'open') as parser, self.assertRaisesRegex(ValueError, 'archive'):
             overlays.supplement(self.archives[overlays.ARCHIVE])
