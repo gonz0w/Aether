@@ -304,6 +304,31 @@ zlib and six libtirpc source files in that receipt. The frozen combined
 receipt starts with `27aa532a94f3`. This source check does not reproduce
 that receipt or cover every transitive include.
 
+### Collect the libspl notices for tunables.c
+
+The pinned `lib/libspl/tunables.c` includes `string.h`, `stdlib.h` and
+`sys/tunables.h` from `lib/libspl/include/`. The frozen collector selects
+the C file but skips these three headers. Their selected comments total
+2,900 bytes. This check covers the named source paths only. It does not
+establish which code the linker retained.
+
+Use the same locked archive and a new output path in `$tunables` outside
+the candidate. Keep this file separate from both supplements above.
+
+```sh
+PYTHONPATH=sys-init/scripts python3 -B - "$inputs" "$tunables" <<'PYTHON'
+from pathlib import Path
+import hashlib, sys
+from r1_openzfs_notices import ARCHIVE, tunables_headers
+
+data = tunables_headers(Path(sys.argv[1]) / 'source-inputs' / ARCHIVE)
+if hashlib.sha256(data).hexdigest() != '46f7d0f2d9efc0a313dcf566e5f5859bf17ee18d730dc70999eadf3308effa3c':
+    raise SystemExit('unexpected libspl tunables notices')
+with Path(sys.argv[2]).open('xb') as stream:
+    stream.write(data)
+PYTHON
+```
+
 ## Corresponding source and redistribution
 
 Use the following delivery plan for review before any distribution.

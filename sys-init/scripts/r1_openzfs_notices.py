@@ -23,6 +23,11 @@ SUPPORT_HEADERS = {
     'lib/libspl/include/os/linux/sys/vfs.h': '89c4ffa72fbb91cb801660f8fef90e5c8c68caf83c0e87b066e007a30528bc61',
     'module/zstd/include/zstd_compat_wrapper.h': '0559431273eaaf838ff7f87ef543e7fbc6f1b81700c106a2a8c7635c1dc77c94',
 }
+TUNABLES_HEADERS = {
+    'lib/libspl/include/string.h': 'b7ff14f8abd70a452aa3842e8dff7f5b66f0fcb2979936b03f6adf070152883c',
+    'lib/libspl/include/stdlib.h': 'efe0b09e885d49ee5de64f2712994387e0f8f392ca1c7cf0396663adc1f5dc6b',
+    'lib/libspl/include/sys/tunables.h': '16be939aee1b750ad3661c87641a3d8fbf0ccabcb0047ff559f52f114c04f595',
+}
 
 
 def supplement(archive):
@@ -33,6 +38,11 @@ def supplement(archive):
 def support_headers(archive):
     """Collect the two support headers separately from the overlay records."""
     return _collect(archive, SUPPORT_HEADERS)
+
+
+def tunables_headers(archive):
+    """Collect the three libspl headers included directly by tunables.c."""
+    return _collect(archive, TUNABLES_HEADERS)
 
 
 def _collect(archive, expected):
