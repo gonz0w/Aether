@@ -212,6 +212,7 @@ OVERLAYS = {
     'xorg-server': 'fb701a43b3042e5687d7e52e7e331e499db018d685ddd8b4b25326b20c03165b',
     'xtrans': '0bb2b53fca7d0098ad1726fc604f1487a867c54e21fb8593c9194886e4af1e03',
 }
+LISTENERS = '0d823318620ab92ff810deeb993caac169112e54ecfb30a25c2b9f1e5ee56e2e'
 DISKLESS = '77947b8586d04b01826c9bcb36a7c108ddf218bec0d286ea107a9dbc7f460f45'
 
 
@@ -239,7 +240,11 @@ def apply_patches(work, adapter, installed, devices, keys):
             name, digest = row['file'], row['sha256']
             if name == 'installed.patch' and not installed:
                 name, digest = 'diskless.patch', DISKLESS
-            if name == 'devices.patch' and not devices or name == 'core-keys.patch' and not keys:
+            if name == 'devices.patch' and not devices:
+                if installed:
+                    continue
+                name, digest = 'listeners.patch', LISTENERS
+            if name == 'core-keys.patch' and not keys:
                 continue
             patches[name] = digest
         data = b''.join(patch_inputs(name, digest) for name, digest in patches.items())

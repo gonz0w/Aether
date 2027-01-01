@@ -101,6 +101,33 @@ int main(void) {
                             root / 'keys.c', '-o', root / 'keys'], check=True, timeout=30)
             subprocess.run([root / 'keys'], check=True, timeout=5)
 
+    def test_listener_patch_matches_device_guards(self):
+        guards, hook, _ = (HERE / 'patches/devices.patch').read_bytes().partition(
+            b'--- a/hw/vfb/InitInput.c\n')
+        self.assertTrue(hook)
+        self.assertEqual(server.patch_inputs('listeners.patch', server.LISTENERS), guards)
+
+    def test_diskless_listener_cleanup(self):
+        name = 'xorg-server-21.1.26'
+        inputs = HERE.parents[2] / '.deps/x11'
+        if not (inputs / (name + '.tar.xz')).exists():
+            self.skipTest('requires pinned X.Org archives')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            server.sources(inputs, root)
+            source = root / name
+            init = source / 'hw/vfb/InitInput.c'
+            original = init.read_bytes()
+            applied = server.apply_patches(root, True, False, False, False)
+            self.assertEqual([p[0] for p in applied[name]],
+                             ['runtime.patch', 'diskless.patch', 'listeners.patch'])
+            self.assertEqual(init.read_bytes(), original)
+            for kind, file in [('touch', 'touch.c'), ('gesture', 'gestures.c')]:
+                body = (source / 'dix' / file).read_text().split(
+                    kind.capitalize() + 'ListenerGone(XID resource)', 1)[1].split('InitEventList', 1)[0]
+                self.assertIn('if (candidate->' + kind + ')', body)
+                self.assertIn('if (!candidate)\n        return;', body)
+
     def test_diskless_series(self):
         inputs = HERE.parents[2] / '.deps/x11'
         if not (inputs / 'xorg-server-21.1.26.tar.xz').exists():
