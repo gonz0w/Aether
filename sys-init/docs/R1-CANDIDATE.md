@@ -199,8 +199,34 @@ path and both versions of the file as separate inputs to the
 The originals contributed 9,296 bytes in total. This comparison did
 not use the host patch executable or reproduce the complete engine. The
 [overlay renderer](../../scripts/r1_openzfs_overlays.py) makes additional
-changes, including to `umem.h`. Keep the generator inputs and review
-those later changes separately.
+changes, including to `umem.h`.
+
+### Compare generated OpenZFS source notices
+
+A separate host check applied the renderer’s Python transformations to
+these nine adapted inputs in memory. It compared each result with its
+upstream member using the original source path for `notice_bytes`.
+Both settings of `linear_import_buffers` preserved the same 9,296 bytes
+of selected comments across the nine files.
+
+Seven files changed after the initial overlay stage with the flag off.
+The renderer passed through `abd_os.c` and `backtrace-native.c`. Enabling
+the flag also changed `abd_os.c`, which selects linear buffers through
+128 KiB. The other eight outputs were identical across settings.
+
+To compare with a retained `engine.json`, use the SHA-256 of each output
+under its `base/port/` path in `generated`. The two historical records
+below matched all nine output hashes for their respective settings.
+
+| Engine role | Linear import buffers | Recorded engine SHA-256 prefix |
+| --- | --- | --- |
+| `development-cc` | Off | `5b8a747883ea` |
+| `installed` | On | `e6e812138e7a` |
+
+These records identify earlier engines. Neither identifies the frozen
+combined engine or either desktop capacity trial. This check did not
+rebuild the binaries, inspect other generated files or verify complete
+source delivery.
 
 ## Corresponding source and redistribution
 
