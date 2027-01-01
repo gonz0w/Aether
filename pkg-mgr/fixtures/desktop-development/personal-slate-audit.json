@@ -208,7 +208,7 @@
     "userland/experiments/x11/keymap.py": "792425e9163fa9f0a23b53e106053b4098db17e1f2a1198e8bbb5b8eeaf18a69",
     "userland/experiments/x11/precompiled-keymap.c": "566822f797bd6d139f4c2065ec371672773ae61975f0f98521877fe570671e30",
     "userland/experiments/x11/runtime.c": "9222d35b2db5086f90fdb32c97a790ba8f896b9f5370fa2d02a6c1af5e9aac6f",
-    "userland/experiments/x11/server.py": "b4e8beec0f8db448b921e87525adebb074cd92df76f7955ee5767022a94b46c1",
+    "userland/experiments/x11/server.py": "d428990124cd0187652ac1e0746c111945fcd1ecf28d9206bdeaeebf4d9f9f7a",
     "userland/experiments/x11/terminal-font.h": "0e52d007a46e40e6fb88d31dfb026b280bfdc3dac5ec4fecca1c807fc196164a",
     "userland/experiments/x11/terminal-state.h": "cac66e19707427078c09f1d5602e1f45228ef9ba1623a74d7b7b8829505b6d13",
     "userland/experiments/x11/terminal.py": "cd2e09838c67a4754a0c8965a8df5eb52fbff0fbe6d0230993e5315d62394bde",
