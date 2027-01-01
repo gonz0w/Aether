@@ -206,6 +206,12 @@ def observe(role, data, complete=False):
             events.append(('ticks', int(match[1])))
         elif services and line.startswith(b'NATIVE terminal '):
             if xmarks < 9:
+                if stock:
+                    early = re.fullmatch(
+                        rb'NATIVE terminal slot=3 generation=1 kind=1 detail=([1-9][0-9]{0,2})', line)
+                    if early and int(early[1]) <= 255:
+                        raise RuntimeError(f'Xvfb exited with status {int(early[1])} '
+                                           f'before first reply completed (X11 markers: {xmarks}/9)')
                 raise RuntimeError('missing X11 setup or first reply')
             match = re.fullmatch(rb'NATIVE terminal slot=([024]) generation=1 kind=1 detail=0' if stock else
                                  rb'NATIVE terminal slot=([04]) generation=1 kind=1 detail=0', line)

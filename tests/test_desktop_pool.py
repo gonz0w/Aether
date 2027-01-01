@@ -176,6 +176,23 @@ class Persistent(TestCase):
             with self.assertRaises(RuntimeError):
                 pool.observe('stock-services', bad, True)
 
+    def test_stock_early_xvfb_exit(self):
+        terminal = b'NATIVE terminal slot=3 generation=1 kind=1 detail=1\n'
+        accepted = b'NATIVE observation slot=3 generation=1 offset=0 byte=221\n'
+        self.assertFalse(pool.observe('stock-services', terminal[:-1]))
+        for complete in (False, True):
+            with self.assertRaisesRegex(RuntimeError, 'Xvfb exited with status 1 .*X11 markers: 0/9'):
+                pool.observe('stock-services', terminal, complete)
+            with self.assertRaisesRegex(RuntimeError, 'Xvfb exited with status 152 .*X11 markers: 1/9'):
+                pool.observe('stock-services', accepted + terminal.replace(b'detail=1', b'detail=152'), complete)
+        for wrong in (b'slot=1 generation=1 kind=1 detail=1', b'slot=3 generation=2 kind=1 detail=1',
+                      b'slot=3 generation=1 kind=3 detail=143', b'slot=3 generation=1 kind=1 detail=256',
+                      b'slot=3 generation=1 kind=1 detail=1 extra'):
+            with self.assertRaisesRegex(RuntimeError, 'missing X11 setup'):
+                pool.observe('stock-services', b'NATIVE terminal ' + wrong + b'\n')
+        with self.assertRaisesRegex(RuntimeError, 'missing X11 setup'):
+            pool.observe('services', terminal)
+
     def test_stock_selection_is_exclusive(self):
         for option in (dict(prefix=Path('root')), dict(joint=True), dict(package_check=True),
                        dict(writer=Path('writer')), dict(package_pins=['a', 'b'])):
