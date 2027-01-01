@@ -2105,5 +2105,93 @@ application discovery or persistent settings access.
 These commands check the Owner and its inputs on the host. They do not
 install the programs, validate executable behavior or authorize a guest.
 Keep the visible profiles, personal Slate, network and installed command
-checks separate. A matched manager, native Go socket consumers and
-a separately approved native observation remain required.
+checks separate. A native observation still requires separate approval.
+
+### Capture the stock development packages on the host
+
+Start with the [Desktop #773 private stage](https://github.com/gonz0w/aether-desktop/blob/838bc17e7ba495f2671c80a9dea2930748d5cd66/tools/maintenance/AETHER-PACKAGING.md#stage-the-four-stock-programs).
+Keep the temporary package root stationary and use its absolute path
+from the Aether source root.
+
+```sh
+python3 -B - "$pkg_root" <<'PYTHON'
+from pathlib import Path
+import runpy
+import sys
+
+snapshot = runpy.run_path('pkg-mgr/tools/desktop-snapshot.py')
+files, programs = snapshot['capture_stock'](Path(sys.argv[1]))
+print(snapshot['identity'](files), len(files), sorted(programs))
+PYTHON
+```
+
+The separate reader pins both local records and rebuilds package state in
+a fresh temporary directory. It compares the staged bytes and modes before
+returning the manager, panel, X server and worker from the reconstruction.
+The pinned stage yields 150 files including package state. The ordinary
+reader still rejects that selection. This host check does not write an
+OpenZFS seed, select a cold boot profile or run the four programs.
+
+### Prepare matching stock tables
+
+With Python 3.14 and zstd 1.5.7, use fresh private scratch directories
+for the writer and cold reader. From the source root, set `pkg_root`
+as above and `scratch` to an existing private temporary directory.
+Keep the writer directory stationary while using its assembly file.
+
+```sh
+PYTHONPATH=tests python3 -B - "$pkg_root" "$scratch" <<'PYTHON'
+from pathlib import Path
+import runpy
+import sys
+from desktop_vm import package_tree
+
+snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+files, _ = snapshot['capture_stock'](Path(sys.argv[1]))
+for name, cold in [('seed', False), ('cold', True)]:
+    work = Path(sys.argv[2]) / name
+    work.mkdir()
+    package_tree.encode_stock(work, files, cold)
+PYTHON
+```
+
+The encoder requires the complete reviewed snapshot identity, including
+all notices and package state. Both headers select manager, panel, server
+and worker in that order. Only the writer receives compressed chunks.
+These host outputs still need separate seed supervisor and cold Owner
+integration. The ordinary installed command continues to use its existing
+selection.
+
+### Link the stock filesystem pair on the host
+
+Use the same private package root and the existing pinned AF07 build
+dependencies. Choose a fresh output path under private scratch outside
+the inputs. Run from the source root. This builds the filesystem engines
+only. It does not run the preparation or boot commands.
+
+```sh
+python3 -B - "$pkg_root" "$DEPS" "$output" <<'PYTHON'
+import hashlib
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, 'tests')
+from check_desktop_vm import run_build
+from desktop_vm import package_tree
+
+root, deps, output = (Path(arg).absolute() for arg in sys.argv[1:])
+env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(output / 'cache'),
+           ZIG_GLOBAL_CACHE_DIR=str(output / 'global-cache'),
+           PYTHONDONTWRITEBYTECODE='1')
+engines = package_tree.link_stock_pair(output, root, deps, run_build, env)
+for role, engine in zip(('writer', 'reader'), engines):
+    print(role, len(engine), hashlib.sha256(engine).hexdigest())
+PYTHON
+```
+
+Both builds use one verified snapshot. Only the writer selects the
+package seed diagnostic and embeds the compressed chunks. Inspect each
+local `filesystem.json` for its loader result and ELF identity. Keep
+build records private. An engine link cannot establish a successful
+import, a working supervisor or a desktop session.

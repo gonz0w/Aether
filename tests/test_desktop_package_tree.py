@@ -7,6 +7,7 @@ import runpy
 import tempfile
 import unittest
 from compression import zstd
+from unittest.mock import Mock, patch
 
 from desktop_vm import installed, package_tree
 
@@ -150,6 +151,55 @@ class PackageTree(unittest.TestCase):
         (self.work / 'aether-terminal').touch()
         with self.assertRaisesRegex(ValueError, 'shadow'):
             self.snapshot['verify_installed'](self.work, self.files)
+
+    def test_stock_tables_have_separate_launch_indices(self):
+        del self.files[package_tree.PROGRAMS['module']]
+        del self.files[package_tree.PROGRAMS['goclient']]
+        for role, path in self.snapshot['STOCK_PATHS'].items():
+            self.files[path] = (0o755, role.encode())
+        with self.assertRaisesRegex(ValueError, 'incomplete package launch'):
+            package_tree.encode(self.work, self.files, True)
+        with self.assertRaisesRegex(ValueError, 'wrong stock package tree'):
+            package_tree.encode_stock(self.work, self.files, True)
+        identity = self.snapshot['identity'](self.files)
+        with patch.object(package_tree, 'STOCK_IDENTITY', identity):
+            for cold in (False, True):
+                work = self.work / ('cold' if cold else 'seed')
+                work.mkdir()
+                package_tree.encode_stock(work, self.files, cold)
+                header = (work / 'desktop_tree.h').read_text()
+                rows = [line.split('"')[1] for line in header.splitlines() if line.startswith('{"')]
+                indices = header.split('launch_indices[] = {')[1].split('}')[0]
+                self.assertEqual([rows[int(i) - 1] for i in indices.split(',')],
+                                 ['fvwm3', 'FvwmDesktop', 'Xvfb', 'fvwm-desktop-worker'])
+                self.assertEqual((work / 'images.s').exists(), not cold)
+                self.assertEqual('chunks_' in header, not cold)
+            self.files['usr/share/licenses/go/LICENSE'] = (0o644, b'changed')
+            with self.assertRaisesRegex(ValueError, 'wrong stock package tree'):
+                package_tree.encode_stock(self.work, self.files, False)
+            self.assertFalse((self.work / 'desktop_tree.h').exists())
+
+    def test_stock_link_uses_one_capture_and_rejects_payload_in_reader(self):
+        programs = {'worker': b'worker-image'}
+        capture = Mock(return_value=(self.files, programs))
+        with patch.dict(package_tree._snapshot, capture_stock=capture), \
+                patch.object(package_tree, 'encode_stock') as encode, \
+                patch.object(package_tree, '_link') as link:
+            link.side_effect = [b'writer', b'reader']
+            target = self.work / 'pair'
+            pair = package_tree.link_stock_pair(target, self.work / 'stage', None, None, {})
+            self.assertEqual(pair, (b'writer', b'reader'))
+            capture.assert_called_once_with(self.work / 'stage')
+            self.assertEqual([c.args for c in encode.call_args_list],
+                             [(target / 'writer', self.files, False), (target / 'reader', self.files, True)])
+            self.assertEqual([c.args[-3:] for c in link.call_args_list],
+                             [(False, True, False), (True, False, False)])
+            with self.assertRaises(FileExistsError):
+                package_tree.link_stock_pair(target, self.work / 'stage', None, None, {})
+            for index, bad in enumerate((b'writer', b'prefix-worker-image-tail')):
+                link.side_effect = [b'writer', bad]
+                with self.assertRaisesRegex(ValueError, 'invalid stock cold engine'):
+                    package_tree.link_stock_pair(self.work / str(index), self.work / 'stage', None, None, {})
 
     def test_cold_selection_has_only_hashes(self):
         self.files['usr/share/licenses/go/LICENSE'] = (0o644, b'z' * (package_tree.CHUNK + 1))

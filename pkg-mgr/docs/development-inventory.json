@@ -56,7 +56,7 @@
       "sources": ["tools/desktop-development.py", "tools/desktop-snapshot.py", "fixtures/desktop-development/bundle.py", "tests/desktop_development_test.py"],
       "references": ["../docs/NATIVE-DESKTOP.md", "../userland/experiments/go-runtime/README.md"],
       "tests": ["tests/desktop_development_test.py"],
-      "oracle": "Capture pinned package state with the visible FvwmCommand path and a matching build receipt while preserving the headless probe.",
+      "oracle": "Capture pinned package state with the visible FvwmCommand path and a matching build receipt while preserving the headless probe. Separately reconstruct the pinned stock development stage and reject changed roles, modes or pins.",
       "gap": "Host staging establishes package custody. Native activation and command behavior need separate reviewed evidence."
     },
     {
