@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import r1_notices as notices
+import r1_openzfs_notices as overlays
 
 
 class NoticeTests(unittest.TestCase):
@@ -58,6 +59,49 @@ class NoticeTests(unittest.TestCase):
     def collect(self, label):
         dest = self.base / label
         return notices.collect(self.root, self.archives, self.tools, dest), dest
+
+    def overlay_fixture(self, rows):
+        path = self.base / 'overlays.tar'
+        self.archive(path, rows)
+        with patch.object(overlays, 'ARCHIVE_SHA256', notices.digest(path.read_bytes())):
+            return overlays.supplement(path)
+
+    def test_overlay_supplement_preserves_source_and_text(self):
+        prefix = notices.ARCHIVES[overlays.ARCHIVE]
+        text = b'/* Copyright example */'
+        raw = text + b'\nint value;'
+        pins = dict.fromkeys(overlays.NOTICES, notices.digest(text))
+        rows = [(prefix + name, raw) for name in pins]
+        with patch.object(overlays, 'NOTICES', pins):
+            data = self.overlay_fixture(rows)
+            self.assertEqual(data, self.overlay_fixture(rows))
+        files = json.loads(data)['files']
+        self.assertEqual(len(files), 8)
+        for name in pins:
+            self.assertEqual(files[name], dict(source=prefix + name, source_sha256=notices.digest(raw),
+                                               extraction='license-comments', sha256=notices.digest(text),
+                                               text=text.decode()))
+
+    def test_overlay_supplement_refuses_archive_before_parsing(self):
+        with patch.object(tarfile, 'open') as parser, self.assertRaisesRegex(ValueError, 'archive'):
+            overlays.supplement(self.archives[overlays.ARCHIVE])
+        parser.assert_not_called()
+
+    def test_overlay_supplement_refuses_bad_members_and_notices(self):
+        name = next(iter(overlays.NOTICES))
+        path = notices.ARCHIVES[overlays.ARCHIVE] + name
+        text = b'/* Copyright example */'
+        with patch.object(overlays, 'NOTICES', {name: notices.digest(text)}):
+            for rows, error in [
+                ([(path + '.other', text)], 'incomplete'),
+                ([(path, None)], 'invalid'),
+                ([(path, text), (path, text)], 'invalid'),
+                ([(path, b'/* Copyright changed */')], 'changed'),
+            ]:
+                with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, error):
+                    self.overlay_fixture(rows)
+            with patch.object(overlays, 'MAX_MEMBER', len(text) - 1), self.assertRaisesRegex(ValueError, 'invalid'):
+                self.overlay_fixture([(path, text)])
 
     def test_deterministic_complete_notice_identity(self):
         first, a = self.collect('first')

@@ -228,6 +228,47 @@ combined engine or either desktop capacity trial. This check did not
 rebuild the binaries, inspect other generated files or verify complete
 source delivery.
 
+### Supplement the OpenZFS notice index
+
+The frozen companion omits eight upstream files that the overlay renderer
+reads directly. The compile list names generated files and the nine-entry
+overlay manifest does not list these additional inputs. A replay of the
+1,306-record index found no matching member path, source digest or
+extracted notice digest for any of the eight.
+
+| Source directory | Files |
+| --- | --- |
+| `lib/libzpool` | `arc_os.c` |
+| `lib/libzutil` | `zutil_import.c` |
+| `module/zfs` | `arc.c`, `spa.c`, `txg.c`, `vdev_label.c`, `zio.c`, `zfs_quota.c` |
+
+Keep the [supplement](../scripts/r1_openzfs_notices.py) separate from the
+frozen `notices/` directory. Run from the review checkout with Python 3.14,
+a direct absolute path to the locked input directory and a new output path
+outside the candidate. The command checks the archive before parsing it
+and verifies the supplemental JSON digest before creating the file.
+
+```sh
+PYTHONPATH=sys-init/scripts python3 -B - "$inputs" "$output" <<'PY'
+from pathlib import Path
+import hashlib, sys
+from r1_openzfs_notices import ARCHIVE, supplement
+
+data = supplement(Path(sys.argv[1]) / 'source-inputs' / ARCHIVE)
+if hashlib.sha256(data).hexdigest() != '1f35c888401367e6ddf595a069ee29924e2e8a97d835ecd7ae2922fc4345397d':
+    raise SystemExit('unexpected OpenZFS notice supplement')
+with Path(sys.argv[2]).open('xb') as stream:
+    stream.write(data)
+PY
+```
+
+The JSON records each member path, source and notice hashes, and the
+10,318 bytes of selected comments across all eight files. For both earlier
+engine records above, all eight generated hashes matched and the comments
+were unchanged. This includes both versions of the label reader derived
+from `zutil_import.c`. The supplement does not change the frozen index,
+establish complete attribution or deliver the corresponding sources.
+
 ## Corresponding source and redistribution
 
 Use the following delivery plan for review before any distribution.

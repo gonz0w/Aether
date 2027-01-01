@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: BSD-2-Clause
+"""Separate notice supplement for direct upstream reads in r1_openzfs_overlays."""
+import io
+import json
+import tarfile
+
+from r1_notices import ARCHIVES, MAX_ARCHIVE, MAX_MEMBER, digest, notice_bytes, read_regular
+
+ARCHIVE = 'openzfs-71a9f.tar.gz'
+ARCHIVE_SHA256 = 'bd042e3e172d3194c5c5230bf427a54acaf8718f9981789ddd81ad18e8ab46a8'
+# Expected license comments, keyed by upstream path before source generation.
+NOTICES = {
+    'lib/libzpool/arc_os.c': '471f6cdc07b645d7f27bf7453276caf0fbba8a9be4c5df9fb09de1ca13733d3f',
+    'module/zfs/arc.c': 'd166abe76ab8ff295272b7aa73f64d0baae223414457a62e5198a0662ff02a71',
+    'module/zfs/spa.c': 'ba4f019fb6f61f00ebd72a81a08d008ea3c1f35ddfc9ba9d06be132640174938',
+    'module/zfs/txg.c': 'f96805c767f9605f3233dad7bec82d67536e67c9633f4140cf88254bd9bf35a2',
+    'module/zfs/vdev_label.c': '6803db236c6991ae7ce1f714cd4e99feeff8774647cf77456232fbf4dce8708f',
+    'module/zfs/zio.c': '37c665c7932cbd0383739f88e3e10f5c05dffe90a9a7f198f46c14f2da40f914',
+    'lib/libzutil/zutil_import.c': 'b037480c773ceedd8716d7dfa991f950421e08765e6d4a66f621da2bf23d2343',
+    'module/zfs/zfs_quota.c': '19bb06973995235b1e6d106f23eb2c1ea1794abb46a77c07d3cfacd198f20f15',
+}
+
+
+def supplement(archive):
+    """Return deterministic UTF-8 JSON without writing into the frozen companion."""
+    data = read_regular(archive, MAX_ARCHIVE)
+    if digest(data) != ARCHIVE_SHA256:
+        raise ValueError('unexpected OpenZFS archive')
+    prefix = ARCHIVES[ARCHIVE]
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:*') as source:
+        for member in source:
+            name = member.name.removeprefix(prefix)
+            if not member.name.startswith(prefix) or name not in NOTICES:
+                continue
+            if name in files or not member.isfile() or not 0 < member.size <= MAX_MEMBER:
+                raise ValueError('invalid OpenZFS member ' + name)
+            raw = source.extractfile(member).read(MAX_MEMBER + 1)
+            body, kind = notice_bytes(name, raw)
+            if len(raw) != member.size or not body or digest(body) != NOTICES[name]:
+                raise ValueError('changed OpenZFS notice ' + name)
+            files[name] = dict(source=member.name, source_sha256=digest(raw),
+                               extraction=kind, sha256=digest(body), text=body.decode('utf-8'))
+    if files.keys() != NOTICES.keys():
+        raise ValueError('incomplete OpenZFS notice supplement')
+    record = dict(archive=ARCHIVE, archive_sha256=ARCHIVE_SHA256, files=files)
+    return (json.dumps(record, sort_keys=True, indent=2) + '\n').encode('utf-8')
