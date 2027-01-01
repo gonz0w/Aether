@@ -7,7 +7,7 @@ import runpy
 import tempfile
 import unittest
 from compression import zstd
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from desktop_vm import installed, package_tree
 
@@ -178,6 +178,28 @@ class PackageTree(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'wrong stock package tree'):
                 package_tree.encode_stock(self.work, self.files, False)
             self.assertFalse((self.work / 'desktop_tree.h').exists())
+
+    def test_stock_link_uses_one_capture_and_rejects_payload_in_reader(self):
+        programs = {'worker': b'worker-image'}
+        capture = Mock(return_value=(self.files, programs))
+        with patch.dict(package_tree._snapshot, capture_stock=capture), \
+                patch.object(package_tree, 'encode_stock') as encode, \
+                patch.object(package_tree, '_link') as link:
+            link.side_effect = [b'writer', b'reader']
+            target = self.work / 'pair'
+            pair = package_tree.link_stock_pair(target, self.work / 'stage', None, None, {})
+            self.assertEqual(pair, (b'writer', b'reader'))
+            capture.assert_called_once_with(self.work / 'stage')
+            self.assertEqual([c.args for c in encode.call_args_list],
+                             [(target / 'writer', self.files, False), (target / 'reader', self.files, True)])
+            self.assertEqual([c.args[-3:] for c in link.call_args_list],
+                             [(False, True, False), (True, False, False)])
+            with self.assertRaises(FileExistsError):
+                package_tree.link_stock_pair(target, self.work / 'stage', None, None, {})
+            for index, bad in enumerate((b'writer', b'prefix-worker-image-tail')):
+                link.side_effect = [b'writer', bad]
+                with self.assertRaisesRegex(ValueError, 'invalid stock cold engine'):
+                    package_tree.link_stock_pair(self.work / str(index), self.work / 'stage', None, None, {})
 
     def test_cold_selection_has_only_hashes(self):
         self.files['usr/share/licenses/go/LICENSE'] = (0o644, b'z' * (package_tree.CHUNK + 1))

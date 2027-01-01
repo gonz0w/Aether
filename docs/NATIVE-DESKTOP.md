@@ -2161,3 +2161,37 @@ and worker in that order. Only the writer receives compressed chunks.
 These host outputs still need separate seed supervisor and cold Owner
 integration. The ordinary installed command continues to use its existing
 selection.
+
+### Link the stock filesystem pair on the host
+
+Use the same private package root and the existing pinned AF07 build
+dependencies. Choose a fresh output path under private scratch outside
+the inputs. Run from the source root. This builds the filesystem engines
+only. It does not run the preparation or boot commands.
+
+```sh
+python3 -B - "$pkg_root" "$DEPS" "$output" <<'PYTHON'
+import hashlib
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, 'tests')
+from check_desktop_vm import run_build
+from desktop_vm import package_tree
+
+root, deps, output = (Path(arg).absolute() for arg in sys.argv[1:])
+env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(output / 'cache'),
+           ZIG_GLOBAL_CACHE_DIR=str(output / 'global-cache'),
+           PYTHONDONTWRITEBYTECODE='1')
+engines = package_tree.link_stock_pair(output, root, deps, run_build, env)
+for role, engine in zip(('writer', 'reader'), engines):
+    print(role, len(engine), hashlib.sha256(engine).hexdigest())
+PYTHON
+```
+
+Both builds use one verified snapshot. Only the writer selects the
+package seed diagnostic and embeds the compressed chunks. Inspect each
+local `filesystem.json` for its loader result and ELF identity. Keep
+build records private. An engine link cannot establish a successful
+import, a working supervisor or a desktop session.
