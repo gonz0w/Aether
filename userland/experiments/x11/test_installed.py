@@ -156,21 +156,32 @@ int main(void) {
             subprocess.run([work / 'test'], check=True, timeout=10)
 
     def test_installed_archive_and_abi_are_mandatory(self):
-        with tempfile.TemporaryDirectory() as name:
+        with tempfile.TemporaryDirectory(dir=server.recipe.BUILD.parent) as name:
             root = Path(name)
             archive = root / 'descriptor.a'
             archive.write_bytes(b'bounded fixture')
-            manifest = {'launch_abi': 'aether-installed-af-unix-v1', 'root': str(root),
-                        'descriptor': archive.name,
-                        'files': {archive.name: hashlib.sha256(archive.read_bytes()).hexdigest()}}
             path = root / 'inputs.json'
+            installed = server.helper('installed')
+            pin = installed.prepare(archive, server.recipe.digest(archive), path)
+            manifest = json.loads(path.read_bytes())
+            self.assertEqual(server.installed_inputs(path, pin)[0], installed.ROOT)
+            with self.assertRaises(ValueError):
+                server.installed_inputs(path, '0' * 64)
+            for helper in ('build.py', 'keymap.py', 'dependencies.py', 'precompiled-keymap.c'):
+                key = 'userland/experiments/x11/' + helper
+                self.assertEqual(manifest['files'][key], server.recipe.digest(HERE / helper))
 
             def check():
                 path.write_text(json.dumps(manifest))
                 pin = hashlib.sha256(path.read_bytes()).hexdigest()
                 return server.installed_inputs(path, pin)
 
-            self.assertEqual(check()[0], root)
+            key = 'userland/experiments/x11/keymap.py'
+            old = manifest['files'].pop(key)
+            with self.assertRaises(ValueError):
+                check()
+            manifest['files'][key] = old
+            self.assertEqual(check()[0], installed.ROOT)
             manifest['launch_abi'] = 'diskless'
             with self.assertRaisesRegex(ValueError, 'installed descriptor ABI'):
                 check()
@@ -185,23 +196,50 @@ int main(void) {
 
     def test_display_binds_the_producer_and_decoder(self):
         root = HERE.parents[2]
-        descriptor = str((HERE / 'installed.c').relative_to(root))
-        files = {str((HERE / name).relative_to(root)): server.recipe.digest(HERE / name)
-                 for name in ('installed.c', 'devices.c', 'devices-input.h', 'display-producer.h')}
-        with tempfile.TemporaryDirectory() as name:
+        with tempfile.TemporaryDirectory(dir=server.recipe.BUILD.parent) as name:
+            archive = Path(name) / 'descriptor.a'
+            archive.write_bytes(b'bounded display fixture')
             path = Path(name) / 'inputs.json'
+            installed = server.helper('installed')
+            installed.prepare(archive, server.recipe.digest(archive), path)
+            manifest = json.loads(path.read_bytes())
+            files = manifest['files']
 
             def check(selected):
-                path.write_text(json.dumps(dict(launch_abi='aether-installed-af-unix-v1',
-                                                root=str(root), descriptor=descriptor, files=selected)))
+                path.write_text(json.dumps(dict(manifest, files=selected)))
                 return server.installed_inputs(path, server.recipe.digest(path), display_service=True)
 
             self.assertEqual(check(files)[0], root)
-            for source in files.keys() - {descriptor}:
+            for component in ('devices.c', 'devices-input.h', 'display-producer.h'):
+                source = str((HERE / component).relative_to(root))
                 with self.assertRaisesRegex(ValueError, 'unbound display source'):
                     check({k: v for k, v in files.items() if k != source})
                 with self.assertRaises(ValueError):
                     check(files | {source: '0' * 64})
+
+    def test_receipt_inputs(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            archive = root / 'fixture.tar.xz'
+            archive.write_bytes(b'original')
+            pins = {'fixture': server.recipe.digest(archive)}
+            self.assertEqual(server.archive_hashes(root, pins), {'fixture.tar.xz': pins['fixture']})
+            archive.write_bytes(b'other')
+            with self.assertRaises(ValueError):
+                server.archive_hashes(root, pins)
+            link = [str(root / 'descriptor.a'), str(root / 'crt1.o')]
+            for name in link:
+                Path(name).write_bytes(b'input')
+            hashes = server.link_hashes(link)
+            self.assertEqual(set(hashes), set(link))
+            Path(link[0]).write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                server.link_hashes(link, hashes)
+            (root / 'Xvfb.elf').write_bytes(b'elf')
+            with self.assertRaises(ValueError):
+                server.installed_outputs(root)
+            (root / 'Xvfb.map').write_bytes(b'map')
+            server.installed_outputs(root)
 
     def test_installed_cannot_select_diskless_or_devices(self):
         for settings in (dict(runtime_manifest=Path('/diskless')), dict(devices=True),
