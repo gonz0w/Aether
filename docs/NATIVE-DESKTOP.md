@@ -2227,3 +2227,42 @@ pinned snapshot. Each lookup must close before the next one. Use the
 separate stock Owner for cold launch. The package-cold verification
 supervisor and existing runner still require their original selections.
 This check never creates a pool or dispatches either payload.
+
+### Separate stock runner
+
+The stock runner accepts only the two complete payload hashes recorded
+in [stock.py](../tests/desktop_vm/stock.py). In an isolated directory
+place the reviewed writer and reader filesystem ELFs as
+`writer-engine.bin` and `reader-engine.bin`, the stock seed supervisor as
+`writer-owner.bin` and the measured stock Owner as `reader-owner.bin`.
+Use private regular files. Generating a new build does not automatically
+approve new payload identities.
+
+Run the disk-free controls from the public Aether root.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_desktop_pool.py
+python3 -B -m unittest discover -s tests -p test_desktop_vm.py
+```
+
+Preparation creates a fresh private OpenZFS fixture. Use a new directory
+outside the checkout, the retained dependencies and the four inputs
+above. Keep all installed, visible and network selections separate.
+
+```sh
+python3 -B tests/check_desktop_vm.py --prepare-pool "$NEW_DIR" \
+  --deps "$DEPS" --stock-pair "$INPUTS"
+```
+
+Only after separate execution approval and review of the exact pair
+digest, use `--boot-stock-pool "$NEW_DIR" --sha256 "$PAIR_SHA256"`.
+The ordinary pool command rejects this pair. The runner checks both
+candidates before claiming the pair once. The seed has 1500 seconds.
+Only its stopped, changed and verified disk may pass to the 180-second
+cold stage. Any failed attempt consumes the pair.
+
+The cold trace requires X setup, both Go processes returning zero,
+controlled manager and server stops, all five reclaims and a clean
+filesystem exit and halt. Panel collection may precede the worker
+exit. Success covers one status exchange only. A persistent graphical
+desktop still needs separate startup and drawing evidence.

@@ -175,7 +175,10 @@ def draw_failure(rows):
 
 def observe(role, data, complete=False):
     """AF07 engine exit zero requires clean SPA export and shutdown."""
-    if role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK + SERVICES or any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault ')):
+    stock = role == 'stock-services'
+    services = stock or role == 'services'
+    if ((not services and role not in ROLES + INSTALLED + JOINT + PACKAGE_CHECK) or
+            any(x in data for x in (b'PANIC', b'kernel trap', b'NATIVE fault '))):
         raise RuntimeError('invalid role or native failure')
     events = []
     writer = []
@@ -186,7 +189,7 @@ def observe(role, data, complete=False):
             if not match:
                 raise RuntimeError('invalid observation')
             slot, generation, offset, value = map(int, match.groups())
-            if role == 'services' and slot == 3:
+            if services and slot == 3:
                 # Fixed setup sequence, then requests 2, 4, ... 1024.
                 if xmarks >= 19 or (generation, offset, value) != (1, 8 * xmarks, 221 + xmarks):
                     raise RuntimeError('invalid X11 startup observation')
@@ -195,15 +198,17 @@ def observe(role, data, complete=False):
                 events.append((slot, generation, offset, value))
             elif role == 'package-seed' and len(writer) < 20:
                 writer.append((offset, value))
-        elif role == 'services' and line.startswith(b'NATIVE desktop exit '):
-            match = re.fullmatch(rb'NATIVE desktop exit slot=([04]) ticks=\d+', line)
+        elif services and line.startswith(b'NATIVE desktop exit '):
+            match = re.fullmatch(rb'NATIVE desktop exit slot=([024]) ticks=\d+' if stock else
+                                 rb'NATIVE desktop exit slot=([04]) ticks=\d+', line)
             if not match:
                 raise RuntimeError('unexpected service exit')
             events.append(('ticks', int(match[1])))
-        elif role == 'services' and line.startswith(b'NATIVE terminal '):
+        elif services and line.startswith(b'NATIVE terminal '):
             if xmarks < 9:
                 raise RuntimeError('missing X11 setup or first reply')
-            match = re.fullmatch(rb'NATIVE terminal slot=([04]) generation=1 kind=1 detail=0', line)
+            match = re.fullmatch(rb'NATIVE terminal slot=([024]) generation=1 kind=1 detail=0' if stock else
+                                 rb'NATIVE terminal slot=([04]) generation=1 kind=1 detail=0', line)
             if match:
                 events.append(('exit', int(match[1])))
             else:
@@ -211,7 +216,7 @@ def observe(role, data, complete=False):
                 if not match:
                     raise RuntimeError('unexpected desktop terminal')
                 events.append(('stop', int(match[1])))
-        elif role == 'services' and line.startswith(b'NATIVE CLEANUP ') and b' phase=7 ' in line:
+        elif services and line.startswith(b'NATIVE CLEANUP ') and b' phase=7 ' in line:
             match = re.fullmatch(rb'NATIVE CLEANUP v=1 slot=([0-4]) generation=1 phase=7 '
                                  rb'selected=6 pages=\d+ reclaimed=([1-5])', line)
             if not match:
@@ -248,7 +253,23 @@ def observe(role, data, complete=False):
     if role in ('manager', 'module'):
         # The sys-init ready gate must pass before the Owner can cleanly halt.
         required = [('exit', 1), ('exit', 0), ('halt', 2), 'pass']
-    for trace in joint_traces() if role == 'joint' else (required,):
+    traces = joint_traces() if role == 'joint' else (required,)
+    if stock:
+        # The panel closes its peer after ACK. Both Go programs return 0.
+        # The manager may collect its panel before the Owner drains the rest.
+        panel = [('exit', 2), ('ticks', 2)]
+        worker = [('exit', 4), ('ticks', 4)]
+        manager = [('stop', 1)]
+        collect = [('reclaim', 2, 1)]
+        tail = [('stop', 3), ('reclaim', 3, 2), ('reclaim', 4, 3), ('reclaim', 1, 4),
+                ('exit', 0), ('ticks', 0), ('reclaim', 0, 5), ('halt', 5), 'pass']
+        traces = [prefix + tail for prefix in (
+            panel + collect + worker + manager,
+            panel + worker + collect + manager,
+            panel + worker + manager + collect,
+            worker + panel + manager + collect,
+            worker + manager + panel + collect)]
+    for trace in traces:
         if events == trace:
             return True
         if not complete and events == trace[:len(events)]:

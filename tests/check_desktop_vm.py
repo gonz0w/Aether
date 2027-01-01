@@ -140,13 +140,16 @@ def prepare(directory, ram_mib, runtime_sdk=None):
 
 
 def guest_seconds(role, installed):
+    if role == 'stock-services' and not installed:
+        raise ValueError('stock services require the installed profile')
     if role == 'package-seed':
         if not installed:
             raise ValueError('package seed requires the installed profile')
         return 1500
     if installed:
         from desktop_vm import persistent
-        if role not in persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK + persistent.SERVICES:
+        if role not in (persistent.INSTALLED + persistent.JOINT + persistent.PACKAGE_CHECK +
+                        persistent.SERVICES + ('stock-services',)):
             raise ValueError('installed deadline requires a desktop pool role')
         return 180
     return 60
@@ -184,7 +187,10 @@ def compile_guest(directory, ram_mib, before, tools, env, runtime, role=None, *,
 
 
 def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, *,
-                 joint=False, package_pins=None, package_check=False):
+                 joint=False, package_pins=None, package_check=False, stock_pair=None):
+    if stock_pair is not None and (prefix is not None or writer is not None or writer_digest is not None
+                                   or joint or package_pins is not None or package_check):
+        raise ValueError('stock pair excludes other installed selections')
     if package_check and (joint or not package_pins or not prefix or writer or writer_digest):
         raise ValueError('package check requires a staged root, pins and fresh engines')
     from desktop_vm import persistent
@@ -194,7 +200,10 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, 
     before, tools = source_hashes(), versions()
     env = dict(os.environ, ZIG_LOCAL_CACHE_DIR=str(directory / 'cache'),
                ZIG_GLOBAL_CACHE_DIR=str(directory / 'global-cache'))
-    if prefix is None:
+    if stock_pair is not None:
+        from desktop_vm import stock
+        pair = stock.prepare(directory, deps.resolve(), stock_pair)
+    elif prefix is None:
         pair = persistent.build_pair(directory, deps.resolve(), run_build, env)
     else:
         from desktop_vm import installed
@@ -202,26 +211,36 @@ def prepare_pool(directory, deps, prefix=None, writer=None, writer_digest=None, 
                                writer_digest, run_build, env, joint=joint,
                                package_pins=package_pins, package_check=package_check)
     roles = persistent.INSTALLED if prefix else persistent.ROLES
-    if package_check:
+    if stock_pair is not None:
+        roles = stock.ROLES
+    elif package_check:
         roles = persistent.PACKAGE_CHECK
     elif joint:
         roles = persistent.SERVICES if package_pins else persistent.JOINT
     for role in roles:
         pair[role] = compile_guest(directory / role, 512, before, tools, env, False, role,
-                                   installed=prefix is not None)
+                                   installed=prefix is not None or stock_pair is not None)
     raw = packed(pair)
     (directory / 'pair.json').write_bytes(raw)
     print('Prepared OpenZFS pair ' + hashlib.sha256(raw).hexdigest())
 
 
-def boot_pool(directory, expected):
+def boot_pool(directory, expected, *, stock_pair=False):
     from desktop_vm import persistent
     directory = folder(directory)
     manifest = directory / 'pair.json'
     if manifest.stat().st_size > 4096 or digest(manifest) != expected:
         raise ValueError('OpenZFS pair digest changed')
     pair = json.loads(manifest.read_bytes())
-    if 'services' in pair or any(role in pair for role in persistent.PACKAGE_CHECK):
+    if stock_pair:
+        if packed(pair) != manifest.read_bytes():
+            raise ValueError('noncanonical stock pair')
+        from desktop_vm import stock
+        stock.validate(directory, pair)
+        roles = stock.ROLES
+    elif 'stock-services' in pair or pair.get('installed') == 'stock-pair-v1':
+        raise ValueError('stock pair requires explicit stock dispatch')
+    elif 'services' in pair or any(role in pair for role in persistent.PACKAGE_CHECK):
         persistent.validate_package_pair(directory, pair)
         roles = persistent.SERVICES if 'services' in pair else persistent.PACKAGE_CHECK
     else:
@@ -251,7 +270,9 @@ def boot_pool(directory, expected):
             stream.write(packed({'before': previous, 'stopped': stopped,
                                  'pair': expected, 'result': digest(stage / 'result.json')}))
         previous = stopped
-    if roles == persistent.SERVICES:
+    if stock_pair:
+        print('PASS stock panel and worker exchange, controlled stops and pool export')
+    elif roles == persistent.SERVICES:
         print('PASS cold installed desktop exchange, controlled stops and pool export')
     elif roles == persistent.PACKAGE_CHECK:
         print('PASS OpenZFS seed, stopped pool and cold package verification')
@@ -768,7 +789,7 @@ def boot(directory, expected, *, role=None, installed=False):
 
     # Wall time includes host sleep. Never let a clock gap admit a late
     # package export or advance from a timed-out seed to the cold reader.
-    packaged = role in ('package-seed', 'package-cold', 'services')
+    packaged = role in ('package-seed', 'package-cold', 'services', 'stock-services')
     limit = seconds * 10**9
 
     def expired(wall_ns, monotonic_ns):
@@ -901,9 +922,11 @@ def main():
     mode.add_argument('--prepare', type=Path, metavar='NEW_DIR')
     mode.add_argument('--prepare-pool', type=Path, metavar='NEW_DIR')
     mode.add_argument('--boot-pool', type=Path, metavar='DIR')
+    mode.add_argument('--boot-stock-pool', type=Path, metavar='DIR')
     parser.add_argument('--deps', type=Path, help='retained Aether .deps for --prepare-pool')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--package-check', action='store_true', help='cold package verification only')
+    selection.add_argument('--stock-pair', type=Path, metavar='INPUTS', help='pinned stock engine and supervisor directory')
     selection.add_argument('--joint', action='store_true', help='cold manager forks the installed module')
     parser.add_argument('--package-pins', nargs=2, metavar=('ORIGINS_SHA256', 'RECEIPT_SHA256'))
     parser.add_argument('--desktop-prefix', type=Path, help='staged /usr/local for installed pool guests')
@@ -917,8 +940,10 @@ def main():
                         help='pinned runtime SDK, preparation only')
     parser.add_argument('--sha256', help='independently reviewed candidate.json digest')
     args = parser.parse_args()
-    if bool(args.boot or args.boot_pool) != bool(args.sha256):
-        parser.error('--sha256 is required only with --boot or --boot-pool')
+    if args.stock_pair and (not args.prepare_pool or args.desktop_prefix or args.writer or args.package_pins):
+        parser.error('--stock-pair requires isolated --prepare-pool')
+    if bool(args.boot or args.boot_pool or args.boot_stock_pool) != bool(args.sha256):
+        parser.error('--sha256 is required only with --boot, --boot-pool or --boot-stock-pool')
     if bool(args.prepare) != (args.ram_mib is not None):
         parser.error('--ram-mib is required only with --prepare')
     if args.runtime_sdk is not None and not args.prepare:
@@ -939,7 +964,9 @@ def main():
     if args.prepare_pool:
         prepare_pool(args.prepare_pool, args.deps, args.desktop_prefix, args.writer,
                      args.writer_sha256, joint=args.joint, package_pins=args.package_pins,
-                     package_check=args.package_check)
+                     package_check=args.package_check, stock_pair=args.stock_pair)
+    elif args.boot_stock_pool:
+        boot_pool(args.boot_stock_pool, args.sha256, stock_pair=True)
     elif args.boot_pool:
         boot_pool(args.boot_pool, args.sha256)
     elif args.prepare:
