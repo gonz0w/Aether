@@ -2109,7 +2109,7 @@ checks separate. A native observation still requires separate approval.
 
 ### Capture the stock development packages on the host
 
-Start with the [Desktop #773 private stage](https://github.com/gonz0w/aether-desktop/blob/838bc17e7ba495f2671c80a9dea2930748d5cd66/tools/maintenance/AETHER-PACKAGING.md#stage-the-four-stock-programs).
+Start with the [Desktop #777 private stage](https://github.com/gonz0w/aether-desktop/blob/aff7ebed17d1ffc2d4c625d5be88058a47c3afcc/tools/maintenance/AETHER-PACKAGING.md#stage-the-four-stock-programs).
 Keep the temporary package root stationary and use its absolute path
 from the Aether source root.
 
@@ -2229,6 +2229,11 @@ supervisor and existing runner still require their original selections.
 This check never creates a pool or dispatches either payload.
 
 ### Separate stock runner
+
+The stock pair uses the ordinary Xvfb from the installed #449 build.
+[Desktop verified the server and notices](https://github.com/gonz0w/aether-desktop/blob/aff7ebed17d1ffc2d4c625d5be88058a47c3afcc/dev-docs/verification/CORRECTED-XVFB-2027-01-01.md).
+The previous pair stopped at Xvfb exit 1 before the first X11 marker.
+Keep that pair consumed. Rebuilding both envelopes proves only host fit.
 
 The stock runner accepts only the two complete payload hashes recorded
 in [stock.py](../tests/desktop_vm/stock.py). In an isolated directory

@@ -8,8 +8,8 @@ from . import persistent
 ROLES = ('package-seed', 'stock-services')
 # Bind the full AENFS020 envelopes, including the filesystem and supervisor.
 PINS = {
-    'package-seed': '52d4b92f3f35af8493ff9c0b8d6948e30a76467006bd2a44b9d62f867e435837',
-    'stock-services': '84bc764940a20f197616735c0382bee4a9bdc40860586f85bc6fb524d5496ce6',
+    'package-seed': '6ff151e77c2b293789dfb60d83800e7dd81c5ef3fdfeb35da383ff420fc82b07',
+    'stock-services': '6ba06b5b7914e7a9762e40fc4dbcc6b725f573a047bcffc30a3bb87d55bf2b42',
 }
 
 
