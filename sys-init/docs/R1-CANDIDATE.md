@@ -329,6 +329,36 @@ with Path(sys.argv[2]).open('xb') as stream:
 PYTHON
 ```
 
+### Collect the libspl architecture notices
+
+A dependency check for the earlier support receipt `33213650e449` used
+Clang 21.1.8 with the [support builder](../../scripts/r1_openzfs_support.py)
+flags for each of its 38 OpenZFS inputs. The check replaced the object
+compile step with `-M -MT witness` and the source path. It matched the
+compiler, resource headers, SDK and generated configuration to that receipt.
+All 75 distinct files under the OpenZFS source root matched the locked
+archive. This check does not reproduce the frozen combined build or show
+which code survived linking.
+
+Under `lib/libspl/include/`, 12 inputs selected
+`os/linux/sys/ia32/asm_linkage.h` and one selected `sys/isa_defs.h`.
+Each header contributes 966 bytes of comments. To preserve both records,
+use a new file outside the candidate and keep the prior outputs intact.
+
+```sh
+PYTHONPATH=sys-init/scripts python3 -B - "$inputs" "$architecture" <<'PYTHON'
+from pathlib import Path
+import hashlib, sys
+from r1_openzfs_notices import ARCHIVE, architecture_headers
+
+data = architecture_headers(Path(sys.argv[1]) / 'source-inputs' / ARCHIVE)
+if hashlib.sha256(data).hexdigest() != '78e7660c4804cacbb4f10eaf3752249b833088daa1c7e89e9f7ba55d2348d2c7':
+    raise SystemExit('unexpected libspl architecture notices')
+with Path(sys.argv[2]).open('xb') as stream:
+    stream.write(data)
+PYTHON
+```
+
 ## Corresponding source and redistribution
 
 Use the following delivery plan for review before any distribution.

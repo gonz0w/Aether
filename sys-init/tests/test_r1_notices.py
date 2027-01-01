@@ -102,17 +102,25 @@ class NoticeTests(unittest.TestCase):
                 self.overlay_fixture(rows[:-1] + [(rows[-1][0], rows[1][1])], overlays.support_headers)
 
     def test_tunables_headers_require_exact_independent_notices(self):
-        prefix = notices.ARCHIVES[overlays.ARCHIVE]
         paths = ('lib/libspl/include/string.h', 'lib/libspl/include/stdlib.h',
                  'lib/libspl/include/sys/tunables.h')
-        self.assertEqual(set(overlays.TUNABLES_HEADERS), set(paths))
+        self.check_header_selection(paths, 'TUNABLES_HEADERS', overlays.tunables_headers)
+
+    def test_architecture_headers_require_exact_independent_notices(self):
+        paths = ('lib/libspl/include/os/linux/sys/ia32/asm_linkage.h',
+                 'lib/libspl/include/sys/isa_defs.h')
+        self.assertTrue(set(paths).isdisjoint(overlays.TUNABLES_HEADERS))
+        self.check_header_selection(paths, 'ARCHITECTURE_HEADERS', overlays.architecture_headers)
+
+    def check_header_selection(self, paths, selection, collect):
+        prefix = notices.ARCHIVES[overlays.ARCHIVE]
+        self.assertEqual(set(getattr(overlays, selection)), set(paths))
         self.assertTrue(set(paths).isdisjoint(overlays.NOTICES | overlays.SUPPORT_HEADERS))
         bodies = {name: f'/* Copyright {name} */'.encode() for name in paths}
         pins = {name: notices.digest(body) for name, body in bodies.items()}
         rows = [(prefix + name, body + b'\nint example;') for name, body in bodies.items()]
         unrelated = (prefix + next(iter(overlays.SUPPORT_HEADERS)), b'/* Copyright other */')
-        with patch.object(overlays, 'TUNABLES_HEADERS', pins):
-            collect = overlays.tunables_headers
+        with patch.object(overlays, selection, pins):
             data = self.overlay_fixture([unrelated, *rows], collect)
             self.assertEqual(data, self.overlay_fixture([unrelated, *rows], collect))
             record = json.loads(data)

@@ -28,6 +28,11 @@ TUNABLES_HEADERS = {
     'lib/libspl/include/stdlib.h': 'efe0b09e885d49ee5de64f2712994387e0f8f392ca1c7cf0396663adc1f5dc6b',
     'lib/libspl/include/sys/tunables.h': '16be939aee1b750ad3661c87641a3d8fbf0ccabcb0047ff559f52f114c04f595',
 }
+ARCHITECTURE_HEADERS = {
+    'lib/libspl/include/os/linux/sys/ia32/asm_linkage.h':
+        'b258fd4b1bec7991d12d298ab3b35b08826fb3b237dd1d564cdaa473378d3d39',
+    'lib/libspl/include/sys/isa_defs.h': 'd90beac812af6b78ab41d266e1ae62fd2d86457d87b55a316aaff8df7677645b',
+}
 
 
 def supplement(archive):
@@ -43,6 +48,11 @@ def support_headers(archive):
 def tunables_headers(archive):
     """Collect the three libspl headers included directly by tunables.c."""
     return _collect(archive, TUNABLES_HEADERS)
+
+
+def architecture_headers(archive):
+    """Collect libspl architecture notices observed in the support dependency trace."""
+    return _collect(archive, ARCHITECTURE_HEADERS)
 
 
 def _collect(archive, expected):
