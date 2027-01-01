@@ -545,7 +545,62 @@ differed only in scratch and run paths between these builds. Its bytes are
 checked against its own receipt. The audit does not pin the command lines
 or compare map contents across runs. Remove the work directory and any
 temporary dependency links after review. Preserve the linked inputs.
-No guest ran. FVWM and FvwmMFL remain separate rebuilds.
+No guest ran.
+
+### Rebuild the personal Slate manager and command module
+
+For [#29](https://github.com/gonz0w/Aether/issues/29), start with a clean
+source archive of [Desktop f1e6b5b](https://github.com/gonz0w/aether-desktop/tree/f1e6b5b1bd719be3b79728f9e711139c8c7cc616)
+in `DESKTOP`. Use the [Desktop build instructions](https://github.com/gonz0w/aether-desktop/blob/f1e6b5b1bd719be3b79728f9e711139c8c7cc616/tools/maintenance/AETHER-PACKAGING.md)
+for the locked SDK, compiler-rt 21.1.8 source archive and client overlay.
+Set `CLIENTS` to the directory containing the verified 648-file sysroot
+and `OS_SRC` to [Aether 8e58516](https://github.com/gonz0w/Aether/commit/8e58516fdcd9838de9cbf69e17e6cc6e1fc81ced)
+for the process client. The builder checks its source digest before compilation.
+Use absolute paths. Keep the two outputs at the same depth because the build
+can embed relative source paths.
+
+Run from Aether with Meson 1.9.1, Ninja 1.13.0 and Go 1.27.2 on PATH.
+Go 1.27.0 failed the configure check. Selecting the supported local toolchain
+resolved that failure. Use fresh output directories.
+
+```sh
+set -eu
+rt="$PWD/userland/build/slate-runtime"
+mkdir -p userland/build
+timeout 120 python3 -B userland/experiments/native-service-runtime/build.py \
+  --sdk "$SDK" --desktop --output "$rt"
+pair="$DESKTOP/builddir/port52-installed"
+for run in candidate alternate; do
+  (cd "$DESKTOP" && timeout 240 python3 -B tools/maintenance/aether_wm.py \
+    --sdk "$SDK" --runtime "$rt/libaether_runtime.a" --clients "$CLIENTS" \
+    --compiler-rt "$COMPILER_RT" --process-sources "$OS_SRC" \
+    --slate --personal-config --output "$pair/$run")
+done
+diff -qr "$pair/candidate" "$pair/alternate"
+for run in candidate alternate; do
+  python3 -B - "$pair/$run" <<'PY'
+import hashlib, json, pathlib, stat, sys
+root = pathlib.Path(sys.argv[1])
+plan = json.loads(pathlib.Path("pkg-mgr/fixtures/desktop-development/personal-slate-plan.json").read_bytes())
+for name in ("/usr/local/bin/fvwm3", "/usr/local/libexec/fvwm3/1.1.6/FvwmMFL"):
+    entry = plan["files"][name]
+    file = root / "stage" / name.lstrip("/")
+    if (file.is_symlink() or not file.is_file() or
+            stat.S_IMODE(file.stat().st_mode) != int(entry["mode"], 8) or
+            hashlib.sha256(file.read_bytes()).hexdigest() != entry["sha256"]):
+        raise SystemExit("Slate mismatch " + name)
+    print(name, file.stat().st_size, entry["sha256"])
+PY
+done
+```
+
+Both builds completed 208 Ninja steps. The 3,770,880-byte manager and
+328,656-byte FvwmMFL matched the [personal plan](../pkg-mgr/fixtures/desktop-development/personal-slate-plan.json).
+The receipts and staged file contents matched across the two builds.
+Both used the same rebuilt desktop runtime, SDK and verified client overlay.
+This check covers the two packaged programs only. Independent reproduction
+of the complete ISO and distribution review remain open. Retire disposable
+outputs after review and keep the input archives separate.
 
 ### Read boot notices and UEFI files from an ISO
 
