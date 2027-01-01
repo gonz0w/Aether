@@ -720,7 +720,20 @@ static _Noreturn void failed(void)
 }
 int __wrap_main(int argc, char **argv)
 {
-#ifdef AEFD_DEVELOPMENT
+#ifdef AEFD_RESCUE
+    /* Use the committed CRT record directly. No development defaults. */
+    extern char **environ;
+    if (argc != 5 || !argv || argv[5] || strcmp(argv[0], "sh") ||
+        strcmp(argv[1], "-i") || strcmp(argv[2], "+m") ||
+        strcmp(argv[3], "+o") || strcmp(argv[4], "zle") ||
+        !environ || !environ[0] || strcmp(environ[0], "PS1=AETHER-RESCUE> ") ||
+        !environ[1] || strcmp(environ[1], "PATH=/nonexistent") ||
+        !environ[2] || strcmp(environ[2], "LC_ALL=C") || environ[3] ||
+        aefd_zsh_admit() || !live() || startup.identity.slot != 1 ||
+        startup.hash_role != 1 || bootstrap() || ready())
+        failed();
+    __wrap__exit(__real_main(argc, argv));
+#elif defined(AEFD_DEVELOPMENT)
     (void)argc;
     (void)argv;
     if (aefd_zsh_admit() || !live() || !interactive_shell() ||

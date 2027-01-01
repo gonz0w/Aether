@@ -59,13 +59,16 @@ const restartClientsGone = @compileError("OFFLINE_FS_CLIENTS");
 
 
 def non_desktop_halt_prelude(native):
-    """Host roots extracting sustainedOperation have no desktop frame pool."""
+    """Ordinary halt fixtures exclude desktop frames and diskless rescue."""
     selector = next(line for line in native.splitlines() if line.startswith('const desktop_profile = '))
     return selector + """
 comptime { if (desktop_profile) @compileError("OFFLINE_DESKTOP"); }
 const staged = @compileError("OFFLINE_DESKTOP_IMAGE");
 const frames = @compileError("OFFLINE_DESKTOP_FRAMES");
 const deferred_pages = @compileError("OFFLINE_DESKTOP_DEFERRED");
+const block_count = @compileError("UNEXPECTED_DISKLESS_COUNT");
+const block_rights = @compileError("UNEXPECTED_DISKLESS_RIGHTS");
+const block_recipient = @compileError("UNEXPECTED_DISKLESS_RECIPIENT");
 """
 
 

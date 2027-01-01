@@ -112,8 +112,10 @@ def main():
         metadata_bodies = ''.join(extract(native, signature) for signature in
                                   ('static int64_t exchange(', 'static int metadata('))
         (work / 'query-metadata-functions.inc').write_text(metadata_bodies)
-        for profile in ('import', 'query', 'hash'):
+        for profile in ('inspect', 'import', 'query', 'hash'):
             selected = ['-DAEFD_PACKAGE_IMPORT'] if profile == 'import' else []
+            if profile == 'inspect':
+                selected = ['-DAEFD_PACKAGE_IMPORT', '-DAEFD_RESCUE_INSPECT', '-DAEFD_ZSH_HELPER_ENTRY']
             metadata_flags = [flag for flag in flags
                               if profile != 'hash' or flag != '-DAEFD_PACKAGE_QUERY']
             binary = work / (profile + '-metadata')

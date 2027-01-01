@@ -5,10 +5,27 @@ use serial_tty::{Completion, Error as TtyError, ReadOutcome, Stop};
 
 // The shell maps logical stdin to an independently allocated file selector.
 // Its plan has already been checked against the live file table.
+#[cfg(any(test, not(native_rescue_tools), native_rescue_storage))]
 pub(super) fn stdin_file(binding: Binding) -> Option<u8> {
     (binding.kind == 3 && binding.cloexec == 0 && binding.selector < 16).then_some(binding.selector)
 }
 
+// Keep a single bounded copy for this fixed profile. The variable-length
+// packer generates register-indirect calls outside the Owner stack proof.
+#[cfg(native_rescue)]
+pub(super) fn launch_arguments(
+    out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
+) -> Result<(), i64> {
+    let strings = b"sh\0-i\0+m\0+o\0zle\0PS1=AETHER-RESCUE> \0PATH=/nonexistent\0LC_ALL=C\0";
+    out.fill(0);
+    out[..7].copy_from_slice(&[5, 0, 3, 0, strings.len() as u8, 0, 1]);
+    out[16..26].copy_from_slice(&[0, 0, 3, 0, 6, 0, 9, 0, 12, 0]);
+    out[56..62].copy_from_slice(&[16, 0, 36, 0, 54, 0]);
+    out[128..128 + strings.len()].copy_from_slice(strings);
+    Ok(())
+}
+
+#[cfg(not(native_rescue))]
 #[cfg(any(not(native_installed), test))]
 pub(super) fn launch_arguments(
     out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES],
@@ -16,6 +33,7 @@ pub(super) fn launch_arguments(
     shell_arguments(out, b"TERM=vt100")
 }
 
+#[cfg(not(native_rescue))]
 pub(super) fn shell_arguments(
     out: &mut [u8; owner_control::FILE_ARGUMENT_BYTES], term: &[u8],
 ) -> Result<(), i64> {
@@ -656,6 +674,28 @@ mod tests {
     }
 
     #[test]
+    #[cfg(native_rescue)]
+    fn rescue_launch_is_exact_and_does_not_inherit_development_settings() {
+        let mut raw = [0xff; owner_control::FILE_ARGUMENT_BYTES];
+        launch_arguments(&mut raw).unwrap();
+        let mut expected = [0; owner_control::FILE_ARGUMENT_BYTES];
+        let argv = ["sh", "-i", "+m", "+o", "zle"];
+        let env = ["PS1=AETHER-RESCUE> ", "PATH=/nonexistent", "LC_ALL=C"];
+        let mut used = 0usize;
+        for (base, entries) in [(16, argv.as_slice()), (56, env.as_slice())] {
+            for (index, field) in entries.iter().enumerate() {
+                let at = base + 2 * index;
+                expected[at..at + 2].copy_from_slice(&(used as u16).to_le_bytes());
+                expected[128 + used..128 + used + field.len()].copy_from_slice(field.as_bytes());
+                used += field.len() + 1;
+            }
+        }
+        expected[..7].copy_from_slice(&[5, 0, 3, 0, used as u8, 0, 1]);
+        assert_eq!(raw, expected);
+    }
+
+    #[test]
+    #[cfg(not(native_rescue))]
     fn interactive_launch_retains_rc_loading_and_has_canonical_bounded_arguments() {
         let mut raw = [0xff; owner_control::FILE_ARGUMENT_BYTES];
         launch_arguments(&mut raw).unwrap();

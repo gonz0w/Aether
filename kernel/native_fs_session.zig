@@ -102,6 +102,36 @@ pub fn parseImportApplication(raw: []const u8) Error!Bundle {
 pub fn parseDevelopmentApplication(raw: []const u8) Error!Bundle {
     return parseReferenceApplication(raw, .development);
 }
+pub fn parseRescueTrApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_tr);
+}
+pub fn parseRescueSetApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_set);
+}
+pub fn parseRescuePathsApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_paths);
+}
+pub fn parseRescueNamesApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_names);
+}
+pub fn parseRescueInspectApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_inspect);
+}
+pub fn parseRescueTransformApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_transform);
+}
+pub fn parseRescueDirsApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_dirs);
+}
+pub fn parseRescueBackupApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_backup);
+}
+pub fn parseRescueSelectApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_select);
+}
+pub fn parseRescueMoveApplication(raw: []const u8) Error!Bundle {
+    return parseReferenceApplication(raw, .rescue_move);
+}
 pub fn parseInstalledApplication(raw: []const u8) Error!Bundle {
     return parseWithMagic(raw, .development, installed_magic);
 }
@@ -117,14 +147,14 @@ pub fn parseDiskApplication(raw: []const u8) Error!Bundle {
 pub fn parseChoiceApplication(raw: []const u8) Error!Bundle {
     return parseReferenceApplication(raw, .choice_development);
 }
-const Reference = enum { hash, mawk, query, package_import, development, make_development, cc_development, disk_development, choice_development };
+const Reference = enum { hash, mawk, query, package_import, development, rescue_tr, rescue_set, rescue_paths, rescue_names, rescue_inspect, rescue_transform, rescue_dirs, rescue_backup, rescue_select, rescue_move, make_development, cc_development, disk_development, choice_development };
 fn parseReferenceApplication(raw: []const u8, comptime profile: Reference) Error!Bundle {
     return parseWithMagic(raw, profile, switch (profile) {
         .hash => hash_magic,
         .mawk => mawk_magic,
         .query => query_magic,
         .package_import => import_magic,
-        .development => development_magic,
+        .development, .rescue_tr, .rescue_set, .rescue_paths, .rescue_names, .rescue_inspect, .rescue_transform, .rescue_dirs, .rescue_backup, .rescue_select, .rescue_move => development_magic,
         .make_development => make_development_magic,
         .cc_development => cc_development_magic,
         .disk_development => disk_development_magic,
@@ -136,7 +166,7 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
         .hash => hash,
         .mawk => mawk,
         .query => query,
-        .package_import, .development, .make_development, .cc_development, .disk_development, .choice_development => import_reference,
+        .package_import, .development, .rescue_tr, .rescue_set, .rescue_paths, .rescue_names, .rescue_inspect, .rescue_transform, .rescue_dirs, .rescue_backup, .rescue_select, .rescue_move, .make_development, .cc_development, .disk_development, .choice_development => import_reference,
     };
     if (raw.len < 64 or !std.mem.eql(u8, raw[0..8], tag) or
         std.mem.readInt(u32, raw[20..24], .little) != 0 or
@@ -145,12 +175,12 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
     const engine: usize = std.mem.readInt(u32, raw[8..12], .little);
     const session: usize = std.mem.readInt(u32, raw[12..16], .little);
     const data: usize = std.mem.readInt(u32, raw[16..20], .little);
-    const imports = profile == .package_import or profile == .development or profile == .make_development or profile == .cc_development or profile == .disk_development or profile == .choice_development;
+    const imports = profile == .package_import or profile == .development or profile == .rescue_tr or profile == .rescue_set or profile == .rescue_paths or profile == .rescue_names or profile == .rescue_inspect or profile == .rescue_transform or profile == .rescue_dirs or profile == .rescue_backup or profile == .rescue_select or profile == .rescue_move or profile == .make_development or profile == .cc_development or profile == .disk_development or profile == .choice_development;
     const nested_header: usize = if (imports) 192 else 112;
     const owner_limit = if (profile == .cc_development) import_roles.cc_owner_code_limit else if (imports) import_roles.owner_code_limit else roles.bytecount_owner_code_limit;
     if (engine == 0 or engine > elf.large_limits.file_bytes or session < nested_header or
         session > nested_header + 3 * elf.application_limits.file_bytes + owner_limit or
-        data > (if (profile == .cc_development) import_reference.cc_development_maximum_bytes else if (profile == .make_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development or profile == .choice_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
+        data > (if (profile == .rescue_set or profile == .rescue_paths or profile == .rescue_names or profile == .rescue_inspect or profile == .rescue_transform or profile == .rescue_dirs or profile == .rescue_backup or profile == .rescue_select or profile == .rescue_move) import_reference.rescue_set_reference_bytes else if (profile == .rescue_tr) import_reference.rescue_tr_maximum_bytes else if (profile == .cc_development) import_reference.cc_development_maximum_bytes else if (profile == .make_development) import_reference.make_development_maximum_bytes else if (profile == .development or profile == .disk_development or profile == .choice_development) import_reference.development_maximum_bytes else reference_contract.maximum_bytes) or raw.len != 64 + engine + session + data)
         return error.InvalidComposition;
     const engine_bytes = raw[64..][0..engine];
     const engine_image = elf.parseWithLimits(engine_bytes, elf.large_limits) catch return error.InvalidComposition;
@@ -163,7 +193,7 @@ fn parseWithMagic(raw: []const u8, comptime profile: Reference, comptime tag: *c
         launch.layout(&image) catch return error.InvalidComposition;
     }
     const reference = raw[64 + engine + session ..];
-    _ = (if (profile == .choice_development) import_reference.parseChoiceDevelopment else if (profile == .disk_development) import_reference.parseDiskDevelopment else if (profile == .cc_development) import_reference.parseCcDevelopment else if (profile == .make_development) import_reference.parseMakeDevelopment else if (profile == .development) import_reference.parseDevelopment else reference_contract.parse)(reference) catch return error.InvalidComposition;
+    _ = (if (profile == .rescue_move) import_reference.parseRescueMove else if (profile == .rescue_select) import_reference.parseRescueSelect else if (profile == .rescue_backup) import_reference.parseRescueBackup else if (profile == .rescue_dirs) import_reference.parseRescueDirs else if (profile == .rescue_transform) import_reference.parseRescueTransform else if (profile == .rescue_inspect) import_reference.parseRescueInspect else if (profile == .rescue_names) import_reference.parseRescueNames else if (profile == .rescue_paths) import_reference.parseRescuePaths else if (profile == .rescue_set) import_reference.parseRescueSet else if (profile == .rescue_tr) import_reference.parseRescueTr else if (profile == .choice_development) import_reference.parseChoiceDevelopment else if (profile == .disk_development) import_reference.parseDiskDevelopment else if (profile == .cc_development) import_reference.parseCcDevelopment else if (profile == .make_development) import_reference.parseMakeDevelopment else if (profile == .development) import_reference.parseDevelopment else reference_contract.parse)(reference) catch return error.InvalidComposition;
     return .{ .engine = engine_bytes, .engine_entropy = raw[24..56], .session = bundle, .boot_reference = reference };
 }
 const Profile = enum { desktop, conformance, init, owner_data, owner_stack, application, external_application, home_redirection_application, operator_note_application, bytecount_application };

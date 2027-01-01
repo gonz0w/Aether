@@ -109,6 +109,54 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "native_network_slate", network_slate);
     options.addOption(bool, "native_personal_vm", personal);
     options.addOption(bool, "native_interactive", interactive);
+
+    const rescue_storage = b.option(bool, "native-rescue-storage", "Private immutable rescue commands with the existing storage service") orelse false;
+    options.addOption(bool, "native_rescue_storage", rescue_storage);
+    const rescue_paths = b.option(bool, "native-rescue-paths", "Private fixed regular-file rescue pathnames") orelse false;
+    if (rescue_paths and !rescue_storage) @panic("rescue paths require storage rescue");
+    options.addOption(bool, "native_rescue_paths", rescue_paths);
+    const rescue_names = b.option(bool, "native-rescue-names", "Private bounded user-selected rescue filenames") orelse false;
+    if (rescue_names and !rescue_paths) @panic("rescue names require rescue paths");
+    options.addOption(bool, "native_rescue_names", rescue_names);
+    const rescue_inspect = b.option(bool, "native-rescue-inspect", "Private bounded read-only rescue file inspection") orelse false;
+    if (rescue_inspect and !rescue_names) @panic("rescue inspect requires rescue names");
+    options.addOption(bool, "native_rescue_inspect", rescue_inspect);
+    const rescue_transform = b.option(bool, "native-rescue-transform", "Private bounded rescue file transformations") orelse false;
+    if (rescue_transform and !rescue_inspect) @panic("rescue transform requires rescue inspect");
+    options.addOption(bool, "native_rescue_transform", rescue_transform);
+    const rescue_dirs = b.option(bool, "native-rescue-dirs", "Private bounded rescue directory operations") orelse false;
+    if (rescue_dirs and !rescue_transform) @panic("rescue dirs require rescue transform");
+    options.addOption(bool, "native_rescue_dirs", rescue_dirs);
+    const rescue_backup = b.option(bool, "native-rescue-backup", "Private bounded rescue file backup") orelse false;
+    if (rescue_backup and !rescue_dirs) @panic("rescue backup requires rescue dirs");
+    options.addOption(bool, "native_rescue_backup", rescue_backup);
+    const rescue_select = b.option(bool, "native-rescue-select", "Private bounded rescue backup selection") orelse false;
+    if (rescue_select and !rescue_backup) @panic("rescue select requires rescue backup");
+    options.addOption(bool, "native_rescue_select", rescue_select);
+    const rescue_move = b.option(bool, "native-rescue-move", "Private bounded rescue file moves") orelse false;
+    if (rescue_move and !rescue_select) @panic("rescue move requires rescue select");
+    options.addOption(bool, "native_rescue_move", rescue_move);
+    const rescue_diskless = b.option(bool, "native-rescue-diskless", "Private storage-independent base development rescue shell") orelse false;
+    if (rescue_diskless and (!live or !native_fs_session or !native_fs_application_profile or installed != null or
+        development_make or development_disk or development_cc or choice_encoded != null or development_restart or development_terminal or release_artifact))
+        @panic("diskless rescue requires the private base development profile");
+    options.addOption(bool, "native_rescue_diskless", rescue_diskless);
+    const rescue_tools = b.option(bool, "native-rescue-tools", "Private diskless rescue shell and restricted immutable tools") orelse false;
+    if (rescue_tools and !rescue_diskless and !rescue_storage) @panic("rescue tools require diskless rescue or storage rescue");
+    options.addOption(bool, "native_rescue_tools", rescue_tools);
+    const rescue_tr = b.option(bool, "native-rescue-tr", "Private immutable GNU tr rescue invocation") orelse false;
+    if (rescue_tr and !rescue_tools) @panic("GNU tr rescue requires rescue tools");
+    options.addOption(bool, "native_rescue_tr", rescue_tr);
+    const rescue_set = b.option([]const u8, "native-rescue-set", "Private kernel-held immutable rescue archive path");
+    if (rescue_set) |path| {
+        if (!rescue_tools or rescue_tr or !std.fs.path.isAbsolute(path))
+            @panic("rescue set requires rescue tools, an absolute archive path and excludes standalone tr");
+    }
+    options.addOption(bool, "native_rescue_set", rescue_set != null);
+    if (rescue_storage and (!rescue_tools or rescue_set == null or rescue_diskless or rescue_tr or !live or
+        !native_fs_session or !native_fs_application_profile or installed != null or development_make or
+        development_disk or development_cc or choice_encoded != null or development_restart or development_terminal or release_artifact))
+        @panic("storage rescue requires the private base tools/set profile and excludes diskless rescue");
     const native_package_import = (b.option(bool, "native-package-import", "Closed native package import process and launch profile") orelse false) or development;
     options.addOption(bool, "native_package_import", native_package_import);
     const package_query_requested = b.option(bool, "native-package-query", "Closed package list/files shell, cached tools and private scratch composition") orelse false;
@@ -543,6 +591,9 @@ pub fn build(b: *std.Build) void {
         kernel.root_module.addObject(peer);
     }
     kernel.root_module.addOptions("build_options", options);
+    if (rescue_set) |path| kernel.root_module.addAnonymousImport("native_rescue_set_archive", .{
+        .root_source_file = .{ .cwd_relative = path },
+    });
     kernel.entry = .{ .symbol_name = "_start" };
     kernel.setLinkerScript(b.path("kernel/arch/x86_64/linker.ld"));
     b.step("kernel-check", "Compile the selected kernel without install, image assembly or execution").dependOn(&kernel.step);

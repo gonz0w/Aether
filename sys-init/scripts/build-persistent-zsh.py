@@ -5,6 +5,8 @@
 import argparse
 import hashlib
 import json
+import rescue_set as suite
+import rescue_tr as tr_module
 import os
 from pathlib import Path
 import re
@@ -185,6 +187,9 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
             or role_lock.get('removal_request_sha256') != digest(removal)):
         raise ValueError('removal source mode or request differs')
     names = {'zsh.elf', 'helper.elf', 'owner.bin', 'filesystem.elf'}
+    rescue_set = role_lock.get('mode') in suite.MODES
+    if rescue_set:
+        names.add('rescue.bin')
     if role in DEVELOPMENT:
         names.add('boot-data.bin')
     if role == 'development-choices':
@@ -214,6 +219,64 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
             raise ValueError(f'source-built {role} input differs: {name}')
         payloads[name] = raw
     mode = role_lock.get('mode')
+    rescue_tools = mode == 'development-rescue-tools'
+    tr = mode == tr_module.MODE
+    tr_module.check_selection(payloads, tr)
+    suite.check_selection(payloads, rescue_set)
+    if rescue_set:
+        suite.validate(payloads['rescue.bin'], mode if mode in suite.NAMED_MODES else mode == suite.PATH_MODE)
+    if (mode == suite.DIRS_MODE) != (digest(payloads['filesystem.elf']) == suite.DIRS_ENGINE):
+        raise ValueError('directory rescue filesystem mismatch')
+    if (mode == suite.BACKUP_MODE) != (digest(payloads['filesystem.elf']) == suite.BACKUP_ENGINE):
+        raise ValueError('backup rescue filesystem mismatch')
+    if (mode == suite.SELECT_MODE) != (digest(payloads['filesystem.elf']) == suite.SELECT_ENGINE):
+        raise ValueError('selective rescue filesystem mismatch')
+    if suite.check_move_engine(mode, digest(payloads['filesystem.elf']), digest(lock_bytes)) and report is not None:
+        report['power_recovery'] = True
+    if (mode == suite.MOVE_MODE) != (suite.MOVE_BANNER in payloads['owner.bin']):
+        raise ValueError('move rescue Owner mismatch')
+    if (mode in (suite.SELECT_MODE, suite.MOVE_MODE)) != (suite.SELECT_BANNER in payloads['owner.bin']):
+        raise ValueError('selective rescue Owner mismatch')
+    if (mode in (suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE)) != (suite.BACKUP_BANNER in payloads['owner.bin']):
+        raise ValueError('backup rescue Owner mismatch')
+    if (mode in (suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE)) != (suite.DIRS_BANNER in payloads['owner.bin']):
+        raise ValueError('directory rescue Owner and selection differ')
+    if (mode in (suite.TRANSFORM_MODE, suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE)) != (suite.TRANSFORM_BANNER in payloads['owner.bin']):
+        raise ValueError('transform rescue Owner and selection differ')
+    if (mode in (suite.INSPECT_MODE, suite.TRANSFORM_MODE, suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE)) != (suite.INSPECT_BANNER in payloads['owner.bin']):
+        raise ValueError('inspection rescue Owner and selection differ')
+    if (mode in suite.NAMED_MODES) != (suite.NAME_BANNER in payloads['owner.bin']):
+        raise ValueError('named rescue Owner and selection differ')
+    if (mode in (suite.PATH_MODE, *suite.NAMED_MODES)) != (suite.PATH_BANNER in payloads['owner.bin']):
+        raise ValueError('pathname rescue Owner and selection differ')
+    storage = mode in (suite.STORAGE_MODE, suite.PATH_MODE, *suite.NAMED_MODES)
+    if storage != (suite.STORAGE_BANNER in payloads['owner.bin']):
+        raise ValueError('storage rescue Owner and selection differ')
+    diskless = mode == suite.MODE or tr or rescue_tools or mode == 'development-rescue-diskless'
+    if rescue_tools != (b'AETHER RESCUE TOOLS v=1\n' in payloads['owner.bin']):
+        raise ValueError('rescue tools Owner and selection differ')
+    shell_pin = '5f25994cb1c5aa33551d81b173eb55a6d8d6967f7dda329f030bbf83e1d782ac'
+    if any(rescue_tools != (digest(payloads.get(name, b'')) == shell_pin)
+           for name in ('zsh.elf', 'helper.elf')):
+        raise ValueError('rescue tools shell and selection differ')
+    if rescue_tools:
+        sys.path.insert(0, str(ROOT / 'pkg-mgr'))
+        from development_bundle import HEADER, RESCUE_ELF, development_rows
+        reference = payloads['boot-data.bin']
+        rows = development_rows(reference, False)
+        start = sum(HEADER.size + sum(row[1:]) for row in rows[:2]) + HEADER.size
+        if (bytes.fromhex(digest(reference)) not in payloads['owner.bin']
+                or digest(reference[start:start + rows[2][1]]) != RESCUE_ELF):
+            raise ValueError('rescue tools reference mismatch')
+    if diskless != (b'AETHER DISKLESS RESCUE v=1\n' in payloads['owner.bin']):
+        raise ValueError('diskless rescue Owner and selection differ')
+    rescue = storage or diskless or mode == 'development-rescue'
+    if (rescue and (role != 'development' or 'serial_boot' in role_lock)) or any(
+            (b'PS1=AETHER-RESCUE> ' in payloads.get(name, b'')) != rescue
+            for name in ('owner.bin', 'zsh.elf', 'helper.elf')):
+        raise ValueError('rescue Owner, shell and selection differ')
+    if rescue and report is not None:
+        report.update(role=mode)
     terminal = mode in ('development-terminal', 'development-cc-terminal')
     if terminal != (b'AETHER TTY SESSION v=1\n' in payloads['owner.bin']) or (
             terminal and (mode != role + '-terminal' or 'serial_boot' in role_lock)):
@@ -303,17 +366,26 @@ def source_envelope(role, inputs, *, lock_sha256=None, import_pins=None, report=
             role, tuple(payloads.pop(name) for name in package_import_payload.NAMES), pins=import_pins)
     if not re.fullmatch('[0-9a-f]{64}', role_lock['envelope']):
         raise ValueError('missing artifact envelope SHA-256')
-    return pack_envelope(role, engine, payloads, role_lock['envelope']), digest(lock_bytes)
+    return pack_envelope(role, engine, payloads, role_lock['envelope'], rescue_tr=tr, rescue_set=rescue_set), digest(lock_bytes)
 
 
-def pack_envelope(role, engine, app, expected):
-    raw = compose_envelope(role, engine, app)
+def pack_envelope(role, engine, app, expected, *, rescue_tr=False, rescue_set=False):
+    raw = compose_envelope(role, engine, app, rescue_tr=rescue_tr, rescue_set=rescue_set)
     if not (role in DEVELOPMENT and expected is None) and digest(raw) != expected:
         raise ValueError(f'composed envelope does not match the accepted {role} bytes')
     return raw
 
 
-def compose_envelope(role, engine, app):
+def compose_envelope(role, engine, app, *, rescue_tr=False, rescue_set=False):
+    if rescue_set:
+        if role != 'development' or rescue_tr:
+            raise ValueError('rescue set requires exclusive base development')
+        suite.check_selection(app, True)
+    if rescue_tr and role != 'development':
+        raise ValueError('rescue tr requires base development')
+    if rescue_tr:
+        tr_module.check_selection(app, True)
+        tr_module.validate(app['boot-data.bin'])
     profile = PROFILES[role]
     imports = role in DEVELOPMENT or role in package_import_payload.ROLES
     has_reference = imports or role.startswith(('hash-', 'mawk-', 'query-'))
@@ -333,7 +405,12 @@ def compose_envelope(role, engine, app):
             header, maximum = package_query_payload.HEADER, 72 * 4096
         if imports:
             header, maximum = package_import_payload.HEADER, 72 * 4096
-        if role in DEVELOPMENT:
+        if rescue_set:
+            header = maximum = len(suite.reference())
+        elif rescue_tr:
+            header = tr_module.HEADER.size
+            maximum = header + tr_module.LIMIT
+        elif role in DEVELOPMENT:
             sys.path.insert(0, str(ROOT / 'pkg-mgr'))
             from development_bundle import ZPIPE_LIMIT, development_rows
             embedded = role in ('development-make', 'development-cc')
@@ -341,7 +418,7 @@ def compose_envelope(role, engine, app):
             header, maximum = 192, ZPIPE_LIMIT if role == 'development-cc' else (768 if embedded else 344) * 1024
         minimum = header if imports or role.startswith('query-') else header + 1
         if (not minimum <= len(data) <= maximum
-                or role in DEVELOPMENT and data[:8] != b'AEDEV001'
+                or role in DEVELOPMENT and not (rescue_set or rescue_tr) and data[:8] != b'AEDEV001'
                 or role in package_import_payload.ROLES and (data[:8] != b'AEPQ0002'
                     or struct.unpack_from('<I', data, 12)[0] != package_import_payload.ROLES.index(role) + 1)
                 or role.startswith('query-') and (data[:8] != b'AEPQ0001'
@@ -387,7 +464,7 @@ def tool_pins(args):
     return {name: {'path': str(path), 'sha256': identity(path)} for name, path in paths.items()}
 
 
-def check_source_geometry(role, work, zig, environment, *, installed=False):
+def check_source_geometry(role, work, zig, environment, *, installed=False, rescue_tr=False, rescue_set=False, paths=False):
     if installed and role != 'development':
         raise ValueError('installed geometry requires the original three-row service')
     imports = role in DEVELOPMENT or role in package_import_payload.ROLES
@@ -405,11 +482,16 @@ def check_source_geometry(role, work, zig, environment, *, installed=False):
         + ('pub const query=@import("native_fs_package_query.zig");\n' if role.startswith('query-') else '')
         + ('pub const package=@import("native_fs_package_import.zig");\n'
            'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");\n' if imports else ''))
+    path_kind = {suite.MOVE_MODE: 'Move', suite.SELECT_MODE: 'Select', suite.BACKUP_MODE: 'Backup', suite.DIRS_MODE: 'Dirs', suite.TRANSFORM_MODE: 'Transform', suite.INSPECT_MODE: 'Inspect',
+                 suite.NAME_MODE: 'Names', True: 'Paths'}.get(paths)
     parser = ('parseInstalledApplication' if installed else
               'parseChoiceApplication' if role == 'development-choices' else
               'parseDiskApplication' if role == 'development-disk' else
               'parseCcApplication' if role == 'development-cc' else
               'parseMakeApplication' if role == 'development-make' else
+              f'parseRescue{path_kind}Application' if path_kind else
+              'parseRescueSetApplication' if rescue_set else
+              'parseRescueTrApplication' if rescue_tr else
               'parseDevelopmentApplication' if role in DEVELOPMENT else 'parseImportApplication' if imports else
               'parseQueryApplication' if role.startswith('query-') else
               'parseMawkApplication' if role.startswith('mawk-') else
@@ -517,7 +599,18 @@ pub fn main() !void {
                     .replace('reference.pages() + cached_pages', f'reference.pages() + {pages} + cached_pages')
                     .replace('kernel.import_roles.owner_pages', 'kernel.import_roles.make_owner_pages'))
         elif role == 'development':
-            code = code.replace('kernel.package.parse(', 'kernel.package.parseDevelopment(')
+            parser = f'parseRescue{path_kind}' if path_kind else 'parseRescueSet' if rescue_set else 'parseRescueTr' if rescue_tr else 'parseDevelopment'
+            code = code.replace('kernel.package.parse(', f'kernel.package.{parser}(')
+        if rescue_set:
+            code = code.replace('    const engine =', '''    const tools = try kernel.package.rescueSetArchive(@embedFile("rescue.bin"));
+    for (tools) |bytes| {
+        const tool = try kernel.elf.parseApplication(bytes);
+        try kernel.launch.layout(&tool);
+        if (try kernel.launch.backingPages(&tool) > 640) return error.RescueToolBacking;
+    }
+    const engine =''')
+        if paths:
+            code = code.replace('rescueSetArchive', f'rescue{path_kind}Archive')
         check.write_text(code)
     output = run_tool(
         [zig, 'run', '-OReleaseSafe', '--cache-dir', str(work / 'cache'),
@@ -546,6 +639,13 @@ def build(args, work, report):
                                        import_pins=(args.import_descriptor_sha256, args.import_target_sha256)
                                        if imports else None, report=report, removal=removal)
         report['source_artifact_lock_sha256'] = lock_sha
+    paths = report['role'] if report['role'] in suite.NAMED_MODES else report['role'] == suite.PATH_MODE
+    if report['role'] in suite.MODES:
+        archive = read_member(args.source_inputs.resolve(strict=True), 'rescue.bin', suite.archive_pin(paths)[1])
+        suite.validate(archive, paths)
+        held = work / 'rescue.bin'
+        held.write_bytes(archive)
+        report.update(rescue_archive_sha256=digest(archive), rescue_archive_bytes=len(archive))
     packed.write_bytes(raw)
     if args.role.startswith('hash-'):
         engine_bytes, session_bytes = struct.unpack_from('<II', raw, 8)
@@ -616,7 +716,9 @@ def build(args, work, report):
         raise ValueError('Zig version must be 0.16.0')
     if args.source_inputs is not None:
         environment.update(AETHER_R1_SOURCE_IMAGE='1', TZ='UTC')
-        report['source_geometry'] = check_source_geometry(args.role, work, zig, environment)
+        report['source_geometry'] = check_source_geometry(
+            args.role, work, zig, environment, rescue_tr=report['role'] == tr_module.MODE,
+            rescue_set=report['role'] in suite.MODES, paths=paths)
     command = [zig, 'build', '-p', str(work / 'image'),
                '--cache-dir', str(work / 'cache'), '--global-cache-dir', str(work / 'global'),
                '-Dsmp=false', f'-Dnative-c-image={packed}']
@@ -637,6 +739,32 @@ def build(args, work, report):
         command.extend(('-Dnative-package-hash=true', '-Dnative-package-query=true', '-Dnative-development=true'))
     if report['role'] in ('development-terminal', 'development-cc-terminal'):
         command.append('-Dnative-development-terminal=true')
+    if report['role'] in suite.MODES:
+        command.append('-Dnative-rescue-set=' + str(held))
+    if report['role'] == tr_module.MODE:
+        command.append('-Dnative-rescue-tr=true')
+    if paths:
+        command.append('-Dnative-rescue-paths=true')
+        if paths == suite.MOVE_MODE:
+            command.append('-Dnative-rescue-move=true')
+        if paths in (suite.SELECT_MODE, suite.MOVE_MODE):
+            command.append('-Dnative-rescue-select=true')
+        if paths in (suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE):
+            command.append('-Dnative-rescue-backup=true')
+        if paths in (suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE):
+            command.append('-Dnative-rescue-dirs=true')
+        if paths in (suite.TRANSFORM_MODE, suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE):
+            command.append('-Dnative-rescue-transform=true')
+        if paths in (suite.INSPECT_MODE, suite.TRANSFORM_MODE, suite.DIRS_MODE, suite.BACKUP_MODE, suite.SELECT_MODE, suite.MOVE_MODE):
+            command.append('-Dnative-rescue-inspect=true')
+        if paths in suite.NAMED_MODES:
+            command.append('-Dnative-rescue-names=true')
+    if paths or report['role'] == suite.STORAGE_MODE:
+        command.append('-Dnative-rescue-storage=true')
+    if report['role'] in (*suite.MODES, tr_module.MODE, 'development-rescue-tools'):
+        command.append('-Dnative-rescue-tools=true')
+    if report['role'] in (suite.MODE, tr_module.MODE, 'development-rescue-diskless', 'development-rescue-tools'):
+        command.append('-Dnative-rescue-diskless=true')
     if report['role'] == 'development-engine-restart':
         command.append('-Dnative-development-restart=true')
     if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc'):
@@ -670,6 +798,9 @@ def build(args, work, report):
     iso, kernel = work / 'image/aether.iso', work / 'image/bin/aether'
     if not iso.is_file() or not kernel.is_file():
         raise ValueError('build did not produce the required kernel and ISO')
+    if report['role'] in suite.MODES:
+        if identity(held) != suite.archive_pin(paths)[0] or kernel.read_bytes().count(archive) != 1:
+            raise ValueError('kernel must embed exactly one immutable rescue archive')
     for path in ('cache', 'global', 'tools', 'tmp'):
         shutil.rmtree(work / path)
     report.update(status='prepared', iso_sha256=identity(iso), kernel_sha256=identity(kernel),

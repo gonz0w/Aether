@@ -92,7 +92,7 @@ class StorageLifetime(unittest.TestCase):
         prefix=desktop+'\n'+start[start.index('    require(envelope.len > 40);'):]
         admission='fn admit(envelope:[]const u8)bool{admission_failed=false;\n'+prefix+'\nreturn !admission_failed;}\n'
         # The admission prefix also references default-off network and package profiles.
-        selectors = ('firewall_restart', 'firewall', 'socket_link', 'mktemp_reader',
+        selectors = ('visible_host', 'firewall_restart', 'firewall', 'socket_link', 'mktemp_reader',
                      'development', 'choice_development', 'disk_development',
                      'cc_development', 'make_development', 'combined_operator_note', 'installed_profile',
                      'partition_profile', 'partition_readonly', 'installing_base')

@@ -19,7 +19,7 @@ class CombinedImage(unittest.TestCase):
     def test_builder_refuses_mixed_terminal_selections_before_io(self):
         builder = importlib.import_module('build-development')
         for extra in [('--with-make',), ('--services', 'plan'), ('--engine-restart',),
-                      ('--engine-loss',), ('--with-package-disk',), ('--with-make-choices', 'pins'),
+                      ('--engine-loss',), ('--rescue',), ('--rescue-diskless',), ('--rescue-tools',), ('--rescue-tr', 'tr.elf'), ('--rescue-set', 'archive'), ('--with-package-disk',), ('--with-make-choices', 'pins'),
                       ('--with-cc', '--with-puff'), ('--with-cc', '--with-zpipe')]:
             args = ['build-development', 'out', '--with-terminal', '--base', 'base',
                     '--tools-lock', 'tools', '--sources', 'sources', *extra]
@@ -29,6 +29,25 @@ class CombinedImage(unittest.TestCase):
                     builder.main()
                 self.assertEqual(caught.exception.code, 2)
                 self.assertIn('--with-terminal requires', diagnostic.getvalue())
+
+    def test_rescue_and_installed_identity_reject_before_input_access(self):
+        builder = importlib.import_module('build-development')
+        cases = [(builder, ['work', '--tools-lock', 'lock', '--sources', 'source', '--base', 'base', *selection])
+                 for selection in (['--rescue'], ['--rescue-diskless'], ['--rescue-tools'],
+                                   ['--rescue-tr', 'module'], ['--rescue-set', 'module'],
+                                   ['--rescue-storage', 'module'], ['--rescue-move', 'module'])]
+        cases.extend((owner, ['development', '--work', 'work', '--rustc', 'rustc', *selection])
+                     for selection in (['--rescue'], ['--rescue-diskless'], ['--rescue-tools'],
+                                       ['--rescue-tr', 'module'], ['--rescue-set'],
+                                       ['--rescue-storage'], ['--rescue-move']))
+        for module, arguments in cases:
+            with self.subTest(module=module.__name__, arguments=arguments), \
+                 patch.object(sys, 'argv', ['builder', '--installed-identity', *arguments]), \
+                 contextlib.redirect_stderr(io.StringIO()) as diagnostic:
+                with self.assertRaises(SystemExit) as caught:
+                    module.main()
+                self.assertEqual(caught.exception.code, 2)
+                self.assertIn('installed-identity requires the base', diagnostic.getvalue())
 
     def test_terminal_compiler_lock_matches_owner_and_plain_reference(self):
         sys.path.insert(0, str(image.ROOT / 'pkg-mgr'))
@@ -73,10 +92,10 @@ class EngineLossImage(unittest.TestCase):
             self.assertFalse(any({'native_engine_loss', 'native_engine_restart'} & set(row[3])
                                  for row in rows))
 
-    def prepare(self, root, marker, tag, role='development', *, restart=False):
+    def prepare(self, root, marker, tag, role='development', *, restart=False, shell=b'zsh'):
         flag = b'AETHER FS RESTART v=1\n' if restart else b'AETHER FS STOP\n'
-        payloads = {'zsh.elf': b'zsh', 'helper.elf': b'zsh', 'boot-data.bin': b'data',
-                    'owner.bin': flag if marker else b'ordinary', 'filesystem.elf': b'fs'}
+        payloads = {'zsh.elf': shell, 'helper.elf': shell, 'boot-data.bin': b'data',
+                    'owner.bin': flag if marker is True else marker or b'ordinary', 'filesystem.elf': b'fs'}
         for name, data in payloads.items():
             (root / name).write_bytes(data)
         entry = dict(envelope='a' * 64, members={k: image.digest(v) for k, v in payloads.items()})
@@ -88,6 +107,41 @@ class EngineLossImage(unittest.TestCase):
         with patch.object(image, 'pack_envelope', return_value=b'envelope'):
             image.source_envelope(role, root, lock_sha256=image.digest(lock), report=report)
         return report['role']
+
+    def test_rescue_requires_matching_owner_shell_and_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            marker = b'PS1=AETHER-RESCUE> '
+            mode = 'development-rescue'
+            self.assertEqual(self.prepare(root, marker, mode, shell=marker), mode)
+            for owner_bytes, shell, tag in [(False, marker, mode), (marker, b'zsh', mode),
+                                            (marker, marker, False), (False, b'zsh', mode)]:
+                with self.assertRaisesRegex(ValueError, 'rescue'):
+                    self.prepare(root, owner_bytes, tag, shell=shell)
+
+    def test_diskless_owner_and_selection_are_inseparable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            marker = b'PS1=AETHER-RESCUE> '
+            linked = marker + b'AETHER DISKLESS RESCUE v=1\n'
+            mode = 'development-rescue-diskless'
+            self.assertEqual(self.prepare(root, linked, mode, shell=marker), mode)
+            for owner_bytes, tag in [(marker, mode), (linked, 'development-rescue'),
+                                     (linked, False), (False, mode)]:
+                with self.assertRaisesRegex(ValueError, 'rescue'):
+                    self.prepare(root, owner_bytes, tag, shell=marker)
+
+    def test_tools_rejects_mixed_owner_or_shell(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            shell = b'PS1=AETHER-RESCUE> '
+            plain = shell + b'AETHER DISKLESS RESCUE v=1\n'
+            tools = plain + b'AETHER RESCUE TOOLS v=1\n'
+            for binary, role in [(plain, 'development-rescue-tools'),
+                                 (tools, 'development-rescue-diskless'),
+                                 (tools, 'development-rescue-tools')]:
+                with self.assertRaisesRegex(ValueError, 'rescue tools'):
+                    self.prepare(root, binary, role, shell=shell)
 
     def test_restart_requires_matching_boot_role_and_owner(self):
         with tempfile.TemporaryDirectory() as folder:

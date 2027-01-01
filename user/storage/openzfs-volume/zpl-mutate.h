@@ -49,7 +49,8 @@ int aether_zpl_remove(aether_zpl_view *, uint64_t directory,
 #ifdef AETHER_FS_PACKAGE_IMPORT
 /* Trusted held identities and serialized single-writer import only. The Owner
  * checks root containment, invocation ownership, phase and live aliases.
- * Mode supports only regular0600/0644/0700/0755 or directory0700, with an exact
+ * Mode supports regular0600/0644/0700/0755 or directory0700. Only the
+ * AETHER_RESCUE_DIRS build also admits directory0755. Require an exact
  * protected trivial ACL and1000 uid/gid. No-op validates before returning
  * UNASSIGNED. Rename is no-replace, expected regular(single-link) or directory,
  * within one dataset. Cross-parent directory moves update parent links and the

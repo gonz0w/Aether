@@ -92,6 +92,45 @@ PAIR_CONFIG = ['CONFIG_CUT=y', 'CONFIG_GREP=y', 'CONFIG_TOYBOX=y',
 PAIR_TABLE = 'APPLET(toybox)\nAPPLET(cut)\nAPPLET(grep)'
 
 
+# Private boot cache only. No installation or directory package authority.
+RESCUE_NAMES = '[ basename cat dirname echo false head ln mkdir mktemp printf pwd rmdir test true wc'.split()
+RESCUE_ELF = '515048ae6fb60edf47d2b6f45144a6cc1f805d47794148ded2078be22a7d75cd'
+
+
+def pack_rescue_tools(bytecount, wc, tools_sha256, wc_fit, binary, fit):
+    prefix = pack_pair(bytecount, wc, tools_sha256, wc_fit)
+    _validate(binary, tools_sha256, 176 * 1024)
+    recipe = ROOT.parent / 'userland/experiments/package-hash-fit'
+    candidates = fit.get('candidates', {})
+    row = candidates.get('grep-cut', {})
+    table = '\n'.join(f'APPLET({name})' for name in ['toybox', ':', *RESCUE_NAMES])
+    source = fit.get('source', {})
+    if (_digest(binary) != RESCUE_ELF or row.get('stripped', {}).get('sha256') != RESCUE_ELF
+            or row['stripped'].get('bytes') != len(binary)
+            or source.get('sha256') != WC_SOURCE or source.get('patches') != []
+            or fit.get('tools_sha256') != tools_sha256
+            or fit.get('builder_sha256') != _digest((recipe / 'build.py').read_bytes())
+            or fit.get('miniconfig_sha256') != _digest((recipe / 'miniconfig-rescue-tools').read_bytes())
+            or row.get('entry_sha256') != _digest((recipe.parent / 'filesystem-service/fd-zsh-helper-entry.c').read_bytes())
+            or row.get('allowlist_sha256') != _digest((recipe / 'rescue-names.h').read_bytes())
+            or set(candidates) != {'grep-cut'} or fit.get('rescue_tools') != RESCUE_NAMES
+            or row.get('rescue_tools') != RESCUE_NAMES or row.get('effective_table') != table
+            or fit.get('selection', {}).get('effective_table') != table
+            or row.get('undefined_symbols') != [] or row.get('syscall_instruction_sites') != 0
+            or not fit.get('commands') or any(c.get('status') != 'passed' for c in fit['commands'])
+            or fit.get('status') != 'linked; command grants and native checks required'):
+        raise ValueError('unexpected rescue executable or selection')
+    notice = (ROOT / 'recipes/wc/LICENSE').read_bytes()
+    gpl = (ROOT / 'recipes/toybox-dev/gpl-2.0.txt').read_bytes()
+    if _digest(notice) != WC_LICENSE or _digest(gpl) != PAIR_GPL:
+        raise ValueError('rescue notice mismatch')
+    members = (binary, notice + gpl, b'rescue-tools-v1', ' '.join(RESCUE_NAMES).encode(),
+               bytes.fromhex(WC_SOURCE), bytes.fromhex(RESCUE_ELF))
+    reference = prefix + HEADER.pack(b'AEDEVGC1', *map(len, members)) + b''.join(members)
+    development_rows(reference, False)
+    return reference
+
+
 def pack_development(bytecount, wc, tools_sha256, wc_fit, pair, pair_fit):
     """Append one fixed two-command package to the unchanged development pair."""
     prefix = pack_pair(bytecount, wc, tools_sha256, wc_fit)

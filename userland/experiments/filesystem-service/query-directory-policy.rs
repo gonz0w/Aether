@@ -78,6 +78,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let result = result.and_then(|length| {
             let raw = out.get(..length).ok_or(Error::InvalidMetadata)?;
             validate_directory_entries(raw)?;
+            #[cfg(all(fs_development, native_rescue_select))]
+            self.rescue_select_snapshot(opened.node, raw)?;
             Ok(length)
         });
         match result {

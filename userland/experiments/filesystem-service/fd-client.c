@@ -75,7 +75,12 @@ static int shape(uint64_t opcode, const uint64_t args[4], size_t name_length)
 #ifdef AEFD_PACKAGE_IMPORT
     case 25:
         return args[0] <= 16 && args[1] == name_length && name_length &&
-               name_length <= 255 && (args[2] == 0644 || args[2] == 0755);
+               name_length <= 255 &&
+#if defined(AEFD_RESCUE_DIRS) && defined(AEFD_ZSH_HELPER_ENTRY)
+               (args[2] == 0700 || args[2] == 0755);
+#else
+               (args[2] == 0644 || args[2] == 0755);
+#endif
     case 26: {
         size_t from = args[2] & 255;
         return args[0] <= 16 && args[1] == name_length && args[2] >> 8 <= 16 &&

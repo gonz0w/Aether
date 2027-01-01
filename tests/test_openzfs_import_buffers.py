@@ -59,7 +59,7 @@ int main(void) {
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'predicate context'):
                 import_linear_abd(bad)
 
-    def test_engine_render_gate_selects_only_phase_four_import_role(self):
+    def test_engine_render_gate_selects_install_and_phase_four_import(self):
         tree = ast.parse((ROOT / 'scripts/r1_openzfs_engine.py').read_text())
         calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                  and isinstance(node.func, ast.Name) and node.func.id == 'render']
@@ -69,7 +69,9 @@ int main(void) {
         expression = compile(ast.Expression(gate), '<actual engine render gate>', 'eval')
         for role in (None, 'import-seed-first', 'import-seed-tools', 'import-seed-inputs',
                      'import', 'import-list', 'import-files', 'import-verify', 'import-run'):
-            self.assertEqual(eval(expression, {}, {'import_role': role}), role == 'import')
+            for install in (False, True):
+                context = {'import_role': role, 'install': install}
+                self.assertEqual(eval(expression, {}, context), install or role == 'import')
 
 
 if __name__ == '__main__':

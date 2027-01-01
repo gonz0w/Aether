@@ -584,6 +584,11 @@ int64_t aefd_context_mode(struct aefd_context *c, int fd, unsigned operation,
     if (!result && binding.kind != AEFD_BIND_TERMINAL &&
         binding.kind != AEFD_BIND_DUPLEX_TERMINAL)
         result = -25;
+#if defined(AEFD_RESCUE_SET) && defined(AEFD_ZSH_HELPER_ENTRY)
+    /* The terminal is open, but only the shell owns mode control. */
+    if (!result && !c->mode_control)
+        result = -EACCES;
+#endif
     if (!result && (!c->native.sources[0].reference ||
                     c->mode_control != AEFD_MODE_CONTROL))
         result = -9;

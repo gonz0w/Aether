@@ -114,7 +114,9 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv observed,
         b->identity.slot != 2 || !arguments(raw + AEFD_ZSH_ARGUMENT_OFFSET, argv, envp)
 #endif
     )
-#ifdef AEFD_MAKE_RECIPES
+#if defined(AEFD_RESCUE_SHELL_TOOLS)
+        return -13;
+#elif defined(AEFD_MAKE_RECIPES)
         // Recipe commands must match a closed tool invocation, including
         // its arguments and environment. A mismatch is an access refusal.
         return -13;

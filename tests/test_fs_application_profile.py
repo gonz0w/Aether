@@ -126,7 +126,7 @@ pub fn main()void{launchCase();execCase();copyCase();std.debug.print("APPLICATIO
 
 
 BINDING_SCAFFOLD = r'''
-const service_pages=8192; // Non-visible filesystem service partition.
+const small_record_pages=128;const service_pages=8192; // Non-visible filesystem service partition.
 const std=@import("std");const memory=@import("memory");const Page=memory.Page;const FsRoles=@import("roles");
 const cc_development=false;const make_development=false;
 const block_closed = @compileError("OFFLINE_FS_BLOCK");
@@ -206,7 +206,7 @@ class ApplicationProfile(unittest.TestCase):
                 anchor = '    if (!' + ('copyPreflight' if name == 'copyOperation' else 'imagePreflight')
                 check = block(body, anchor)
                 body = body.replace(check, '')
-            bodies += '\n' + body
+            bodies += '\n' + body.replace('@import("../../native_channel.zig")', '@import("channel")')
         aliases = block(native, 'fn aliases(')
         # Execute actual alias decisions; privileged CR3 reload is outside host coverage.
         aliases = aliases[:aliases.index('    asm volatile')] + '}\n'
@@ -218,7 +218,17 @@ class ApplicationProfile(unittest.TestCase):
             # Keep the shared scaffold unchanged for external/file-exec harnesses.
             scaffold = SCAFFOLD.replace('const State=struct{',
                                         'const State=struct{import_find:bool=false,import_callback:bool=false,')
-            disabled = offline_options(native, 'firewall', 'firewall_restart', 'make_development', 'choice_development', 'disk_development')
+            disabled = offline_options(native, 'x11_probe', 'firewall', 'firewall_restart', 'make_development', 'choice_development', 'disk_development',
+                                       'visible_peer', 'desktop_restart_option', 'router_test', 'restart_router_test',
+                                       'desktop_restart', 'installed_probe', 'desktop_network', 'desktop_network_peer')
+            disabled += 'const DesktopRestart=@import("desktop_restart");\n'
+            disabled += 'const visible_epoch=@compileError("OFFLINE_VISIBLE_EPOCH");\n'
+            disabled += 'const manager_restart_pin=@compileError("OFFLINE_DESKTOP_RESTART");\n'
+            disabled += 'const bindSeat=@compileError("OFFLINE_VISIBLE_SEAT");\n'
+            disabled += 'const readUserBytes=@compileError("OFFLINE_DESKTOP_RECORD");\n'
+            disabled += 'const channelCount=@compileError("OFFLINE_DESKTOP_ENDPOINTS");\n'
+            disabled += 'const DesktopNet=@compileError("OFFLINE_DESKTOP_NETWORK");\n'
+            disabled += 'const X11Probe=@compileError("OFFLINE_X11");\n'
             disabled += 'const appBindingValid=@compileError("OFFLINE_EXTERNAL_BINDING");\n'
             disabled += 'fn hashProcessValid(_:usize,_:bool)bool{unreachable;}\n'
             (out / 'main.zig').write_text(scaffold + af09_prelude(native) + disabled + api + bodies + aliases)
@@ -229,8 +239,11 @@ class ApplicationProfile(unittest.TestCase):
             (out / 'options.zig').write_text('\n'.join('pub const ' + n + '=' + str(v).lower() + ';' for n,v in values.items()))
             binary = out / 'actual'
             run(['zig','build-exe','-OReleaseSafe','--cache-dir',out/'cache','--global-cache-dir',out/'global',
-                 '--dep','build_options','--dep','elf','--dep','memory','--dep','roles','-Mroot='+str(out/'main.zig'),
+                 '--dep','build_options','--dep','elf','--dep','memory','--dep','roles',
+                 '--dep','desktop_restart','--dep','channel','-Mroot='+str(out/'main.zig'),
                  '-Mbuild_options='+str(out/'options.zig'),'-Melf='+str(ROOT/'kernel/native_elf.zig'),
+                 '-Mdesktop_restart='+str(ROOT/'kernel/native_desktop_restart.zig'),
+                 '-Mchannel='+str(ROOT/'kernel/native_channel.zig'),
                  '-Mmemory='+str(ROOT/'kernel/native_memory.zig'),'-Mroles='+str(ROOT/'kernel/arch/x86_64/native_fs_roles.zig'),
                  '-femit-bin='+str(binary)],out)
             text=run([binary],out,-6 if mode=='skip-zero' else 91 if omission else 0)
@@ -334,6 +347,13 @@ const std=@import("std");const FsSession=@import("composition");const Map=struct
 const combined_profile=true;const combined_application_profile=true;const combined_owner_stack=true;const combined_owner_data=true;const combined_init=true;
 const service_memory=true;const external_backing=true;const pipeline_capacity=true;const combined_operator_note=false;
 const mktemp_reader=false;const vm_probe=false;
+const FsQuery=@compileError("UNEXPECTED_RESCUE_ARCHIVE");
+const x11_probe=false;const X11Probe=@compileError("UNEXPECTED_X11");
+const go_clock=false;const socket_clock=false;const clock_source=@import("build_options").native_clock;
+var block_closed=false;var block_rights:u64=0;var block_recipient:?u8=null;
+const visible_host=false;const visible_prepare=@compileError("UNEXPECTED_VISIBLE");
+const peer_code=@compileError("UNEXPECTED_PEER");const peer_fb=@compileError("UNEXPECTED_FB");
+const serial_region=@compileError("UNEXPECTED_SERIAL_REGION");
 const loopback=false;const virtio_net=false;const socket_link=false;const firewall=false;const firewall_restart=false;
 const installed_profile=false;const partition_profile=false;const development=false;
 const choice_development=false;const cc_development=false;const disk_development=false;const make_development=false;

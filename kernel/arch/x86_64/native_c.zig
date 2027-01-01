@@ -2189,7 +2189,11 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
     // Reject the selected complete composition before reservation or device setup.
     if (installed_profile) require(Partition.payloadMatches(partition_owner.installed.?, envelope));
     if (combined_application_profile) {
-        _ = (if (desktop) FsSession.parseDesktop(envelope) else if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (choice_development) FsSession.parseChoiceApplication(envelope) else if (disk_development) FsSession.parseDiskApplication(envelope) else if (cc_development) FsSession.parseCcApplication(envelope) else if (make_development) FsSession.parseMakeApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
+        _ = (if (desktop) FsSession.parseDesktop(envelope) else if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (choice_development) FsSession.parseChoiceApplication(envelope) else if (disk_development) FsSession.parseDiskApplication(envelope) else if (cc_development) FsSession.parseCcApplication(envelope) else if (make_development) FsSession.parseMakeApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_move") and @import("build_options").native_rescue_move) FsSession.parseRescueMoveApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_select") and @import("build_options").native_rescue_select) FsSession.parseRescueSelectApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_backup") and @import("build_options").native_rescue_backup) FsSession.parseRescueBackupApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_dirs") and @import("build_options").native_rescue_dirs) FsSession.parseRescueDirsApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_transform") and @import("build_options").native_rescue_transform) FsSession.parseRescueTransformApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_inspect") and @import("build_options").native_rescue_inspect) FsSession.parseRescueInspectApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_names") and @import("build_options").native_rescue_names) FsSession.parseRescueNamesApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_paths") and @import("build_options").native_rescue_paths) FsSession.parseRescuePathsApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) FsSession.parseRescueSetApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_tr") and @import("build_options").native_rescue_tr) FsSession.parseRescueTrApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else FsSession.parseApplication(envelope)) catch @panic("invalid filesystem application envelope");
+    }
+    if (comptime (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set)) {
+        const validate = if (comptime (@hasDecl(@import("build_options"), "native_rescue_move") and @import("build_options").native_rescue_move)) FsQuery.rescueMoveArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_select") and @import("build_options").native_rescue_select)) FsQuery.rescueSelectArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_backup") and @import("build_options").native_rescue_backup)) FsQuery.rescueBackupArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_dirs") and @import("build_options").native_rescue_dirs)) FsQuery.rescueDirsArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_transform") and @import("build_options").native_rescue_transform)) FsQuery.rescueTransformArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_inspect") and @import("build_options").native_rescue_inspect)) FsQuery.rescueInspectArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_names") and @import("build_options").native_rescue_names)) FsQuery.rescueNamesArchive else if (comptime (@hasDecl(@import("build_options"), "native_rescue_paths") and @import("build_options").native_rescue_paths)) FsQuery.rescuePathsArchive else FsQuery.rescueSetArchive;
+        _ = validate(@embedFile("native_rescue_set_archive")) catch @panic("invalid rescue set archive");
     }
     require(envelope.len > 40);
     if (loopback or virtio_net) require(std.mem.eql(u8, envelope[0..8], if (firewall_restart) "AENFW002" else if (firewall) "AENFW001" else if (socket_link) "AENPG001" else "AENIN001"));
@@ -2265,9 +2269,19 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         require(direct_native);
         @import("entropy.zig").initialize(pbase, vbase);
     }
+    if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) {
+        // Reserve the legacy selector for ABI32, with no device or authority.
+        block_closed = true;
+        block_base = 0;
+        block_count = 0;
+        block_rights = 0;
+        block_recipient = null;
+    }
     // Partition images never attach the ordinary whole-device transport.
     // Only a successful supervisor transfer may start its reserved queue.
-    if (partition_profile) {
+    if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) {
+        require(block_regions and development);
+    } else if (partition_profile) {
         if (installed_profile) {
             require(block_regions and supervisorSlot() == FsRoles.owner_slot and std.mem.eql(u8, envelope[0..8], FsSession.installed_magic));
         } else require(block_regions and supervisorSlot() == 2 and std.mem.eql(u8, envelope[0..8], storageMagic()));
@@ -2275,7 +2289,7 @@ pub fn start(pbase: u64, vbase: u64, envelope: []const u8, hhdm: u64, map: *cons
         require(block_regions and make_development and development);
         DiskDevice.initializeWithPackage(pbase, vbase);
     } else if (block_profile) @import("block.zig").initialize(pbase, vbase);
-    if (!partition_profile and block_regions) {
+    if (!(@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and !partition_profile and block_regions) {
         block_base = 0;
         block_count = @import("block.zig").sectorCount();
     }
@@ -3799,7 +3813,7 @@ fn mapBytecountSnapshot(s: *State) void {
     }
 }
 fn mapQueryOwner(s: *State, reference: []const u8) void {
-    const data = (if (choice_development) FsQuery.parseChoiceDevelopment else if (disk_development) FsQuery.parseDiskDevelopment else if (cc_development) FsQuery.parseCcDevelopment else if (make_development) FsQuery.parseMakeDevelopment else if (development) FsQuery.parseDevelopment else FsQuery.parse)(reference) catch @panic("invalid package query reference");
+    const data = (if (comptime (@hasDecl(@import("build_options"), "native_rescue_move") and @import("build_options").native_rescue_move)) FsQuery.parseRescueMove else if (comptime (@hasDecl(@import("build_options"), "native_rescue_select") and @import("build_options").native_rescue_select)) FsQuery.parseRescueSelect else if (comptime (@hasDecl(@import("build_options"), "native_rescue_backup") and @import("build_options").native_rescue_backup)) FsQuery.parseRescueBackup else if (comptime (@hasDecl(@import("build_options"), "native_rescue_dirs") and @import("build_options").native_rescue_dirs)) FsQuery.parseRescueDirs else if (comptime (@hasDecl(@import("build_options"), "native_rescue_transform") and @import("build_options").native_rescue_transform)) FsQuery.parseRescueTransform else if (comptime (@hasDecl(@import("build_options"), "native_rescue_inspect") and @import("build_options").native_rescue_inspect)) FsQuery.parseRescueInspect else if (comptime (@hasDecl(@import("build_options"), "native_rescue_names") and @import("build_options").native_rescue_names)) FsQuery.parseRescueNames else if (comptime (@hasDecl(@import("build_options"), "native_rescue_paths") and @import("build_options").native_rescue_paths)) FsQuery.parseRescuePaths else if (comptime (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set)) FsQuery.parseRescueSet else if (comptime (@hasDecl(@import("build_options"), "native_rescue_tr") and @import("build_options").native_rescue_tr)) FsQuery.parseRescueTr else if (choice_development) FsQuery.parseChoiceDevelopment else if (disk_development) FsQuery.parseDiskDevelopment else if (cc_development) FsQuery.parseCcDevelopment else if (make_development) FsQuery.parseMakeDevelopment else if (development) FsQuery.parseDevelopment else FsQuery.parse)(reference) catch @panic("invalid package query reference");
     if (comptime importEnabled()) import_channel_phase = data.phase;
     const query_tools = data.cold() and (!importEnabled() or data.phase != 8);
     const cache_pages = if (query_tools) (data.members[0].length + 4095) / 4096 + (data.members[4].length + 4095) / 4096 else 0;
@@ -3824,7 +3838,7 @@ fn mapQueryOwner(s: *State, reference: []const u8) void {
     const counts = [_]usize{ FsQuery.runtime_bytes / 4096, 1, data.pages() };
     for (bases, counts, 0..) |base, pages, region| {
         require(byte(s, base - 4096, false) == null and byte(s, base + pages * 4096, false) == null);
-        if (make_development and region == 2) {
+        if ((make_development or (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools)) and region == 2) {
             // Retain geometry, never a pointer into the boot-only module view.
             make_reference_first = s.count;
             make_reference_length = reference.len;
@@ -3924,7 +3938,7 @@ fn startSupervised(envelope: []const u8) if (router_test) void else noreturn {
     var supervisor_code: []const u8 = undefined;
     var hash_reference: []const u8 = &.{};
     if (combined_profile) {
-        const bundle = (if (desktop_profile) FsSession.parseDesktop(envelope) else if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (choice_development) FsSession.parseChoiceApplication(envelope) else if (disk_development) FsSession.parseDiskApplication(envelope) else if (cc_development) FsSession.parseCcApplication(envelope) else if (make_development) FsSession.parseMakeApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
+        const bundle = (if (desktop_profile) FsSession.parseDesktop(envelope) else if (installed_profile) FsSession.parseInstalledApplication(envelope) else if (choice_development) FsSession.parseChoiceApplication(envelope) else if (disk_development) FsSession.parseDiskApplication(envelope) else if (cc_development) FsSession.parseCcApplication(envelope) else if (make_development) FsSession.parseMakeApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_move") and @import("build_options").native_rescue_move) FsSession.parseRescueMoveApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_select") and @import("build_options").native_rescue_select) FsSession.parseRescueSelectApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_backup") and @import("build_options").native_rescue_backup) FsSession.parseRescueBackupApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_dirs") and @import("build_options").native_rescue_dirs) FsSession.parseRescueDirsApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_transform") and @import("build_options").native_rescue_transform) FsSession.parseRescueTransformApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_inspect") and @import("build_options").native_rescue_inspect) FsSession.parseRescueInspectApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_names") and @import("build_options").native_rescue_names) FsSession.parseRescueNamesApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_paths") and @import("build_options").native_rescue_paths) FsSession.parseRescuePathsApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) FsSession.parseRescueSetApplication(envelope) else if (@hasDecl(@import("build_options"), "native_rescue_tr") and @import("build_options").native_rescue_tr) FsSession.parseRescueTrApplication(envelope) else if (development) FsSession.parseDevelopmentApplication(envelope) else if (importEnabled()) FsSession.parseImportApplication(envelope) else if (queryEnabled()) FsSession.parseQueryApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_mawk") and @import("build_options").native_package_mawk) FsSession.parseMawkApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) FsSession.parseHashApplication(envelope) else if (@hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount) FsSession.parseBytecountApplication(envelope) else if (combined_operator_note) FsSession.parseOperatorNoteApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_home_redirection") and @import("build_options").native_zsh_home_redirection) FsSession.parseHomeRedirectionApplication(envelope) else if (@hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external) FsSession.parseExternalApplication(envelope) else if (combined_application_profile) FsSession.parseApplication(envelope) else if (combined_owner_stack) FsSession.parseOwnerStack(envelope) else if (combined_owner_data) FsSession.parseOwnerData(envelope) else FsSession.parseProfile(envelope, combined_init)) catch @panic("invalid filesystem SESSION envelope");
         engine_len = bundle.engine.len;
         @memcpy(engine_bytes[0..engine_len], bundle.engine);
         engine_image = parseStartup(engine_bytes[0..engine_len]) catch @panic("invalid filesystem engine ELF");
@@ -4141,7 +4155,9 @@ fn control(frame: *const Frame) *const Frame {
         if (@import("build_options").native_exec_denial) require(connections_profile and states[0].generation == 1 and states[1].generation == 1 and states[2].generation == 2);
         require(frame.rdi == 100);
         if (virtio_net) require(Net.cleaned());
-        if (partition_profile) {
+        if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) {
+            require(reclaimed == (if (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) 1 + states[2].generation else 1) and states[0].generation == 0 and block_closed and block_count == 0 and block_rights == 0);
+        } else if (partition_profile) {
             require(partition_owner.phase == .closed and reclaimed == 1 and states[0].terminal_kind == 1 and states[0].status == 0);
         } else if (pipeline_session) {
             require(@import("../../native_session_observation.zig").finished(session_observations, session_report_reclaimed, reclaimed));
@@ -4180,7 +4196,7 @@ fn control(frame: *const Frame) *const Frame {
             result(caller, -13);
             return select();
         }
-        if (combined_profile and slot != FsRoles.engine_slot) {
+        if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) or (combined_profile and slot != FsRoles.engine_slot)) {
             result(caller, -13);
             return select();
         }
@@ -4436,6 +4452,10 @@ fn partitionOperation(f: *const Frame) i64 {
 fn blockOperation(f: *const Frame) *const Frame {
     if (@hasDecl(State, "host_router") and State.host_router) @panic("unsupported host fixture operation: blockOperation");
     const s = &states[active];
+    if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) {
+        result(s, -9);
+        return select();
+    }
     if (partition_profile) {
         result(s, partitionOperation(f));
         return select();
@@ -5042,6 +5062,8 @@ fn memoryOperation(f: *const Frame) *const Frame {
 }
 
 fn appBindingValid(binding: *const App.Binding, slot: usize, generation: u64, admitted: bool, terminal: bool, value: u64) bool {
+    if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and slot == 2) return binding.validRescueChild(slot, generation, admitted, terminal, value);
+    if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) return binding.validDiskless(slot, generation, admitted, terminal, value);
     return if (importEnabled()) binding.validImport(slot, generation, admitted, terminal, value) else binding.valid(slot, generation, admitted, terminal, value);
 }
 fn importEnabled() bool {
@@ -5063,7 +5085,8 @@ fn hashRootValid() bool {
     const owner = &states[supervisorSlot()];
     const root = &states[1];
     const engine = &states[0];
-    return engine.admitted and !engine.terminal and root.app_binding.epoch == engine.channel_cap and owner.admitted and !owner.terminal and root.tty_signal_owner_generation == owner.generation and
+    const storage_valid = if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools)) !engine.admitted and engine.generation == 0 else engine.admitted and !engine.terminal and root.app_binding.epoch == engine.channel_cap;
+    return storage_valid and owner.admitted and !owner.terminal and root.tty_signal_owner_generation == owner.generation and
         appBindingValid(&root.app_binding, 1, root.generation, root.admitted, root.terminal, root.app_binding.clock) and root.image_commit.sequence == 0;
 }
 fn hashParentSlot(slot: usize) ?usize {
@@ -5183,6 +5206,10 @@ fn freezeOperation(f: *const Frame) *const Frame {
 // source endpoint ownership, waits or clear-TID registrations enter the child.
 fn copyOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
+    if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and !(@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools)) {
+        result(caller, -95);
+        return select();
+    }
     if (active != supervisorSlot() or f.rdi != 0xa001) {
         result(caller, -13);
         return select();
@@ -5208,7 +5235,7 @@ fn copyOperation(f: *const Frame) *const Frame {
     }
     const external = @hasDecl(@import("build_options"), "native_zsh_external") and @import("build_options").native_zsh_external;
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
-        if (!caller.admitted or caller.terminal or (!hashProcessValid(from, true) or (importEnabled() and source.import_callback)) or f.rdx < 2 or f.rdx > hashLastSlot()) {
+        if (((@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and (from != 1 or f.rdx != 2)) or !caller.admitted or caller.terminal or (!hashProcessValid(from, true) or (importEnabled() and source.import_callback)) or f.rdx < 2 or f.rdx > hashLastSlot()) {
             result(caller, -95);
             return select();
         }
@@ -5258,6 +5285,10 @@ fn copyOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
+    if ((@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and (reader.identity >= 18 or writer.identity >= 18 or reader.read_started or reader.write_started or writer.read_started or writer.write_started)) {
+        result(caller, -13);
+        return select();
+    }
     if (!copyPreflight(source, child) or (@hasDecl(State, "copyDesktop") and source.shared() and @import("build_options").native_copy_fail_stage)) {
         result(caller, -12);
         return select();
@@ -5265,7 +5296,7 @@ fn copyOperation(f: *const Frame) *const Frame {
     var child_binding = child.app_binding;
     if (external) {
         // Namespace fields are retained kernel custody provenance, never grants.
-        child_binding = (if (comptime importEnabled()) @TypeOf(source.app_binding).initImport else @TypeOf(source.app_binding).init)(slot, child.generation + 1, source.app_binding.reader, source.app_binding.writer, source.app_binding.epoch) orelse {
+        child_binding = (if (comptime ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools))) @TypeOf(source.app_binding).initRescueChild(slot, child.generation + 1) else (if (comptime importEnabled()) @TypeOf(source.app_binding).initImport else @TypeOf(source.app_binding).init)(slot, child.generation + 1, source.app_binding.reader, source.app_binding.writer, source.app_binding.epoch)) orelse {
             result(caller, -28);
             return select();
         };
@@ -5357,6 +5388,10 @@ fn copyOperation(f: *const Frame) *const Frame {
 // this operation never interprets Unix FD flags or creates executable authority.
 fn execOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
+    if (((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) or (@hasDecl(@import("build_options"), "native_rescue_storage") and @import("build_options").native_rescue_storage)) and (!(@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) or (f.rax != 0x23008 and f.rax != 0x23009))) {
+        result(caller, -95);
+        return select();
+    }
     // This selector uses the third cache only as private snapshot scratch.
     // Query/publication remain available; the boot-held image route does not.
     if (@hasDecl(@import("build_options"), "native_zsh_file_exec") and @import("build_options").native_zsh_file_exec and f.rax == 0x23007 and !queryEnabled()) {
@@ -5374,7 +5409,9 @@ fn execOperation(f: *const Frame) *const Frame {
     const s = &states[slot];
     const manager_restart = desktop_restart and slot == 1;
     const renewed_module = desktop_restart and manager_restart_pin.used and slot == 2 and s.generation == visible_epoch + 1;
-    if ((manager_restart and !manager_restart_pin.manager(desktop_restart, visible_epoch, s.generation, s.image_commit.sequence, f.rax)) or
+    if (((@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and
+        (slot != 2 or !caller.admitted or caller.terminal)) or
+        (manager_restart and !manager_restart_pin.manager(desktop_restart, visible_epoch, s.generation, s.image_commit.sequence, f.rax)) or
         (f.rax == DesktopRestart.operation and !manager_restart) or
         (visible_peer and !manager_restart and (slot != 2 or (s.generation != visible_epoch and !renewed_module) or
             (f.rax == 0x23007 and (!State.runtimeImage(f.rdx) or s.image_commit.sequence != 0)))))
@@ -5575,6 +5612,10 @@ fn clearMakeStaging() void {
 // the copied image has passed preflight and finished eager load/RELRO.
 fn fileExecOperation(f: *const Frame) *const Frame {
     const caller = &states[active];
+    if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and !(@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools)) {
+        result(caller, -95);
+        return select();
+    }
     if (!(@hasDecl(@import("build_options"), "native_zsh_file_exec") and @import("build_options").native_zsh_file_exec)) {
         result(caller, -38);
         return select();
@@ -5582,7 +5623,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     // All boot-cache consumers are denied under this selector. This scratch is
     // never published or mapped into a user domain, including on rejection.
     const package_bytecount = @hasDecl(@import("build_options"), "native_package_bytecount") and @import("build_options").native_package_bytecount;
-    const scratch = third_bytes[0..if (make_development) FsQuery.make_cache_limit else if (queryEnabled()) FsQuery.cache_limit else if (mawkEnabled()) FsMawk.snapshot_bytes else if (hashEnabled()) FsHash.snapshot_bytes else if (package_bytecount) FsRoles.bytecount_snapshot_bytes else 4096];
+    const scratch = third_bytes[0..if (comptime (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set)) 0 else if (make_development) FsQuery.make_cache_limit else if (queryEnabled()) FsQuery.cache_limit else if (mawkEnabled()) FsMawk.snapshot_bytes else if (hashEnabled()) FsHash.snapshot_bytes else if (package_bytecount) FsRoles.bytecount_snapshot_bytes else 4096];
     @memset(scratch, 0);
     defer @memset(scratch, 0);
     // Owner clears before filling; preserve the source until snapshot. Only its
@@ -5601,7 +5642,7 @@ fn fileExecOperation(f: *const Frame) *const Frame {
     const parent = &states[1];
     const engine = &states[0];
     if (@hasDecl(@import("build_options"), "native_package_hash") and @import("build_options").native_package_hash) {
-        if (slot < 2 or slot > hashLastSlot() or !hashProcessValid(slot, true)) {
+        if (((@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and slot != 2) or slot < 2 or slot > hashLastSlot() or !hashProcessValid(slot, true)) {
             result(caller, -13);
             return select();
         }
@@ -5616,21 +5657,23 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
-    const reader = ownedChannel(active, parent.app_binding.reader) orelse {
-        result(caller, -13);
-        return select();
-    };
-    const writer = ownedChannel(active, parent.app_binding.writer) orelse {
-        result(caller, -13);
-        return select();
-    };
-    if (reader == writer or reader.lookup(active, parent.app_binding.reader) != 0 or
-        writer.lookup(active, parent.app_binding.writer) != 1 or
-        reader.lookup(0, engine.channel_reply_cap) != 1 or writer.lookup(0, engine.channel_cap) != 0 or
-        reader.stream.reader_closed or reader.stream.sealed or writer.stream.reader_closed or writer.stream.sealed)
-    {
-        result(caller, -13);
-        return select();
+    if (!(@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) or (@hasDecl(@import("build_options"), "native_rescue_storage") and @import("build_options").native_rescue_storage)) {
+        const reader = ownedChannel(active, parent.app_binding.reader) orelse {
+            result(caller, -13);
+            return select();
+        };
+        const writer = ownedChannel(active, parent.app_binding.writer) orelse {
+            result(caller, -13);
+            return select();
+        };
+        if (reader == writer or reader.lookup(active, parent.app_binding.reader) != 0 or
+            writer.lookup(active, parent.app_binding.writer) != 1 or
+            reader.lookup(0, engine.channel_reply_cap) != 1 or writer.lookup(0, engine.channel_cap) != 0 or
+            reader.stream.reader_closed or reader.stream.sealed or writer.stream.reader_closed or writer.stream.sealed)
+        {
+            result(caller, -13);
+            return select();
+        }
     }
     if (!s.frozen or s.image_commit.pending or (s.image_commit.sequence != 0 and !queryEnabled())) {
         result(caller, -16);
@@ -5640,19 +5683,27 @@ fn fileExecOperation(f: *const Frame) *const Frame {
         result(caller, -9);
         return select();
     }
-    if (f.r9 == 0 or f.r9 > scratch.len) {
+    if (!(@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) and (f.r9 == 0 or f.r9 > scratch.len)) {
         result(caller, -22);
         return select();
     }
-    if ((make_development and f.rdx != FsQuery.make_cache_base) or
+    if ((@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and !(@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) and (f.rdx != 0x9c0000 or development_pair_length == 0 or f.r9 != development_pair_length)) {
+        result(caller, -14);
+        return select();
+    }
+    if (!(@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) and ((make_development and f.rdx != FsQuery.make_cache_base) or
         (!make_development and queryEnabled() and !((f.rdx == FsQuery.cache_bases[0] and f.r9 == query_cache_lengths[0]) or (f.rdx == FsQuery.cache_bases[1] and f.r9 == query_cache_lengths[1]) or (importEnabled() and import_installed_length != 0 and f.rdx == 0x9c0000 and (f.r9 == import_installed_length or (development and (f.r9 == development_wc_length or f.r9 == development_pair_length)))))) or
-        (hashEnabled() and !queryEnabled() and f.rdx != FsHash.snapshot_base) or (package_bytecount and f.rdx != FsRoles.bytecount_snapshot_base))
+        (hashEnabled() and !queryEnabled() and f.rdx != FsHash.snapshot_base) or (package_bytecount and f.rdx != FsRoles.bytecount_snapshot_base)))
     {
         result(caller, -14);
         return select();
     }
     if (importEnabled() and (s.import_find or (s.import_callback and !(make_development and !disk_development)))) {
         result(caller, -13);
+        return select();
+    }
+    if ((@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) and (f.rdx != 0x9c0000 or f.r9 != 1)) {
+        result(caller, -14);
         return select();
     }
     const length: usize = @intCast(f.r9);
@@ -5680,10 +5731,30 @@ fn fileExecOperation(f: *const Frame) *const Frame {
             return select();
         }
     }
-    const bytes = scratch[0..length];
-    if (!readUserBytes(caller, @intCast(f.rdx), bytes)) {
-        result(caller, -14);
-        return select();
+    const bytes = if (comptime (@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set)) embedded: {
+        const pinned: [*]const u8 = @ptrCast(&caller.backing[make_reference_first]);
+        const select_image = if (comptime (@hasDecl(@import("build_options"), "native_rescue_move") and @import("build_options").native_rescue_move)) FsQuery.rescueMoveExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_select") and @import("build_options").native_rescue_select)) FsQuery.rescueSelectExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_backup") and @import("build_options").native_rescue_backup)) FsQuery.rescueBackupExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_dirs") and @import("build_options").native_rescue_dirs)) FsQuery.rescueDirsExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_transform") and @import("build_options").native_rescue_transform)) FsQuery.rescueTransformExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_inspect") and @import("build_options").native_rescue_inspect)) FsQuery.rescueInspectExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_names") and @import("build_options").native_rescue_names)) FsQuery.rescueNamesExecutable else if (comptime (@hasDecl(@import("build_options"), "native_rescue_paths") and @import("build_options").native_rescue_paths)) FsQuery.rescuePathsExecutable else FsQuery.rescueSetExecutable;
+        break :embedded select_image(pinned[0..make_reference_length], @embedFile("native_rescue_set_archive"), &args) orelse {
+            result(caller, -13);
+            return select();
+        };
+    } else staged: {
+        const selected = scratch[0..length];
+        if (!readUserBytes(caller, @intCast(f.rdx), selected)) {
+            result(caller, -14);
+            return select();
+        }
+        break :staged selected;
+    };
+    if (!(@hasDecl(@import("build_options"), "native_rescue_set") and @import("build_options").native_rescue_set) and @hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) {
+        // Derive the pointer after backing rebinding. Only the already checked
+        // RO/NX reference inside the Owner partition can authorize these bytes.
+        const pinned: [*]const u8 = @ptrCast(&caller.backing[make_reference_first]);
+        const matched = if (comptime (@hasDecl(@import("build_options"), "native_rescue_tr") and @import("build_options").native_rescue_tr)) FsQuery.matchesRescueTrExecutable(pinned[0..make_reference_length], bytes, &args) else FsQuery.matchesRescueExecutable(pinned[0..make_reference_length], bytes, &args);
+        if (!matched) {
+            result(caller, -13);
+            return select();
+        }
     }
     var terminal_tool = !cc_development;
     if (make_development) {
@@ -5791,6 +5862,10 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         return select();
     }
     const slot: usize = @intCast(f.rdx);
+    if ((@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and (slot != 1 or f.rsi != 0xc002)) {
+        result(caller, -13);
+        return select();
+    }
     const s = &states[slot];
     if (s.admitted) {
         result(caller, -16);
@@ -5818,27 +5893,32 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
         result(caller, -13);
         return select();
     }
-    const record = (if (comptime importEnabled()) App.decodeImport(&raw) else if (comptime queryEnabled()) App.decodeQuery(&raw) else App.decodeSelected(&raw, retained_namespace)) catch {
+    const record = (if (comptime (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless)) App.decodeImportDiskless(&raw) else if (comptime importEnabled()) App.decodeImport(&raw) else if (comptime queryEnabled()) App.decodeQuery(&raw) else App.decodeSelected(&raw, retained_namespace)) catch {
         result(caller, -22);
         return select();
     };
-    const engine_slot = lookup(record.engine) orelse {
+    const plan = if (comptime (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless)) App.preflightDiskless(channels[0..channelCount()], active, f.r8, f.r9) orelse {
         result(caller, -13);
         return select();
+    } else storage: {
+        const engine_slot = lookup(record.engine) orelse {
+            result(caller, -13);
+            return select();
+        };
+        const engine = &states[engine_slot];
+        const preflight = if (comptime importEnabled()) App.preflightImport else if (hash_profile) App.preflightHashRetained else App.preflight;
+        break :storage preflight(channels[0..channelCount()], active, .{
+            .slot = engine_slot,
+            .admitted = engine.admitted,
+            .terminal = engine.terminal,
+            .request = engine.channel_cap,
+            .reply = engine.channel_reply_cap,
+        }, f.r8, f.r9, record.reader, record.writer) orelse {
+            result(caller, -13);
+            return select();
+        };
     };
-    const engine = &states[engine_slot];
-    const preflight = if (comptime importEnabled()) App.preflightImport else if (hash_profile) App.preflightHashRetained else App.preflight;
-    const plan = preflight(channels[0..channelCount()], active, .{
-        .slot = engine_slot,
-        .admitted = engine.admitted,
-        .terminal = engine.terminal,
-        .request = engine.channel_cap,
-        .reply = engine.channel_reply_cap,
-    }, f.r8, f.r9, record.reader, record.writer) orelse {
-        result(caller, -13);
-        return select();
-    };
-    const binding = (if (comptime importEnabled()) App.Binding.initImport else App.Binding.init)(slot, s.generation + 1, record.reader, record.writer, plan.epoch) orelse {
+    const binding = (if (comptime (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless)) App.Binding.initDiskless(slot, s.generation + 1) else (if (comptime importEnabled()) App.Binding.initImport else App.Binding.init)(slot, s.generation + 1, record.reader, record.writer, plan.epoch)) orelse {
         result(caller, -28);
         return select();
     };
@@ -5857,9 +5937,9 @@ fn appLaunchOperation(f: *const Frame) *const Frame {
     require(plan.process_writer.transfer(active, f.r9, slot));
     // The selected Owner keeps both namespace endpoints. The same
     // preflight still validates their live engine counterparts before effects.
-    if (!retained_namespace) {
-        require(plan.namespace_reader.transfer(active, record.reader, slot));
-        require(plan.namespace_writer.transfer(active, record.writer, slot));
+    if (!(@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) and !retained_namespace) {
+        require(plan.namespace_reader.?.transfer(active, record.reader, slot));
+        require(plan.namespace_writer.?.transfer(active, record.writer, slot));
     }
     s.channel_cap = f.r8;
     s.channel_reply_cap = f.r9;
@@ -5951,7 +6031,7 @@ fn ttySignalOperation(f: *const Frame) *const Frame {
     // Only the original shell relationship uses the smaller legacy geometry.
     if (!processSlot(slot) or threadedSlot(slot) or
         (!foreground_child and !graphical_probe and (target.tty_signal_owner_generation != caller.generation or
-            !target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock))))
+            !(if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless) target.app_binding.validDiskless(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock) else target.app_binding.valid(slot, target.generation, target.admitted, target.terminal, target.app_binding.clock)))))
     {
         result(caller, -13);
         return select();
@@ -6697,7 +6777,9 @@ fn sustainedOperation(f: *const Frame) *const Frame {
             result(owner, -38);
             return select();
         }
-        const storage_busy = if (installed_profile)
+        const storage_busy = if (@hasDecl(@import("build_options"), "native_rescue_diskless") and @import("build_options").native_rescue_diskless)
+            !block_closed or block_count != 0 or block_rights != 0 or block_recipient != null or states[0].generation != 0 or reclaimed != (if (@hasDecl(@import("build_options"), "native_rescue_tools") and @import("build_options").native_rescue_tools) 1 + states[2].generation else 1)
+        else if (installed_profile)
             partition_owner.phase != .closed or states[0].generation != 1 or states[0].terminal_kind != 1 or states[0].status != 0
         else
             combined_profile and !block_closed;

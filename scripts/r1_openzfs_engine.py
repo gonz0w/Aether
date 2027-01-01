@@ -41,6 +41,21 @@ def need(condition, message):
         raise ValueError(message)
 
 
+def recovery_selection(role, selected):
+    need(type(selected) is bool and (not selected or role == 'development-rescue-move'),
+         'power recovery requires the closed rescue-move role')
+    return selected
+
+
+def recovery_labels(text):
+    """Admit only the retained #527 ACTIVE label transaction group."""
+    for old, new in (('state != POOL_STATE_EXPORTED ||', 'state != POOL_STATE_ACTIVE ||'),
+                     ('txg < 782 ||', 'txg != 810 ||')):
+        need(text.count(old) == 1, 'power recovery label context changed')
+        text = text.replace(old, new)
+    return text
+
+
 def installed_index(base_install, source, pin, settings, record_pin, work):
     """Reconstruct v2 using pkg-mgr, retaining only sizes and trusted digests."""
     identity, items = base_install.installation(source, pin, settings=settings)
@@ -130,6 +145,7 @@ def visible_inputs(root, package_pins, *, desktop_network=False):
 
 
 def build(args):
+    recovery = recovery_selection(args.role, getattr(args, 'rescue_power_recovery', False))
     work, support, sdk, runtime, lock = (getattr(args, name).resolve() for name in
                                          ('work', 'support', 'sdk', 'runtime', 'toolchain'))
     visible = getattr(args, 'visible_root', None)
@@ -191,7 +207,11 @@ def build(args):
         need(pool == leaf == 0, 'only root import accepts GUIDs')
     development_cc = args.role == 'development-cc'
     development_make = args.role in ('development-make', 'development-disk', 'development-cc')
-    development = args.role == 'development' or development_make or installed
+    rescue_move = args.role == 'development-rescue-move'
+    rescue_select = rescue_move or args.role == 'development-rescue-select'
+    rescue_backup = rescue_select or args.role == 'development-rescue-backup'
+    rescue_dirs = rescue_backup or args.role == 'development-rescue-dirs'
+    development = rescue_dirs or args.role == 'development' or development_make or installed
     package_role = {'package-seed': 'seed', 'package-cold': 'cold'}.get(args.role)
     hash_role = {'hash-seed': 'seed', 'hash-cold': 'cold', 'mawk-seed': 'seed', 'mawk-cold': 'cold'}.get(args.role)
     query_role = {'query-seed-first': 'seed1', 'query-seed-second': 'seed2',
@@ -334,6 +354,10 @@ def build(args):
     generated = render(roots['zfs'], sdk, work,
                        linear_import_buffers=install or import_role == 'import',
                        root_pool=root_role or installed, install=install and not installed, installed=installed)
+    if recovery:
+        label_path = work / 'launch/namespace-home-label.inc'
+        label_path.write_text(recovery_labels(label_path.read_text()))
+        generated['launch/namespace-home-label.inc'] = sha(label_path)
     recipe = json.loads((HERE / 'r1-openzfs-compile.json').read_text())
     actions = recipe['actions']
     if visible is not None:
@@ -370,7 +394,8 @@ def build(args):
                  development=development, development_make=development_make, installed=installed,
                  visible_manifest=visible_manifest, interactive=getattr(args, 'interactive', False),
                  desktop_network=desktop_network, desktop_personal=desktop_personal,
-                 development_disk=args.role == 'development-disk', development_cc=args.role == 'development-cc')
+                 development_disk=args.role == 'development-disk', development_cc=development_cc,
+                 rescue_dirs=rescue_dirs, rescue_backup=rescue_backup, rescue_select=rescue_select, rescue_move=rescue_move)
 
     normal = [f'-ffile-prefix-map={roots[key]}={value}' for key, value in
               (('work', '/build/aether/openzfs'), ('support', '/build/aether/support'),
@@ -382,6 +407,8 @@ def build(args):
             destination = Path(expand(target))
             destination.parent.mkdir(parents=True, exist_ok=True)
             package_flags = ['-DAETHER_FS_PACKAGE_REMOVAL=1'] if removal is not None else []
+            if recovery and source == '@work/launch/pool-home-label.c':
+                package_flags.append('-DAETHER_POOL_ACTIVE_LABELS=1')
             if fixture and index == 1:
                 need(source == '@root/user/storage/openzfs-volume/root-pool.c', 'wrong fixture source')
                 if fixture == 'unavailable':
@@ -397,6 +424,8 @@ def build(args):
                     package_flags.append('-DAETHER_FS_PACKAGE_BYTECOUNT_COLD=1')
             if development:
                 package_flags.extend(('-DAETHER_FS_DEVELOPMENT=1', '-DAETHER_FS_PACKAGE_HASH=1', '-DAETHER_FS_PACKAGE_QUERY=1', '-DAETHER_FS_PACKAGE_IMPORT=1', '-DAETHER_PACKAGE_IMPORT_PHASE=4', '-DAETHER_PACKAGE_HASH_SEED_MUTATIONS=' + str(192 if development_cc else 96 if development_make else 80)))
+            if rescue_dirs:
+                package_flags.append('-DAETHER_RESCUE_DIRS=1')
             if development_make:
                 package_flags.append('-DAETHER_FS_DEVELOPMENT_MAKE=1')
             if development_cc:
@@ -438,6 +467,9 @@ def build(args):
     result = dict(role=args.role, engine_sha256=sha(elf), bytes=elf.stat().st_size,
                   actions=len(actions), generated=generated,
                   frame_units=sorted(frames))
+    if recovery:
+        result['recovery'] = dict(profile='rescue-power-recovery-v1', state='ACTIVE', txg=810,
+                                  import_flags=0, rewind='never')
     if import_role is not None:
         need(payload['read_inputs'](import_folder) == members, 'import inputs changed during link')
     if removal is not None:
@@ -478,7 +510,9 @@ def build(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--candidate-musl', action='store_true', help='require the corrected compiler SDK')
-    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
+    parser.add_argument('--rescue-power-recovery', action='store_true',
+                        help='admit the reviewed ACTIVE txg 810 rescue copy only')
+    parser.add_argument('role', choices=('root-create', 'root-read', 'installed', 'development', 'development-rescue-dirs', 'development-rescue-backup', 'development-rescue-select', 'development-rescue-move', 'development-make', 'development-disk', 'development-cc', 'seed', 'note', 'package-seed', 'package-cold', 'hash-seed', 'hash-cold', 'mawk-seed', 'mawk-cold', 'query-seed-first', 'query-seed-second', 'query-list', 'query-files', *IMPORT_ROLES))
     parser.add_argument('--interactive', action='store_true', help='select the approved interactive lifetime')
     parser.add_argument('--desktop-network', action='store_true', help='select three authenticated desktop network roles')
     parser.add_argument('--visible-root', type=Path, help='verified visible pkg-mgr stage for development')

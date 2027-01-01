@@ -58,6 +58,7 @@ def apply_id_patch(tree, run):
 
 
 GREP_CUT = ('cut', 'grep')
+RESCUE_TOOLS = ('[', 'basename', 'cat', 'dirname', 'echo', 'false', 'head', 'ln', 'mkdir', 'mktemp', 'printf', 'pwd', 'rmdir', 'test', 'true', 'wc')
 
 
 LINE_PATCH = '15a45881354a030f3a9b5b7fe9c28f5a6a54ce20453cc9b51e0bdc2971db2462'
@@ -120,6 +121,15 @@ def check_grep_cut(text):
         raise ValueError('missing grep/cut setting')
 
 
+def check_rescue_tools(text):
+    active = [line for line in text.splitlines() if line.startswith('CONFIG_') and line.endswith('=y')]
+    expected = {'CONFIG_' + name.upper() + '=y' for name in RESCUE_TOOLS if name != '['}
+    expected.update('CONFIG_' + name + '=y' for name in ('TEST_GLUE', 'TOYBOX', 'TOYBOX_FLOAT',
+                    'TOYBOX_HELP', 'TOYBOX_HELP_DASHDASH', 'TOYBOX_LSM_NONE', 'TOYBOX_FORK'))
+    if len(active) != len(set(active)) or set(active) != expected:
+        raise ValueError('unexpected rescue applet configuration')
+
+
 def check_table(effective, names):
     if effective != '\n'.join('APPLET(' + name + ')' for name in names):
         raise ValueError('unexpected effective applet table: ' + effective)
@@ -133,6 +143,7 @@ def main():
     parser.add_argument('--profile', choices=('development-wc', 'development-grep-cut', 'bytecount', 'hash-leaf', 'state-query-fit', 'state-query', 'state-import'), default='bytecount',
                         help='closed provider binding or target-only package query multicall fit')
     parser.add_argument('--line-read-patch', type=Path, help='compare the pinned grep/cut correction only')
+    parser.add_argument('--rescue-tools', action='store_true', help='restricted rescue applets in the development pair slot')
     parser.add_argument('--candidate-wc', action='store_true',
                         help='use the approved Debian Toybox source for development-wc only')
     args = parser.parse_args()
@@ -140,6 +151,9 @@ def main():
     if args.candidate_wc and not development:
         parser.error('candidate-wc requires development-wc')
     pair = args.profile == 'development-grep-cut'
+    rescue_tools = args.rescue_tools
+    if rescue_tools and (not pair or args.line_read_patch):
+        parser.error('rescue-tools requires the unpatched development-grep-cut profile')
     if args.line_read_patch and not pair:
         parser.error('line-read comparison requires development-grep-cut')
     if (development or pair) and args.applet is not None:
@@ -209,12 +223,14 @@ def main():
         r1.BUILD, r1.SDK, r1.TOOLS = work, sdk, tools
         r1.LLVM, r1.LLD, r1.run = tools['clang'].parent, tools['lld'], run
         report['provider_profile'] = args.profile
+        if rescue_tools:
+            report['rescue_tools'] = list(RESCUE_TOOLS)
         if development or pair:
             report['tools_sha256'] = sha(args.tools_lock)
             bound = r1._package_providers(args.profile, sdk / 'musl-1.2.6', work,
                                           sdk / 'stage/usr/lib', sdk / 'stage/usr/include',
                                           tool=True, mawk=False, query=True,
-                                          package_import=True, development=True)
+                                          package_import=True, development=True, rescue_tools=rescue_tools)
             provider, providers, wraps = bound['directory'], bound['objects'], bound['wraps']
             report['provider_flags'] = bound['flags']
         elif args.profile == 'state-query' or import_role:
@@ -267,7 +283,7 @@ def main():
             selected_applets = ('wc',)
         elif pair:
             selected_applets = ('grep-cut',)
-            state_tools = GREP_CUT
+            state_tools = RESCUE_TOOLS if rescue_tools else GREP_CUT
         elif multicall:
             selected_applets = ('state-import' if import_role else 'state-query',)
         if import_role:
@@ -294,9 +310,13 @@ def main():
                       else HERE / ('miniconfig-' + applet))
             if development and sha(config) != '9bf90c55c72b9db6b0c048c5aabb6fc768bff889f8ba14a4f875e4483fa78eac':
                 raise ValueError('standalone wc configuration changed')
+            if rescue_tools:
+                config = HERE / 'miniconfig-rescue-tools'
+                if sha(config) != '99c6b4603ccf151718f86f783b40a67ff7df2419cc4bd49f75dbcafbdaa5bf23':
+                    raise ValueError('rescue tools configuration changed')
             if pair:
                 report['miniconfig_sha256'] = sha(config)
-                if report['miniconfig_sha256'] != '931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19':
+                if not rescue_tools and report['miniconfig_sha256'] != '931b6720a2a442a53ce6e3e5ba2739d02a109acbd8b05ab2c3d8fa2f80bd8e19':
                     raise ValueError('grep/cut configuration changed')
             selected = dict(env, CC=str(targetcc), HOSTCC=str(hostcc), CPUS='2',
                             SED=gsed['path'], VERSION=source['version'], NOSTRIP='1', NOBUILD='1',
@@ -311,13 +331,17 @@ def main():
             anchor = '# CONFIG_TOYBOX is not set' if args.candidate_wc else 'CONFIG_TOYBOX=y'
             if text.splitlines().count(anchor) != 1:
                 raise ValueError('standalone hidden TOYBOX anchor changed')
-            if pair:
+            if rescue_tools:
+                check_rescue_tools(text)
+            elif pair:
                 check_grep_cut(text)
             elif not multicall and not args.candidate_wc:
                 generated.write_text(text.replace('CONFIG_TOYBOX=y', '# CONFIG_TOYBOX is not set'))
             run(['/bin/bash', 'scripts/make.sh'], tree, selected)
             active = [line for line in generated.read_text().splitlines() if line.endswith('=y')]
-            if pair:
+            if rescue_tools:
+                check_rescue_tools(generated.read_text())
+            elif pair:
                 check_grep_cut(generated.read_text())
             if development:
                 required = {'CONFIG_WC=y', 'CONFIG_TOYBOX_FLOAT=y', 'CONFIG_TOYBOX_HELP=y',
@@ -327,9 +351,10 @@ def main():
                     raise ValueError('unexpected standalone wc settings')
             if 'CONFIG_TOYBOX_LIBCRYPTO=y' in active:
                 raise ValueError('selected SHA patch requires the builtin hash implementation')
-            names = ('toybox', *state_tools) if multicall or pair else (applet,)
+            names = ('toybox', ':', *state_tools) if rescue_tools else (('toybox', *state_tools) if multicall or pair else (applet,))
             allowed = tuple('CONFIG_' + name.upper() + '=' for name in names)
-            unexpected = [line for line in active if not line.startswith((*allowed, 'CONFIG_TOYBOX_', 'CONFIG_IS_'))]
+            hidden = ('CONFIG_TEST_GLUE=',) if rescue_tools else ()
+            unexpected = [line for line in active if not line.startswith((*allowed, 'CONFIG_TOYBOX_', 'CONFIG_IS_', *hidden))]
             if unexpected:
                 raise ValueError('unselected applets: ' + str(unexpected))
             # Preprocess the actual applet table, rather than infer selection.
@@ -340,7 +365,7 @@ def main():
             if pair:
                 report['selection'] = dict(active_config=active, effective_table=effective,
                                            config_sha256=sha(generated))
-                applet_sources = [tree / 'toys/posix' / (name + '.c') for name in GREP_CUT]
+                applet_sources = ([tree / 'toys/posix' / (name + '.c') for name in RESCUE_TOOLS if name not in ('[', 'mktemp')] + [tree / 'toys/lsb/mktemp.c']) if rescue_tools else [tree / 'toys/posix' / (name + '.c') for name in GREP_CUT]
             elif multicall:
                 applet_sources = [*(tree / ('toys/posix/' + name + '.c') for name in
                                     ('cat', 'dirname', 'find', 'id', 'ls', 'rm', 'sort')),
@@ -428,8 +453,16 @@ pub fn main() !void {
                                    intake_96k_fits=stripped.stat().st_size <= 98304,
                                    program_headers_identical=True, tls_bytes_identical=True,
                                    load_byte_changes_only_section_metadata_at=changed)
-            if pair:
+            if rescue_tools:
+                if len(after) > 176 * 1024:
+                    raise ValueError('rescue tools exceed the existing 176 KiB executable limit')
+                row['shared_executable_bytes'] = len(after)
+            elif pair:
                 row['two_regular_files_bytes'] = len(GREP_CUT) * len(after)
+            if rescue_tools:
+                row['rescue_tools'] = list(RESCUE_TOOLS)
+                row['entry_sha256'] = sha(HERE.parent / 'filesystem-service/fd-zsh-helper-entry.c')
+                row['allowlist_sha256'] = sha(HERE / 'rescue-names.h')
             report['candidates'][applet] = row
             if development:
                 sys.path.insert(0, str(ROOT / 'pkg-mgr'))

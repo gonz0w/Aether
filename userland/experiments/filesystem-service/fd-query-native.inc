@@ -159,7 +159,13 @@ int rmdir(const char *path) { return unlinkat(AT_FDCWD, path, AT_REMOVEDIR); }
 #ifdef AEFD_PACKAGE_IMPORT
 int fchmodat(int directory, const char *path, mode_t mode, int flags)
 {
+#if defined(AEFD_RESCUE_DIRS) && defined(AEFD_ZSH_HELPER_ENTRY)
+    /* The Owner resolves only a direct, owned directory and never follows
+     * a symlink. GNU chmod may request no-follow for this operation. */
+    if ((flags && flags != AT_SYMLINK_NOFOLLOW) || (mode != 0700 && mode != 0755))
+#else
     if (flags || (mode != 0644 && mode != 0755))
+#endif
         return result(-EOPNOTSUPP, errno);
     return query_path_operation(25, directory, path, mode);
 }
@@ -168,7 +174,9 @@ int chmod(const char *path, mode_t mode)
 {
     return fchmodat(AT_FDCWD, path, mode, 0);
 }
+#endif
 
+#if defined(AEFD_PACKAGE_IMPORT) || (defined(AEFD_RESCUE_PATHS) && defined(AEFD_RESCUE_SET))
 int renameat(int source, const char *from, int destination, const char *to)
 {
     int saved = errno;
@@ -206,10 +214,35 @@ int rename(const char *from, const char *to)
 {
     return renameat(AT_FDCWD, from, AT_FDCWD, to);
 }
+#if defined(AEFD_RESCUE_PATHS) && defined(AEFD_RESCUE_SET)
+int renameat2(int source, const char *from, int destination, const char *to,
+              unsigned flags)
+{
+    /* The held namespace move already refuses an occupied destination.
+     * GNU mv uses zero or RENAME_NOREPLACE (1). Never emulate exchange or
+     * whiteout, or fall through to musl's Linux syscall implementation. */
+    if (flags & ~1U)
+        return result(-EOPNOTSUPP, errno);
+    return renameat(source, from, destination, to);
+}
+#endif
 #endif
 
 int aefd_query_accessat(int directory, const char *path, int mode, int flags)
 {
+#if defined(AEFD_RESCUE_PATHS) && defined(AEFD_ZSH_HELPER_ENTRY)
+    /* GNU rm probes writability and sort probes readability. Rescue has
+     * one real and effective identity. The Owner still checks the path,
+     * per-command permission and requested access through operation 22. */
+    if (flags == AT_EACCESS) {
+        if (mode == W_OK)
+            flags = 0;
+#ifdef AEFD_RESCUE_TRANSFORM
+        if (mode == R_OK)
+            flags = 0;
+#endif
+    }
+#endif
     if (mode & ~7 || flags)
         return result(-EOPNOTSUPP, errno);
     return query_path_operation(22, directory, path, (unsigned)mode);

@@ -11,6 +11,31 @@ compile_error!("development cc requires the embedded development Make profile");
     any(not(fs_development), all(fs_development_make, not(fs_development_cc)))
 ))]
 compile_error!("development terminal requires base or compiler development");
+#[cfg(all(native_rescue_tr, any(not(native_rescue_tools), not(fs_development),
+    not(fs_package_import), fs_development_make, fs_development_disk, fs_development_cc)))]
+compile_error!("rescue tr requires the base diskless tools filesystem profile");
+#[cfg(all(native_rescue_set, any(not(native_rescue_tools), native_rescue_tr,
+    not(fs_development), not(fs_package_import), fs_development_make,
+    fs_development_disk, fs_development_cc)))]
+compile_error!("rescue set requires the exclusive base rescue tools filesystem profile");
+#[cfg(all(native_rescue_storage, any(not(native_rescue_set), not(native_rescue_tools), native_rescue_diskless)))]
+compile_error!("storage rescue requires the closed storage set filesystem profile");
+#[cfg(all(native_rescue_paths, not(native_rescue_storage)))]
+compile_error!("path rescue requires the storage rescue profile");
+#[cfg(all(native_rescue_names, not(native_rescue_paths)))]
+compile_error!("name rescue requires the path rescue profile");
+#[cfg(all(native_rescue_inspect, not(native_rescue_names)))]
+compile_error!("inspection rescue requires the named rescue profile");
+#[cfg(all(native_rescue_transform, not(native_rescue_inspect)))]
+compile_error!("transformation rescue requires the inspection rescue profile");
+#[cfg(all(native_rescue_dirs, not(native_rescue_transform)))]
+compile_error!("directory rescue requires transformation rescue");
+#[cfg(all(native_rescue_backup, not(native_rescue_dirs)))]
+compile_error!("backup rescue requires directory rescue");
+#[cfg(all(native_rescue_select,not(native_rescue_backup)))]
+compile_error!("selection rescue requires backup rescue");
+#[cfg(all(native_rescue_move, not(native_rescue_select)))]
+compile_error!("move rescue requires selection rescue");
 use core::mem::MaybeUninit;
 use filesystem_client::{Client, Handle, Kind, NamespaceMutation};
 pub use filesystem_client::{ConnectFailure, Error};
@@ -108,6 +133,152 @@ fn word(raw: &[u8], n: usize) -> u64 {
 fn put(raw: &mut [u8], n: usize, v: u64) {
     raw[n * 8..n * 8 + 8].copy_from_slice(&v.to_le_bytes());
 }
+fn request_length(raw: &[u8; 64]) -> Result<usize, Error> {
+    let op = word(raw, 1);
+    let n = word(raw, 5);
+    if cfg!(fs_package_import) && op == 26 {
+        if !(2..=510).contains(&n) {
+            return Err(Error::Invalid);
+        }
+        Ok((n as usize).div_ceil(64) * 64)
+    } else if matches!(op, 1 | 8 | 10 | 13 | 16 | 19..=22)
+        || cfg!(fs_package_import) && op == 25
+    {
+        if !(1..=255).contains(&n) {
+            return Err(Error::Invalid);
+        }
+        Ok((n as usize).div_ceil(64) * 64)
+    } else if op == 17 {
+        if n > 4096 {
+            return Err(Error::Invalid);
+        }
+        Ok((n as usize).div_ceil(64) * 64)
+    } else if matches!(op, 2..=7 | 9 | 14 | 18 | 23 | 24)
+        || op == 27 && cfg!(all(fs_development_make, not(fs_development_disk)))
+    {
+        Ok(0)
+    } else {
+        Err(Error::Invalid)
+    }
+}
+
+fn request_shape(op: u64, a: u64, b: u64, c: u64) -> Result<(), Error> {
+    let shape = match op {
+        1 => a <= 1 && (1..=255).contains(&b) && c == 0,
+        2 | 17 | 18 => a <= 15 && b <= 4096 && c == 0,
+        3 => a <= 15 && c <= 2,
+        4 => a <= 15 && b <= 15 && c <= 1,
+        5 | 14 | 23 | 24 => a <= 15 && b == 0 && c == 0,
+        6 => a <= 15 && b <= 1 && c == 0,
+        7 => a <= 15 && b <= 15 && c == 0,
+        8 => a <= 7 && (1..=255).contains(&b) && c == 0,
+        9 => a == 0 && b == 0 && c == 0,
+        #[cfg(all(fs_development_make, not(fs_development_disk)))]
+        27 => a == 0 && b == 0 && c == 0,
+        10 | 13 => a == 0 && (1..=255).contains(&b) && c == 0,
+        16 => a <= 16 && (1..=255).contains(&b) && c & !(255 | (0o777 << 16)) == 0,
+        19 => a <= 16 && (1..=255).contains(&b) && c & !0o777 == 0,
+        20 | 21 => a <= 16 && (1..=255).contains(&b) && c <= 1,
+        22 => a <= 16 && (1..=255).contains(&b) && c <= 7,
+        #[cfg(fs_package_import)]
+        25 => a <= 16 && (1..=255).contains(&b) && (matches!(c, 0o644 | 0o755) || cfg!(native_rescue_dirs) && c == 0o700),
+        #[cfg(fs_package_import)]
+        26 => {
+            let first = c & 255;
+            a <= 16
+                && c >> 8 <= 16
+                && (1..=255).contains(&first)
+                && b.checked_sub(first)
+                    .is_some_and(|second| (1..=255).contains(&second))
+        }
+        _ => false,
+    };
+    if !shape {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
+
+// Each live map has an independent sequence. No persistent Client or open files.
+#[cfg(fs_development)]
+pub fn rescue_request(raw: &[u8; 64], generation: u64, sequence: u64) -> Result<usize, Error> {
+    if raw[..8] != MAGIC[..] || generation == 0 || word(raw, 2) != generation || word(raw, 3) != sequence
+        || sequence == 0 || sequence == u64::MAX || word(raw, 7) != 0
+    {
+        return Err(Error::Protocol);
+    }
+    request_shape(word(raw, 1), word(raw, 4), word(raw, 5), word(raw, 6))?;
+    request_length(raw)
+}
+
+#[cfg(fs_development)]
+pub fn rescue_reply(raw: &[u8; 64], workspace: &mut [u8; 4096]) -> ([u8; 64], usize) {
+    let mut reply = [0; 64];
+    reply[..8].copy_from_slice(MAGIC);
+    reply[16..32].copy_from_slice(&raw[16..32]);
+    // The only diskless cwd is already root. Restoring it changes no state.
+    let restore_root = cfg!(native_rescue_set) && word(raw, 1) == 13
+        && word(raw, 5) == 1 && workspace[0] == b'/';
+    workspace.fill(0);
+    if word(raw, 1) == 9 {
+        workspace[0] = b'/';
+        put(&mut reply, 5, 2);
+        (reply, 2)
+    } else if restore_root {
+        (reply, 0)
+    } else {
+        put(&mut reply, 1, (-13i64) as u64);
+        (reply, 0)
+    }
+}
+
+#[cfg(all(test, native_rescue_set))]
+#[test]
+fn rescue_restores_only_the_existing_root() {
+    let mut raw = [0; 64];
+    raw[..8].copy_from_slice(MAGIC);
+    for (field, value) in [(1, 13), (2, 1), (3, 1)] {
+        put(&mut raw, field, value);
+    }
+    for (path, status) in [(&b"/"[..], 0), (b"//", -13), (b".", -13), (b"/home", -13)] {
+        put(&mut raw, 5, path.len() as u64);
+        assert_eq!(rescue_request(&raw, 1, 1), Ok(64));
+        let mut bytes = [0; 4096];
+        bytes[..path.len()].copy_from_slice(path);
+        let (reply, n) = rescue_reply(&raw, &mut bytes);
+        assert_eq!((n, word(&reply, 1) as i64), (0, status));
+        assert!(bytes.iter().all(|v| *v == 0));
+    }
+}
+
+#[cfg(all(test, fs_development))]
+#[test]
+fn rescue_has_only_root_and_no_persistent_namespace() {
+    let mut raw = [0; 64];
+    raw[..8].copy_from_slice(MAGIC);
+    put(&mut raw, 1, 9);
+    put(&mut raw, 2, 1);
+    put(&mut raw, 3, 1);
+    let mut bytes = [255; 4096];
+    assert_eq!(rescue_request(&raw, 1, 1), Ok(0));
+    let (reply, n) = rescue_reply(&raw, &mut bytes);
+    assert_eq!((n, word(&reply, 5)), (2, 2));
+    assert_eq!(&bytes[..2], b"/\0");
+    assert!(rescue_request(&raw, 1, 2).is_err());
+    put(&mut raw, 1, 16);
+    put(&mut raw, 5, 5);
+    assert_eq!(rescue_request(&raw, 1, 1), Ok(64));
+    bytes[..5].copy_from_slice(b"/home");
+    let (reply, n) = rescue_reply(&raw, &mut bytes);
+    assert_eq!((n, word(&reply, 1) as i64), (0, -13));
+    assert!(bytes.iter().all(|v| *v == 0));
+    for (field, value) in [(0, 0), (1, 99), (2, 2), (4, 17), (5, 256), (7, 1)] {
+        let mut invalid = raw;
+        put(&mut invalid, field, value);
+        assert!(rescue_request(&invalid, 1, 1).is_err());
+    }
+}
+
 fn error(e: Error) -> i64 {
     match e {
         Error::Remote(n) | Error::Transport(n) => n,
@@ -203,6 +374,273 @@ impl<'a> Arguments<'a> {
         Ok(result)
     }
 }
+#[cfg(native_rescue_names)]
+fn rescue_leaf(path: &[u8]) -> Option<&[u8]> {
+    let leaf = path.strip_prefix(b"/home/")?;
+    if !(1..=16).contains(&leaf.len()) || !(leaf[0].is_ascii_alphanumeric() || leaf[0] == b'_')
+        || !leaf.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        || leaf.windows(2).any(|pair| pair == b"..") { return None; }
+    Some(leaf)
+}
+
+#[cfg(native_rescue_backup)]
+fn rescue_backup_name(name: &[u8]) -> bool {
+    if name.len() > 16 { return false; }
+    let component = |leaf: &[u8]| !leaf.is_empty() && (leaf[0].is_ascii_alphanumeric() || leaf[0] == b'_')
+        && leaf.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'_'|b'.'|b'-'))
+        && !leaf.windows(2).any(|pair|pair==b"..");
+    match name.iter().position(|b|*b==b'/') {
+        Some(at) => component(&name[..at]) && component(&name[at+1..]),
+        None => component(name),
+    }
+}
+#[cfg(native_rescue_backup)]
+fn rescue_backup_leaf(path: &[u8]) -> Option<&[u8]> {
+    let name=path.strip_prefix(b"/home/")?;
+    rescue_backup_name(name).then_some(name)
+}
+#[cfg(native_rescue_backup)]
+fn nested_backup_path(path: &[u8]) -> bool {
+    match path.strip_prefix(b"/home/") {
+        Some(name) => name.contains(&b'/'),
+        None => !path.starts_with(b"/") && path.contains(&b'/'),
+    }
+}
+
+#[cfg(native_rescue_inspect)]
+fn inspect_operands(a: &Arguments<'_>) -> Option<(usize, usize)> {
+    match &a.args[..a.argc] {
+        #[cfg(native_rescue_select)]
+        [b"ls",b"-1",_] => Some((2,1)),
+        #[cfg(native_rescue_dirs)]
+        [b"mkdir", dir] | [b"rmdir", dir] if *dir != b"/missing" => Some((1, 1)),
+        #[cfg(native_rescue_dirs)]
+        [b"ls", b"-d", _] => Some((2, 1)),
+        #[cfg(native_rescue_dirs)]
+        [b"find", _, b"-maxdepth", b"0", b"-type", b"d", b"-perm", b"0700" | b"0755"] => Some((1, 1)),
+        #[cfg(native_rescue_dirs)]
+        [b"chmod", b"700" | b"755", _] => Some((2, 1)),
+        #[cfg(native_rescue_transform)]
+        [b"head", b"-n", b"2", _] => Some((3, 1)),
+        #[cfg(native_rescue_transform)]
+        [b"wc", b"-l", _] => Some((2, 1)),
+        #[cfg(native_rescue_transform)]
+        [b"sort", b"--parallel=1", b"-S", b"64K", _] => Some((4, 1)),
+        #[cfg(native_rescue_transform)]
+        [b"awk", b"{print $1}", _] => Some((2, 1)),
+        [b"grep", b"-F", b"Aether", _] => Some((3, 1)),
+        [b"sed", b"s/old/new/g", _] => Some((2, 1)),
+        [b"tail", b"-n", b"2", _] => Some((3, 1)),
+        [b"sha256sum", _] => Some((1, 1)),
+        // This exact older negative invocation keeps its original no-path grant.
+        [b"cmp", first, second] if *first != b"/missing" || *second != b"/absent" => Some((1, 2)),
+        _ => None,
+    }
+}
+
+#[cfg(native_rescue_names)]
+#[derive(Clone, Copy)]
+struct RescueNames { lengths: [u8; 2], leaves: [[u8; 16]; 2] }
+#[cfg(native_rescue_names)]
+impl RescueNames {
+    const EMPTY: Self = Self { lengths: [0; 2], leaves: [[0; 16]; 2] };
+    fn parse(a: &Arguments<'_>) -> Result<Self, Error> {
+        let fixed = match a.args[0] {
+            #[cfg(native_rescue_dirs)]
+            b"ls" if a.argc == 3 && (a.args[1] == b"-d" || cfg!(native_rescue_select) && a.args[1] == b"-1") => Some((2, 1)),
+            b"cat" | b"ls" | b"rm" => Some((1, 1)),
+            b"cp" | b"mv" => Some((1, 2)), _ => None,
+        };
+        #[cfg(native_rescue_inspect)]
+        let selected = fixed.or_else(|| inspect_operands(a));
+        #[cfg(not(native_rescue_inspect))]
+        let selected = fixed;
+        let Some((first, count)) = selected else { return Ok(Self::EMPTY); };
+        if (fixed.is_some() && a.argc != first + count) || (count == 2 && a.args[first] == a.args[first + 1]) { return Err(Error::Remote(-13)); }
+        let mut names = Self::EMPTY;
+        #[cfg(native_rescue_backup)]
+        let mut nested=0;
+        for i in 0..count {
+            #[cfg(native_rescue_backup)]
+            let leaf = if matches!(a.args[0],b"cp"|b"cat"|b"cmp"|b"rm"|b"sha256sum") || cfg!(native_rescue_move) && a.args[0] == b"mv" {
+                rescue_backup_leaf(a.args[i+first])
+            } else { rescue_leaf(a.args[i+first]) }.ok_or(Error::Remote(-13))?;
+            #[cfg(not(native_rescue_backup))]
+            let leaf = rescue_leaf(a.args[i + first]).ok_or(Error::Remote(-13))?;
+            #[cfg(native_rescue_backup)]
+            { nested += usize::from(leaf.contains(&b'/')); }
+            names.lengths[i] = leaf.len() as u8;
+            names.leaves[i][..leaf.len()].copy_from_slice(leaf);
+        }
+        #[cfg(native_rescue_backup)]
+        if count == 2 && (nested > 1 && !(cfg!(native_rescue_move) && a.args[0] == b"mv")
+            || a.args[0] == b"mv" && nested == 1) { return Err(Error::Remote(-13)); }
+        Ok(names)
+    }
+    fn path<'a>(&self, index: usize, out: &'a mut [u8; 22]) -> &'a [u8] {
+        let n = self.lengths[index] as usize;
+        out[..6].copy_from_slice(b"/home/"); out[6..6+n].copy_from_slice(&self.leaves[index][..n]);
+        &out[..6+n]
+    }
+}
+
+// The kernel binds this descriptor to the same immutable tr bytes. There are
+// no ordinary development package images or installed records in this module.
+#[cfg(native_rescue_tr)]
+pub fn rescue_tr_payload(raw: &[u8], phase: u8) -> Result<Payload<'_>, Error> {
+    if phase != 8 || raw.len() < 64 || &raw[..8] != b"AERTR001"
+        || raw[12..64].iter().any(|b| *b != 0) {
+        return Err(Error::Invalid);
+    }
+    let length = u32::from_le_bytes(raw[8..12].try_into().unwrap()) as usize;
+    if !(64..=176 * 1024).contains(&length) || raw.len() != 64 + length {
+        return Err(Error::Invalid);
+    }
+    Ok(Payload { image: &[], installed: &[], wc_image: &[], wc_installed: &[],
+        tools_image: &raw[64..], tools_installed: &[] })
+}
+
+// Only the fixed reference is mapped into the Owner. Its complete digest is
+// verified at entry; the contained digest binds the kernel-held closed archive.
+#[cfg(native_rescue_set)]
+pub fn rescue_set_payload(raw: &[u8], phase: u8) -> Result<Payload<'_>, Error> {
+    if phase != 8 || raw.len() != 1024 || &raw[..8] != b"AERSET01"
+        || raw[40..].iter().any(|b| *b != 0) {
+        return Err(Error::Invalid);
+    }
+    Ok(Payload { image: &[], installed: &[], wc_image: &[], wc_installed: &[],
+        tools_image: &[], tools_installed: &[] })
+}
+
+// An empty Rust slice has no mapped backing or alias to an absent cache grant.
+#[cfg(native_rescue_set)]
+pub fn rescue_set_caches() -> Caches<'static> {
+    Caches(&mut [])
+}
+
+#[cfg(fs_development)]
+pub fn rescue_exec(path: &[u8], raw: &[u8; ARG_BYTES], length: usize) -> Result<Exec, Error> {
+    let a = Arguments::parse(raw)?;
+    #[cfg(native_rescue_set)]
+    {
+        #[cfg(native_rescue_inspect)]
+        if inspect_operands(&a).is_some() {
+            RescueNames::parse(&a)?;
+            if length != 0 || a.envc != 0 || path.strip_prefix(b"/bin/") != Some(a.args[0]) {
+                return Err(Error::Remote(-13));
+            }
+            return Ok(Exec::Tool { address: 0x9c0000, length: 1 });
+        }
+        #[cfg(native_rescue_names)]
+        if matches!(a.args[0], b"cat" | b"ls" | b"cp" | b"mv" | b"rm") {
+            RescueNames::parse(&a)?;
+            if length != 0 || a.envc != 0 || path.strip_prefix(b"/bin/") != Some(a.args[0]) {
+                return Err(Error::Remote(-13));
+            }
+            return Ok(Exec::Tool { address: 0x9c0000, length: 1 });
+        }
+        let expected: &[&[u8]] = match a.args[0] {
+            b"awk" => &[b"awk", b"{print $1}"],
+            b"chmod" => &[b"chmod", b"600", b"/missing"],
+            b"cmp" => &[b"cmp", b"/missing", b"/absent"],
+            #[cfg(native_rescue_paths)]
+            b"cp" => &[b"cp", b"/home/backup", b"/home/active"],
+            #[cfg(not(native_rescue_paths))]
+            b"cp" => &[b"cp", b"/missing", b"/absent"],
+            b"find" => &[b"find", b"/missing", b"-print"],
+            b"grep" => &[b"grep", b"-F", b"Aether"],
+            #[cfg(native_rescue_paths)]
+            b"ls" => &[b"ls", b"/home/active"],
+            #[cfg(not(native_rescue_paths))]
+            b"ls" => &[b"ls", b"/missing"],
+            #[cfg(native_rescue_paths)]
+            b"mv" => &[b"mv", b"/home/active", b"/home/moved"],
+            #[cfg(not(native_rescue_paths))]
+            b"mv" => &[b"mv", b"/missing", b"/absent"],
+            #[cfg(native_rescue_paths)]
+            b"rm" => &[b"rm", b"/home/moved"],
+            #[cfg(not(native_rescue_paths))]
+            b"rm" => &[b"rm", b"/missing"],
+            b"sed" => &[b"sed", b"s/old/new/g"],
+            b"sha256sum" => &[b"sha256sum"],
+            b"sort" => &[b"sort", b"--parallel=1", b"-S", b"64K"],
+            b"stty" => &[b"stty", b"-a"],
+            b"tail" => &[b"tail", b"-n", b"2"],
+            b"tr" => &[b"tr", b"-d", b"[:space:]"],
+            b"true" => &[b"true"],
+            b"false" => &[b"false"],
+            b"printf" => &[b"printf", b"TOOL:%s:%d\\n", b"ok", b"7"],
+            b"echo" => &[b"echo", b"TOOLS", b"ok"],
+            b"[" => &[b"[", b"yes", b"=", b"yes", b"]"],
+            b"pwd" => &[b"pwd"],
+            b"basename" => &[b"basename", b"/a/b"],
+            b"dirname" => &[b"dirname", b"/a/b"],
+            b"test" => &[b"test", b"-e", b"/missing"],
+            #[cfg(native_rescue_paths)]
+            b"cat" => &[b"cat", b"/home/active"],
+            #[cfg(not(native_rescue_paths))]
+            b"cat" => &[b"cat", b"/missing"],
+            b"head" => &[b"head", b"/missing"],
+            b"wc" => &[b"wc", b"/missing"],
+            b"mkdir" => &[b"mkdir", b"/missing"],
+            b"rmdir" => &[b"rmdir", b"/missing"],
+            b"ln" => &[b"ln", b"/missing", b"/new"],
+            b"mktemp" => &[b"mktemp", b"-q", b"/tmp/rXXXXXX"],
+            _ => return Err(Error::Remote(-13)),
+        };
+        if length != 0 || a.envc != 0 || a.args[..a.argc] != *expected
+            || path.strip_prefix(b"/bin/") != Some(a.args[0]) {
+            return Err(Error::Remote(-13));
+        }
+        // This is a selector sentinel. The kernel selects immutable bytes and
+        // never reads a user cache pointer in the dedicated rescue-set profile.
+        return Ok(Exec::Tool { address: 0x9c0000, length: 1 });
+    }
+    #[cfg(native_rescue_tr)]
+    {
+        if path != b"/bin/tr" || a.argc != 3 || a.envc != 0
+            || a.args[..3] != [b"tr".as_slice(), b"-d", b"[:space:]"]
+            || !(64..=176 * 1024).contains(&length) {
+            return Err(Error::Remote(-13));
+        }
+        return Ok(Exec::Tool { address: 0x9c0000, length });
+    }
+    #[cfg(not(any(native_rescue_tr, native_rescue_set)))]
+    {
+        let name = a.args[0];
+        if a.envc != 0 || path.strip_prefix(b"/bin/") != Some(name)
+            || !matches!(name, b"[" | b"basename" | b"cat" | b"dirname" | b"echo" | b"false"
+                | b"head" | b"ln" | b"mkdir" | b"mktemp" | b"printf" | b"pwd" | b"rmdir"
+                | b"test" | b"true" | b"wc")
+            || !(64..=176 * 1024).contains(&length)
+        {
+            return Err(Error::Remote(-13));
+        }
+        Ok(Exec::Tool { address: 0x9c0000, length })
+    }
+}
+
+#[cfg(all(test, fs_development, not(any(native_rescue_tr, native_rescue_set))))]
+#[test]
+fn rescue_exec_requires_canonical_name_path_and_empty_environment() {
+    let mut raw = [0; ARG_BYTES];
+    raw[..7].copy_from_slice(&[1, 0, 0, 0, 5, 0, 1]);
+    raw[128..132].copy_from_slice(b"true");
+    assert_eq!(rescue_exec(b"/bin/true", &raw, 64),
+               Ok(Exec::Tool { address: 0x9c0000, length: 64 }));
+    for path in [b"/bin/echo".as_slice(), b"/pkg/true", b"/bin/../true", b"true"] {
+        assert!(rescue_exec(path, &raw, 64).is_err());
+    }
+    raw[128..132].copy_from_slice(b"evil");
+    assert!(rescue_exec(b"/bin/evil", &raw, 64).is_err());
+    raw[128..132].copy_from_slice(b"true");
+    raw[2] = 1;
+    raw[4] = 9;
+    raw[56] = 5;
+    raw[133..136].copy_from_slice(b"A=B");
+    assert!(rescue_exec(b"/bin/true", &raw, 64).is_err());
+}
+
 #[cfg(fs_development)]
 fn development_command(path: &[u8], a: &Arguments<'_>) -> Result<source::Package, Error> {
     if a.envc != 6
@@ -503,6 +941,71 @@ impl CompilerGrant {
                 })
     }
 }
+#[cfg(native_rescue_paths)]
+fn rescue_operand_request(grant: u8, op: u64, a: u64, c: u64, body: &[u8], first: &[u8], second: &[u8], exclusive: bool) -> bool {
+    let named = match grant {
+        1 | 2 | 5 => body == first, 3 | 4 => body == first || body == second,
+        #[cfg(native_rescue_inspect)]
+        6..=9 => body == first,
+        #[cfg(native_rescue_inspect)]
+        10 => body == first || body == second,
+        #[cfg(native_rescue_transform)]
+        11..=14 => body == first,
+        #[cfg(native_rescue_dirs)]
+        15..=20 => body == first,
+        #[cfg(native_rescue_select)]
+        21 => body == first,
+        _ => return false,
+    };
+    match op {
+        #[cfg(native_rescue_dirs)]
+        9 => grant == 18,
+        #[cfg(native_rescue_dirs)]
+        13 => grant == 18 && matches!(body,b"/" | b"/home"),
+        #[cfg(native_rescue_select)]
+        18 => grant==21,
+        8 | 10 => named,
+        21 | 22 => a == 16 && named,
+        1 | 16 => {
+            if op == 16 && a != 16 { return false; }
+            let flags = if op == 1 { 1 | a << 6 } else { c & 255 };
+            let mode = if op == 1 { 0 } else { c >> 16 };
+            let readable = matches!(grant, 1 | 3) && body == first
+                || cfg!(native_rescue_inspect) && (matches!(grant, 6..=10) && body == first || grant == 10 && body == second)
+                || cfg!(native_rescue_transform) && matches!(grant, 11..=14) && body == first;
+            if readable && flags & !64 == 1 && mode == 0 { return true; }
+            #[cfg(native_rescue_select)]
+            if grant==21 && body==first && flags & !64 == 129 && mode==0 { return true; }
+            grant == 3 && body == second && flags & 3 == 2
+                && flags & !(2 | 4 | 8 | 16 | 64) == 0
+                && (flags & 8 == 0 || flags & 4 != 0)
+                && (!exclusive || flags & !64 == 14)
+                && mode & !0o777 == 0 && (flags & 4 != 0 || mode == 0)
+        }
+        #[cfg(native_rescue_dirs)]
+        19 => grant == 15 && a == 16 && c == 0o700 && body == first,
+        #[cfg(native_rescue_dirs)]
+        25 => a == 16 && body == first && ((grant == 19 && c == 0o700) || (grant == 20 && c == 0o755)),
+        20 => a == 16 && body == first && (grant == 5 && c == 0 || cfg!(native_rescue_dirs) && grant == 16 && c == 1),
+        26 => grant == 4 && a == 16 && c == (16 << 8 | first.len() as u64)
+            && body.len() == first.len() + second.len() && body.starts_with(first) && &body[first.len()..] == second,
+        _ => false,
+    }
+}
+#[cfg(all(native_rescue_paths, any(not(native_rescue_names), test)))]
+fn rescue_path_request(grant: u8, op: u64, a: u64, c: u64, body: &[u8]) -> bool {
+    let (first, second): (&[u8], &[u8]) = match grant {
+        3 => (b"/home/backup", b"/home/active"), 4 => (b"/home/active", b"/home/moved"),
+        5 => (b"/home/moved", b""), _ => (b"/home/active", b""),
+    };
+    rescue_operand_request(grant, op, a, c, body, first, second, false)
+}
+#[cfg(native_rescue_names)]
+fn rescue_name_request(names: &RescueNames, grant: u8, op: u64, a: u64, c: u64, body: &[u8]) -> bool {
+    let mut first = [0; 22]; let mut second = [0; 22];
+    rescue_operand_request(grant, op, a, c, body, names.path(0, &mut first), names.path(1, &mut second), true)
+}
+
 pub struct Files<T: Channel> {
     descriptions: Descriptions<Source<T>, VIEWS>,
     views: [Option<Binding>; VIEWS],
@@ -513,6 +1016,11 @@ pub struct Files<T: Channel> {
     sequence: [u64; VIEWS],
     pending: [bool; VIEWS],
     ticket: Option<(Binding, Exec)>,
+    #[cfg(native_rescue_paths)]
+    path_grants: [u8; VIEWS],
+    // Only authenticated slot 2 may bind operands. Views carry its complete map identity.
+    #[cfg(native_rescue_names)]
+    name_grant: RescueNames,
     // At most one foreground Make and one uncommitted copy. Bind both
     // to complete process and map generations, never a reusable slot.
     #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -550,6 +1058,10 @@ impl<T: Channel> Files<T> {
             core::ptr::addr_of_mut!((*pointer).sequence).write([1; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).pending).write([false; VIEWS]);
             core::ptr::addr_of_mut!((*pointer).ticket).write(None);
+            #[cfg(native_rescue_paths)]
+            core::ptr::addr_of_mut!((*pointer).path_grants).write([0; VIEWS]);
+            #[cfg(native_rescue_names)]
+            core::ptr::addr_of_mut!((*pointer).name_grant).write(RescueNames::EMPTY);
             #[cfg(fs_development_cc)]
             core::ptr::addr_of_mut!((*pointer).compiler).write(None);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
@@ -704,6 +1216,10 @@ impl<T: Channel> Files<T> {
         }
         self.sequence[c] = 1;
         self.pending[c] = false;
+        #[cfg(native_rescue_paths)]
+        { self.path_grants[c] = 0; }
+        #[cfg(native_rescue_names)]
+        if c == 1 { self.name_grant = RescueNames::EMPTY; }
         Ok(())
     }
     pub fn file_view(&self, b: Binding) -> Result<(u16, u16), Error> {
@@ -729,6 +1245,10 @@ impl<T: Channel> Files<T> {
         self.shell[i] = false;
         #[cfg(fs_development_desktop)]
         { self.graphical[i] = false; }
+        #[cfg(native_rescue_paths)]
+        { self.path_grants[i] = 0; }
+        #[cfg(native_rescue_names)]
+        if i == 1 { self.name_grant = RescueNames::EMPTY; }
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         {
             if self.maker == Some(b) {
@@ -769,32 +1289,7 @@ impl<T: Channel> Files<T> {
     }
     pub fn body_length(&self, b: Binding, raw: &[u8; 64]) -> Result<usize, Error> {
         self.authenticate(b, raw)?;
-        let op = word(raw, 1);
-        let n = word(raw, 5);
-        if cfg!(fs_package_import) && op == 26 {
-            if !(2..=510).contains(&n) {
-                return Err(Error::Invalid);
-            }
-            Ok((n as usize).div_ceil(64) * 64)
-        } else if matches!(op, 1 | 8 | 10 | 13 | 16 | 19..=22)
-            || cfg!(fs_package_import) && op == 25
-        {
-            if !(1..=255).contains(&n) {
-                return Err(Error::Invalid);
-            }
-            Ok((n as usize).div_ceil(64) * 64)
-        } else if op == 17 {
-            if n > 4096 {
-                return Err(Error::Invalid);
-            }
-            Ok((n as usize).div_ceil(64) * 64)
-        } else if matches!(op, 2..=7 | 9 | 14 | 18 | 23 | 24)
-            || op == 27 && cfg!(all(fs_development_make, not(fs_development_disk)))
-        {
-            Ok(0)
-        } else {
-            Err(Error::Invalid)
-        }
+        request_length(raw)
     }
     #[cfg(all(fs_package_import, not(fs_development)))]
     pub fn fork_allowed(&mut self, binding: Binding) -> Result<(), Error> {
@@ -1334,6 +1829,61 @@ impl<T: Channel> Files<T> {
         !self.graphical.contains(&true)
     }
 
+    // The supervisor has validated every stream selector against this live view.
+    // Only the direct copied shell can obtain one immutable-image exec ticket.
+    #[cfg(native_rescue_storage)]
+    pub fn validate_rescue_exec(&mut self, b: Binding, path: &[u8], raw: &[u8; ARG_BYTES], stdin: Option<u8>) -> Result<Exec, Error> {
+        let i = self.view(b)?;
+        if b.slot != 2 || !self.shell[i] || self.pending[i] || self.ticket.is_some() {
+            return Err(Error::Remote(-13));
+        }
+        let exec = rescue_exec(path, raw, 0)?;
+        if let Some(selector) = stdin {
+            let (_, input, _) = self.handle(i, u64::from(selector)).map_err(Error::Remote)?;
+            let (_, cloexec) = self.file_view(b)?;
+            if selector >= 16 || !Source::<T>::ordinary_home_input(input) || cloexec & (1 << selector) != 0 {
+                return Err(Error::Remote(-13));
+            }
+        }
+        #[cfg(native_rescue_paths)]
+        { self.path_grants[i] = match path {
+            b"/bin/cat" => 1, b"/bin/ls" => 2, b"/bin/cp" => 3,
+            b"/bin/mv" => 4, b"/bin/rm" => 5, _ => 0,
+        }; }
+        #[cfg(native_rescue_names)]
+        { self.name_grant = RescueNames::parse(&Arguments::parse(raw)?)?; }
+        #[cfg(native_rescue_inspect)]
+        if self.name_grant.lengths[0] != 0 {
+            self.path_grants[i] = match path {
+                b"/bin/grep" => 6, b"/bin/sed" => 7, b"/bin/tail" => 8,
+                b"/bin/sha256sum" => 9, b"/bin/cmp" => 10,
+                #[cfg(native_rescue_transform)]
+                b"/bin/head" => 11,
+                #[cfg(native_rescue_transform)]
+                b"/bin/wc" => 12,
+                #[cfg(native_rescue_transform)]
+                b"/bin/sort" => 13,
+                #[cfg(native_rescue_transform)]
+                b"/bin/awk" => 14,
+                _ => self.path_grants[i],
+            };
+        }
+        #[cfg(native_rescue_dirs)]
+        if self.name_grant.lengths[0] != 0 {
+            let parsed = Arguments::parse(raw)?;
+            self.path_grants[i] = match &parsed.args[..parsed.argc] {
+                [b"mkdir", _] => 15, [b"rmdir", _] => 16, [b"ls", b"-d", _] => 17,
+                #[cfg(native_rescue_select)]
+                [b"ls",b"-1",_] => 21,
+                [b"find", _, b"-maxdepth", b"0", b"-type", b"d", b"-perm", _] => 18,
+                [b"chmod", b"700", _] => 19, [b"chmod", b"755", _] => 20,
+                _ => self.path_grants[i],
+            };
+        }
+        self.ticket = Some((b, exec));
+        Ok(exec)
+    }
+
     // Stream flags are supplied by the supervisor after authenticating the
     // process and validating its inherited terminal or pipe binding. A missing
     // file selector alone never supplies either proof.
@@ -1608,6 +2158,10 @@ impl<T: Channel> Files<T> {
             return Err(Error::Invalid);
         }
         self.ticket = None;
+        #[cfg(native_rescue_paths)]
+        { self.path_grants[b.index()?] = 0; }
+        #[cfg(native_rescue_names)]
+        if b.slot == 2 { self.name_grant = RescueNames::EMPTY; }
         #[cfg(fs_development_cc)]
         if self
             .compiler
@@ -1655,6 +2209,10 @@ impl<T: Channel> Files<T> {
         };
         self.views[i] = Some(next);
         self.shell[i] = exec == Exec::Shell;
+        #[cfg(native_rescue_paths)]
+        if self.shell[i] { self.path_grants[i] = 0; }
+        #[cfg(native_rescue_names)]
+        if i == 1 && self.shell[i] { self.name_grant = RescueNames::EMPTY; }
         #[cfg(fs_development_cc)]
         if let Some(grant) = self.compiler.as_mut().filter(|grant| grant.binding == b) {
             grant.binding = next;
@@ -1721,47 +2279,33 @@ impl<T: Channel> Files<T> {
     ) -> Result<([u8; 64], usize), Error> {
         let i = self.authenticate(binding, raw)?;
         let (op, a, b, c) = (word(raw, 1), word(raw, 4), word(raw, 5), word(raw, 6));
-        let shape = match op {
-            1 => a <= 1 && (1..=255).contains(&b) && c == 0,
-            2 | 17 | 18 => a <= 15 && b <= 4096 && c == 0,
-            3 => a <= 15 && c <= 2,
-            4 => a <= 15 && b <= 15 && c <= 1,
-            5 | 14 | 23 | 24 => a <= 15 && b == 0 && c == 0,
-            6 => a <= 15 && b <= 1 && c == 0,
-            7 => a <= 15 && b <= 15 && c == 0,
-            8 => a <= 7 && (1..=255).contains(&b) && c == 0,
-            9 => a == 0 && b == 0 && c == 0,
-            #[cfg(all(fs_development_make, not(fs_development_disk)))]
-            27 => a == 0 && b == 0 && c == 0,
-            10 | 13 => a == 0 && (1..=255).contains(&b) && c == 0,
-            16 => a <= 16 && (1..=255).contains(&b) && c & !(255 | (0o777 << 16)) == 0,
-            19 => a <= 16 && (1..=255).contains(&b) && c & !0o777 == 0,
-            20 | 21 => a <= 16 && (1..=255).contains(&b) && c <= 1,
-            22 => a <= 16 && (1..=255).contains(&b) && c <= 7,
-            #[cfg(fs_package_import)]
-            25 => a <= 16 && (1..=255).contains(&b) && matches!(c, 0o644 | 0o755),
-            #[cfg(fs_package_import)]
-            26 => {
-                let first = c & 255;
-                a <= 16
-                    && c >> 8 <= 16
-                    && (1..=255).contains(&first)
-                    && b.checked_sub(first)
-                        .is_some_and(|second| (1..=255).contains(&second))
-            }
-            _ => false,
-        };
-        if !shape {
-            return Err(Error::Invalid);
-        }
+        request_shape(op, a, b, c)?;
         let mut body = 0;
         #[cfg(all(fs_package_import, not(fs_development)))]
         let mut enumeration = [0; 2];
         let result = (|| -> Result<u64, i64> {
+            #[cfg(native_rescue_backup)]
+            {
+                let nested=if op==26 {
+                    let split=(c&255) as usize;
+                    nested_backup_path(&workspace[..split]) || nested_backup_path(&workspace[split..b as usize])
+                } else { matches!(op,1|8|10|13|16|19|20|21|22|25) && nested_backup_path(&workspace[..b as usize]) };
+                if nested && (i!=1 || self.shell[i] || !(matches!(self.path_grants[i],1|3|5|9|10) || cfg!(native_rescue_move) && self.path_grants[i] == 4)) { return Err(-13); }
+            }
+            #[cfg(native_rescue_select)]
+            {
+                if op==16 && c&128!=0 && (i!=1 || self.shell[i] || self.path_grants[i]!=21) { return Err(-13); }
+                if matches!(op,4|7) && (self.handle(i,a).is_ok_and(|(_,h,_)|self.descriptions.source.is_directory(h.node))
+                    || op==7 && self.handle(i,b).is_ok_and(|(_,h,_)|self.descriptions.source.is_directory(h.node))) { return Err(-13); }
+            }
             // Ordinary tools get inherited descriptors. Make observes build
             // metadata; compiler and runner grants read explicit input names.
             #[cfg(fs_development)]
             let allowed = self.shell[i] || matches!(op, 2..=7 | 14 | 17 | 24);
+            #[cfg(all(native_rescue_paths, not(native_rescue_names)))]
+            let allowed = allowed || rescue_path_request(self.path_grants[i], op, a, c, &workspace[..b as usize]);
+            #[cfg(native_rescue_names)]
+            let allowed = allowed || i == 1 && rescue_name_request(&self.name_grant, self.path_grants[i], op, a, c, &workspace[..b as usize]);
             #[cfg(all(fs_development_make, not(fs_development_disk)))]
             let allowed = allowed
                 || self.maker == Some(binding) && make_observation(op, c, &workspace[..b as usize]);
@@ -1771,6 +2315,8 @@ impl<T: Channel> Files<T> {
                     grant.permits(binding, self.cwd[i], op, a, c, &workspace[..b as usize])
                 });
             #[cfg(fs_development)]
+            #[cfg(native_rescue_dirs)]
+            if (matches!(op, 19 | 25) || op == 20 && c == 1) && (i != 1 || self.shell[i]) { return Err(-13); }
             if !allowed
                 || (i != 0
                     && matches!(op, 1 | 16)
@@ -1906,6 +2452,10 @@ impl<T: Channel> Files<T> {
                         .descriptions
                         .source
                         .resolve(dir, &workspace[..b as usize])?;
+                    #[cfg(native_rescue_dirs)]
+                    if i == 1 && matches!(self.path_grants[i], 15..=21) && !self.descriptions.source.is_directory(node) { return Err(-20); }
+                    #[cfg(native_rescue_select)]
+                    if i==1 && self.path_grants[i]==21 && word(&self.descriptions.source.metadata(node),1)!=0o40700 { return Err(-13); }
                     #[cfg(all(fs_package_import, not(fs_development)))]
                     self.scope_read(i, node)?;
                     if op == 8 || op == 22 {
@@ -1939,6 +2489,16 @@ impl<T: Channel> Files<T> {
                     Ok(0)
                 }
                 13 | 23 => {
+                    #[cfg(native_rescue_dirs)]
+                    if op == 13 && i == 1 && self.path_grants[i] == 18 {
+                        // GNU find restores its initial cwd. Confirm the exact
+                        // current selector's canonical path; do not change it
+                        // or acquire any directory/lookup authority.
+                        let mut current = [0; 16];
+                        let n = self.descriptions.source.path(self.cwd[i], &mut current)?;
+                        if n == 0 || current[n-1] != 0 || workspace[..b as usize] != current[..n-1] { return Err(-13); }
+                        return Ok(0);
+                    }
                     let node = if op == 13 {
                         self.descriptions
                             .source
@@ -2015,6 +2575,13 @@ impl<T: Channel> Files<T> {
                             .source
                             .snapshot_directory(handle.node, workspace)?;
                     }
+                    #[cfg(native_rescue_select)]
+                    let selected = i==1 && self.path_grants[i]==21;
+                    #[cfg(native_rescue_select)]
+                    let (n,next)=if selected {
+                        self.descriptions.source.getdents_held(handle.node,handle.physical.ok_or(-9i64)?,offset,&mut workspace[..b as usize])?
+                    } else { self.descriptions.source.getdents(handle.node,offset,&mut workspace[..b as usize])? };
+                    #[cfg(not(native_rescue_select))]
                     let (n, next) = self.descriptions.source.getdents(
                         handle.node,
                         offset,
@@ -2047,15 +2614,21 @@ impl<T: Channel> Files<T> {
                         .mkdir(dir, &workspace[..b as usize], c)?;
                     Ok(0)
                 }
-                #[cfg(fs_development_cc)]
+                #[cfg(any(fs_development_cc, native_rescue_dirs))]
                 19 => {
                     let dir = self.directory(i, a)?;
                     self.descriptions.source.mkdir(dir, &workspace[..b as usize])?;
                     Ok(0)
                 }
-                #[cfg(all(fs_development, not(fs_development_cc)))]
+                #[cfg(all(fs_development, not(fs_development_cc), not(native_rescue_dirs)))]
                 19 => Err(-13),
-                #[cfg(fs_development)]
+                #[cfg(native_rescue_dirs)]
+                25 => {
+                    let dir = self.directory(i, a)?;
+                    self.descriptions.source.chmod_directory(dir, &workspace[..b as usize], c)?;
+                    Ok(0)
+                }
+                #[cfg(all(fs_development, not(native_rescue_dirs)))]
                 25 => Err(-13),
                 #[cfg(all(fs_package_import, not(fs_development)))]
                 25 => {
@@ -2716,3 +3289,770 @@ mod development_command_tests {
 #[cfg(all(test, fs_development_desktop))]
 #[path = "graphical-files-tests.rs"]
 mod graphical_files_tests;
+#[cfg(all(test, native_rescue_tr))]
+mod rescue_tr_tests {
+    extern crate std;
+    use super::*;
+    use std::vec;
+
+    #[test]
+    fn rescue_tr_payload_has_only_one_exact_immutable_image() {
+        let mut raw = vec![0u8; 128];
+        raw[..8].copy_from_slice(b"AERTR001");
+        raw[8..12].copy_from_slice(&64u32.to_le_bytes());
+        raw[64..].fill(0x5a);
+        let payload = rescue_tr_payload(&raw, 8).unwrap();
+        assert_eq!(payload.tools_image, &raw[64..]);
+        assert_eq!(payload.cache_len(), 64);
+        assert!(payload.image.is_empty() && payload.installed.is_empty()
+            && payload.wc_image.is_empty() && payload.wc_installed.is_empty()
+            && payload.tools_installed.is_empty());
+        for phase in [0, 1, 7, 9, 255] { assert!(rescue_tr_payload(&raw, phase).is_err()); }
+        for at in (0..8).chain(12..64) {
+            let mut bad = raw.clone(); bad[at] ^= 1;
+            assert!(rescue_tr_payload(&bad, 8).is_err(), "header offset {at}");
+        }
+        for n in [0u32, 63, 65, 176 * 1024 + 1, u32::MAX] {
+            let mut bad = raw.clone(); bad[8..12].copy_from_slice(&n.to_le_bytes());
+            assert!(rescue_tr_payload(&bad, 8).is_err());
+        }
+        for n in [0usize, 7, 11, 63, 64, 127] { assert!(rescue_tr_payload(&raw[..n], 8).is_err()); }
+        raw.push(0); assert!(rescue_tr_payload(&raw, 8).is_err());
+        let mut largest = vec![0u8; 64 + 176 * 1024];
+        largest[..8].copy_from_slice(b"AERTR001");
+        largest[8..12].copy_from_slice(&(176u32 * 1024).to_le_bytes());
+        assert_eq!(rescue_tr_payload(&largest, 8).unwrap().tools_image.len(), 176 * 1024);
+        assert!(rescue_tr_payload(b"AEDEV001", 8).is_err());
+    }
+
+    #[test]
+    fn rescue_tr_exec_has_one_path_and_exact_arguments_without_environment() {
+        let mut raw = [0u8; ARG_BYTES];
+        raw[..8].copy_from_slice(&[3, 0, 0, 0, 16, 0, 1, 0]);
+        raw[18] = 3; raw[20] = 6;
+        raw[128..144].copy_from_slice(b"tr\0-d\0[:space:]\0");
+        assert_eq!(rescue_exec(b"/bin/tr", &raw, 64),
+            Ok(Exec::Tool { address: 0x9c0000, length: 64 }));
+        for path in [b"tr".as_slice(), b"/pkg/tr", b"/bin/../tr", b"/bin//tr", b"/bin/true", b"/bin/tr/", b"/bin/tr\0"] {
+            assert!(rescue_exec(path, &raw, 64).is_err());
+        }
+        for at in [0usize, 2, 4, 6, 8, 16, 18, 20, 22, 56, 80, 127, 128, 131, 134, 143, 144, ARG_BYTES - 1] {
+            let mut bad = raw; bad[at] ^= 1;
+            assert!(rescue_exec(b"/bin/tr", &bad, 64).is_err(), "argument offset {at}");
+        }
+        let mut env = raw; env[2] = 1; env[4] = 20; env[56] = 16;
+        env[144..148].copy_from_slice(b"A=B\0");
+        assert!(rescue_exec(b"/bin/tr", &env, 64).is_err());
+        for n in [0usize, 63, 176 * 1024 + 1, usize::MAX] { assert!(rescue_exec(b"/bin/tr", &raw, n).is_err()); }
+        assert!(rescue_exec(b"/bin/tr", &raw, 176 * 1024).is_ok());
+    }
+}
+
+#[cfg(all(test, native_rescue_set))]
+mod rescue_set_tests {
+    extern crate std;
+    use super::*;
+    use std::vec::Vec;
+
+    fn arguments(args: &[&[u8]], env: &[&[u8]]) -> [u8; ARG_BYTES] {
+        let mut raw = [0; ARG_BYTES];
+        raw[..2].copy_from_slice(&(args.len() as u16).to_le_bytes());
+        raw[2..4].copy_from_slice(&(env.len() as u16).to_le_bytes());
+        raw[6] = 1;
+        let mut used = 0usize;
+        for (entries, base) in [(args, 16), (env, 56)] {
+            for (index, entry) in entries.iter().enumerate() {
+                raw[base + index * 2..base + index * 2 + 2].copy_from_slice(&(used as u16).to_le_bytes());
+                raw[128 + used..128 + used + entry.len()].copy_from_slice(entry);
+                used += entry.len() + 1;
+            }
+        }
+        raw[4..6].copy_from_slice(&(used as u16).to_le_bytes());
+        raw
+    }
+
+    #[test]
+    fn rescue_set_reference_is_exact_and_claims_no_cache_or_package_bytes() {
+        let mut raw = [0u8; 1024];
+        raw[..8].copy_from_slice(b"AERSET01");
+        raw[8..40].fill(0x59); // Full reference identity is checked by Owner entry.
+        let payload = rescue_set_payload(&raw, 8).unwrap();
+        assert_eq!(payload.cache_len(), 0);
+        assert!(payload.image.is_empty() && payload.installed.is_empty()
+            && payload.wc_image.is_empty() && payload.wc_installed.is_empty()
+            && payload.tools_image.is_empty() && payload.tools_installed.is_empty());
+        assert!(rescue_set_caches().0.is_empty());
+        for phase in [0, 1, 7, 9, 255] { assert!(rescue_set_payload(&raw, phase).is_err()); }
+        for offset in (0..8).chain(40..1024) {
+            let mut bad = raw; bad[offset] ^= 1;
+            assert!(rescue_set_payload(&bad, 8).is_err(), "offset {offset}");
+        }
+        for length in [0usize, 7, 39, 40, 1023] { assert!(rescue_set_payload(&raw[..length], 8).is_err()); }
+        let mut bad = raw.to_vec(); bad.push(0);
+        assert!(rescue_set_payload(&bad, 8).is_err());
+        raw[..8].copy_from_slice(b"AERTR001");
+        assert!(rescue_set_payload(&raw, 8).is_err());
+    }
+
+    #[test]
+    fn rescue_set_has_only_31_fixed_invocations_and_kernel_selector() {
+        let commands: &[&[&[u8]]] = &[
+            &[b"awk", b"{print $1}"], &[b"chmod", b"600", b"/missing"],
+            &[b"cmp", b"/missing", b"/absent"], if cfg!(native_rescue_paths) { &[b"cp", b"/home/backup", b"/home/active"] } else { &[b"cp", b"/missing", b"/absent"] },
+            &[b"find", b"/missing", b"-print"], &[b"grep", b"-F", b"Aether"],
+            if cfg!(native_rescue_paths) { &[b"ls", b"/home/active"] } else { &[b"ls", b"/missing"] }, if cfg!(native_rescue_paths) { &[b"mv", b"/home/active", b"/home/moved"] } else { &[b"mv", b"/missing", b"/absent"] },
+            if cfg!(native_rescue_paths) { &[b"rm", b"/home/moved"] } else { &[b"rm", b"/missing"] }, &[b"sed", b"s/old/new/g"], &[b"sha256sum"],
+            &[b"sort", b"--parallel=1", b"-S", b"64K"], &[b"stty", b"-a"],
+            &[b"tail", b"-n", b"2"], &[b"tr", b"-d", b"[:space:]"],
+            &[b"true"],
+            &[b"false"],
+            &[b"printf", b"TOOL:%s:%d\\n", b"ok", b"7"],
+            &[b"echo", b"TOOLS", b"ok"],
+            &[b"[", b"yes", b"=", b"yes", b"]"],
+            &[b"pwd"],
+            &[b"basename", b"/a/b"],
+            &[b"dirname", b"/a/b"],
+            &[b"test", b"-e", b"/missing"],
+            if cfg!(native_rescue_paths) { &[b"cat", b"/home/active"] } else { &[b"cat", b"/missing"] },
+            &[b"head", b"/missing"],
+            &[b"wc", b"/missing"],
+            &[b"mkdir", b"/missing"],
+            &[b"rmdir", b"/missing"],
+            &[b"ln", b"/missing", b"/new"],
+            &[b"mktemp", b"-q", b"/tmp/rXXXXXX"],
+        ];
+        for args in commands {
+            let mut path = b"/bin/".to_vec(); path.extend_from_slice(args[0]);
+            let raw = arguments(args, &[]);
+            assert_eq!(rescue_exec(&path, &raw, 0), Ok(Exec::Tool { address: 0x9c0000, length: 1 }));
+            for length in [1usize, 64, 176 * 1024, usize::MAX] { assert!(rescue_exec(&path, &raw, length).is_err()); }
+            for prefix in [b"".as_slice(), b"/pkg/", b"/bin/../", b"/bin//"] {
+                let mut bad = prefix.to_vec(); bad.extend_from_slice(args[0]);
+                assert!(rescue_exec(&bad, &raw, 0).is_err());
+            }
+            let mut nul = path.clone(); nul.push(0);
+            assert!(rescue_exec(&nul, &raw, 0).is_err());
+            assert!(rescue_exec(&path, &arguments(args, &[b"A=B"]), 0).is_err());
+            let mut extra = args.to_vec(); extra.push(b"extra");
+            assert!(rescue_exec(&path, &arguments(&extra, &[]), 0).is_err());
+            if args.len() > 1 { assert!(rescue_exec(&path, &arguments(&args[..args.len()-1], &[]), 0).is_err()); }
+            for index in 0..args.len() {
+                if cfg!(native_rescue_names) && index > 0 && matches!(args[0], b"cat" | b"ls" | b"cp" | b"mv" | b"rm") { continue; }
+                let mut values: Vec<Vec<u8>> = args.iter().map(|v| v.to_vec()).collect();
+                values[index][0] ^= 1;
+                let changed: Vec<&[u8]> = values.iter().map(|v| v.as_slice()).collect();
+                assert!(rescue_exec(&path, &arguments(&changed, &[]), 0).is_err());
+            }
+            for offset in [0usize, 2, 4, 6, 8, 16, 54, 56, 80, 127, ARG_BYTES-1] {
+                let mut bad = raw; bad[offset] ^= 1;
+                assert!(rescue_exec(&path, &bad, 0).is_err(), "metadata offset {offset}");
+            }
+        }
+        for name in [b"toybox".as_slice(), b"sh", b"env", b":", b"echo", b"/bin/tr"] {
+            let mut path = b"/bin/".to_vec(); path.extend_from_slice(name);
+            assert!(rescue_exec(&path, &arguments(&[name], &[]), 0).is_err());
+        }
+        let split_awk = arguments(&[b"awk", b"{print", b"$1}"], &[]);
+        assert!(rescue_exec(b"/bin/awk", &split_awk, 0).is_err());
+        let arbitrary = arguments(&[b"awk", b"BEGIN {system(\"sh\")}"], &[]);
+        assert!(rescue_exec(b"/bin/awk", &arbitrary, 0).is_err());
+        assert!(rescue_exec(b"/bin/sha256sum", &arguments(&[], &[]), 0).is_err());
+    }
+}
+
+#[cfg(all(test, native_rescue_storage))]
+mod rescue_storage_tests {
+    extern crate std;
+    use super::*;
+    use std::{boxed::Box, collections::VecDeque};
+    struct Wire(VecDeque<filesystem_service::Message>, Option<usize>);
+    impl Channel for Wire {
+        fn receive(&mut self, out: &mut filesystem_service::Message) -> Result<(), i64> {
+            *out = self.0.pop_front().ok_or(-5i64)?; Ok(())
+        }
+        fn send(&mut self, raw: &filesystem_service::Message) -> Result<(), i64> {
+            if let Some(step) = self.1.as_mut() {
+                match *step {
+                    0 => assert_eq!(filesystem_service::word(raw, 1), 1),
+                    1 => { assert_eq!(&raw[..4], b"dest"); assert!(raw[4..].iter().all(|b| *b == 0)); }
+                    2 => assert_eq!(filesystem_service::word(raw, 1), 3),
+                    _ => panic!("exclusive create attempted a storage mutation"),
+                }
+                *step += 1; return Ok(());
+            }
+            panic!("descriptor/ticket control attempted storage I/O")
+        }
+        fn close(&mut self) -> [i64; 2] { [0; 2] }
+    }
+    fn fixture() -> (Box<Files<Wire>>, Binding, Binding) {
+        let mut queue = VecDeque::new();
+        for token in [1, 2] {
+            let mut raw = [0; 64]; raw[..8].copy_from_slice(filesystem_service::MAGIC);
+            for (at, value) in [(2, 1), (3, token), (4, 1), (5, 2)] { filesystem_service::put(&mut raw, at, value); }
+            queue.push_back(raw);
+        }
+        let mut reference = Box::new([0; 1024]); reference[..8].copy_from_slice(b"AERSET01");
+        let payload = rescue_set_payload(Box::leak(reference), 8).unwrap();
+        let mut slot = Box::new(MaybeUninit::<Files<Wire>>::uninit());
+        Files::connect_in_place(&mut slot, Wire(queue, None), 1, payload).unwrap();
+        // SAFETY: successful real Client greetings initialized all enclosing fields.
+        let mut files = unsafe { slot.assume_init() };
+        files.cold(&mut [0; 4096], rescue_set_caches()).unwrap();
+        let root = Binding { slot: 1, process_generation: 1, handle: 0xb0000102, map_generation: 1 };
+        let child = Binding { slot: 2, process_generation: 1, handle: 0xb0000103, map_generation: 2 };
+        files.admit_root(root).unwrap();
+        (files, root, child)
+    }
+    fn tr_arguments() -> [u8; ARG_BYTES] {
+        let mut raw = [0; ARG_BYTES]; raw[..8].copy_from_slice(&[3, 0, 0, 0, 16, 0, 1, 0]);
+        raw[18] = 3; raw[20] = 6; raw[128..144].copy_from_slice(b"tr\0-d\0[:space:]\0"); raw
+    }
+    #[test]
+    fn storage_exec_ticket_preserves_inherited_input_output_and_exact_commit() {
+        let (mut f, root, child) = fixture();
+        // Real descriptor admission around modeled held /home file handles. No disk I/O is claimed.
+        let home = f.descriptions.source.client.home().unwrap();
+        for write in [false, true] {
+            f.descriptions.open_read_using(0, false, |_| Ok(source::Open {
+                node: 255, physical: Some(home), read: !write, write, append: false,
+            })).unwrap();
+        }
+        f.inherit(root, child).unwrap();
+        let raw = tr_arguments();
+        assert!(f.validate_rescue_exec(root, b"/bin/tr", &raw, Some(0)).is_err());
+        assert!(f.validate_rescue_exec(child, b"/pkg/tr", &raw, Some(0)).is_err());
+        assert!(f.validate_rescue_exec(child, b"/bin/tr", &raw, Some(1)).is_err());
+        f.descriptions.set_close_on_exec_in(1, 0, true).unwrap();
+        assert!(f.validate_rescue_exec(child, b"/bin/tr", &raw, Some(0)).is_err());
+        f.descriptions.set_close_on_exec_in(1, 0, false).unwrap();
+        let exec = f.validate_rescue_exec(child, b"/bin/tr", &raw, Some(0)).unwrap();
+        assert!(f.validate_rescue_exec(child, b"/bin/tr", &raw, Some(0)).is_err());
+        assert!(f.exec_committed(child, 4, exec).is_err());
+        f.exec_refused(child).unwrap(); assert!(f.ticket.is_none());
+        let exec = f.validate_rescue_exec(child, b"/bin/tr", &raw, Some(0)).unwrap();
+        let next = f.exec_committed(child, 3, exec).unwrap();
+        assert_eq!(f.file_view(next), Ok((3, 0)));
+        assert_eq!(f.file_view(root), Ok((3, 0)));
+        assert!(f.file_view(child).is_err());
+        assert!(f.validate_rescue_exec(next, b"/bin/tr", &raw, Some(0)).is_err());
+        assert!(f.exec_committed(next, 4, exec).is_err());
+    }
+    #[cfg(native_rescue_paths)]
+    #[test]
+    fn path_grant_lifetime_is_bound_to_refusal_commit_and_settlement() {
+        fn args(name: &[u8], path: &[u8]) -> [u8; ARG_BYTES] {
+            let mut raw = [0; ARG_BYTES]; raw[0] = 2; raw[6] = 1;
+            raw[18] = (name.len() + 1) as u8;
+            raw[128..128+name.len()].copy_from_slice(name);
+            raw[129+name.len()..129+name.len()+path.len()].copy_from_slice(path);
+            raw[4] = (name.len() + path.len() + 2) as u8; raw
+        }
+        let (mut f, root, child) = fixture(); f.inherit(root, child).unwrap();
+        let raw = args(b"ls", b"/home/active");
+        f.validate_rescue_exec(child, b"/bin/ls", &raw, None).unwrap();
+        assert_eq!(f.path_grants[1], 2);
+        #[cfg(native_rescue_names)]
+        assert_eq!(f.name_grant.lengths, [6, 0]);
+        f.exec_refused(child).unwrap(); assert_eq!(f.path_grants[1], 0);
+        #[cfg(native_rescue_names)]
+        assert_eq!(f.name_grant.lengths, [0, 0]);
+        let exec = f.validate_rescue_exec(child, b"/bin/ls", &raw, None).unwrap();
+        let next = f.exec_committed(child, 3, exec).unwrap();
+        assert_eq!(f.path_grants[1], 2);
+        #[cfg(native_rescue_names)]
+        assert_eq!(f.name_grant.lengths, [6, 0]);
+        // Real prepare/delivery must refuse another path before the panic-on-I/O channel.
+        let mut wire = [0; 64]; wire[..8].copy_from_slice(MAGIC);
+        for (at, value) in [(1, 10), (2, 3), (3, 1), (5, 12)] { put(&mut wire, at, value); }
+        let mut work = [0; 4096]; work[..12].copy_from_slice(b"/home/backup");
+        let (reply, n) = f.prepare(next, &wire, &mut work).unwrap();
+        assert_eq!((word(&reply, 1) as i64, n), (-13, 0)); f.delivered(next).unwrap();
+        assert!(f.fork_allowed(next).is_err());
+        f.settle(next).unwrap(); assert_eq!(f.path_grants[1], 0);
+        #[cfg(native_rescue_names)]
+        assert_eq!(f.name_grant.lengths, [0, 0]);
+        let later = Binding { process_generation: 2, handle: 0xb0000203, map_generation: 4, ..child };
+        f.inherit(root, later).unwrap(); assert_eq!(f.path_grants[1], 0);
+    }
+
+    #[cfg(native_rescue_names)]
+    #[test]
+    fn exclusive_copy_existing_destination_has_no_storage_mutation() {
+        let (mut f, _, _) = fixture();
+        f.configure(|wire| {
+            wire.1 = Some(0);
+            let mut found = [0; 64]; found[..8].copy_from_slice(filesystem_service::MAGIC);
+            for (at, value) in [(2, 1), (3, 3), (4, 2), (5, 4)] { filesystem_service::put(&mut found, at, value); }
+            let mut closed = [0; 64]; closed[..8].copy_from_slice(filesystem_service::MAGIC);
+            filesystem_service::put(&mut closed, 2, 1);
+            wire.0.push_back(found); wire.0.push_back(closed); Ok(())
+        }).unwrap();
+        assert!(matches!(f.descriptions.source.open(1, b"/home/dest", 14, 0o600), Err(-17)));
+        f.configure(|wire| { assert_eq!(wire.1, Some(3)); assert!(wire.0.is_empty()); Ok(()) }).unwrap();
+    }
+
+    #[cfg(native_rescue_inspect)]
+    #[test]
+    fn inspector_ticket_binds_read_only_names_and_clears_through_settlement() {
+        let (mut f, root, child) = fixture(); f.inherit(root, child).unwrap();
+        let raw = super::rescue_inspect_tests::args(&[b"grep", b"-F", b"Aether", b"/home/source"]);
+        let exec = f.validate_rescue_exec(child, b"/bin/grep", &raw, None).unwrap();
+        assert_eq!(f.path_grants[1], 6); assert_eq!(f.name_grant.lengths, [6, 0]);
+        let next = f.exec_committed(child, 3, exec).unwrap();
+        let mut wire = [0; 64]; wire[..8].copy_from_slice(MAGIC);
+        for (at, value) in [(1, 16), (2, 3), (3, 1), (4, 16), (5, 12), (6, 14 | (0o600 << 16))] { put(&mut wire, at, value); }
+        let mut work = [0; 4096]; work[..12].copy_from_slice(b"/home/source");
+        let (reply, n) = f.prepare(next, &wire, &mut work).unwrap();
+        assert_eq!((word(&reply, 1) as i64, n), (-13, 0)); f.delivered(next).unwrap();
+        f.settle(next).unwrap(); assert_eq!(f.path_grants[1], 0); assert_eq!(f.name_grant.lengths, [0, 0]);
+        let later = Binding { process_generation: 2, handle: 0xb0000203, map_generation: 4, ..child };
+        f.inherit(root, later).unwrap();
+        let old = super::rescue_inspect_tests::args(&[b"grep", b"-F", b"Aether"]);
+        f.validate_rescue_exec(later, b"/bin/grep", &old, None).unwrap();
+        assert_eq!(f.path_grants[1], 0); assert_eq!(f.name_grant.lengths, [0, 0]);
+    }
+
+    #[cfg(native_rescue_transform)]
+    #[test]
+    fn transformer_and_stdin_tr_preserve_inherited_input_and_redirected_output() {
+        for (path, values, grant) in [
+            (b"/bin/wc".as_slice(), &[b"wc".as_slice(), b"-l", b"/home/source"][..], 12),
+            (b"/bin/tr", &[b"tr".as_slice(), b"-d", b"[:space:]"][..], 0),
+        ] {
+            let (mut f, root, child) = fixture();
+            let home = f.descriptions.source.client.home().unwrap();
+            for write in [false, true] {
+                f.descriptions.open_read_using(0, false, |_| Ok(source::Open {
+                    node: 255, physical: Some(home), read: !write, write, append: false,
+                })).unwrap();
+            }
+            f.inherit(root, child).unwrap();
+            let raw = super::rescue_inspect_tests::args(values);
+            let exec = f.validate_rescue_exec(child, path, &raw, Some(0)).unwrap();
+            assert_eq!(f.path_grants[1], grant);
+            let next = f.exec_committed(child, 3, exec).unwrap();
+            assert_eq!(f.file_view(next), Ok((3, 0))); assert_eq!(f.file_view(root), Ok((3, 0)));
+            assert!(f.handle(1, 0).unwrap().1.read); assert!(!f.handle(1, 0).unwrap().1.write);
+            assert!(f.handle(1, 1).unwrap().1.write); assert!(!f.handle(1, 1).unwrap().1.read);
+            assert!(f.file_view(child).is_err());
+            // Named mutation remains forbidden while the held output stream survives.
+            let mut wire = [0; 64]; wire[..8].copy_from_slice(MAGIC);
+            for (at, value) in [(1, 16), (2, 3), (3, 1), (4, 16), (5, 12), (6, 14 | (0o600 << 16))] { put(&mut wire, at, value); }
+            let mut work = [0; 4096]; work[..12].copy_from_slice(b"/home/source");
+            let (reply, n) = f.prepare(next, &wire, &mut work).unwrap();
+            assert_eq!((word(&reply, 1) as i64, n), (-13, 0)); f.delivered(next).unwrap();
+        }
+    }
+
+    #[cfg(native_rescue_dirs)]
+    #[test]
+    fn find_restores_only_its_exact_existing_working_directory_without_io() {
+        let (mut f, root, child) = fixture(); f.inherit(root, child).unwrap();
+        let raw=super::rescue_inspect_tests::args(&[b"find",b"/home/work",b"-maxdepth",b"0",b"-type",b"d",b"-perm",b"0700"]);
+        let exec=f.validate_rescue_exec(child,b"/bin/find",&raw,None).unwrap();
+        let next=f.exec_committed(child,3,exec).unwrap();
+        fn restore(f:&mut Files<Wire>,binding:Binding,path:&[u8])->i64 {
+            let mut raw=[0;64];raw[..8].copy_from_slice(MAGIC);
+            for(at,value)in[(1,13),(2,binding.map_generation),(3,f.sequence[1]),(5,path.len() as u64)]{put(&mut raw,at,value);}
+            let mut work=[0;4096];work[..path.len()].copy_from_slice(path);
+            let(reply,n)=f.prepare(binding,&raw,&mut work).unwrap();assert_eq!(n,0);f.delivered(binding).unwrap();word(&reply,1) as i64
+        }
+        assert_eq!(f.cwd[1],source::PM);
+        assert_eq!(restore(&mut f,next,b"/home"),0);assert_eq!(f.cwd[1],source::PM);
+        for path in [b"/".as_slice(),b"/home/",b"/home/work",b".",b"/pkg"]{
+            assert_eq!(restore(&mut f,next,path),-13);assert_eq!(f.cwd[1],source::PM);
+        }
+        f.cwd[1]=0; // Model the same existing ROOT selector, without admitting another directory.
+        assert_eq!(restore(&mut f,next,b"/"),0);assert_eq!(f.cwd[1],0);
+        assert_eq!(restore(&mut f,next,b"/home"),-13);assert_eq!(f.cwd[1],0);
+    }
+
+    #[cfg(native_rescue_backup)]
+    #[test]
+    fn nested_file_requests_are_unavailable_to_shell_and_copied_shell_redirection(){
+        let(mut f,root,child)=fixture();
+        fn denied(f:&mut Files<Wire>,b:Binding,path:&[u8]){
+            let i=f.view(b).unwrap();let mut raw=[0;64];raw[..8].copy_from_slice(MAGIC);
+            for(at,v)in[(1,16),(2,b.map_generation),(3,f.sequence[i]),(4,16),(5,path.len() as u64),(6,14|(0o600<<16))]{put(&mut raw,at,v);}
+            let mut work=[0;4096];work[..path.len()].copy_from_slice(path);
+            let(reply,n)=f.prepare(b,&raw,&mut work).unwrap();assert_eq!((word(&reply,1) as i64,n),(-13,0));f.delivered(b).unwrap();
+        }
+        for path in [b"/home/dir/file".as_slice(),b"dir/file",b"./dir/file"]{denied(&mut f,root,path);}
+        f.inherit(root,child).unwrap();denied(&mut f,child,b"dir/file");
+        let raw=tr_arguments();let exec=f.validate_rescue_exec(child,b"/bin/tr",&raw,None).unwrap();let next=f.exec_committed(child,3,exec).unwrap();denied(&mut f,next,b"/home/dir/file");
+    }
+
+    #[test]
+    fn storage_rescue_rejects_package_and_pseudo_paths_before_engine_access() {
+        let (mut f, _, _) = fixture();
+        for path in [b"/pkg".as_slice(), b"/pkg/bytecount", b"/dev/pkg/import", b"/dev/pkg/list",
+            b"/dev/.zshrc", b"/home/.terminfo", b"/home/../pkg", b"../pkg", b"/missing"] {
+            assert_eq!(f.descriptions.source.resolve(1, path), Err(-13));
+        }
+        for path in [b"/".as_slice(), b".", b"/home", b"/home/"] {
+            assert!(f.descriptions.source.resolve(1, path).is_ok());
+        }
+    }
+}
+
+#[cfg(all(test, native_rescue_paths))]
+mod rescue_paths_tests {
+    use super::*;
+    #[test]
+    fn five_path_grants_allow_only_exact_operations_and_flags() {
+        for grant in [1u8, 2] {
+            assert!(rescue_path_request(grant, 10, 0, 0, b"/home/active"));
+            assert!(!rescue_path_request(grant, 10, 0, 0, b"/home/backup"));
+        }
+        assert!(rescue_path_request(1, 1, 0, 0, b"/home/active"));
+        assert!(!rescue_path_request(2, 1, 0, 0, b"/home/active"));
+        assert!(rescue_path_request(3, 16, 16, 1, b"/home/backup"));
+        for flags in [2u64, 6, 14, 18, 22, 30, 78] {
+            let mode = if flags & 4 != 0 { 0o600 << 16 } else { 0 };
+            assert!(rescue_path_request(3, 16, 16, flags | mode, b"/home/active"));
+        }
+        for flags in [0u64, 1, 3, 8, 10, 34, 128, 255, 6 | (0o1000 << 16)] {
+            assert!(!rescue_path_request(3, 16, 16, flags, b"/home/active"));
+        }
+        assert!(rescue_path_request(4, 26, 16, 16 << 8 | 12, b"/home/active/home/moved"));
+        assert!(rescue_path_request(5, 20, 16, 0, b"/home/moved"));
+        for grant in 0..=5 {
+            for path in [b"active".as_slice(), b"/home//active", b"/home/../active", b"/home/other",
+                b"/pkg/active", b"/home/active\0", b"/home/active/child", b"/home"] {
+                for op in [1, 8, 10, 16, 20, 21, 22, 26] {
+                    assert!(!rescue_path_request(grant, op, 16, 0, path));
+                }
+            }
+        }
+        for grant in 1..=5 {
+            assert!(!rescue_path_request(grant, 19, 16, 0o700, b"/home/active"));
+            assert!(!rescue_path_request(grant, 25, 16, 0o644, b"/home/active"));
+            assert!(!rescue_path_request(grant, 16, 0, 1, b"/home/active"));
+        }
+        assert!(!rescue_path_request(4, 26, 16, 16 << 8 | 11, b"/home/active/home/moved"));
+        assert!(!rescue_path_request(4, 26, 16, 16 << 8 | 11, b"/home/moved/home/active"));
+        assert!(!rescue_path_request(5, 20, 16, 1, b"/home/moved"));
+        assert!(!rescue_path_request(3, 20, 16, 0, b"/home/active"));
+    }
+}
+
+#[cfg(all(test, native_rescue_names))]
+mod rescue_names_tests {
+    use super::*;
+    fn args(values: &[&[u8]]) -> [u8; ARG_BYTES] {
+        let mut raw = [0; ARG_BYTES]; raw[0] = values.len() as u8; raw[6] = 1;
+        let mut used = 0;
+        for (i, value) in values.iter().enumerate() {
+            raw[16+i*2..18+i*2].copy_from_slice(&(used as u16).to_le_bytes());
+            raw[128+used..128+used+value.len()].copy_from_slice(value); used += value.len()+1;
+        }
+        raw[4..6].copy_from_slice(&(used as u16).to_le_bytes()); raw
+    }
+    #[test]
+    fn names_are_bounded_canonical_ascii_and_operands_remain_distinct() {
+        for name in [b"/home/a".as_slice(), b"/home/_", b"/home/Ab_9.z-", b"/home/1234567890123456"] {
+            assert!(rescue_leaf(name).is_some());
+            assert!(rescue_exec(b"/bin/cat", &args(&[b"cat", name]), 0).is_ok());
+        }
+        for name in [b"/home/".as_slice(), b"a", b"/pkg/a", b"/home/.a", b"/home/-a", b"/home/a..b",
+            b"/home/a/b", b"/home//a", b"/home/a/", b"/home/a b", b"/home/a\0", b"/home/a\xff", b"/home/12345678901234567"] {
+            assert!(rescue_leaf(name).is_none());
+            if cfg!(native_rescue_backup) && name==b"/home/a/b" { assert!(rescue_exec(b"/bin/cat", &args(&[b"cat",name]),0).is_ok()); }
+            else { assert!(rescue_exec(b"/bin/cat", &args(&[b"cat", name]), 0).is_err()); }
+        }
+        for command in [b"cat".as_slice(), b"ls", b"rm", b"cp", b"mv"] {
+            let mut path = [0; 8]; path[..5].copy_from_slice(b"/bin/"); path[5..5+command.len()].copy_from_slice(command);
+            let path = &path[..5+command.len()];
+            if matches!(command, b"cp" | b"mv") {
+                assert!(rescue_exec(&path, &args(&[command, b"/home/source", b"/home/dest"]), 0).is_ok());
+                assert!(rescue_exec(&path, &args(&[command, b"/home/source", b"/home/source"]), 0).is_err());
+            }
+        }
+    }
+    #[test]
+    fn argument_bound_names_are_copied_and_exclusive_before_file_requests() {
+        let mut raw = args(&[b"cp", b"/home/source", b"/home/dest"]);
+        let parsed = Arguments::parse(&raw).unwrap();
+        let names = RescueNames::parse(&parsed).unwrap();
+        raw[128..].fill(0); // Later workspace reuse cannot substitute operands.
+        assert!(rescue_name_request(&names, 3, 16, 16, 1, b"/home/source"));
+        assert!(rescue_name_request(&names, 3, 16, 16, 14 | (0o600 << 16), b"/home/dest"));
+        for flags in [2u64, 6, 18, 22, 30, 34, 3, 142] {
+            assert!(!rescue_name_request(&names, 3, 16, 16, flags, b"/home/dest"));
+        }
+        for path in [b"/home/other".as_slice(), b"/home/source2", b"dest", b"/home/dest/child"] {
+            assert!(!rescue_name_request(&names, 3, 10, 0, 0, path));
+        }
+        assert!(!rescue_name_request(&names, 3, 20, 16, 0, b"/home/source"));
+        let mv = args(&[b"mv", b"/home/source", b"/home/dest"]);
+        let moved = RescueNames::parse(&Arguments::parse(&mv).unwrap()).unwrap();
+        assert!(rescue_name_request(&moved, 4, 26, 16, 16 << 8 | 12, b"/home/source/home/dest"));
+        assert!(!rescue_name_request(&moved, 4, 26, 16, 16 << 8 | 10, b"/home/dest/home/source"));
+        assert!(!rescue_name_request(&RescueNames::EMPTY, 0, 10, 0, 0, b"/home/source"));
+    }
+}
+
+#[cfg(all(test, native_rescue_inspect))]
+mod rescue_inspect_tests {
+    use super::*;
+    pub(super) fn args(values: &[&[u8]]) -> [u8; ARG_BYTES] {
+        let mut raw = [0; ARG_BYTES]; raw[0] = values.len() as u8; raw[6] = 1;
+        let mut used = 0;
+        for (i, value) in values.iter().enumerate() {
+            raw[16+i*2..18+i*2].copy_from_slice(&(used as u16).to_le_bytes());
+            raw[128+used..128+used+value.len()].copy_from_slice(value); used += value.len()+1;
+        }
+        raw[4..6].copy_from_slice(&(used as u16).to_le_bytes()); raw
+    }
+    #[test]
+    fn inspection_forms_have_exact_options_grammar_and_old_forms() {
+        let cases: &[(&[u8], &[&[u8]])] = &[
+            (b"/bin/grep", &[b"grep", b"-F", b"Aether", b"/home/Ab_9.z-"]),
+            (b"/bin/sed", &[b"sed", b"s/old/new/g", b"/home/source"]),
+            (b"/bin/tail", &[b"tail", b"-n", b"2", b"/home/source"]),
+            (b"/bin/sha256sum", &[b"sha256sum", b"/home/source"]),
+            (b"/bin/cmp", &[b"cmp", b"/home/source", b"/home/other"]),
+        ];
+        for (path, values) in cases {
+            let raw = args(values);
+            assert_eq!(rescue_exec(path, &raw, 0), Ok(Exec::Tool { address: 0x9c0000, length: 1 }));
+            for suffix in [b"/missing".as_slice(), b"/home/a..b", b"/home/sub/file", b"/home/.dot", b"/home/12345678901234567"] {
+                let mut bad = values.to_vec(); *bad.last_mut().unwrap() = suffix;
+                if cfg!(native_rescue_backup) && suffix==b"/home/sub/file" && matches!(*path,b"/bin/sha256sum"|b"/bin/cmp") { assert!(rescue_exec(path,&args(&bad),0).is_ok()); }
+                else { assert!(rescue_exec(path, &args(&bad), 0).is_err()); }
+            }
+            let mut extra = values.to_vec(); extra.push(b"extra");
+            assert!(rescue_exec(path, &args(&extra), 0).is_err());
+            assert!(rescue_exec(path, &raw, 1).is_err());
+            let mut env = raw; env[2] = 1;
+            assert!(rescue_exec(path, &env, 0).is_err());
+        }
+        for (path, values) in [
+            (b"/bin/grep".as_slice(), &[b"grep".as_slice(), b"-E", b"Aether", b"/home/source"][..]),
+            (b"/bin/sed", &[b"sed".as_slice(), b"s/other/new/g", b"/home/source"][..]),
+            (b"/bin/tail", &[b"tail".as_slice(), b"-n", b"3", b"/home/source"][..]),
+            (b"/bin/cmp", &[b"cmp".as_slice(), b"/home/source", b"/home/source"][..]),
+        ] { assert!(rescue_exec(path, &args(values), 0).is_err()); }
+        for values in [
+            &[b"grep".as_slice(), b"-F", b"Aether"][..], &[b"sed".as_slice(), b"s/old/new/g"][..],
+            &[b"tail".as_slice(), b"-n", b"2"][..], &[b"sha256sum".as_slice()][..],
+            &[b"cmp".as_slice(), b"/missing", b"/absent"][..],
+        ] {
+            assert!(RescueNames::parse(&Arguments::parse(&args(values)).unwrap()).unwrap().lengths == [0, 0]);
+        }
+    }
+    #[test]
+    fn inspector_grants_cannot_open_other_operands_or_mutate_names() {
+        for (grant, values) in [
+            (6, &[b"grep".as_slice(), b"-F", b"Aether", b"/home/source"][..]),
+            (7, &[b"sed".as_slice(), b"s/old/new/g", b"/home/source"][..]),
+            (8, &[b"tail".as_slice(), b"-n", b"2", b"/home/source"][..]),
+            (9, &[b"sha256sum".as_slice(), b"/home/source"][..]),
+            (10, &[b"cmp".as_slice(), b"/home/source", b"/home/other"][..]),
+        ] {
+            let raw = args(values); let names = RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+            for path in [b"/home/source".as_slice(), b"/home/other"] {
+                let allowed = path == b"/home/source" || grant == 10;
+                assert_eq!(rescue_name_request(&names, grant, 16, 16, 1, path), allowed);
+                assert_eq!(rescue_name_request(&names, grant, 16, 16, 65, path), allowed);
+                assert_eq!(rescue_name_request(&names, grant, 10, 0, 0, path), allowed);
+                for flags in [2u64, 3, 6, 14, 18, 22, 30, 34, 128] {
+                    assert!(!rescue_name_request(&names, grant, 16, 16, flags, path));
+                }
+                for op in [19, 20, 25, 26] { assert!(!rescue_name_request(&names, grant, op, 16, 0, path)); }
+            }
+            assert!(!rescue_name_request(&names, grant, 10, 0, 0, b"/home/unrelated"));
+            assert!(!rescue_name_request(&names, grant, 16, 0, 1, b"/home/source"));
+        }
+    }
+}
+
+#[cfg(all(test, native_rescue_transform))]
+mod rescue_transform_tests {
+    use super::*;
+    use super::rescue_inspect_tests::args;
+    #[test]
+    fn four_transformers_have_exact_options_and_a_single_read_only_operand() {
+        let cases: &[(&[u8], &[&[u8]], u8)] = &[
+            (b"/bin/head", &[b"head", b"-n", b"2", b"/home/source"], 11),
+            (b"/bin/wc", &[b"wc", b"-l", b"/home/source"], 12),
+            (b"/bin/sort", &[b"sort", b"--parallel=1", b"-S", b"64K", b"/home/source"], 13),
+            (b"/bin/awk", &[b"awk", b"{print $1}", b"/home/source"], 14),
+        ];
+        for (path, values, grant) in cases {
+            let raw = args(values);
+            assert_eq!(rescue_exec(path, &raw, 0), Ok(Exec::Tool { address: 0x9c0000, length: 1 }));
+            let names = RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+            assert_eq!(names.lengths, [6, 0]);
+            assert!(rescue_name_request(&names, *grant, 16, 16, 1, b"/home/source"));
+            assert!(rescue_name_request(&names, *grant, 16, 16, 65, b"/home/source"));
+            assert!(rescue_name_request(&names, *grant, 10, 0, 0, b"/home/source"));
+            for other in [b"/home/other".as_slice(), b"source", b"/home/source/child"] {
+                assert!(!rescue_name_request(&names, *grant, 10, 0, 0, other));
+            }
+            for flags in [2u64, 3, 6, 14, 18, 22, 30, 34, 128] {
+                assert!(!rescue_name_request(&names, *grant, 16, 16, flags, b"/home/source"));
+            }
+            for op in [19, 20, 25, 26] { assert!(!rescue_name_request(&names, *grant, op, 16, 0, b"/home/source")); }
+            for suffix in [b"/missing".as_slice(), b"/home/a..b", b"/home/.hidden", b"/home/sub/file", b"/home/12345678901234567"] {
+                let mut bad = values.to_vec(); *bad.last_mut().unwrap() = suffix;
+                assert!(rescue_exec(path, &args(&bad), 0).is_err());
+            }
+            let mut extra = values.to_vec(); extra.push(b"/home/other");
+            assert!(rescue_exec(path, &args(&extra), 0).is_err());
+            let mut env = raw; env[2] = 1;
+            assert!(rescue_exec(path, &env, 0).is_err());
+        }
+    }
+    #[test]
+    fn altered_options_and_tr_filename_are_rejected_without_changing_prior_forms() {
+        for (path, values) in [
+            (b"/bin/head".as_slice(), &[b"head".as_slice(), b"-n", b"3", b"/home/source"][..]),
+            (b"/bin/wc", &[b"wc".as_slice(), b"-c", b"/home/source"][..]),
+            (b"/bin/sort", &[b"sort".as_slice(), b"--parallel=2", b"-S", b"64K", b"/home/source"][..]),
+            (b"/bin/sort", &[b"sort".as_slice(), b"--parallel=1", b"-S", b"128K", b"/home/source"][..]),
+            (b"/bin/awk", &[b"awk".as_slice(), b"{print $2}", b"/home/source"][..]),
+            (b"/bin/tr", &[b"tr".as_slice(), b"-d", b"[:space:]", b"/home/source"][..]),
+        ] { assert!(rescue_exec(path, &args(values), 0).is_err()); }
+        for (path, values) in [
+            (b"/bin/head".as_slice(), &[b"head".as_slice(), b"/missing"][..]),
+            (b"/bin/wc", &[b"wc".as_slice(), b"/missing"][..]),
+            (b"/bin/sort", &[b"sort".as_slice(), b"--parallel=1", b"-S", b"64K"][..]),
+            (b"/bin/awk", &[b"awk".as_slice(), b"{print $1}"][..]),
+            (b"/bin/tr", &[b"tr".as_slice(), b"-d", b"[:space:]"][..]),
+        ] {
+            let raw = args(values); assert!(rescue_exec(path, &raw, 0).is_ok());
+            assert_eq!(RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap().lengths, [0, 0]);
+        }
+    }
+}
+
+#[cfg(all(test,native_rescue_dirs))]
+mod rescue_dirs_tests {
+    use super::*;
+    use super::rescue_inspect_tests::args;
+    #[test]
+    fn exact_directory_forms_keep_flat_names_and_selected_modes(){
+        let cases:&[(&[u8],&[&[u8]],u8)]=&[
+            (b"/bin/mkdir",&[b"mkdir",b"/home/dir"],15),(b"/bin/rmdir",&[b"rmdir",b"/home/dir"],16),
+            (b"/bin/ls",&[b"ls",b"-d",b"/home/dir"],17),
+            (b"/bin/find",&[b"find",b"/home/dir",b"-maxdepth",b"0",b"-type",b"d",b"-perm",b"0700"],18),
+            (b"/bin/find",&[b"find",b"/home/dir",b"-maxdepth",b"0",b"-type",b"d",b"-perm",b"0755"],18),
+            (b"/bin/chmod",&[b"chmod",b"700",b"/home/dir"],19),(b"/bin/chmod",&[b"chmod",b"755",b"/home/dir"],20),
+        ];
+        for(path,values,grant)in cases{let raw=args(values);assert!(rescue_exec(path,&raw,0).is_ok());let names=RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+            assert!(rescue_name_request(&names,*grant,10,0,0,b"/home/dir"));assert!(!rescue_name_request(&names,*grant,10,0,0,b"/home/other"));
+            assert!(!rescue_name_request(&names,*grant,16,16,1,b"/home/dir"));
+        }
+        for(path,values)in[
+            (b"/bin/chmod".as_slice(),&[b"chmod".as_slice(),b"777",b"/home/dir"][..]),
+            (b"/bin/find",&[b"find".as_slice(),b"/home/dir",b"-maxdepth",b"1",b"-type",b"d",b"-perm",b"0700"][..]),
+            (b"/bin/mkdir",&[b"mkdir".as_slice(),b"/home/dir/sub"][..]),
+            (b"/bin/ls",&[b"ls".as_slice(),b"-R",b"/home/dir"][..]),
+        ]{assert!(rescue_exec(path,&args(values),0).is_err());}
+        assert!(rescue_path_request(15,19,16,0o700,b"/home/dir")==false);
+        assert!(request_shape(25,16,9,0o700).is_ok());assert!(request_shape(25,16,9,0o777).is_err());
+        let raw=args(&[b"chmod",b"700",b"/home/dir"]);let names=RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+        assert!(rescue_name_request(&names,19,25,16,0o700,b"/home/dir"));assert!(!rescue_name_request(&names,19,25,16,0o755,b"/home/dir"));
+        assert!(rescue_name_request(&names,18,13,0,0,b"/"));assert!(!rescue_name_request(&names,18,13,0,0,b"/home/dir"));
+    }
+}
+
+#[cfg(all(test,native_rescue_backup))]
+mod rescue_backup_tests {
+    use super::*;
+    use super::rescue_inspect_tests::args;
+    #[test]
+    fn backup_forms_bind_one_flat_and_one_bounded_single_level_operand(){
+        for(path,values)in[
+            (b"/bin/cp".as_slice(),&[b"cp".as_slice(),b"/home/source",b"/home/dir/file"][..]),
+            (b"/bin/cp",&[b"cp".as_slice(),b"/home/dir/file",b"/home/restored"][..]),
+            (b"/bin/cmp",&[b"cmp".as_slice(),b"/home/source",b"/home/dir/file"][..]),
+            (b"/bin/cmp",&[b"cmp".as_slice(),b"/home/dir/file",b"/home/source"][..]),
+            (b"/bin/cat",&[b"cat".as_slice(),b"/home/dir/file"][..]),
+            (b"/bin/rm",&[b"rm".as_slice(),b"/home/dir/file"][..]),
+            (b"/bin/sha256sum",&[b"sha256sum".as_slice(),b"/home/dir/file"][..]),
+        ]{assert!(rescue_exec(path,&args(values),0).is_ok());}
+        for path in [b"/home/a/b".as_slice(),b"/home/1234567/12345678"]{assert!(rescue_backup_leaf(path).is_some());}
+        for path in [b"/home/a/b/c".as_slice(),b"/home/a//b",b"/home/.a/b",b"/home/a/..b",b"/home/a/",b"/home//b",b"/home/12345678/12345678"]{
+            assert!(rescue_backup_leaf(path).is_none());assert!(rescue_exec(b"/bin/cat",&args(&[b"cat",path]),0).is_err());
+        }
+        for name in [b"cp".as_slice(),b"cmp"]{let mut path=[0;8];path[..5].copy_from_slice(b"/bin/");path[5..5+name.len()].copy_from_slice(name);
+            assert!(rescue_exec(&path[..5+name.len()],&args(&[name,b"/home/a/b",b"/home/c/d"]),0).is_err());}
+        for(path,values)in[
+            (b"/bin/mv".as_slice(),&[b"mv".as_slice(),b"/home/a/b",b"/home/flat"][..]),
+            (b"/bin/grep",&[b"grep".as_slice(),b"-F",b"Aether",b"/home/a/b"][..]),
+            (b"/bin/mkdir",&[b"mkdir".as_slice(),b"/home/a/b"][..]),
+            (b"/bin/chmod",&[b"chmod".as_slice(),b"700",b"/home/a/b"][..]),
+        ]{assert!(rescue_exec(path,&args(values),0).is_err());}
+    }
+    #[test]
+    fn backup_names_preserve_exact_rights_and_exclusive_copy(){
+        let raw=args(&[b"cp",b"/home/source",b"/home/dir/file"]);let names=RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+        assert!(rescue_name_request(&names,3,16,16,14|(0o600<<16),b"/home/dir/file"));
+        assert!(!rescue_name_request(&names,3,16,16,18,b"/home/dir/file"));
+        assert!(!rescue_name_request(&names,3,10,0,0,b"/home/dir/other"));
+        assert!(!rescue_name_request(&names,3,10,0,0,b"/home/dir"));
+        assert!(source::home_name(source::PM,b"/home/dir/file").is_ok());
+        assert!(source::home_name(source::PM,b"/home/dir/file/deeper").is_err());
+    }
+}
+
+#[cfg(all(test, native_rescue_select))]
+mod rescue_select_tests {
+    use super::*;
+    use super::rescue_inspect_tests::args;
+    #[test]
+    fn selection_is_exact_and_directory_permissions_never_navigate() {
+        let raw = args(&[b"ls", b"-1", b"/home/dir"]);
+        assert!(rescue_exec(b"/bin/ls", &raw, 0).is_ok());
+        let names = RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+        assert!(rescue_name_request(&names, 21, 16, 16, 193, b"/home/dir"));
+        assert!(rescue_name_request(&names, 21, 18, 0, 0, b""));
+        for flags in [1u64, 2, 3, 14, 129 | 2, 255] {
+            assert!(!rescue_name_request(&names, 21, 16, 16, flags, b"/home/dir"));
+        }
+        for op in [13, 19, 20, 23, 25, 26] { assert!(!rescue_name_request(&names, 21, op, 16, 0, b"/home/dir")); }
+        for path in [b"/home/dir/file".as_slice(), b"dir", b"/home/dir/", b"/home/.dir"] {
+            assert!(rescue_exec(b"/bin/ls", &args(&[b"ls", b"-1", path]), 0).is_err());
+        }
+        assert!(rescue_exec(b"/bin/ls", &args(&[b"ls", b"-R", b"/home/dir"]), 0).is_err());
+    }
+}
+
+#[cfg(all(test, native_rescue_move))]
+mod rescue_move_tests {
+    use super::*;
+    use super::rescue_inspect_tests::args;
+    #[test]
+    fn nested_moves_bind_both_names_without_fallback_grants() {
+        for (from, to) in [
+            (b"/home/a/one".as_slice(), b"/home/a/two".as_slice()),
+            (b"/home/a/one", b"/home/b/one"),
+        ] {
+            let raw = args(&[b"mv", from, to]);
+            assert!(rescue_exec(b"/bin/mv", &raw, 0).is_ok());
+            let names = RescueNames::parse(&Arguments::parse(&raw).unwrap()).unwrap();
+            for path in [from, to] {
+                assert!(rescue_name_request(&names, 4, 21, 16, 0, path));
+                assert!(rescue_name_request(&names, 4, 10, 0, 0, path));
+                for op in [1, 16, 19, 20, 25] {
+                    assert!(!rescue_name_request(&names, 4, op, 16, 14, path));
+                }
+            }
+            let mut joined = [0; 44];
+            joined[..from.len()].copy_from_slice(from);
+            joined[from.len()..from.len()+to.len()].copy_from_slice(to);
+            assert!(rescue_name_request(&names, 4, 26, 16, 16 << 8 | from.len() as u64, &joined[..from.len()+to.len()]));
+        }
+        for (from, to) in [
+            (b"/home/a/one".as_slice(), b"/home/a/one".as_slice()),
+            (b"/home/a/one", b"/home/flat"),
+            (b"/home/flat", b"/home/b/one"),
+            (b"/home/a/one/deep", b"/home/b/one"),
+            (b"/home/a/one", b"/home/b/.hidden"),
+        ] {
+            assert!(rescue_exec(b"/bin/mv", &args(&[b"mv", from, to]), 0).is_err());
+        }
+    }
+}

@@ -1,9 +1,42 @@
 // SPDX-License-Identifier: BSD-2-Clause
 #![no_std]
 //! One closed hash-leaf Owner. Kernel and channel observations supply authority.
+#[cfg(all(native_rescue_diskless, any(not(native_rescue), not(native_base_development),
+    native_serial_boot, native_engine_restart, native_engine_loss, native_development_terminal)))]
+compile_error!("diskless rescue requires the dedicated rescue Owner");
+
+#[cfg(all(native_rescue_tools, not(any(native_rescue_diskless, native_rescue_storage))))]
+compile_error!("rescue tools require diskless or storage rescue");
+
+#[cfg(all(native_rescue_storage, any(not(native_rescue), not(native_rescue_set),
+    not(native_rescue_tools), not(native_base_development), native_rescue_diskless,
+    native_serial_boot, native_engine_restart, native_engine_loss, native_development_terminal)))]
+compile_error!("storage rescue requires its exclusive base rescue set Owner");
+
+#[cfg(all(native_rescue_paths, not(native_rescue_storage)))]
+compile_error!("path rescue requires the storage rescue Owner");
+
+#[cfg(all(native_rescue_names, not(native_rescue_paths)))]
+compile_error!("name rescue requires the path rescue Owner");
+
+#[cfg(all(native_rescue_inspect, not(native_rescue_names)))]
+compile_error!("inspection rescue requires the named rescue Owner");
+
+#[cfg(all(native_rescue_transform, not(native_rescue_inspect)))]
+compile_error!("transformation rescue requires the inspection rescue Owner");
+
+#[cfg(all(native_rescue_dirs, not(native_rescue_transform)))]
+compile_error!("directory rescue requires transformation rescue Owner");
+
 use abi29_dispatch_core::startup::Identity;
 use core::{mem::MaybeUninit, ptr};
 use fd_startup::{Binding, ForkStreams, PEER_COUNT, PIPE_COUNT, Plan, SOURCE_COUNT, Source};
+#[cfg(all(native_rescue_tr, any(not(native_rescue_tools), fs_development_make,
+    fs_development_disk, fs_development_cc)))]
+compile_error!("rescue tr requires the base diskless tools Owner");
+#[cfg(all(native_rescue_set, any(not(native_rescue_tools), native_rescue_tr,
+    fs_development_make, fs_development_disk, fs_development_cc)))]
+compile_error!("rescue set requires the exclusive base rescue tools Owner");
 use filesystem_readonly::{Binding as FileBinding, Files, Payload, SHUTDOWN_REQUESTS};
 use filesystem_service::{
     Channel, Message,
@@ -442,6 +475,8 @@ impl End {
 }
 #[derive(Clone, Copy)]
 struct Peer {
+    #[cfg(native_rescue_diskless)]
+    file_sequence: u64,
     ends: [End; 4],
     frame: [u8; 32],
     at: usize,
@@ -524,6 +559,8 @@ impl Failure {
 }
 impl Peer {
     const EMPTY: Self = Self {
+        #[cfg(native_rescue_diskless)]
+        file_sequence: 1,
         ends: [End::EMPTY; 4],
         frame: [0; 32],
         at: 0,
@@ -533,6 +570,29 @@ impl Peer {
         frame_deadline: 0,
     };
 }
+fn namespace_import_mutation(phase: u8, op: u64, operand: u64) -> bool {
+    matches!(op, 16 | 17)
+        && cfg!(all(native_package_import, native_package_hash_cold))
+        && (phase == 4
+            || cfg!(native_development) && phase == 8
+                && (op == 17 || cfg!(native_rescue_dirs) && matches!(operand, 0o700 | 0o755)))
+}
+
+#[cfg(all(test, native_development, native_package_import, native_package_hash_cold))]
+#[test]
+fn development_directory_mode_transport_is_profile_and_phase_scoped() {
+    for mode in [0o700, 0o755] {
+        assert_eq!(namespace_import_mutation(8, 16, mode), cfg!(native_rescue_dirs));
+        assert!(!namespace_import_mutation(5, 16, mode));
+    }
+    for mode in [0, 0o644, 0o777, 0o4700] {
+        assert!(!namespace_import_mutation(8, 16, mode));
+    }
+    assert!(namespace_import_mutation(8, 17, 1));
+    assert!(namespace_import_mutation(4, 16, 0o644));
+    assert!(!namespace_import_mutation(8, 15, 0o700));
+}
+
 const fn namespace_request_limit(import_phase: u8) -> u32 {
     if cfg!(fs_development_cc) {
         16384
@@ -739,10 +799,7 @@ impl<K: Control> Channel for Namespace<K> {
                 && self.import_phase == 8
                 && q(24) != 0
                 && frame[32..].iter().all(|&byte| byte == 0);
-            let import_mutation = matches!(op, 16 | 17)
-                && cfg!(all(native_package_import, native_package_hash_cold))
-                && (self.import_phase == 4
-                    || cfg!(native_development) && self.import_phase == 8 && op == 17);
+            let import_mutation = namespace_import_mutation(self.import_phase, op, q(32));
             if &frame[..8] != b"AFSRPC09"
                 || !(matches!(op, 1..=12 | 14) || query_directory || import_mutation || realtime || truncate || visible)
             {
@@ -1575,7 +1632,9 @@ impl<K: AppControl> Runtime<K> {
         let id = Identity::admitted(1, 1, got as u64).map_err(i64::from)?;
         self.tree.root(id, self.next_map)?;
         let generation = self.next_map;
-        self.files(|f| f.admit_root(binding(id, generation)))?;
+        if !cfg!(native_rescue_diskless) {
+            self.files(|f| f.admit_root(binding(id, generation)))?;
+        }
         let who = serial_tty::Caller {
             identity: id.handle,
             generation: 1,
@@ -1626,7 +1685,7 @@ impl<K: AppControl> Runtime<K> {
     }
     fn validate_files(&mut self, i: usize, plan: &Plan) -> Result<(), i64> {
         let b = self.file_binding(i)?;
-        let actual = self.files(|f| f.file_view(b))?;
+        let actual = if cfg!(all(native_rescue_tools, not(native_rescue_storage))) { (0, 0) } else { self.files(|f| f.file_view(b))? };
         let mut present = 0;
         let mut cloexec = 0;
         for v in &plan.bindings {
@@ -1714,7 +1773,9 @@ impl<K: AppControl> Runtime<K> {
             #[cfg(not(native_development_terminal))]
             {
                 self.tree.forker(expected.identity)?;
-                self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
+                if cfg!(any(not(native_rescue_tools), native_rescue_storage)) {
+                    self.files(|f| f.fork_allowed(binding(expected.identity, expected.generation)))?;
+                }
             }
         }
         #[cfg(not(native_package_import))]
@@ -1726,6 +1787,10 @@ impl<K: AppControl> Runtime<K> {
         #[cfg(not(native_development))]
         self.trace_room()?;
         let freeze = self.frozen(expected.identity)?;
+        #[cfg(native_development)]
+        if cfg!(native_rescue_tools) && (i != 0 || self.tree.at(1).is_some()) {
+            return self.development_refuse_fork(i, sequence, freeze, -11);
+        }
         #[cfg(native_development)]
         if self.trace_events as usize > TRACE_EVENTS - 3 {
             return self.development_refuse_fork(i, sequence, freeze, -28);
@@ -1814,7 +1879,9 @@ impl<K: AppControl> Runtime<K> {
         self.trace_event(1, expected.identity.pid, child.pid)?;
         let parent = binding(expected.identity, expected.generation);
         let child_binding = binding(child, self.next_map);
-        self.files(|f| f.inherit(parent, child_binding))?;
+        if cfg!(any(not(native_rescue_tools), native_rescue_storage)) {
+            self.files(|f| f.inherit(parent, child_binding))?;
+        }
         let mut inherited = plan;
         inherited.identity = child;
         inherited.parent = expected.identity.pid;
@@ -1868,7 +1935,9 @@ impl<K: AppControl> Runtime<K> {
             return Err(-5);
         }
         let b = self.file_binding(i)?;
-        self.files(|f| f.exec_refused(b))?;
+        if cfg!(any(not(native_rescue_tools), native_rescue_storage)) {
+            self.files(|f| f.exec_refused(b))?;
+        }
         zero(self.ctl(0x23005, id.handle, freeze)?.0)?;
         self.tree.exec_refused(id, code)?;
         let mut reply = hash_frames::receipt(b"AEZER001", sequence, code)?;
@@ -1883,6 +1952,23 @@ impl<K: AppControl> Runtime<K> {
         arguments: &[u8; owner_control::FILE_ARGUMENT_BYTES],
         #[cfg(native_development)] stdin: Binding,
     ) -> Result<filesystem_readonly::Exec, i64> {
+        #[cfg(native_rescue_storage)]
+        {
+            let file = development::stdin_file(stdin);
+            if binding.slot != 2 || (file.is_none() && (stdin.kind != 4 || stdin.selector != 0 || stdin.cloexec != 0)) {
+                return Err(-13);
+            }
+            return self.files(|f| f.validate_rescue_exec(binding, path, arguments, file));
+        }
+        #[cfg(all(native_rescue_tools, not(native_rescue_storage)))]
+        {
+            if binding.slot != 2 || stdin.kind != 4 || stdin.selector != 0 {
+                return Err(-13);
+            }
+            return filesystem_readonly::rescue_exec(path, arguments, self.payload.tools_image.len())
+                .map_err(fs);
+        }
+        #[cfg(not(native_rescue_tools))]
         self.files(|f| {
             f.validate_exec(
                 binding,
@@ -2075,6 +2161,7 @@ impl<K: AppControl> Runtime<K> {
                 .map_err(i64::from)?;
         }
         let next = self.exec_map(e.generation)?;
+        #[cfg(any(not(native_rescue_tools), native_rescue_storage))]
         let next_binding = self.files(|f| f.exec_committed(b, next, exec))?;
         if role == Role::Shell {
             self.tree.shell_committed(e.identity, next)?;
@@ -2090,7 +2177,10 @@ impl<K: AppControl> Runtime<K> {
         } else {
             self.tree.exec_committed(e.identity, next)?;
         }
+        #[cfg(any(not(native_rescue_tools), native_rescue_storage))]
         let (present, _) = self.files(|f| f.file_view(next_binding))?;
+        #[cfg(all(native_rescue_tools, not(native_rescue_storage)))]
+        let present = 0u32;
         for v in &mut plan.bindings {
             if v.kind == 3 && present & (1 << v.selector) == 0 {
                 *v = Binding::default();
@@ -2106,6 +2196,12 @@ impl<K: AppControl> Runtime<K> {
             self.console.joined(member);
         }
         self.budget.before(&mut self.kernel)?;
+        #[cfg(native_rescue_tools)]
+        {
+            #[cfg(native_rescue_diskless)]
+            { self.peers[i].file_sequence = 1; }
+            self.emit(&mut { *core::hint::black_box(b"AETHER RESCUE EXEC v=1\n") })?;
+        }
         zero(self.kernel.publish(e.identity.handle, freeze))?;
         self.io(i, raw, true)?;
         #[cfg(native_development_terminal)]
@@ -2271,7 +2367,9 @@ impl<K: AppControl> Runtime<K> {
             .map_err(i64::from)?;
         self.tree.settled(id, Settlement::Streams, 0)?;
         let b = binding(id, p.generation);
-        self.files(|f| f.settle(b))?;
+        if !cfg!(native_rescue_diskless) {
+            self.files(|f| f.settle(b))?;
+        }
         self.tree.settled(id, Settlement::Files, 0)?;
         self.close_peer(i)?;
         self.tree.settled(id, Settlement::Endpoints, 0)?;
@@ -2633,6 +2731,9 @@ impl<K: AppControl> Runtime<K> {
                 0
             };
             if large != 0 {
+                if cfg!(all(native_rescue_diskless, not(native_rescue_tools))) {
+                    return Err(-13);
+                }
                 if !p.role.may_request() || p.phase != Phase::Ready {
                     return Err(-13);
                 }
@@ -2659,7 +2760,19 @@ impl<K: AppControl> Runtime<K> {
                 raw[..16].copy_from_slice(&frame[..16]);
                 self.io(i, &mut raw[16..], false)?;
                 let b = self.file_binding(i)?;
+                #[cfg(not(native_rescue_diskless))]
                 let n = self.files(|f| f.body_length(b, &raw))?;
+                #[cfg(native_rescue_diskless)]
+                let n = {
+                    if (i == 0 && (b.handle != 0xb0000102 || b.map_generation != 1))
+                        || (i != 0 && !(cfg!(native_rescue_tools) && i == 1))
+                        || self.requests >= self.request_limit()
+                    {
+                        return Err(-13);
+                    }
+                    filesystem_readonly::rescue_request(&raw, b.map_generation, self.peers[i].file_sequence)
+                        .map_err(fs)?
+                };
                 work.fill(0);
                 self.io(i, &mut work[..n], false)?;
                 if n != 0 {
@@ -2668,14 +2781,23 @@ impl<K: AppControl> Runtime<K> {
                         return Err(-22);
                     }
                 }
+                #[cfg(not(native_rescue_diskless))]
                 let (mut reply, n) = self.files(|f| f.prepare(b, &raw, work))?;
+                #[cfg(native_rescue_diskless)]
+                let (mut reply, n) = filesystem_readonly::rescue_reply(&raw, work);
                 #[cfg(native_development)]
                 self.note_request(0x80 | raw[8], word(&reply, 8));
                 let padded = n.div_ceil(64) * 64;
                 work[n..padded].fill(0);
                 self.io(i, &mut reply, true)?;
                 self.io(i, &mut work[..padded], true)?;
-                self.files(|f| f.delivered(b))?;
+                if cfg!(native_rescue_diskless) {
+                    self.requests += 1;
+                    #[cfg(native_rescue_diskless)]
+                    { self.peers[i].file_sequence += 1; }
+                } else {
+                    self.files(|f| f.delivered(b))?;
+                }
                 work.fill(0);
                 self.peers[i].at = 0;
                 #[cfg(native_development)]
@@ -3002,8 +3124,10 @@ impl<K: AppControl> Runtime<K> {
         self.emit(&mut { *b"sys-init: Zsh stopped. Terminal restored.\n" })?;
         #[cfg(native_engine_restart)]
         self.exercise_restarts()?;
-        self.reclaim_engine()?;
-        self.confirm_retired()?;
+        if !cfg!(native_rescue_diskless) {
+            self.reclaim_engine()?;
+            self.confirm_retired()?;
+        }
         #[cfg(native_serial_boot)]
         self.emit(&mut { *b"sys-init: Filesystem exported and reclaimed.\n" })?;
         #[cfg(all(not(native_development), not(native_package_removal)))]
@@ -3195,7 +3319,49 @@ impl<K: AppControl> Runtime<K> {
             #[cfg(not(native_package_query))]
             self.provision(work)?;
             #[cfg(native_package_query)]
-            self.provision(work, caches)?;
+            if cfg!(native_rescue_diskless) {
+                if self.engine != 0 || self.files_live || self.engine_ends.iter().any(|end| end.owned || end.cap != 0) {
+                    return Err(-13);
+                }
+                self.emit(&mut { *core::hint::black_box(b"AETHER DISKLESS RESCUE v=1\n") })?;
+                #[cfg(native_rescue_tools)]
+                {
+                    #[cfg(not(native_rescue_set))]
+                    {
+                        let image = self.payload.tools_image;
+                        caches.0.get_mut(..image.len()).ok_or(-28)?.copy_from_slice(image);
+                    }
+                    #[cfg(native_rescue_set)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER RESCUE SET v=1\n") })?;
+                    #[cfg(native_rescue_tr)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER RESCUE TR v=1\n") })?;
+                    #[cfg(not(any(native_rescue_tr, native_rescue_set)))]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER RESCUE TOOLS v=1\n") })?;
+                }
+            } else {
+                self.provision(work, caches)?;
+                #[cfg(native_rescue_storage)]
+                {
+                    self.emit(&mut { *core::hint::black_box(b"AETHER STORAGE RESCUE v=1\n") })?;
+                    self.emit(&mut { *core::hint::black_box(b"AETHER RESCUE SET v=1\n") })?;
+                    #[cfg(native_rescue_paths)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER PATH RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_names)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER NAME RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_inspect)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER INSPECT RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_transform)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER TRANSFORM RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_dirs)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER DIRS RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_backup)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER BACKUP RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_select)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER SELECT RESCUE v=1\n") })?;
+                    #[cfg(native_rescue_move)]
+                    self.emit(&mut { *core::hint::black_box(b"AETHER MOVE RESCUE v=1\n") })?;
+                }
+            }
             if cfg!(native_package_hash_cold) && !cfg!(native_package_removal) {
                 self.phase = RunPhase::Root;
                 #[cfg(native_engine_loss)]
@@ -3210,7 +3376,9 @@ impl<K: AppControl> Runtime<K> {
                 #[cfg(native_serial_boot)]
                 self.emit(&mut { *b"sys-init: Filesystem ready for Zsh.\n" })?;
                 #[cfg(native_base_development)]
-                development::admit_shell(self.ctl(0x20001, self.engine, 0)?)?;
+                if !cfg!(native_rescue_diskless) {
+                    development::admit_shell(self.ctl(0x20001, self.engine, 0)?)?;
+                }
                 #[cfg(native_development_terminal)]
                 self.emit(&mut { *core::hint::black_box(b"AETHER TTY SESSION v=1\n") })?;
                 self.root(work)?;

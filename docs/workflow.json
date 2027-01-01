@@ -3387,6 +3387,236 @@
       "gaps": "No replacement, post-admission loss, export on failure or installed-image qualification."
     },
     {
+      "id": "AT-RESCUE-POWER",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1440,
+      "command": "Follow Cut power during a rescue append in order.",
+      "invariants": "Dedicated offline QEMU group, guarded disposable disk, fresh firmware, confirmed teardown, preserve the original. Stop on unexpected results.",
+      "oracle": "Verify a clean backup and a traced virtual disk write during the unacknowledged append, then require SIGKILL and complete capture.",
+      "gaps": "No physical power loss, cache persistence or torn-sector claim."
+    },
+    {
+      "id": "AT-RESCUE-POWER-RECOVERY",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 720,
+      "command": "Follow Recover a verified copy of the interrupted pool after separate evidence and image review.",
+      "invariants": "One exclusive copy of the pinned cut, ACTIVE txg 810 on recovery only, ordinary EXPORTED intake for cold verification. No force, rewind, NIC, original boot or retry.",
+      "oracle": "Verify exact bytes and backup listing before restoration, clean export, unchanged original and cold recovery on the same copy.",
+      "gaps": "One stopped QEMU interruption only. No general repair or physical power-loss claim."
+    },
+    {
+      "id": "AT-RESCUE-INTERRUPT",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1440,
+      "command": "Follow Interrupt recovery and check damaged storage in order.",
+      "invariants": "One healthy pool and one exclusive label-loss copy, no network, fresh firmware, confirmed stops and guarded disk continuity. Stop on unexpected results.",
+      "oracle": "Require Ctrl-C status 130, damaged import refusal with engine cleanup and unchanged disks, two failed moves without data loss, cold rollback and 13/21/18 healthy reclaims.",
+      "gaps": "No power loss, mid-write interruption or damaged pool repair."
+    },
+    {
+      "id": "AT-RESCUE-MOVE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Move files and roll back a replacement with rescue-move, rescue-move-restore and rescue-move-verify.",
+      "invariants": "One guarded private pool, fresh firmware, no network, prior capture and stopped disk verified. Stop on first failure.",
+      "oracle": "Check collision and missing source failures, five denials, staged install, rollback, cold hashes, listings, cleanup and 19/20/18 reclaims.",
+      "gaps": "Healthy disposable pool and clean shutdowns only. No atomic overwrite or power loss claim."
+    },
+    {
+      "id": "AT-RESCUE-SELECT",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow List backups and recover one file with rescue-select, rescue-select-restore and rescue-select-verify.",
+      "invariants": "One guarded private pool, fresh firmware, no network, prior capture and stopped disk verified. Stop on first failure.",
+      "oracle": "Check empty, two-name and single-name listings, five denials, nonempty removal refusal, selective restoration, sibling integrity, cold persistence and 20/17/13 reclaims.",
+      "gaps": "Two backups in QEMU. Four-file capacity checked on host. Healthy pool only."
+    },
+    {
+      "id": "AT-RESCUE-BACKUP",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Back up and recover a file in a private directory once with rescue-backup, rescue-backup-restore and rescue-backup-verify.",
+      "invariants": "One private guarded pool, fresh firmware, no network, prior capture and stopped disk verified. Stop on first failure.",
+      "oracle": "Verify nested copy, nonempty rmdir failure, five denials, damaged and original hashes, cold restore, cleanup and cold readback with 15/12/4 reclaims.",
+      "gaps": "Single private child on a healthy pool. No recursion, hardware or pool repair."
+    },
+    {
+      "id": "AT-RESCUE-DIRS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Manage a directory across cold boots once with rescue-dirs, rescue-dirs-remove and rescue-dirs-verify.",
+      "invariants": "One private guarded pool, fresh firmware, no network, prior capture and stopped disk verified. Stop on first failure.",
+      "oracle": "Check mkdir, ls, find, chmod and rmdir, both mode predicates, five denials, cold 0755 and absence, 14/9/6 reclaims and clean stops.",
+      "gaps": "One empty directory on a healthy pool. No recursion, multi-user access test or hardware."
+    },
+    {
+      "id": "AT-RESCUE-TRANSFORM",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Transform and recover selected files once with rescue-transform, rescue-transform-restore and rescue-transform-verify.",
+      "invariants": "One private guarded pool, fresh firmware, no network, prior capture and stopped disk verified. Stop on first failure.",
+      "oracle": "Check head, wc, sort, awk and tr outputs, five denials, backup integrity, cold recovery and persistence, 20/9/8 reclaims and clean stops.",
+      "gaps": "Fixed filters, small ordinary files, healthy pool only. No repair or hardware."
+    },
+    {
+      "id": "AT-RESCUE-INSPECT",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 720,
+      "command": "Follow Inspect selected files across cold boots once with rescue-inspect and rescue-inspect-verify.",
+      "invariants": "One guarded private pool, fresh firmware, no network, verified prior capture and stopped disk. Stop on first failure.",
+      "oracle": "Check grep, sed, tail, sha256sum and cmp output and statuses twice, five denials, 15/9 reclaims and clean stops.",
+      "gaps": "Fixed filters and flat files only. No damaged pool repair or hardware."
+    },
+    {
+      "id": "AT-RESCUE-NAMES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Choose rescue filenames across cold boots once with rescue-names, rescue-names-restore and rescue-names-verify.",
+      "invariants": "Single private guarded fixture, fresh firmware, no network, same stopped disk, verified prior capture. Stop on first failure.",
+      "oracle": "Check cat, ls, mv, cp and rm on selected flat paths, five denials, restored content, deletion after cold reopen, 12/10/5 reclaims and clean stops.",
+      "gaps": "Regular files only. No nested paths, damaged pool repair or hardware."
+    },
+    {
+      "id": "AT-RESCUE-PATHS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Recover a named file across cold boots once with rescue-paths, rescue-paths-restore and rescue-paths-verify.",
+      "invariants": "Single private guarded fixture, fresh firmware, no network, same stopped disk, verified prior capture. Stop on first failure.",
+      "oracle": "Check cat, ls, mv, cp and rm on three fixed paths, backup and moved hashes, restored content, deletion after cold reopen, 7/8/5 reclaims and clean stops.",
+      "gaps": "Regular files only. No general command arguments, damaged pool repair or hardware."
+    },
+    {
+      "id": "AT-RESCUE-STORAGE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Check rescue tools on disposable storage for one reviewed --check rescue-storage boot.",
+      "invariants": "Pinned command set, fresh guarded fixture, one child at a time, no network. Stop on first failure.",
+      "oracle": "Check redirected reads and writes, five hashes, exact restoration, statuses, 16 reclaims, changed guarded media, halt and confirmed emulator stop.",
+      "gaps": "Nine external utilities using shell redirection. No general pathname arguments or cold recovery claim."
+    },
+    {
+      "id": "AT-RESCUE-FILES",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 1080,
+      "command": "Follow Restore a file on a disposable pool with one reviewed rescue-files, rescue-restore and rescue-verify sequence.",
+      "invariants": "Fresh guarded fixture, no network, same private disk, 360 seconds per boot. Stop on first failure.",
+      "oracle": "Check exact source, backup, shorter overwrite, restoration and cold readback. Require prior capture replay, disk digest continuity, both reclaims, halt and confirmed emulator stop.",
+      "gaps": "Fixed text files on a healthy disposable pool. No device recovery, corruption repair or diskless grants."
+    },
+    {
+      "id": "AT-RESCUE-SET",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 600,
+      "command": "Follow Complete diskless rescue image with the reviewed GNU, mawk and Toybox executables.",
+      "invariants": "Fixed command vectors, no environment, one direct child. Kernel-held bytes, no Owner tool cache or persistent grants.",
+      "oracle": "Verify exact archive identity, all 16 loader layouts and 31 command selections, denied substitutions and prepared development-rescue-set kernel embedding.",
+      "gaps": "No guest qualification, persistent mutation, general options, installation or release."
+    },
+    {
+      "id": "AT-RESCUE-COMPLETE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Check all 32 rescue names for one reviewed --check rescue-complete boot.",
+      "invariants": "Interactive sh and 31 explicit external invocations. One diskless guest without a NIC.",
+      "oracle": "Check exact output, EOF, expected refusals, both statuses, 224 cleanup phases, 32 reclaims, halt and emulator stop.",
+      "gaps": "No persistent file operations, pipelines, arbitrary options or installation."
+    },
+    {
+      "id": "AT-RESCUE-SET-CONSOLE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Check the immutable rescue set for one reviewed --check rescue-set boot.",
+      "invariants": "Diskless, no NIC. Send records and Ctrl-D after each stream exec.",
+      "oracle": "Require seven stream results, seven unavailable path diagnostics, one stty refusal, exact statuses, 16 ordered reclaims, halt and confirmed stop.",
+      "gaps": "Fixed invocations only. No stored files, pipelines or general terminal control."
+    },
+    {
+      "id": "AT-RESCUE-TR-CONSOLE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Check GNU tr on the rescue console for one reviewed --check rescue-tr boot.",
+      "invariants": "Diskless, no NIC. Send two records after exec and Ctrl-D only after both echoes.",
+      "oracle": "Require exact AbC7z with no newline, child and shell zero, two ordered reclaims, clean halt and confirmed emulator stop.",
+      "gaps": "One fixed command. No files, pipeline, interrupts or general GNU utility qualification."
+    },
+    {
+      "id": "AT-RESCUE-TR",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 600,
+      "command": "Follow Standalone GNU tr rescue module with the reviewed link inputs and actual pinned ELF.",
+      "invariants": "One direct child, fixed arguments, empty environment and no persistent grants. Separate from Toybox.",
+      "oracle": "Require exact module identity, denied mutations, three host replacement and reclaim cycles and prepared development-rescue-tr image.",
+      "gaps": "No guest stream, exit or native retirement result. No installation."
+    },
+    {
+      "id": "AT-RESCUE-APPLETS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Restricted diskless commands. Review the same tools image before one fresh --check rescue-applets session.",
+      "invariants": "No NIC, data disk, engine or persistent grants. One direct child per explicit path.",
+      "oracle": "Four successes and eight expected unavailable-file results. Match output and both statuses per execution, 13 reclaims, clean halt and confirmed stop.",
+      "gaps": "No successful file access, pipelines, child signals or package integration."
+    },
+    {
+      "id": "AT-RESCUE-TOOLS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland/pkg-mgr",
+      "budget_seconds": 360,
+      "command": "Follow Restricted diskless commands. Review the linked --rescue-tools profile before one --check rescue-tools session.",
+      "invariants": "No NIC, disk, engine or file grants. One direct child, exact command names and immutable cache match before exec.",
+      "oracle": "Four external programs succeed with expected output and statuses. Dispatcher denied with 126. Six reclaims, clean halt and confirmed stop.",
+      "gaps": "No remaining applet semantics, general command lookup, file recovery, child interrupts or package installation."
+    },
+    {
+      "id": "AT-RESCUE-DISKLESS",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Diskless rescue. Review --rescue-diskless fit and inputs before one --check rescue-diskless session.",
+      "invariants": "Fresh offline session without a data disk, block authority, engine admission or descendants.",
+      "oracle": "Interactive sh, seven builtin results, negative home and package probes, one reclaim, clean halt and confirmed stop.",
+      "gaps": "Development envelope still contains engine inputs. No external commands or mounted recovery."
+    },
+    {
+      "id": "AT-RESCUE-LIFECYCLE",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init",
+      "budget_seconds": 720,
+      "command": "After review use --check rescue-lifecycle on fresh disposable media. Only after confirmed success repeat on a second new fixture for cold restart.",
+      "invariants": "Same offline rescue ISO and QEMU, distinct disks, 360 seconds per session, no retry or reuse.",
+      "oracle": "Fresh state, interrupted read returns 130 with PID and variable preserved, empty EOF, successful mode cleanup, both reclaims, halt and host stop on each boot.",
+      "gaps": "No live respawn, disconnect, host PTY or storage-independent recovery."
+    },
+    {
+      "id": "AT-RESCUE-SH",
+      "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
+      "owner": "Aether/sys-init/userland",
+      "budget_seconds": 360,
+      "command": "Follow Rescue console smoke. Build with --rescue, check both Runtime entries and review fit before one run-development.py --check rescue on a fresh fixture.",
+      "invariants": "Use the dedicated paired Owner and shell, unchanged grants and limits, offline disposable media and no reuse.",
+      "oracle": "Interactive sh with minimal environment, sh variable and expansion behavior, zero exit, both generations reclaimed, clean halt and host stop.",
+      "gaps": "Requires working storage. No standalone commands, interrupt, EOF or physical media qualification."
+    },
+    {
       "id": "AT-DEVELOPMENT-IMAGE",
       "reference": "sys-init/docs/DEVELOPMENT-IMAGE.md",
       "owner": "Aether/sys-init/userland/pkg-mgr",

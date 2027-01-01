@@ -189,6 +189,22 @@ fn source_suffix(raw: &[u8]) -> Result<(&[u8], &[u8]), Error> {
     Ok(if zlib { (&[], raw) } else { (raw, &[]) })
 }
 impl<'a> Payload<'a> {
+    pub fn verify_reference(raw: &[u8]) -> Result<(), Error> {
+        let mut state = DigestState([0; 16]);
+        let mut digest = [0; 32];
+        // SAFETY: scalar SHA-256 ABI, unique aligned state and output,
+        // immutable reference mapped for the complete checked length.
+        unsafe {
+            aether_query_sha256_init(&mut state);
+            aether_query_sha256_update(&mut state, raw.as_ptr(), raw.len());
+            aether_query_sha256_final(&mut state, &mut digest);
+        }
+        if &digest != include_bytes!(env!("AETHER_DEVELOPMENT_PIN")) {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     pub fn parse(raw: &'a [u8], phase: u8) -> Result<Self, Error> {
         #[cfg(fs_development_disk)]
         {
@@ -247,18 +263,7 @@ impl<'a> Payload<'a> {
         if zlib_sources.is_empty() && raw.len() > 960 * 1024 {
             return Err(Error::Invalid);
         }
-        let mut state = DigestState([0; 16]);
-        let mut digest = [0; 32];
-        // SAFETY: scalar SHA-256 ABI, unique aligned state and output,
-        // immutable reference mapped for the complete checked length.
-        unsafe {
-            aether_query_sha256_init(&mut state);
-            aether_query_sha256_update(&mut state, raw.as_ptr(), raw.len());
-            aether_query_sha256_final(&mut state, &mut digest);
-        }
-        if &digest != include_bytes!(env!("AETHER_DEVELOPMENT_PIN")) {
-            return Err(Error::Invalid);
-        }
+        Self::verify_reference(raw)?;
         Ok(Self {
             image: &raw[64..64 + n],
             installed: &raw[64..first],

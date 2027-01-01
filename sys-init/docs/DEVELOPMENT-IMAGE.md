@@ -1,6 +1,7 @@
 # Interactive serial development image
 
-Use one x86_64 UEFI ISO with one disposable OpenZFS disk. The prompt runs
+The default x86_64 UEFI ISO uses one disposable OpenZFS disk.
+[Diskless rescue](#diskless-rescue) is a separate profile. The prompt runs
 inside Aether. A fresh session creates private home and package roots. Later
 boots reopen those roots on the same stopped disk. This is a development
 checkpoint under [#189](https://github.com/gonz0w/Aether/issues/189) and
@@ -145,6 +146,1012 @@ the sys-init Owner and kernel. It checks the linked sizes, stack use and
 envelope geometry and writes `iso/image.json` and `iso/image/aether.iso`.
 The build machine and pinned tools are trusted. No signing or source authenticity
 claim follows from the local hashes.
+
+## Rescue console smoke
+
+For [#472](https://github.com/gonz0w/Aether/issues/472), use the offline inputs
+above and a new private directory. This dedicated build uses the base filesystem
+engine and grants. It still needs a working disposable pool. It provides a
+scripted shell check only, without a standalone rescue filesystem or utilities.
+
+```sh
+image="$PWD/userland/build/rescue"
+python3 -B sys-init/scripts/build-development.py "$image" --rescue \
+  --base "$work" --tools-lock "$tools_lock" --sources "$sources"
+python3 -B sys-init/tests/test_engine_loss_image.py
+python3 -B sys-init/tests/test_development_sessions.py
+python3 -B sys-init/scripts/build-r1-zsh-owner.py development --runtime-host-tests \
+  --work "$image/host" --rustc "$rustc" --terminfo "$image/assets/vt100" \
+  --probe "$image/owner/development.sha256" --rescue
+```
+
+Use the locked Rust compiler for `rustc`. Check the ordinary entry too by
+omitting `--rescue` on the host test and choosing a fresh work directory.
+Review the paired Owner and Zsh executable, fit and image receipt before
+one offline boot with a fresh fixture. Keep the 360 second session limit.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue \
+  --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+The Owner selects `sh -i +m +o zle` at entry. The wrapper checks the complete
+argument and environment record before passing it to Zsh. Only the prompt,
+`PATH=/nonexistent` and `LC_ALL=C` are supplied. This limits command lookup
+without changing filesystem authority. Expect `AETHER-RESCUE>`, sh expansion
+and variable behavior, clean exit, shell and engine reclaim and a confirmed
+host stop. Look in `session/boot-1` for `uart.bin` and a passing `result.json`.
+Keep each probe within 63 bytes plus the line ending for the canonical TTY.
+Stop on failure and preserve the session. Never reuse this disk.
+Use the separate lifecycle check below for Ctrl-C and EOF.
+
+### Cut power during a rescue append
+
+[Issue 527](https://github.com/gonz0w/Aether/issues/527) uses the
+[move image](#move-files-and-roll-back-a-replacement) and the same
+guarded offline settings, firmware and per-boot limits. Use a fresh
+private session after review. Stop on the first unexpected result.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+runner=sys-init/scripts/run-development.py
+python3 -B "$runner" "$image/iso" "$session" --qemu "$qemu" \
+  --names safe copy live --check rescue-power-seed \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B "$runner" "$image/iso" "$session" --qemu "$qemu" \
+  --names safe copy live --check rescue-power-cut
+~~~
+
+1. Store stable followed by a newline in live and safe/copy. Require both
+   digests, a byte comparison, the single-name listing and eight reclaims.
+2. After a clean stop, reopen that disk. Append pending and a newline.
+   Kill the dedicated QEMU process group on a fresh virtio write trace
+   after command echo and before completion. Require signal 9, complete
+   capture, confirmed process teardown and intact disk guards. Preserve
+   the original and both receipts. There is no guest cleanup or export.
+   Never retry the write or boot the original. Review the stopped disk
+   and recovery proposal separately before booting an exclusive copy.
+
+This simulates sudden VM loss. Host writeback remains in effect. A
+device request shows activity during the command and cannot establish
+physical persistence, sector tearing or the precise commit boundary.
+
+### Recover a verified copy of the interrupted pool
+
+The [#527 recovery decision](https://github.com/gonz0w/Aether/issues/527)
+covers only the pinned interruption. Require all four labels to match
+the expected pool and leaf, ACTIVE state and transaction group 810.
+Ordinary images still require EXPORTED. The recovery engine checks ACTIVE
+and exactly 810, retains the existing identity and geometry checks, and
+imports with flags zero and rewind disabled. The controller binds the
+complete stopped bytes and both prior boots before creating a separate
+writable file. Never boot the original or change its labels.
+
+After a host restart, the runner accepts only the pinned device-number
+transition for the stopped original. It checks the path, inode and file
+change and modification times, ownership, exclusive link, locked
+descriptor, original receipt and full guarded digest. It preserves both identities in the copy receipt.
+A further identity change requires review. The copy never changes identity.
+
+From the repository root, use the verified offline base, the original
+#525 move build and a new private output directory. The following builds
+only the recovery engine and image. The existing shell, Owner, boot data
+and rescue archive must match the pinned recovery artifact lock.
+
+~~~sh
+set -eu
+umask 077
+base="$PWD/userland/build/base"
+move="$PWD/userland/build/issue525"
+work="$PWD/userland/build/issue527"
+python3 -B scripts/r1_openzfs_engine.py development-rescue-move \
+  --rescue-power-recovery --work "$work/engine-work" \
+  --support "$base/support" --sdk "$base/sdk/stage/usr" \
+  --runtime "$base/runtime" --toolchain .deps/source-tools.json
+PYTHONPATH=sys-init/scripts python3 -B - "$move" "$work" <<'PYTHON'
+import importlib, json, sys
+from pathlib import Path
+import rescue_set
+builder = importlib.import_module('build-development')
+move, work = map(Path, sys.argv[1:])
+tools = json.loads(Path('.deps/source-tools.json').read_text())['tools']
+builder.assemble(work, {name: tool['path'] for name, tool in tools.items()},
+                 work / 'engine-work', move / 'shell', move / 'owner',
+                 rescue_set=move / 'archive.bin', rescue_storage=True,
+                 rescue_paths=rescue_set.MOVE_MODE)
+PYTHON
+python3 -B -m unittest discover -s tests -p test_rescue_recovery_engine.py
+(cd sys-init/tests && python3 -B -m unittest test_rescue_set test_rescue_power test_rescue_power_serial)
+~~~
+
+Review the exact ISO, tool and firmware identities, label and stack checks,
+controller, retained captures and copy inputs separately before execution.
+The commands below describe a single authorized pair. Rebuilding, reading
+this record or making another copy does not renew the attempt. Keep the
+same 60/330/9/360 second limits, one CPU, 256 MiB, fresh firmware, no NIC,
+8 GiB of private output and 100 GiB free. Stop on the first unexpected
+result. Preserve the stopped original and the evidence for review.
+
+~~~sh
+set -eu
+umask 077
+runner=sys-init/scripts/run-development.py
+qemu="$(command -v qemu-system-x86_64)"
+pin=dd9a26fdb40547031d3cdebac11aadd83cdca6be541f4fef8788e2fd4c253fa0
+python3 -B "$runner" "$work/iso" "$work/recovery" --qemu "$qemu" \
+  --names safe copy live --check rescue-power-recover --checkpoint "$work/session" "$pin"
+python3 -B "$runner" "$move/iso" "$work/recovery" --qemu "$qemu" \
+  --names safe copy live --check rescue-power-verify
+~~~
+
+The recovery session must find only `copy` in `/home/safe`, verify
+`stable` followed by a newline in both files, then exercise damage and
+restoration of `/home/live` from the backup. Require clean export before
+checking both files and the listing again on the same copy with the
+ordinary move image. A different append outcome needs separate analysis.
+This check does not establish physical write ordering or general repair.
+
+### Interrupt recovery and check damaged storage
+
+For [#525](https://github.com/gonz0w/Aether/issues/525), use the
+[reviewed move image](#move-files-and-roll-back-a-replacement) and its
+name rules, media safeguards and per-boot limits. Use two fresh private
+sibling session directories. Stop the sequence at any unexpected result.
+Never boot the damaged copy again or continue from an uncertain stop.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+runner=sys-init/scripts/run-development.py
+python3 -B "$runner" "$image/iso" "$session" --qemu "$qemu" \
+  --names one two live --check rescue-interrupt \
+  --fixture "$sources/testpool_zstd.tar.gz"
+pin="$(shasum -a 256 "$session/boot-1/result.json" | cut -d' ' -f1)"
+python3 -B "$runner" "$image/iso" "$session-damaged" --qemu "$qemu" \
+  --names one two live --check rescue-damage --checkpoint "$session" "$pin"
+python3 -B "$runner" "$image/iso" "$session" --qemu "$qemu" \
+  --names one two live --check rescue-interrupt-rollback
+python3 -B "$runner" "$image/iso" "$session" --qemu "$qemu" \
+  --names one two live --check rescue-interrupt-verify
+~~~
+
+1. Save the original and install the update. Send Ctrl-C when the shell
+   prints WAIT before reading its answer. Require status 130, no BAD
+   output, both hashes and a clean halt with 13 reclaims.
+2. Lock and replay the stopped seed. Zero the configuration areas in all
+   four pool labels on an exclusive copy. Expect failed import, engine
+   reclamation, no shell or export, and no change to either disk during boot.
+3. Reopen only the healthy seed. Require occupied rollback and missing
+   source failures, verify both versions again, then move the update aside
+   and restore the original. Require 21 reclaims.
+4. Check rollback cold, recover the flat file and remove the test directories.
+   Require 18 reclaims. This exercises operator cancellation between completed
+   writes and clean shutdowns. Power loss and in-place repair remain untested.
+
+### Move files and roll back a replacement
+
+For [#523](https://github.com/gonz0w/Aether/issues/523), follow the
+[filename rules and build steps](#choose-rescue-filenames-across-cold-boots)
+using fresh private outputs and `--rescue-move` on all three builders.
+Keep the qualified Toybox and tr. The 3,421,888-byte archive has SHA-256
+`b0fc37a7d04db1f41e991e76a9a1e488decc0543f42d996ad6af557822448ad2`.
+The development-rescue-move ISO has SHA-256
+`1c457a794b2f3625a12011a57ab653750b7437e36ecb4595f9b98f158eb596c5`.
+
+Use `/bin/mv /home/one/live /home/one/old` to save the original.
+Then use `/bin/mv /home/two/live /home/one/live` to install the update.
+Each rename requires a vacant destination in a private 0700 directory
+with fewer than four children. Only regular 0600 files qualify.
+Replacement takes two separate operations. Between them the live name
+is absent. To abort at that point, move old back to live. After install,
+move the update aside first. There is no force flag or recursive move.
+
+Supply two directory names and a filename, all distinct. The runner
+reserves old and new as child names. Each directory/child pair must fit
+16 bytes including the slash. Review the exact inputs first.
+Use one guarded disposable pool, no network or host devices and fresh
+firmware per boot. Allow 60 seconds to prompt, 330 for work, 9 for stop
+and 360 total per boot. Stop on the first failure and retain evidence.
+Verify the preceding capture, names, emulator, ISO, disk identity and
+stopped digest before each continuation.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names one two live --check rescue-move \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names one two live --check rescue-move-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names one two live --check rescue-move-verify
+~~~
+
+1. Create two versions. Require an occupied move to fail and check
+   both hashes. Save the original under old, list both directories,
+   verify both versions and reject five invalid moves. Halt in the gap.
+2. Check both directories cold. Install the update across directories.
+   Require the old source name to fail, check both listings and hashes
+   and compare the installed file. Move it back under new, restore old
+   to live and verify both versions.
+3. Confirm rollback and the retained update cold. Remove the update,
+   restore the original to the flat source, compare bytes and require
+   both directories absent after cleanup. Require 19/20/18 reclaims,
+   clean stops and intact guards.
+
+### List backups and recover one file
+
+For [#522](https://github.com/gonz0w/Aether/issues/522), follow the
+[filename rules and build steps](#choose-rescue-filenames-across-cold-boots)
+using fresh private outputs and `--rescue-select` on all three builders.
+Keep the qualified Toybox and tr. The 3,421,216-byte archive has SHA-256
+`6dfb07dffa87612ccf5b9a41907497a6ab27145b1247b11dfe6775f5c06fadf9`.
+The development-rescue-select ISO has SHA-256
+`403887b98fe0acbfaf56af5eb638badabc8364bfb9b78a1d78b41c36b692e9c1`.
+
+Use `/bin/ls -1 /home/safe` to list the names in an owned 0700
+directory. It can hold up to four regular 0600 backups of at most
+4096 bytes each. Keep each directory/filename pair within 16 bytes
+including the slash. The existing backup commands still require one
+flat operand for cp and cmp, and cp requires an absent destination.
+There is no recursive listing or change of working directory.
+
+The runner takes three distinct names in target, sibling and directory
+order. It uses the same filenames inside the directory and rejects
+console lines longer than 64 bytes. Review the exact inputs first.
+Use one guarded disposable pool, no network or host devices and fresh
+firmware per boot. Allow 60 seconds to prompt, 330 for work, 9 for stop
+and 360 total per boot. Stop on the first failure and retain evidence.
+Verify the preceding capture, names, emulator, ISO, disk identity and
+stopped digest before each continuation.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names alpha beta safe --check rescue-select \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names alpha beta safe --check rescue-select-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names alpha beta safe --check rescue-select-verify
+~~~
+
+1. Start with all three paths absent. Create two different files and
+   list the empty directory. Copy beta before alpha, require an ordered
+   listing and compare both copies. Require nonempty rmdir to fail.
+   Damage alpha, verify hashes and check five prohibited commands.
+2. List both backups cold and verify the damaged target and intact
+   copies. Restore only alpha. Compare it before removing its backup.
+   List beta alone and verify both copies of beta again.
+3. Confirm only beta remains in safe. Verify restored alpha by bytes
+   and digest and compare beta again. Remove the last backup, require
+   an empty listing, remove safe and verify both original files.
+   Require 20/17/13 reclaims, clean stops and intact guards.
+
+### Back up and recover a file in a private directory
+
+For [#520](https://github.com/gonz0w/Aether/issues/520), follow the
+[filename rules and build steps](#choose-rescue-filenames-across-cold-boots)
+using fresh private outputs and `--rescue-backup` on all three builders.
+Keep the qualified Toybox and tr. The 3,420,704-byte archive has SHA-256
+`b6542252dd9c3387e81c17534859ea9613e01f7f84e5ee18cc8aa4d1e6f31884`.
+The development-rescue-backup ISO has SHA-256
+`d53b6e7e7ecb638a00a219a79cb8497e1dc9a1523ba18be118f9ed4e54b215d7`.
+
+Give three distinct names in source, directory and child order. The
+directory and child together with their separating slash must fit in
+16 bytes. The runner also checks each complete 64-byte console line.
+Use a fresh, owned 0700 directory with one ordinary file up to 4096 bytes.
+Copy to an absent destination with cp. Compare a flat and nested file
+with cmp. Either operand may be the nested one. Use cat, sha256sum and
+rm on the child directly. Recursive operations, nested shell redirection
+and changes to a populated directory's mode are outside this profile.
+
+Review the inputs and exact image first. Use one guarded disposable pool,
+fresh firmware for each boot, no NIC or host devices. Allow 60 seconds
+to prompt, 330 for work, 9 for stop and 360 total per boot. Stop on the
+first failure and retain evidence. Verify prior captures, names, emulator,
+ISO, disk identity and stopped digest before each continuation.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src safe copy --check rescue-backup \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src safe copy --check rescue-backup-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src safe copy --check rescue-backup-verify
+~~~
+
+1. Verify absence of src and safe. Create src and safe, then copy src to
+   safe/copy. Read and compare the copy. Require nonempty rmdir to fail,
+   damage src and verify both digests. Check five forbidden argument lists.
+2. Confirm the damaged source and intact backup cold. Remove src, restore
+   it from safe/copy and verify its digest and equality before removing
+   the backup and directory. Check the restored digest again.
+3. Confirm cold directory absence and restored file bytes and digest.
+   Require 15/12/4 reclaims, clean stops and intact guards. This exercises
+   recovery from file damage on one healthy filesystem.
+
+### Manage a directory across cold boots
+
+For [#519](https://github.com/gonz0w/Aether/issues/519), use the
+[filename rules and build steps](#choose-rescue-filenames-across-cold-boots)
+with fresh private outputs and `--rescue-dirs` on all three builders.
+Keep the qualified Toybox and tr. Use the dedicated filesystem engine.
+The 3,410,784-byte archive has SHA-256
+`3ca76da0be33f854c97deb31ec7a2c969e0ff3780a7fcf92da8873d2f23b94e9`.
+The development-rescue-dirs ISO has SHA-256
+`cd1f5961d0f712b64615290b83441afd368bd006de1262e15d586865254e7246`.
+
+Select one absent name directly under /home. The runner allows up to
+seven bytes to keep the longest status check within 64 bytes. Use only
+an empty directory owned by the development account. The allowed forms
+are mkdir DIR, ls -d DIR, chmod 700 or 755 DIR, rmdir DIR and
+`find DIR -maxdepth 0 -type d -perm 0700` (or 0755). Find prints the
+path implicitly on a match. No traversal or recursive changes.
+
+Review the exact image, fixture and inputs before running. Use fresh
+firmware for each boot, one guarded disposable testpool, no NIC or host
+devices. Allow 60 seconds to prompt, 330 for work, 9 for stop and 360
+total per boot. Stop on first failure and retain evidence.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --directory work --check rescue-dirs \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --directory work --check rescue-dirs-remove
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --directory work --check rescue-dirs-verify
+~~~
+
+1. Create and list the directory. Require a 0700 match and silence for
+   0755. Change to 0755 and reverse the checks. Require denial of nesting,
+   traversal, outside listing, unrestricted find and chmod 777.
+2. Verify the prior capture, emulator, ISO, name and stopped disk before
+   each continuation. List and confirm 0755 cold, restore 0700, verify
+   both predicates again, remove and check absence.
+3. Confirm absence cold. Recreate, confirm private mode and remove again.
+   Require final absence, intact guards, clean stops and 14/9/6 reclaims.
+   This checks persisted metadata on a healthy pool. It does not test
+   access by a second account.
+
+### Transform and recover selected files
+
+For [#517](https://github.com/gonz0w/Aether/issues/517), follow the
+[filename rules and build steps](#choose-rescue-filenames-across-cold-boots)
+with fresh private outputs, passing `--rescue-transform` to all three
+builders in place of `--rescue-names`. Keep the qualified tr and Toybox.
+The 3,405,040-byte archive has SHA-256
+`ac72e0e0b4cca609373769cfc185e2ec32fbd0af15703401e15e3b85bb33ba83`.
+The development-rescue-transform ISO has SHA-256
+`6c92289ed00666e94c84ebacdd305ab8cbf8754d132ab34553c231541ca5c9e4`.
+
+Use distinct ordinary files directly under /home. The four named readers
+receive read access to their input. The shell opens the output and both
+streams for tr. Redirection can truncate an existing output before a
+utility runs. Use a separate scratch file and keep the backup untouched.
+These examples each replace the scratch contents.
+
+~~~sh
+/bin/head -n 2 /home/src >/home/out
+/bin/wc -l /home/src >/home/out
+/bin/sort --parallel=1 -S 64K /home/src >/home/out
+/bin/awk '{print $1}' /home/src >/home/out
+/bin/tr -d '[:space:]' </home/src >/home/out
+~~~
+
+Review the exact image, fixture and inputs for one three-boot sequence.
+Use fresh firmware each time and one guarded disposable testpool with
+no NIC or host device. Allow 60 seconds to prompt, 330 for work, 9 for
+stop and 360 total per boot. Stop on first failure and retain evidence.
+Use the same source, backup and scratch names throughout. The runner
+rejects commands over 64 bytes including the status check and return.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src bak out --check rescue-transform \
+  --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src bak out --check rescue-transform-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names src bak out --check rescue-transform-verify
+~~~
+
+1. Require three absent names. Write three rows (z 3, a 1, b 2) and
+   copy to backup. Read back each of the first four outputs. Verify
+   the exact digest of z3a1b2 without a newline and confirm source
+   integrity and backup equality. Overwrite the source with damaged.
+   Require five refusals with status 126 and no utility admission for
+   traversal, nesting, an outside path, an awk script file and a tr operand.
+2. Before each continuation verify prior capture, disk identity and stopped
+   digest, names, emulator and ISO. Check damaged content, backup and
+   scratch hashes, remove the damaged file, confirm absence, restore by
+   copy and verify the original hash and equality.
+3. Reopen cold again. Verify source, backup and scratch, compare the
+   restored files and repeat head and wc. Require 20, 9 and 8 reclaims,
+   intact guards and clean stops. This checks ordinary file recovery on
+   a healthy pool.
+
+### Inspect selected files across cold boots
+
+For [#514](https://github.com/gonz0w/Aether/issues/514), use the
+[filename rules and build steps below](#choose-rescue-filenames-across-cold-boots)
+with fresh private outputs. Pass `--rescue-inspect` in place of
+`--rescue-names` to all three builders. Keep the qualified tr and Toybox.
+The 3,404,592-byte archive has SHA-256
+`f113fbcfb21bf19c18df692c2767ad37c38590775463d13e5e63f43bf530d5ad`.
+The development-rescue-inspect ISO has SHA-256
+`578ff1c6a7d712b2b6a8a88861486670861f2c99b30ee1bfc75e8759c9037d83`.
+
+The five additional forms open only their named inputs for reading.
+FILE and OTHER are distinct absolute paths directly under /home.
+
+~~~sh
+/bin/grep -F Aether FILE
+/bin/sed s/old/new/g FILE
+/bin/tail -n 2 FILE
+/bin/sha256sum FILE
+/bin/cmp FILE OTHER
+~~~
+
+Review the exact image, fixture and commands before one offline two-boot
+sequence. Use fresh firmware each boot and one guarded disposable pool.
+Allow 60 seconds to prompt, 330 for work, 9 for stop and 360 total per
+boot. Stop on first failure and preserve the session. Supply the same
+three names in source, identical copy and different file order.
+
+~~~sh
+set -e
+umask 077
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names app-A.conf _SAFE_1234567890 old.2 \
+  --check rescue-inspect --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names app-A.conf _SAFE_1234567890 old.2 \
+  --check rescue-inspect-verify
+~~~
+
+1. Require absent names. Write three lines (a, Aether old, z), copy
+   the file with cp and write other to the third. Require exact grep
+   match and no-match status 1, sed output only, the last two lines,
+   the original SHA-256 with pathname and cmp equality and first
+   difference (status 1). Require five refusals with status 126 and
+   no utility admission for traversal, in-place editing, a nested path,
+   a path outside /home and identical cmp operands.
+2. Verify the first capture, names, image, emulator, disk identity
+   and stopped digest before reopening cold. Repeat all seven inspection
+   checks. Require 15 and 9 reclaims, intact guards and clean stops.
+
+### Choose rescue filenames across cold boots
+
+For [#512](https://github.com/gonz0w/Aether/issues/512), start from the
+[immutable rescue links](../../userland/experiments/package-hash-fit/README.md#immutable-rescue-set-links).
+Use fresh private output paths under userland/build. Pass `--rescue-names`
+to build-rescue-set.py for the new helper links. Keep the same qualified
+Toybox and tr inputs. The path archive is 3,403,488 bytes with SHA-256
+`1ab92f28ec03e2eceb49b8a1f5fb770c5f6a2a8b7f529d5555acafa16c93b4b7`.
+The separate `development-rescue-names` ISO has SHA-256
+`aac2225e74b091c85d60701573a2fb3ac4fd62c7249f9b1dd3a275e28df6885b`. Other rescue images keep their original pins.
+
+~~~sh
+set -e
+umask 077
+python3 -B sys-init/scripts/rescue_set.py --rescue-names "$WORK" \
+  "$QUALIFIED_TR" "$QUALIFIED_TOYBOX" "$archive"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --rescue-names "$archive" --base "$base" --tools-lock .deps/source-tools.json \
+  --sources "$sources"
+~~~
+
+Review the exact ISO, commands and fixture before one three-boot sequence.
+Use one healthy guarded testpool, no NIC, fresh firmware per boot and
+no host device. Allow 60 seconds to prompt, 330 for the session, 9 for
+stop and 360 total per boot. Stop on any failure and preserve the session.
+Each continuation requires the preceding successful capture, disk
+identity and stopped digest, ISO and emulator identity.
+
+~~~sh
+set -e
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names app-A.conf _SAFE_1234567890 old.2 --check rescue-names --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names app-A.conf _SAFE_1234567890 old.2 --check rescue-names-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --names app-A.conf _SAFE_1234567890 old.2 --check rescue-names-verify
+~~~
+
+Choose three distinct leaf names in active, backup and moved order.
+Use the same names on every boot. Each name takes 1–16 ASCII letters,
+digits, underscores, dots or hyphens. Begin with a letter, digit or
+underscore and avoid consecutive dots. This keeps both operands within
+the console line limit. The five explicit /bin tools take absolute
+paths directly under /home. Only the selected operands are available
+to each child. Copy and move require distinct names and refuse replacement.
+Shell redirection retains its existing behavior.
+
+1. Require three absent names. Seed backup with mode=safe and active
+   with damaged, each newline terminated. Read both, list active, move
+   active to moved and check absence and moved contents. Expect status
+   126 and no utility admission for traversal, nested names, a destination
+   outside /home, identical move operands and a removal option.
+2. Reopen cold. Verify the missing active file, read moved and backup,
+   list moved, copy backup to active, read and list active, remove moved,
+   confirm absence and reread backup.
+3. Reopen cold again. List and read active, read backup and confirm
+   moved remains absent. Require 12, 10 and 5 reclaims respectively,
+   intact guards and clean stops. This covers ordinary files on a
+   healthy pool. Directory operations and damaged pool repair remain out of scope.
+
+### Recover a named file across cold boots
+
+For [#509](https://github.com/gonz0w/Aether/issues/509), start from the
+[immutable rescue links](../../userland/experiments/package-hash-fit/README.md#immutable-rescue-set-links).
+Use fresh private output paths under userland/build. Pass `--rescue-paths`
+to build-rescue-set.py for the new helper links. Keep the same qualified
+Toybox and tr inputs. The path archive is 3,397,824 bytes with SHA-256
+`549448cfb074acaca80d0c4b5e6c3f04e4256114365126c41e801b3d17207e6e`.
+The separate `development-rescue-paths` ISO has SHA-256
+`e5781110644954560f2b603a13e1d34ed468253a1ecac22bf7e8c5c6237c659d`. Other rescue images keep their original pins.
+
+~~~sh
+set -e
+umask 077
+python3 -B sys-init/scripts/rescue_set.py --rescue-paths "$WORK" \
+  "$QUALIFIED_TR" "$QUALIFIED_TOYBOX" "$archive"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --rescue-paths "$archive" --base "$base" --tools-lock .deps/source-tools.json \
+  --sources "$sources"
+~~~
+
+Review the exact ISO, commands and fixture before one three-boot sequence.
+Use one healthy guarded testpool, no NIC, fresh firmware per boot and
+no host device. Allow 60 seconds to prompt, 330 for the session, 9 for
+stop and 360 total per boot. Stop on any failure and preserve the session.
+Each continuation requires the preceding successful capture, disk
+identity and stopped digest, ISO and emulator identity.
+
+~~~sh
+set -e
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-paths --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-paths-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-paths-verify
+~~~
+
+1. Require three absent files. Seed backup with `mode=safe` and active
+   with `damaged`, each with one newline. Hash backup, list and read
+   active, move active to moved, check active is absent and hash moved.
+2. Reopen the disk cold. Verify the missing active name and both hashes.
+   Copy backup to active, read and list it, remove moved and verify absence.
+3. Reopen cold again. List and read active, hash backup and check moved
+   is still absent. Require 7, 8 and 5 reclaims respectively, intact guards,
+   clean halt and confirmed emulator stop.
+
+The closed forms are `cat /home/active`, `ls /home/active`,
+`mv /home/active /home/moved`, `cp /home/backup /home/active` and
+`rm /home/moved`. The runner uses explicit /bin executables.
+This tests ordinary files on a healthy pool. General operands,
+directory operations and filesystem repair remain outside this check.
+
+### Check rescue tools on disposable storage
+
+For [#506](https://github.com/gonz0w/Aether/issues/506), build a separate
+`development-rescue-storage` image with the same archive and sh as the
+32-name diskless check. Use a new private image and session under
+userland/build. Review the prepared ISO and runner before one offline
+QEMU boot. The reviewed ISO SHA-256 is
+`f6ade88162c5bbffae7f132ac08e35983a44929b5ba7565e538ff55d0f99fd69`.
+
+~~~sh
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --rescue-storage "$set_dir/archive.bin" --base "$base" \
+  --tools-lock .deps/source-tools.json --sources "$sources"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-storage \
+  --fixture "$sources/testpool_zstd.tar.gz"
+~~~
+
+Use fresh firmware variables and only the guarded disposable pool.
+Allow 60 seconds to prompt, 330 for the session, 9 to stop and 360
+total. Stop on failure and retain the attempt, UART and result.
+Never use a host device or attach media to the diskless check.
+
+The shell opens ordinary files in /home. The tools keep their fixed
+arguments and inherit the redirected streams. Require external echo
+to create active, sed to transform a two-line seed, grep, awk and
+sort to inspect it, tr to write a compact copy and tail to save a
+backup. External printf overwrites active with shorter content.
+Tail restores it from backup. Check all five sha256sum readings,
+including the exact final newline, each status, 14 child generations,
+16 reclaims, a changed disk with intact guards and a clean stop.
+This covers nine external utilities on a healthy pool in one boot.
+The other fixed forms retain their separate diskless coverage.
+The cold recovery check below uses shell builtins.
+
+### Restore a file on a disposable pool
+
+For [#503](https://github.com/gonz0w/Aether/issues/503), use the
+storage-backed `--rescue` image above in a new private session.
+The reviewed ISO SHA-256 is
+`7969976f29ccab3412b6d24144a761319a8ad605758d76f1e2f7abcc7b3556c6`.
+Keep the 32-command diskless image isolated from this disk. This check
+uses shell builtins and the existing development /home grant. It
+requires a healthy OpenZFS pool and only tests text file recovery.
+
+Review the runner and image before the three boots. Use one fresh
+fixture, no network, fresh firmware variables per boot and the same
+private disk. Allow 60 seconds to prompt, 330 for the session, 9 to
+stop and 360 total per boot. Stop on any failure. Keep the session
+and inspect its receipts before advancing. Never attach a host device.
+
+~~~sh
+set -e
+session="$image/file-recovery"
+qemu="$(command -v qemu-system-x86_64)"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-files --fixture "$sources/testpool_zstd.tar.gz"
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-restore
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$qemu" --check rescue-verify
+~~~
+
+1. Check that /home/active and /home/backup are absent. Create active
+   with `mode=safe`, read it, save the bytes read to backup and verify
+   the copy. Overwrite active with `bad` and check that no suffix remains.
+2. Reopen both files after a cold boot. Restore active from the value
+   read from backup and inspect the result.
+3. Reopen after a second cold boot and verify both files contain exactly
+   `mode=safe`. This stage has no shell writes to either file.
+
+Each read uses an empty delimiter and reaches EOF with status 1.
+The expected text has no newline. Require the complete bracketed
+value and successful writes. Each boot retains attempt.json, uart.bin
+and result.json in its boot directory. Advance only after replaying
+the previous capture, confirming shell and engine retirement, halt
+and QEMU stop, and matching the ISO, emulator, disk identity, guards
+and full stopped disk digest. The final disk is disposable.
+
+### Rescue console lifecycle
+
+For [#474](https://github.com/gonz0w/Aether/issues/474), use the same reviewed
+rescue ISO. Run the session and terminal host controls in
+`sys-init/tests/test_development_sessions.py` and
+`sys-init/tests/test_development_terminal.py`. Use one fresh private session.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/lifecycle" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-lifecycle \
+  --fixture "$sources/testpool_zstd.tar.gz"
+```
+
+The runner waits for a complete `WAIT` line before sending Ctrl-C during
+a shell read. Require status 130, the original PID and saved variable,
+and no output from the interrupted command tail. Ctrl-D at the next empty
+prompt must end the shell successfully. Check the Owner's `mode_cleanup=0`
+after restoring the guest TTY snapshot, both reclaims, halt and confirmed
+QEMU stop. The automated transport does not change host terminal settings.
+
+Stop on any failure. Only after a passing result and confirmed cleanup,
+repeat with a new directory such as `$image/lifecycle-cold` and a new disk.
+Compare the two receipts for equal ISO, QEMU and initial fixture hashes,
+distinct disk identities and fresh shell state on both boots. Each boot
+retains the 360 second limit. EOF shuts down this image. Cold restart
+does not establish live respawn, disconnect handling or storage independence.
+
+## Diskless rescue
+
+For [#476](https://github.com/gonz0w/Aether/issues/476), follow the same
+offline build prerequisites. Use a fresh destination. The development
+envelope still carries the validated engine and package inputs. At boot
+the kernel skips block initialization and the Owner starts only the
+rescue shell. The shell has a console, clock and a synthetic working
+directory of `/`. File access is denied. There is no data disk or network.
+
+```sh
+image="$PWD/userland/build/diskless"
+python3 -B sys-init/scripts/build-development.py "$image" --rescue-diskless \
+  --base "$work" --tools-lock "$tools_lock" --sources "$sources"
+python3 -B sys-init/tests/test_diskless_rescue.py
+python3 -B -m unittest discover -s tests -p test_native_rescue_diskless.py
+```
+
+Repeat the rescue host Runtime checks with `--rescue-diskless` and with
+no rescue option in distinct directories. Review the paired image, stack,
+limits and no-disk command before one run in a fresh session.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-diskless
+```
+
+Require the diskless marker, interactive sh, exact results for printf,
+test, `[`, true, false, echo and pwd, negative existence probes for
+/home and /pkg, exit 0, one shell reclaimed, clean halt and confirmed
+host stop. The final block pass line is a shared harness marker.
+Keep the attempt, serial capture and result. On failure stop and inspect
+the session. Preserve firmware variables if shutdown is uncertain.
+This smoke covers builtins only. It does not qualify external tools,
+mounted storage, interactive recovery or lifecycle tests on this profile.
+
+## Complete diskless rescue image
+
+[#501](https://github.com/gonz0w/Aether/issues/501) combines the
+[#498](https://github.com/gonz0w/Aether/issues/498) command set with
+the [restricted Toybox executable](#restricted-diskless-commands).
+Zsh running as sh provides the 32nd name. Start with the offline prerequisites above and the
+[immutable rescue set links](../../userland/experiments/package-hash-fit/README.md#immutable-rescue-set-links).
+Keep WORK set to those link outputs. QUALIFIED_TR is the pinned #490
+executable. Set QUALIFIED_TOYBOX to the restricted grep-cut.stripped.elf
+from the rescue-tools link with SHA-256
+`515048ae6fb60edf47d2b6f45144a6cc1f805d47794148ded2078be22a7d75cd`.
+Use a fresh private directory under userland/build.
+
+~~~sh
+umask 077
+set_dir="$PWD/userland/build/rescue-set"
+mkdir "$set_dir"
+export AETHER_RESCUE_SET_ARCHIVE="$set_dir/archive.bin"
+python3 -B sys-init/scripts/rescue_set.py "$WORK" "$QUALIFIED_TR" "$QUALIFIED_TOYBOX" "$AETHER_RESCUE_SET_ARCHIVE"
+python3 -B sys-init/tests/test_rescue_set.py
+python3 -B -m unittest discover -s tests -p test_native_rescue_set.py -v
+python3 -B sys-init/scripts/build-development.py "$set_dir/image" \
+  --rescue-set "$AETHER_RESCUE_SET_ARCHIVE" --base "$work" \
+  --tools-lock "$tools_lock" --sources "$sources"
+~~~
+
+Require the actual archive test to run without skips, followed by a
+prepared `development-rescue-set` receipt. The 3,396,784-byte archive
+has SHA-256 `f6daf7ac6bb5f380b42895988b3f5989f16dee192b499744da7f132b0adada19`.
+Each row below is a little-endian 32-bit length followed by exactly
+one stripped ELF in this order. The digest covers the complete stream
+including lengths. The kernel checks the archive and the 1,024-byte
+Owner descriptor. The descriptor contains `AERSET01`, the binary archive
+digest and 984 zero bytes. The Owner also checks the descriptor against
+its own compiled digest.
+
+| Fixed shell command | ELF bytes | Load pages |
+| --- | ---: | ---: |
+| `/bin/awk '{print $1}'` | 275848 | 108 |
+| `/bin/chmod 600 /missing` | 152144 | 59 |
+| `/bin/cmp /missing /absent` | 109088 | 64 |
+| `/bin/cp /missing /absent` | 195240 | 70 |
+| `/bin/find /missing -print` | 436704 | 129 |
+| `/bin/grep -F Aether` | 299920 | 112 |
+| `/bin/ls /missing` | 253632 | 85 |
+| `/bin/mv /missing /absent` | 199704 | 71 |
+| `/bin/rm /missing` | 154824 | 60 |
+| `/bin/sed s/old/new/g` | 283632 | 91 |
+| `/bin/sha256sum` | 150248 | 58 |
+| `/bin/sort --parallel=1 -S 64K` | 243552 | 82 |
+| `/bin/stty -a` | 157480 | 60 |
+| `/bin/tail -n 2` | 168864 | 63 |
+| `/bin/tr -d '[:space:]'` | 135832 | 55 |
+| Shared restricted Toybox | 180008 | 68 |
+
+Only one direct child of the rescue shell can execute. The shell and
+Owner check the exact path and argument vector. The kernel selects by
+bare name and exact arguments, with no environment. The existing
+address and length fields must be 0x9c0000 and 1. They select this
+operation only. The kernel reads no executable bytes from that address
+and maps no tool cache. Only the chosen ELF enters the child. The load
+counts include stack pages and exclude runtime allocations.
+
+File probes use absent paths. There is no data disk or persistent
+namespace. The stty selection only requests a report. No additional
+terminal control, helper process, arbitrary awk or sed program, or
+network access is granted. The earlier Toybox and standalone tr profiles remain
+separate. The #493 guest evidence applies only to standalone tr.
+
+### Check all 32 rescue names
+
+Use the freshly built image and a new private session directory name
+under userland/build. Verify the prepared ISO SHA-256
+`67e335589d64e94ab251503d2d2b98ddb7377294d8f7fd634b7df03355ce633f` and review the runner
+before one offline session. No fixture, NIC or data disk. Use fresh
+firmware variables. Stop on failure and preserve the attempt, UART
+and result. Limits are 60 seconds to prompt, 330 for the session,
+9 to stop and 360 total.
+
+~~~sh
+python3 -B sys-init/tests/test_diskless_rescue.py
+python3 -B sys-init/tests/test_development_terminal.py
+python3 -B sys-init/scripts/run-development.py "$set_dir/image/iso" "$session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-complete
+~~~
+
+Verify interactive sh, then run the 15 GNU and mawk cases below,
+followed by the 16 Toybox applets. Require explicit /bin paths even
+for builtin names. true, printf, echo, [, pwd, basename and dirname
+must succeed. false and the negative test return 1. cat, head, wc,
+mkdir and rmdir report permission denied. ln reports Function not
+implemented and mktemp fails quietly. Each Toybox invocation admits
+68 pages. Only the exact forms in TOYBOX_STEPS are enabled.
+
+Require 31 consecutive child generations and matching kernel and shell
+statuses, seven retirement phases each including sh, 32 reclaims, clean
+halt and confirmed emulator stop. This covers fixed invocations without
+persistent storage. No generic Toybox dispatcher is exposed.
+
+## Immutable GNU and mawk rescue set
+
+The following evidence and --check rescue-set apply to the earlier
+15-command ISO only. Its archive SHA-256 was
+`14c5faae490287372764acdaf81c183d85e8b1e28d0aba8f9baac8cbc69807a9`.
+
+### Check the immutable rescue set
+
+For [#498](https://github.com/gonz0w/Aether/issues/498), review the runner
+and prepared ISO with SHA-256
+`18696b54535aa64ff05e3891fb997348e969574c7aadb72e8b0533764ae68ddd`.
+Use a new private session under userland/build with fresh firmware
+variables, no data disk and no NIC. Allow one boot, 60 seconds to
+prompt, 330 for the session, 9 to stop and 360 total. Preserve the
+attempt, UART and result on failure and stop without retry.
+
+~~~sh
+python3 -B sys-init/tests/test_diskless_rescue.py
+python3 -B sys-init/tests/test_development_terminal.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-set
+~~~
+
+Require diagnostic evidence naming the unavailable path and status 1
+for chmod, cp, find, mv and rm or 2 for cmp and ls. Check stty separately
+for denied terminal access. Require exactly one denial for ‘/missing’
+from find, with no error restoring the working directory. Require
+permission denied for ls and stty. A startup error is insufficient evidence
+of a missing path. After each stream exec send short canonical records
+and Ctrl-D together. Check echoes and the exact transformation, digest,
+last two lines, match, sorted duplicates or first field with status 0.
+Require the listed load pages, matching terminal and shell statuses,
+seven cleanup phases per process, 16 reclaims, clean halt and confirmed
+emulator stop. This does not qualify operations on real files.
+
+## Standalone GNU tr rescue module
+
+[#490](https://github.com/gonz0w/Aether/issues/490) selects a diskless
+development image with one external command. First follow the
+[GNU tr link recipe](../../userland/experiments/package-hash-fit/README.md#fixed-gnu-tr-rescue-module).
+Use the offline prerequisites above. Set WORK to the private link output.
+
+```sh
+export AETHER_RESCUE_TR_ELF="$WORK/tr.stripped.elf"
+python3 -B sys-init/tests/test_rescue_tr.py
+python3 -B -m unittest discover -s tests -p test_native_rescue_tr.py -v
+image="$PWD/userland/build/rescue-tr"
+python3 -B sys-init/scripts/build-development.py "$image" \
+  --rescue-tr "$AETHER_RESCUE_TR_ELF" --base "$work" \
+  --tools-lock "$tools_lock" --sources "$sources"
+```
+
+Require the actual-target test to run without skips. The prepared role
+must be `development-rescue-tr`. The reference contains `AERTR001`, a
+little-endian 32-bit ELF length, 52 zero bytes and exactly the pinned
+135832-byte executable. The kernel checks the ELF identity. The Owner
+checks the full reference digest before staging one copy at 0x9c0000.
+Neither ordinary package rows nor the Toybox executable enter this profile.
+The envelope still carries the inactive filesystem engine. No data disk,
+engine startup, network or installation is required.
+
+Only `/bin/tr -d '[:space:]'` is admitted. The shell passes bare `tr`
+and no environment to one direct child. The kernel compares the staged
+bytes and argument vector before replacement. The helper uses musl exit
+so GNU close_stdout can flush before the wrapped process cleanup.
+Host checks cover selection and repeated replacement with simulated
+hardware.
+
+### Check GNU tr on the rescue console
+
+For [#493](https://github.com/gonz0w/Aether/issues/493), review the runner,
+the exact prepared image and its receipt before one offline boot. Use
+a fresh session under userland/build and the pinned QEMU. The limits
+are 60 seconds to first prompt, 330 for the session, 9 for stop and
+360 total. No network, fixture or data disk. Stop on failure and retain
+the attempt, UART and result for review.
+
+~~~sh
+python3 -B sys-init/tests/test_diskless_rescue.py
+python3 -B sys-init/tests/test_development_terminal.py
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-tr
+~~~
+
+After the sh identity check and the single 55-page child admission, wait
+for the exec marker before sending two records. The first contains A,
+space, b, tab, C. The second contains space, 7, space, z. Wait for both
+echoes with CRLF, then send Ctrl-D on the empty line. Require exactly
+`AbC7z` without a final newline immediately before the child terminal
+record. This checks visible buffering at the serial boundary. Require
+zero child status, all seven cleanup phases before the shell reports
+`TR 0`, another prompt, shell exit zero, two reclaims, clean halt and
+confirmed emulator stop. This check covers only this invocation.
+
+## Restricted diskless commands
+
+For [#479](https://github.com/gonz0w/Aether/issues/479), use the offline
+prerequisites above and a fresh private output. The tools profile replaces
+the grep/cut cache row with one [restricted Toybox executable](../../userland/experiments/package-hash-fit/README.md#restricted-rescue-tools).
+Bytecount and standalone wc remain inert compatibility inputs. The new
+row carries the notices and selection for boot only. It cannot be installed.
+
+```sh
+image="$PWD/userland/build/rescue-tools"
+python3 -B sys-init/scripts/build-development.py "$image" --rescue-tools \
+  --base "$work" --tools-lock "$tools_lock" --sources "$sources"
+python3 -B sys-init/tests/test_diskless_rescue.py
+python3 -B sys-init/tests/test_engine_loss_image.py
+python3 -B -m unittest discover -s tests -p test_native_rescue_diskless.py
+```
+
+Use the rescue Runtime checks with `--rescue-tools` as well as the previous
+profiles. Review the actual shell and tool hashes, command table, kernel,
+Owner stack and cache fit. The image builder rejects a different linked
+shell or tool. Investigate drift before changing an identity. After review
+run one fresh session with no fixture.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/session" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-tools
+```
+
+Use explicit `/bin/NAME` paths. PATH remains /nonexistent. The allowlist
+contains `[`, basename, cat, dirname, echo, false, head, ln, mkdir, mktemp,
+printf, pwd, rmdir, test, true and wc. These paths select a static image
+without opening files. Only one direct child may run at a time. The shell
+passes a bare command name and no environment. The Owner checks the path,
+arguments and streams. The kernel compares the staged executable with its
+read-only reference before replacing the copied shell. File operations
+still fail closed except for the synthetic working directory.
+
+Require four slot 2 executions with true, false, printf and echo results,
+then a fifth copy refused at /bin/toybox with status 126 and no image
+replacement. Require all six processes reclaimed, clean halt and confirmed
+host stop. Retain the attempt, UART and result. Stop on failure without a
+retry.
+
+For the other 12 applets, review the same tools image and the separate
+workload before one fresh boot. Use a new session directory, no fixture
+and the same time, cleanup and evidence limits.
+
+```sh
+python3 -B sys-init/scripts/run-development.py "$image/iso" "$image/applets" \
+  --qemu "$(command -v qemu-system-x86_64)" --check rescue-applets
+```
+
+Expect a successful string comparison with `[`, root from pwd and the
+components b and /a from basename and dirname on /a/b. Expect status 1
+for the remaining eight. The existence test is false. Reading /missing
+with cat, head or wc and changing it with mkdir or rmdir must report
+permission denied. Hard linking to /new must report an unimplemented
+operation. Quiet mktemp must return no name. Require 12 separate 68-page
+executions with exact child output and matching kernel and shell statuses,
+13 reclaims including the shell, clean halt and confirmed host stop.
+Stop on any mismatch without retry. Neither check establishes successful
+file operations, pipelines or child signal handling.
 
 ## Configure the serial services
 

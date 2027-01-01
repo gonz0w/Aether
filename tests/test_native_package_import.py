@@ -23,8 +23,29 @@ def mapping_fixture(root, program):
             .replace('@import("query")', '@import("kernel").query'))
 
 
+FACADE = file_exec.FACADE + """
+pub const DesktopRestart=@import("native_desktop_restart.zig");
+pub const DesktopNet=@import("native_desktop_network.zig");
+pub const ChannelModule=@import("native_channel.zig");
+"""
+
+
 def source():
     raw = query.process_source().rsplit('pub fn main()void{', 1)[0]
+    raw = raw.replace('@import("../../native_channel.zig")', 'K.ChannelModule')
+    raw += """
+const desktop_network_peer=false;const DesktopNet=K.DesktopNet;
+const visible_peer=false;const visible_host=false;const installed_probe=false;
+const desktop_restart=false;const visible_epoch:u64=1;
+const DesktopRestart=K.DesktopRestart;var manager_restart_pin:DesktopRestart.Pin=.{};
+const handoff=enum{fresh,terminal}.fresh;var graphical_roots=[2]u64{0,0};
+var graphical_probed=[2]bool{false,false};
+const Console=struct{fn modeProbe(_:[2]u64,_:usize,_:u64,_:bool)bool{unreachable;}};
+const serial=struct{fn write(_:[]const u8)void{unreachable;}};
+fn bindSeat(_:*State,_:usize)void{unreachable;}
+"""
+    raw += 'const x11_probe=false;const X11Probe=@compileError("OFFLINE_X11");\n'
+    raw = raw.replace('image:u64=0,pending:bool=false}', 'image:u64=0,pending:bool=false,terminal_tool:bool=false}')
     raw = raw.replace('const FsRoles=K.roles;', 'const FsRoles=K.import_roles;')
     raw = raw.replace('[7]', '[11]')
     raw = raw.replace('var channels:[12]Channel', 'var channels:[20]Channel')
@@ -196,7 +217,7 @@ pub fn main()void{
         scaffold = scaffold.replace('*192+', '*208+').replace('return 6;', 'return 10;')
         native = (ROOT / 'kernel/arch/x86_64/native_c.zig').read_text()
         scaffold += file_exec.block(native, 'fn ownerDataStartup(')
-        start = file_exec.block(native, 'fn startSupervised(')
+        start = file_exec.block(native, 'fn mapSupervisor(')
         audit_start = start.index('        const code_pages = ', start.index('    ownerDataStartup('))
         audit_end = start.index('        if (queryEnabled()) mapQueryOwner', audit_start)
         scaffold += 'fn initialStackAudit(s:*State,supervisor_code:[]const u8)void{\n' + start[audit_start:audit_end] + '}\n'
@@ -295,7 +316,7 @@ pub fn main()void{
         with tempfile.TemporaryDirectory(prefix='aether-import-kernel-') as directory:
             root = Path(directory)
             shutil.copytree(ROOT / 'kernel', root / 'kernel')
-            (root / 'kernel/facade.zig').write_text(file_exec.FACADE +
+            (root / 'kernel/facade.zig').write_text(FACADE +
                 'pub const import_roles=@import("arch/x86_64/native_import_roles.zig");')
             (root / 'process.zig').write_text(source())
             options = {**external.OPTIONS, **file_exec.OPTIONS,

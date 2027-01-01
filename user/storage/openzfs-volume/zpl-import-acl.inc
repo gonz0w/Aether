@@ -5,6 +5,9 @@
 static int import_acl_prepare(uint64_t mode, zfs_ace_hdr_t acl[3])
 {
     int directory = mode == (S_IFDIR | 0700);
+#ifdef AETHER_RESCUE_DIRS
+    directory = directory || mode == (S_IFDIR | 0755);
+#endif
     if (!directory && mode != (S_IFREG | 0600) &&
         mode != (S_IFREG | 0644) && mode != (S_IFREG | 0700) &&
         mode != (S_IFREG | 0755))
