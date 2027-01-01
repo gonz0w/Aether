@@ -12,11 +12,27 @@ from . import installed, seed_engine
 # Keep output and the decoder workspace within the existing 512 KiB buffer.
 CHUNK = 320 * 1024
 SNAPSHOT = ROOT / 'pkg-mgr/tools/desktop-snapshot.py'
-PACKAGE = runpy.run_path(str(SNAPSHOT))['pkg']
+_snapshot = runpy.run_path(str(SNAPSHOT))
+PACKAGE = _snapshot['pkg']
+# Complete #692 reconstruction including canonical advisory state and notices.
+STOCK_IDENTITY = 'b962dbf124b77e5aeff06b7ebe1e10d2d34ccad109c15900efa321607cb6b355'
 PROGRAMS = PACKAGE['PROGRAMS']
 
 
 def encode(work, files, cold):
+    _encode(work, files, cold, PACKAGE['program_paths'](files))
+
+
+def encode_stock(work, files, cold):
+    """Prepare a host table only for the pinned capture_stock result."""
+    if _snapshot['identity'](files) != STOCK_IDENTITY:
+        raise ValueError('wrong stock package tree')
+    _encode(work, files, cold, _snapshot['STOCK_PATHS'])
+
+
+def _encode(work, files, cold, programs):
+    if any(path not in files for path in programs.values()):
+        raise ValueError('incomplete package launch selection')
     dirs = {str(p) for name in files for p in Path(name).parents if p != Path('.')}
     receipt = 'var/db/pkg-mgr/desktop-evidence/result.json'
     paths = sorted(dirs) + sorted(files.keys() - {receipt}) + [receipt]
@@ -77,7 +93,7 @@ def encode(work, files, cold):
         rows.append(f'{{"{path.name}",{parent},{mode},{size},{links},{{{digest}}},{pointer},{len(chunks)}}}')
     header += ['static const struct package_node desktop_tree[] = {', ',\n'.join(rows), '};',
                'static const unsigned launch_indices[] = {' +
-               ','.join(str(indices[n]) for n in PACKAGE['program_paths'](files).values()) + '};']
+               ','.join(str(indices[n]) for n in programs.values()) + '};']
     (work / 'desktop_tree.h').write_text('\n'.join(header) + '\n')
     if not cold:
         (work / 'images.s').write_text('\n'.join(assembly) + '\n')
