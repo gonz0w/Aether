@@ -33,7 +33,11 @@ int64_t aefd_exec(struct aefd_fork *f, struct aefd_startup_auxv aux,
 {
     assert(f == &shell && aux.memory == 100 && aux.input == 101 &&
            aux.output == 102);
+#ifdef AEFD_DESKTOP_STOCK
+    assert(!strcmp(path, "FvwmDesktop"));
+#else
     assert(!strcmp(path, "FvwmMFL"));
+#endif
     assert(!strcmp(argv[0], "4") && !strcmp(argv[1], "5") &&
            !strcmp(argv[2], "0") && !strcmp(argv[3], "abcdef") && !argv[4]);
     assert(envp && !envp[0]);

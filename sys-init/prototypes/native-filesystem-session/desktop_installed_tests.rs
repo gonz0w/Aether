@@ -172,11 +172,18 @@ fn selected_entry_matches_kernel_query_argument_layout() {
                 b":0",
                 b"-c",
                 b"ModulePath /usr/local/libexec/fvwm3/1.1.6",
+                #[cfg(native_desktop_stock)]
+                b"-c",
+                #[cfg(native_desktop_stock)]
+                b"AddToFunc StartFunction I Module FvwmDesktop",
             ];
             let env: &[&[u8]] = &[
                 b"DISPLAY=:0",
                 b"FVWM_USERDIR=/tmp/f",
+                #[cfg(not(native_desktop_stock))]
                 b"FVWMMFL_SOCKET_PATH=/tmp/f",
+                #[cfg(native_desktop_stock)]
+                b"FVWM_DESKTOP_SOCKET=/tmp/w",
             ];
             let mut expected = [0u8; 512];
             expected[0] = argv.len() as u8;
@@ -289,4 +296,15 @@ fn visible_role_pages_seal_only_complete_matching_images() {
         );
         assert!(kernel.revoked && !kernel.sealed);
     }
+}
+
+#[cfg(native_desktop_stock)]
+#[test]
+fn stock_role_names_and_pins_are_independent() {
+    let (panel, panel_pin) = selected(Role::Module).unwrap();
+    let (worker, worker_pin) = selected(Role::GoClient).unwrap();
+    assert_eq!(panel, b"FvwmDesktop");
+    assert_eq!(worker, b"fvwm-desktop-worker");
+    assert_ne!(&panel_pin[8..], &worker_pin[8..]);
+    assert_eq!(run(Role::GoClient, MODULE, worker_pin).0, Err(-8));
 }

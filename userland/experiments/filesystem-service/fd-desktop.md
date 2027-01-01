@@ -164,3 +164,14 @@ empty drained socket reports zero. Invalid handles and unconnected sockets
 return their ordinary descriptor or connection errors. The adapter validates
 the complete reply before changing the caller's output. Unsupported ioctl
 operations are refused.
+
+## Stock launch selection
+
+For the separate [stock Owner](../../../docs/NATIVE-DESKTOP.md#native-stock-launch-development-profile),
+compile the manager adapter consistently with `AEFD_DESKTOP_STOCK` in
+addition to the desktop flags. It accepts only the absolute module path
+`/usr/local/libexec/fvwm3/1.1.6/FvwmDesktop` and sends the compact name
+`FvwmDesktop`. The argument shape and error handling stay the same.
+The default build still accepts only FvwmMFL. Run
+`python3 -B tests/check_desktop_traffic.py` from the system root for both
+adapter checks and the original session replay.

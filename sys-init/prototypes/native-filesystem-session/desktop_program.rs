@@ -44,11 +44,17 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
     // build time and retain only the immutable size/hash pairs at runtime.
     const TAGS: &[[u8; 8]] = &[
         *b"manager\0",
+        #[cfg(native_desktop_stock)]
+        *b"panel\0\0\0",
+        #[cfg(not(native_desktop_stock))]
         *b"module\0\0",
         #[cfg(native_desktop_services)]
         *b"xserver\0",
         #[cfg(native_desktop_services)]
+        #[cfg(not(native_desktop_stock))]
         *b"goclient",
+        #[cfg(native_desktop_stock)]
+        *b"worker\0\0",
         #[cfg(native_desktop_visible)]
         *b"display\0",
         #[cfg(native_desktop_visible)]
@@ -62,7 +68,9 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
     ];
     const PINS: [[u8; 40]; TAGS.len()] = {
         let mut pins = [[0; 40]; TAGS.len()];
-        let magic = if cfg!(native_desktop_network) {
+        let magic = if cfg!(native_desktop_stock) {
+            b"AESTK001"
+        } else if cfg!(native_desktop_network) {
             b"AEDSK005"
         } else if cfg!(native_desktop_visible) {
             b"AEDSK003"
@@ -91,16 +99,41 @@ fn selected(role: Role) -> Result<(&'static [u8], &'static [u8]), i64> {
             assert!(size != 0 && size <= desktop_file::IMAGE_LIMIT);
             i += 1;
         }
+        #[cfg(native_desktop_stock)]
+        {
+            // A stock role must never be satisfied by another selected image.
+            let mut a = 0;
+            while a < pins.len() {
+                let mut b = 0;
+                while b < a {
+                    let mut k = 8;
+                    while k < 40 && pins[a][k] == pins[b][k] {
+                        k += 1;
+                    }
+                    assert!(k < 40);
+                    b += 1;
+                }
+                a += 1;
+            }
+        }
         pins
     };
     let name: &[u8] = match role {
         Role::Manager => b"fvwm3",
-        Role::Module => b"FvwmMFL",
+        Role::Module => {
+            if cfg!(native_desktop_stock) {
+                b"FvwmDesktop"
+            } else {
+                b"FvwmMFL"
+            }
+        }
         #[cfg(native_desktop_services)]
         Role::XServer => b"Xvfb",
         #[cfg(native_desktop_services)]
         Role::GoClient => {
-            if cfg!(native_desktop_visible) {
+            if cfg!(native_desktop_stock) {
+                b"fvwm-desktop-worker"
+            } else if cfg!(native_desktop_visible) {
                 b"FvwmCommand"
             } else {
                 b"go-command-client"

@@ -2060,3 +2060,50 @@ frames including termination. The test starts the Go worker test process.
 It does not execute the packed argument records or start a window manager.
 Native use still needs authenticated routing, process and resource admission,
 file access and checked installation. Existing FvwmMFL profiles stay fixed.
+
+## Native stock launch development profile
+
+[Issue #411](https://github.com/gonz0w/Aether/issues/411) authorizes a
+separate non-visible four-image Owner. Use the host tools above and
+four distinct inputs in a trusted, stationary build tree. The panel
+and worker must be adjacent regular files with the names shown.
+
+```sh
+python3 -B sys-init/scripts/check-desktop-program.py \
+  --desktop-manager "$manager" --desktop-xserver "$xserver" \
+  --stock-pair "$modules/FvwmDesktop" "$modules/fvwm-desktop-worker"
+python3 -B sys-init/scripts/measure-desktop-owner.py --desktop-entry joint \
+  --desktop-manager "$manager" --desktop-xserver "$xserver" \
+  --stock-pair "$modules/FvwmDesktop" "$modules/fvwm-desktop-worker"
+```
+
+Both commands select `native_desktop_stock` and compile the AESTK001
+manifest with manager, panel, xserver and worker size and SHA-256 pins.
+The supervisor reads those four fixed basenames from the immutable
+root. It rejects duplicate image digests at compile time. Application
+FILE requests fail before body transfer. The launch check has no
+application discovery or persistent settings access.
+
+1. The manager in slot 1 starts after Xvfb in slot 3 listens on /tmp/X0.
+   Its StartFunction requests FvwmDesktop. The manager must use the
+   [stock exec adapter](../userland/experiments/filesystem-service/fd-desktop.md#stock-launch-selection)
+   and support this module selection. The existing FvwmMFL-only manager
+   cannot supply that request.
+2. Only the manager's copied slot 2 can replace its image with the
+   pinned panel. Keep the existing two inherited module pipes, validated
+   descriptors, exec receipt, retirement of the child factory and readiness.
+3. After replacement the panel binds and listens on /tmp/w using the
+   session socket protocol. The Owner launches the worker once in slot 4
+   with a fresh channel pair and an empty descriptor table. The worker
+   must connect to /tmp/w. Only the worker can connect. Both use 32-byte
+   socket frames and at most 16 data bytes per transfer. The earlier host
+   pipe fixture has different worker startup records.
+4. The existing service probe ends on successful worker exit and drains
+   the session. This is a one-shot launch profile. It does not keep a
+   graphical desktop alive.
+
+These commands check the Owner and its inputs on the host. They do not
+install the programs, validate executable behavior or authorize a guest.
+Keep the visible profiles, personal Slate, network and installed command
+checks separate. A matched manager, native Go socket consumers and
+a separately approved native observation remain required.

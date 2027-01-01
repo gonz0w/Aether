@@ -52,6 +52,14 @@ int main(void)
     }
     argv[4] = "ffffffffffffffff";
     assert(aefd_desktop_arguments(AEFD_DESKTOP_MODULE, argv, compact));
+    char *selected = argv[0];
+#ifdef AEFD_DESKTOP_STOCK
+    argv[0] = "/usr/local/libexec/fvwm3/1.1.6/FvwmMFL";
+#else
+    argv[0] = "/usr/local/libexec/fvwm3/1.1.6/FvwmDesktop";
+#endif
+    refused(argv[0], argv);
+    argv[0] = selected;
     refused("FvwmMFL", argv);
     refused(NULL, argv);
     refused(AEFD_DESKTOP_MODULE, NULL);
