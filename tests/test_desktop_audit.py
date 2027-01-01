@@ -743,3 +743,21 @@ class Audit(unittest.TestCase):
         rows['gap']['mode'] = '0755'
         with self.assertRaisesRegex(ValueError, 'unclassified'):
             audit.notice_map(rows)
+
+    def test_desktop_tools_cannot_borrow_serial_results(self):
+        outputs = audit.serial_tools()
+        desktop = {key: '0' * 64 for key in outputs}
+        for key in ('bytecount', 'runner'):
+            desktop[key] = outputs[key]
+        self.assertEqual(audit.compare_tools(desktop, outputs), ['bytecount', 'runner'])
+        for key in outputs:
+            changed = dict(desktop)
+            changed[key] = '1' * 64 if key in ('bytecount', 'runner') else outputs[key]
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'tool overlap'):
+                audit.compare_tools(changed, outputs)
+
+    def test_reject_wrong_desktop_reference_or_shell(self):
+        with self.assertRaisesRegex(ValueError, 'owner reference'):
+            audit.check_desktop_reference(bytes(913618))
+        with self.assertRaisesRegex(ValueError, 'desktop shell'):
+            audit.check_desktop_shell(b'shell')

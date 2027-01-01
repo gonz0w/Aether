@@ -728,6 +728,54 @@ the companion accompanies the selected artifact and review compiler
 contributions and attribution. This host check cannot grant distribution
 approval or establish source delivery.
 
+## Offline desktop compiler and shell comparison
+
+For [#29](https://github.com/gonz0w/Aether/issues/29) and
+[#244](https://github.com/gonz0w/Aether/issues/244), compare the offline
+#629 selection with the [#700 terminal outputs](../sys-init/docs/r1-host-29/outputs.json).
+The #642 replay recorded the same system envelope as #629
+(`f18829ab` in [capacity evidence](capacity-evidence.json)). Its
+`development-cc-desktop` owner report recorded 913,618 bytes of boot data
+with SHA-256 `cca42bf00343a7836ae08621254bcb0d92d805f0b6f4801726bde4b0e2003ce6`.
+
+Run from a full public checkout with local commit
+`78acb5107bfecb6ce8faff05a64ea3478724a4ee`. Set `BUILD` to the retained
+`userland/build` containing `cc453shell`, `cc453/cc-fit` and the corrected
+`wc-fit-corrected` and `make-fit-corrected` directories under `cc453/combined`.
+Keep both COPYING files and the three original fit receipts. Set `TOOLS`
+to the original `development-image-189-receipts/tools.json`. Use absolute,
+symlink-free paths. The check reads the pinned package encoder and seven
+recipe inputs from local Git into temporary storage. It runs the encoder
+only and packs the reference in memory. No retained executable is launched.
+
+```sh
+PYTHONPATH=scripts python3 -B -c \
+  'import sys, audit_desktop as a; print(a.verify_desktop_tools(*map(a.Path, sys.argv[1:])))' \
+  "$BUILD" "$TOOLS"
+python3 -B -m unittest discover -s tests -p test_desktop_audit.py
+```
+
+The original receipts and notices reproduced the reference digest.
+Zsh was checked separately against the offline shell record. The result
+prints complete SHA-256 values. Prefixes from the retained comparison follow.
+
+| Input | Offline desktop | #700 terminal |
+| --- | --- | --- |
+| bytecount | `2ebcdd42` | `2ebcdd42` |
+| runner | `0e792618` | `0e792618` |
+| wc | `79c07c00` | `472e9812` |
+| compiler | `6231c16f` | `055603cb` |
+| Make | `268b7d1f` | `746239c4` |
+| Zsh | `5641b6e4` | `671f0aaa` |
+| Boot data | `cca42bf0` | `24aa98cf` |
+
+The current wc builder rejected the historical fit because its source
+digest changed. Keep that guard. Repacking with the recorded recipe
+does not rebuild the tools, read back either ISO or qualify current
+sources. Select one desktop build with matching tool receipts before
+running the combined graphical, serial, persistence and recovery checks.
+Keep the separate capacity source comparison below.
+
 ## Capacity evidence for the two desktop ISOs
 
 The current package and filesystem sources changed after the recorded
