@@ -2131,3 +2131,33 @@ returning the manager, panel, X server and worker from the reconstruction.
 The pinned stage yields 150 files including package state. The ordinary
 reader still rejects that selection. This host check does not write an
 OpenZFS seed, select a cold boot profile or run the four programs.
+
+### Prepare matching stock tables
+
+With Python 3.14 and zstd 1.5.7, use fresh private scratch directories
+for the writer and cold reader. From the source root, set `pkg_root`
+as above and `scratch` to an existing private temporary directory.
+Keep the writer directory stationary while using its assembly file.
+
+```sh
+PYTHONPATH=tests python3 -B - "$pkg_root" "$scratch" <<'PYTHON'
+from pathlib import Path
+import runpy
+import sys
+from desktop_vm import package_tree
+
+snapshot = runpy.run_path(str(package_tree.SNAPSHOT))
+files, _ = snapshot['capture_stock'](Path(sys.argv[1]))
+for name, cold in [('seed', False), ('cold', True)]:
+    work = Path(sys.argv[2]) / name
+    work.mkdir()
+    package_tree.encode_stock(work, files, cold)
+PYTHON
+```
+
+The encoder requires the complete reviewed snapshot identity, including
+all notices and package state. Both headers select manager, panel, server
+and worker in that order. Only the writer receives compressed chunks.
+These host outputs still need separate seed supervisor and cold Owner
+integration. The ordinary installed command continues to use its existing
+selection.
