@@ -660,6 +660,35 @@ Keep the patch and build instructions with the modified source. This
 comparison covers one file and does not establish complete desktop notice
 coverage or source delivery.
 
+### Verify the shell and terminal patches
+
+The host's `/usr/bin/patch` SHA-256 started with `8ccba037f794`.
+The historical recipe and combined lock require `66cbc7f30b7b`.
+The graphical comparison above matched the output bytes, but this host
+does not meet the frozen build prerequisite. Keep the original tool pin.
+
+A separate source check used the two desktop revisions above and the
+locked Zsh 5.9.2 and ncurses 6.6 archives. The recipe and all nine patch
+files matched between revisions. For each hunk, compare the context and
+removed lines at the exact original line number, then check the new line
+number and both line counts. Accept no offsets or fuzzy matches. Check
+the original, patch and each intermediate result against the recipe's
+SHA-256 values. For `exec.c`, apply the five `zsh-execute-` patches in
+the order shown below.
+
+| Archive member | Patch names without `.patch` | License comment bytes |
+| --- | --- | ---: |
+| Zsh `Src/exec.c` | `stack`, `external`, `hash-stack`, `hash-wait`, `hash-command` | 1,520 |
+| Zsh `Src/jobs.c` | `zsh-jobs-hash-wait` | 1,236 |
+| Zsh `Src/builtin.c` | `zsh-public-runner` | 1,299 |
+| Zsh `Src/init.c` | `zsh-graphical-size` | 1,262 |
+| ncurses `ncurses/tinfo/db_iterator.c` | `fd-tinfo-directory` | 2,184 |
+
+All nine patch results matched. For each member, the collector returned
+the same nonempty license comments before and after every patch. This
+checks the selected comments only. The source changes and build scripts
+still need to accompany the corresponding release sources.
+
 ### Read boot notices and UEFI files from an ISO
 
 Use a frozen local ISO and its independently recorded SHA-256. Set
