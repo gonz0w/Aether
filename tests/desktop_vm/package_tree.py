@@ -177,6 +177,22 @@ def link(work, files, deps, run_build, env, *, cold, package_seed=False):
     return _link(work, deps, run_build, env, cold, package_seed, visible_writer)
 
 
+def stock_seed_supervisor(work, files, run_build, env):
+    """Cross-link the four stock lookup checks from the exact table inputs."""
+    from . import persistent
+    if _snapshot['identity'](files) != STOCK_IDENTITY:
+        raise ValueError('wrong stock package tree')
+    work.mkdir(mode=0o700)
+    sizes = ''.join(f'#define {role.upper()}_BYTES {len(files[path][1])}\n'
+                    for role, path in _snapshot['STOCK_PATHS'].items())
+    (work / 'program.h').write_text('#define DESKTOP_INSTALLED 1\n#define DESKTOP_STOCK_SEED 1\n' + sizes)
+    persistent.supervisor(work, work, run_build, env)
+    code = (work / 'seed.bin').read_bytes()
+    if not 0 < len(code) <= 49152:
+        raise ValueError('stock seed supervisor exceeds budget')
+    return code
+
+
 def link_stock_pair(directory, root, deps, run_build, env):
     """Cross-link both engines from a single captured stage, without creating media."""
     files, programs = _snapshot['capture_stock'](root)
