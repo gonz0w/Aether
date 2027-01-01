@@ -469,6 +469,80 @@ def verify_kernel_rebuild(original, rebuilt):
 TERMINAL_ARCHIVE = '3a0caf62b3a90f0ce5565dbdd599a3e5a57e3e0e91053ad31b902da6419bc9b9'
 
 
+# The #629 owner recipe was replayed for #642 with the same system envelope.
+DESKTOP_REFERENCE = 'cca42bf00343a7836ae08621254bcb0d92d805f0b6f4801726bde4b0e2003ce6'
+SERIAL_OUTPUTS = 'c2b55b6fa6de105564eb3b85780b14a2aaa75f7f1bedff6b755e293787bf4609'
+
+
+def serial_tools():
+    report, _ = PKG['load'](ROOT / 'sys-init/docs/r1-host-29/outputs.json', SERIAL_OUTPUTS)
+    paths = dict(bytecount='shell/development-bytecount.elf', runner='cc-fit/runner.stripped.elf',
+                 cc='cc-fit/cc.stripped.elf', make='make-fit/make.stripped.elf',
+                 wc='wc-fit/wc/wc.stripped.elf', zsh='shell/development-zsh.elf',
+                 reference='owner/boot-data.bin')
+    return {name: report['artifacts']['combined/' + path] for name, path in paths.items()}
+
+
+def compare_tools(desktop, serial):
+    shared = sorted(name for name in desktop if desktop[name] == serial[name])
+    require(desktop.keys() == serial.keys() and shared == ['bytecount', 'runner'],
+            'unexpected desktop and serial tool overlap')
+    return shared
+
+
+def check_desktop_reference(raw):
+    require(len(raw) == 913618 and digest(raw) == DESKTOP_REFERENCE, 'desktop owner reference')
+
+
+def check_desktop_shell(raw):
+    import audit_capacity
+    record, _ = PKG['load'](audit_capacity.RECORD, audit_capacity.PIN)
+    require(digest(raw) == record['iso29']['shell'], 'desktop shell')
+
+
+def desktop_encoder(work):
+    """Stage only the #629 encoder and its fixed recipe inputs from local Git."""
+    import audit_capacity
+    for path in ('pkg-mgr/development_bundle.py', 'pkg-mgr/fixtures/native-bytecount-state/package.tsv',
+                 'pkg-mgr/recipes/bytecount/bytecount.c', 'pkg-mgr/recipes/bytecount/source.kv',
+                 'pkg-mgr/recipes/bytecount/LICENSE', 'pkg-mgr/recipes/wc/LICENSE',
+                 'userland/experiments/package-hash-fit/build.py', 'sys-init/scripts/build-development-make.py'):
+        data = subprocess.check_output(['git', '--no-replace-objects', '--no-lazy-fetch', 'show',
+                                        audit_capacity.DESKTOP['iso29'] + ':' + path], cwd=ROOT, timeout=10)
+        target = work / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    encoder = work / 'pkg-mgr/development_bundle.py'
+    require(digest(regular(encoder)) == '6127f7aa15d54a6bf7efef56bb15a4bba1fa9025c705ce4415e01ceae837d565',
+            'desktop encoder drift')
+    return runpy.run_path(str(encoder))
+
+
+def verify_desktop_tools(build, tools_lock):
+    base = build / 'cc453'
+    wc = base / 'combined/wc-fit-corrected'
+    cc = base / 'cc-fit'
+    make = base / 'combined/make-fit-corrected'
+    shell = build / 'cc453shell'
+    tools = digest(regular(tools_lock))
+    fit, _ = PKG['load'](wc / 'receipt.json', 'aa89577e0391be1707f8e2381d5f767ab6aa6ad14ff0250bef12fcb42efbbce8')
+    compiler, _ = PKG['load'](cc / 'receipt.json', 'e5e65d221352654906d6c2551d01c92ebc382edae9b67bc4057a5d1fa731194f')
+    gnu, _ = PKG['load'](make / 'receipt.json', '38bee9f3d2df5887e7721ef60bfbaaed68ba714dca68af6b10faf5952fdf2be7')
+    inputs = dict(bytecount=regular(shell / 'development-bytecount.elf'), wc=regular(wc / 'wc/wc.stripped.elf'),
+                  cc=regular(cc / 'cc.stripped.elf'), runner=regular(cc / 'runner.stripped.elf'),
+                  make=regular(make / 'make.stripped.elf'), zsh=regular(shell / 'development-zsh.elf'))
+    check_desktop_shell(inputs['zsh'])
+    with tempfile.TemporaryDirectory() as directory:
+        bundle = desktop_encoder(Path(directory).resolve())
+        pair = bundle['pack_pair'](inputs['bytecount'], inputs['wc'], tools, fit)
+        frame = bundle['cc_frame'](inputs['cc'], regular(cc / 'COPYING'), inputs['runner'], tools, compiler, fit)
+        inputs['reference'] = bundle['pack_make'](pair + frame, inputs['make'], regular(make / 'COPYING'),
+                                                  tools, gnu, fit, cc=True)
+    check_desktop_reference(inputs['reference'])
+    desktop = {key: digest(raw) for key, raw in inputs.items()}
+    return dict(iso29=desktop, shared=compare_tools(desktop, serial_tools()))
+
+
 def verify_program_rebuild(base, work):
     receipt, _ = PKG['load'](base / 'payloads.json', PAYLOADS)
     require(receipt['manifest_sha256'] == ORIGINS, 'wrong package origins')
