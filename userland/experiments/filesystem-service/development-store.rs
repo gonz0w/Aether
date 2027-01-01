@@ -1541,7 +1541,7 @@ mod development_directory_tests {
 mod development_metadata_tests {
     extern crate std;
     use super::*;
-    use filesystem_service::{Message, MAGIC};
+    use filesystem_service::Message;
     use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec, vec::Vec};
 
     #[cfg(fs_development_cc)]
