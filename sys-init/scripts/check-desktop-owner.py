@@ -5,7 +5,9 @@
 --traffic-dir reads manager/child/module-requests.bin and steps.txt (one parent,
 child or module per complete request). Fork child-ready is consumed inside its
 parent fork step. Writes exact startup/reply and packed argument records there.
-Scratch .desktop-scratch/owner <=150 MiB, 300s total, 180s per leaf; compiler
+--stock-pair leaves only the opt-in host relay in a new stock-pair directory
+under scratch on success. Remove that directory after the Desktop exchange.
+Scratch .desktop-scratch/owner <=150 MiB, 300s total, 180s per leaf; temporary compiler
 outputs are removed on completion; compact failed-command logs are retained.
 """
 import argparse
@@ -75,7 +77,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--traffic-dir', type=Path)
     parser.add_argument('--joint', action='store_true')
+    parser.add_argument('--stock-pair', action='store_true',
+                        help='test the host-only Go pair and keep its relay in fresh scratch')
     args = parser.parse_args()
+    if args.stock_pair and (args.joint or args.traffic_dir):
+        parser.error('stock pair is a separate host profile')
     root = Path(__file__).resolve().parents[2]
     owner = root / 'sys-init/prototypes/native-filesystem-session'
     scratch = root / '.desktop-scratch/owner'
@@ -113,6 +119,9 @@ def main():
             flags.extend(['--cfg', name])
         deps = ['-Ldependency=' + str(work)]
         for name, path in crates(root):
+            if args.stock_pair and name not in (
+                    'abi29_dispatch_core', 'fd_startup', 'fork_streams', 'desktop_exec'):
+                continue
             if name == 'desktop_exec' and not desktop:
                 continue
             out = work / f'lib{name}.rlib'
@@ -126,6 +135,13 @@ def main():
                  owner / (name + '.rs'), '-o', binary])
             run([binary, '--test-threads=1', *options])
 
+        if args.stock_pair:
+            test('stock_pair')
+            destination = scratch / 'stock-pair'
+            destination.mkdir(mode=0o700)
+            run([rustc, *flags, *deps, owner / 'stock_pair.rs',
+                 '-o', destination / 'relay'])
+            return
         options = ['--nocapture']
         if desktop and args.traffic_dir:
             options.append('--include-ignored')
@@ -137,7 +153,7 @@ def main():
             test('owner_control', extra=['--cfg', 'owner_control_host_trap'])
 
     # Keep the ordinary helper closure independent of the desktop artifacts.
-    for desktop in (True, False):
+    for desktop in ((True,) if args.stock_pair else (True, False)):
         with tempfile.TemporaryDirectory(dir=scratch, prefix='check-') as temp:
             build(Path(temp), desktop)
 
