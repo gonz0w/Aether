@@ -12,17 +12,42 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_FILES = 256
 
 
+# Desktop #773 local development records. Never infer this profile from
+# filenames or accept caller-selected replacements for either pin.
+STOCK_PINS = (
+    '8c2d1587f10aa282c044c5fd5a8d7befdced99c291a19534851d5f1e4d57beb8',
+    '57dd193327fab120b0a343796f5b3e14ce4a67350e40d704a274afd5c9f4ce0e',
+)
+STOCK_PATHS = {
+    'manager': 'usr/local/bin/fvwm3',
+    'panel': 'usr/local/libexec/fvwm3/1.1.6/FvwmDesktop',
+    'xserver': 'usr/libexec/aether/Xvfb',
+    'worker': 'usr/local/libexec/fvwm3/1.1.6/fvwm-desktop-worker',
+}
+
+
+def capture_stock(root):
+    """Read the one pinned host development stage without selecting a boot profile."""
+    return _staged(root, *STOCK_PINS, stock=True)
+
+
 def capture(root, manifest_sha, receipt_sha):
+    return _staged(root, manifest_sha, receipt_sha, stock=False)
+
+
+def _staged(root, manifest_sha, receipt_sha, *, stock):
     """Rebuild advisory state from the pinned files, then compare it byte for byte."""
     require(root.is_dir() and not root.is_symlink() and root.stat().st_mode & 0o7777 == 0o700,
             'private pkg root required')
     require(not (root / '.replacement').exists() and not (root / '.replacement').is_symlink(),
             'replacement pending')
     require(pkg['regular'](root / '.pkg-mgr-root') == b'pkg-mgr-fixture-v1\n', 'invalid pkg root')
-    return _capture(root, manifest_sha, receipt_sha, staged=True)
+    return _capture(root, manifest_sha, receipt_sha, staged=True, stock=stock)
 
 
-def _capture(root, manifest_sha, receipt_sha, *, staged):
+def _capture(root, manifest_sha, receipt_sha, *, staged, stock=False):
+    if stock:
+        require(staged and (manifest_sha, receipt_sha) == STOCK_PINS, 'stock stage pins')
     evidence = (root if staged else root / 'var/db/pkg-mgr') / 'desktop-evidence'
     manifest, _ = pkg['load'](evidence / 'origins.json', manifest_sha)
     receipt, _ = pkg['load'](evidence / 'payloads.json', receipt_sha)
@@ -30,7 +55,8 @@ def _capture(root, manifest_sha, receipt_sha, *, staged):
     require(manifest.get('launch_abi') == 'aether-installed-af-unix-v1', 'installed ABI required')
     packages, _, owners = pkg['plan'](manifest, receipt)
     require(len(owners) + 4 * len(packages) + 4 <= MAX_FILES, 'desktop file count')
-    require(set(pkg['program_paths'](owners).values()) <= owners.keys(), 'incomplete desktop')
+    paths = STOCK_PATHS if stock else pkg['program_paths'](owners)
+    require(set(paths.values()) <= owners.keys(), 'incomplete desktop')
     pins = manifest_sha, receipt_sha
     with tempfile.TemporaryDirectory() as scratch:
         work = Path(scratch).resolve()
@@ -53,7 +79,8 @@ def _capture(root, manifest_sha, receipt_sha, *, staged):
         # A consistent but edited build record or dependency graph is insufficient.
         pkg['stage'](evidence / 'origins.json', manifest_sha, evidence / 'payloads.json',
                      receipt_sha, bundle, clean)
-        programs = pkg['installed_programs'](clean, *pins)
+        if not stock:
+            programs = pkg['installed_programs'](clean, *pins)
         files = {}
         total = 0
         for section in ('state', 'desktop-evidence', 'stage'):
@@ -80,8 +107,18 @@ def _capture(root, manifest_sha, receipt_sha, *, staged):
                     target, mode = 'var/db/pkg-mgr/' + name, 0o600
                 require(target not in files, 'duplicate installed path')
                 files[target] = (mode, data)
+        if stock:
+            # Use the already compared clean reconstruction. The two fixed
+            # records bind every image digest, mode, dependency and owner.
+            programs = {}
+            for role, path in paths.items():
+                mode, data = files[path]
+                require(mode == 0o755 and 64 <= len(data) <= 5 * 1024**2 and
+                        data.startswith(b'\x7fELF\x02\x01\x01') and data[16:20] == b'\x02\0\x3e\0' and
+                        data not in programs.values(), 'invalid stock executable ' + role)
+                programs[role] = data
         require(all(files[path] == (0o755, programs[role])
-                    for role, path in pkg['program_paths'](owners).items()), 'inconsistent launch selection')
+                    for role, path in paths.items()), 'inconsistent launch selection')
         return files, programs
 
 
