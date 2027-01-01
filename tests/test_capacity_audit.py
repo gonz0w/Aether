@@ -30,8 +30,28 @@ class CapacityAudit(unittest.TestCase):
                 return data.replace(b'LOCAL_COUNT: usize = 8;', b'LOCAL_COUNT: usize = 9;')
             return data
 
-        with patch.object(audit, 'source', drift), self.assertRaisesRegex(ValueError, 'source drift'):
+        with patch.object(audit, 'source', drift), self.assertRaisesRegex(ValueError, 'historical desktop source drift'):
             audit.check_sources()
+
+    def test_current_drift_reports_all_changed_paths(self):
+        paths = ('pkg-mgr/development_local.rs', 'pkg-mgr/development.rs')
+        original = Path.read_bytes
+
+        def desktop(path):
+            name = path.relative_to(audit.ROOT).as_posix()
+            if name == 'sys-init/tests/capacity-files.c':
+                return original(path)
+            return audit.source(audit.DESKTOP['iso29'], name)
+
+        def changed(path):
+            data = desktop(path)
+            return data + b' ' if path.relative_to(audit.ROOT).as_posix() in paths else data
+
+        with patch.object(Path, 'read_bytes', desktop):
+            audit.check_sources()
+        with patch.object(Path, 'read_bytes', changed), self.assertRaises(ValueError) as error:
+            audit.check_sources()
+        self.assertEqual(str(error.exception), 'current desktop source drift ' + ', '.join(paths))
 
     def test_wrong_stage(self):
         self.records['compiler'][2]['count'] = 7
