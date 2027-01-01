@@ -41,6 +41,15 @@ pub extern "C" fn owner_main(
             // SAFETY: the selected kernel validated the envelope and mapped the
             // bound immutable reference at 0xa00000 for the life of this Owner.
             let raw = unsafe { core::slice::from_raw_parts(0xa00000 as *const u8, n) };
+            #[cfg(native_rescue_set)]
+            let payload = filesystem_readonly::Payload::verify_reference(raw)
+                .and_then(|_| filesystem_readonly::rescue_set_payload(raw, phase as u8))
+                .map_err(|_| owner_region::Error::Binding)?;
+            #[cfg(native_rescue_tr)]
+            let payload = filesystem_readonly::Payload::verify_reference(raw)
+                .and_then(|_| filesystem_readonly::rescue_tr_payload(raw, phase as u8))
+                .map_err(|_| owner_region::Error::Binding)?;
+            #[cfg(not(any(native_rescue_tr, native_rescue_set)))]
             let payload = filesystem_readonly::Payload::parse(raw, phase as u8)
                 .map_err(|_| owner_region::Error::Binding)?;
             // SAFETY: this is the only entry and the domains are exclusive.
@@ -48,6 +57,9 @@ pub extern "C" fn owner_main(
             // same manifest checked by the kernel before granting these pages.
             let (slot, workspace) =
                 unsafe { owner_region::claim_query::<Runtime<Native>>(binding)? };
+            #[cfg(native_rescue_set)]
+            let caches = filesystem_readonly::rescue_set_caches();
+            #[cfg(not(native_rescue_set))]
             let caches = unsafe { filesystem_readonly::Caches::claim(payload) }
                 .map_err(|_| owner_region::Error::Bytes)?;
             let runtime = Runtime::initialize_in_place(slot, Native, payload)

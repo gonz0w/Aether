@@ -42,6 +42,8 @@ class DevelopmentDisk(unittest.TestCase):
         builder = importlib.import_module('build-development')
         for module, argv in (
             (builder, ['work', '--tools-lock', 'lock', '--base', 'base', '--sources', 'src', '--with-cc']),
+            (builder, ['work', '--tools-lock', 'lock', '--base', 'base', '--sources', 'src', '--rescue']),
+            (owner, ['development', '--work', 'work', '--rustc', 'rustc', '--rescue']),
             (owner, ['development-cc', '--work', 'work', '--rustc', 'rustc']),
             (owner, ['development', '--work', 'work', '--rustc', 'rustc', '--engine-loss']),
         ):

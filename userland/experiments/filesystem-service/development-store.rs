@@ -124,6 +124,8 @@ struct Leaf {
     len: u8,
     size: u64,
     opens: u8,
+    #[cfg(native_rescue_dirs)]
+    dir_mode: u16,
 }
 impl Leaf {
     const EMPTY: Self = Self {
@@ -131,6 +133,8 @@ impl Leaf {
         len: 0,
         size: 0,
         opens: 0,
+        #[cfg(native_rescue_dirs)]
+        dir_mode: 0,
     };
     fn bytes(&self) -> &[u8] {
         &self.name[..self.len as usize]
@@ -142,6 +146,8 @@ impl Leaf {
         self.bytes() == name
     }
     fn set(&mut self, name: &[u8]) {
+        #[cfg(native_rescue_dirs)]
+        { self.dir_mode = 0; }
         self.name[..name.len()].copy_from_slice(name);
         self.len = name.len() as u8;
     }
@@ -231,6 +237,8 @@ pub(super) fn home_name(dir: u8, path: &[u8]) -> Result<&[u8], i64> {
     if personal_config(name) {
         return Ok(name);
     }
+    #[cfg(native_rescue_backup)]
+    if project_parts(name).is_some() { return rescue_backup_name(name).then_some(name).ok_or(-13); }
     #[cfg(fs_development_cc)]
     if let Some((parent, child)) = project_parts(name) {
         return (name.len() <= 64 && cc_name(parent, false) && cc_name(child, false))
@@ -247,7 +255,7 @@ fn project_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
     if personal_config(name) {
         return Some((b"fvwm", b"config"));
     }
-    if !cfg!(fs_development_cc) {
+    if !cfg!(any(fs_development_cc,native_rescue_backup)) {
         return None;
     }
     let slash = name.iter().position(|&c| c == b'/')?;
@@ -385,6 +393,27 @@ fn readable_directory(node: u8) -> Result<(), i64> {
 #[cfg(test)]
 fn home_entries(snapshot: &[u8], offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
     directory_entries(snapshot, offset, out, false)
+}
+#[cfg(native_rescue_select)]
+fn validate_select_snapshot(raw: &[u8], parent: &[u8]) -> Result<(), i64> {
+    // Client already checked record framing, duplicates and EOF.
+    if raw.len() < 8 || word(raw, 0) > 4 || parent.contains(&b'/') || !rescue_backup_name(parent) {
+        return Err(-13);
+    }
+    let mut at = 8;
+    for _ in 0..word(raw, 0) {
+        let header = raw.get(at..at + 4).ok_or(-5)?;
+        let n = u16::from_le_bytes([header[0], header[1]]) as usize;
+        let name = raw.get(at + 4..at + 4 + n).ok_or(-5)?;
+        if header[2] != 8 || parent.len() + 1 + n > 16 { return Err(-13); }
+        let mut relative = [0; 16];
+        relative[..parent.len()].copy_from_slice(parent);
+        relative[parent.len()] = b'/';
+        relative[parent.len() + 1..parent.len() + 1 + n].copy_from_slice(name);
+        if !rescue_backup_name(&relative[..parent.len() + 1 + n]) { return Err(-13); }
+        at += 4 + n;
+    }
+    Ok(())
 }
 fn directory_entries(snapshot: &[u8], offset: u64, out: &mut [u8], _home: bool) -> Result<(usize, u64), i64> {
     let mut names = [&[][..]; 2 + 16];
@@ -534,6 +563,8 @@ impl<T: Channel> Source<T> {
         Ok(())
     }
     pub fn is_directory(&self, node: u8) -> bool {
+        #[cfg(native_rescue_dirs)]
+        if node >= BASE { return self.leaves[(node - BASE) as usize].dir_mode != 0; }
         node <= PKG || node == TERM_DIR || project(node)
     }
     pub fn getdents(&mut self, dir: u8, offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
@@ -551,6 +582,22 @@ impl<T: Channel> Source<T> {
             self.client.close(handle).map_err(error)?;
         }
         directory_entries(&self.workspace[..size.map_err(error)?], offset, out, dir == PM)
+    }
+    #[cfg(native_rescue_select)]
+    pub fn getdents_held(&mut self, node: u8, handle: Handle, offset: u64, out: &mut [u8]) -> Result<(usize, u64), i64> {
+        if node < BASE || !self.is_directory(node) || self.info(node).opens != 1 { return Err(-13); }
+        let mut parent = [0; 16];
+        let n = self.leaves[(node - BASE) as usize].len as usize;
+        if n > parent.len() { return Err(-13); }
+        parent[..n].copy_from_slice(&self.leaves[(node - BASE) as usize].name[..n]);
+        let size = self.directory_metadata(handle).and_then(|raw| {
+            (word(&raw, 1) == 0o40700).then_some(word(&raw, 0)).ok_or(-13)
+        })?;
+        let count = self.client.query_directory(handle, &mut self.workspace).map_err(error)?;
+        // The engine validates actual child metadata before this complete snapshot.
+        validate_select_snapshot(&self.workspace[..count], &parent[..n])?;
+        if size != word(&self.workspace, 0) + 2 { return Err(-5); }
+        directory_entries(&self.workspace[..count], offset, out, false)
     }
     pub fn path(&self, node: u8, out: &mut [u8]) -> Result<usize, i64> {
         if project(node) {
@@ -603,27 +650,39 @@ impl<T: Channel> Source<T> {
             other => other?,
         };
         let result = if entry.kind == Kind::Directory {
-            f(&mut self.client, entry.handle, child)
+            #[cfg(native_rescue_backup)]
+            let valid = self.directory_metadata(entry.handle).and_then(|raw| {
+                (word(&raw,1)==0o40700).then_some(()).ok_or(-13)
+            }).map_err(Error::Remote);
+            #[cfg(not(native_rescue_backup))]
+            let valid: Result<(),Error> = Ok(());
+            valid.and_then(|_| f(&mut self.client,entry.handle,child))
         } else {
             Err(Error::Remote(-20))
         };
-        self.client.close(entry.handle).and(result)
+        if self.client.cleanup().is_none() { self.client.close(entry.handle).and(result) } else { result }
     }
     fn lookup_home(&mut self, name: &[u8], rights: u8) -> Result<filesystem_client::Entry, Error> {
         self.in_parent(name, false, |client, parent, child| client.lookup(parent, child, rights))
     }
     fn mutate_home(&mut self, name: &[u8], create: bool) -> Result<(), i64> {
         self.in_parent(name, create, |client, parent, child| {
+            #[cfg(native_rescue_select)]
+            if create && project_parts(name).is_some() {
+                let (raw,_,_)=client.import_metadata(parent)?;
+                if word(&raw,0)>=6 { return Err(Error::Remote(-28)); }
+            }
             let op = if create { NamespaceMutation::Create(child) } else { NamespaceMutation::Remove(child) };
             client.namespace(parent, op).map(|_| ()).map_err(|failure| failure.error)
         }).map_err(error)
     }
-    #[cfg(fs_development_cc)]
+    #[cfg(any(fs_development_cc, native_rescue_dirs))]
     pub fn mkdir(&mut self, dir: u8, path: &[u8]) -> Result<(), i64> {
         let name = home_name(dir, path)?;
-        if !cc_name(name, false) {
-            return Err(-13);
-        }
+        #[cfg(fs_development_cc)]
+        if !cc_name(name, false) { return Err(-13); }
+        #[cfg(native_rescue_dirs)]
+        if rescue_leaf(path).is_none() { return Err(-13); }
         let home = self.client.home().map_err(error)?;
         match self.client.lookup(home, name, 18) {
             Ok(entry) => {
@@ -683,6 +742,11 @@ impl<T: Channel> Source<T> {
         contents(node)
     }
     pub fn resolve(&mut self, dir: u8, path: &[u8]) -> Result<u8, i64> {
+        #[cfg(native_rescue_storage)]
+        if !matches!(dir, ROOT | PM)
+            || (!matches!(path, b"/" | b"." | b"/home" | b"/home/") && home_name(dir, path).is_err()) {
+            return Err(-13);
+        }
         #[cfg(fs_development_cc)]
         if !self.payload.zlib_sources.is_empty() {
             // Keep the comparison a direct call. Hoisting memcmp into a
@@ -798,6 +862,18 @@ impl<T: Channel> Source<T> {
                 let target = if directory { &path[..path.len() - 1] } else { path };
                 let name = self.scoped_name(dir, target, &mut buf)?;
                 let e = self.lookup_home(name, 18).map_err(error)?;
+                #[cfg(native_rescue_dirs)]
+                if e.kind == Kind::Directory {
+                    #[cfg(native_rescue_backup)]
+                    if project_parts(name).is_some() { self.client.close(e.handle).map_err(error)?; return Err(-20); }
+                    let observed = self.directory_metadata(e.handle);
+                    if self.client.cleanup().is_none() { self.client.close(e.handle).map_err(error)?; }
+                    let observed = observed?;
+                    let id = self.leaf(name)?;
+                    self.info(id).size = e.size;
+                    self.info(id).dir_mode = (word(&observed, 1) & 0o777) as u16;
+                    return Ok(id);
+                }
                 self.client.close(e.handle).map_err(error)?;
                 #[cfg(fs_development_cc)]
                 if e.kind == Kind::Directory {
@@ -811,11 +887,13 @@ impl<T: Channel> Source<T> {
                 }
                 let id = self.leaf(name)?;
                 self.info(id).size = e.size;
+                #[cfg(native_rescue_dirs)]
+                { self.info(id).dir_mode = 0; }
                 Ok(id)
             }
         }
     }
-    #[cfg(fs_development_cc)]
+    #[cfg(any(fs_development_cc, native_rescue_storage))]
     pub fn ordinary_home_input(input: Open) -> bool {
         input.node >= BASE && input.read && !input.write && input.physical.is_some()
     }
@@ -835,6 +913,8 @@ impl<T: Channel> Source<T> {
             #[cfg(fs_development_cc)]
             RUN_COMMAND => (0o100500, self.payload.runner_image.len() as u64),
             ALL_LIST => (0o100400, self.listing_len as u64),
+            #[cfg(native_rescue_dirs)]
+            BASE..=u8::MAX if self.leaves[(node - BASE) as usize].dir_mode != 0 => (0o40000 | u64::from(self.leaves[(node - BASE) as usize].dir_mode), self.leaves[(node - BASE) as usize].size),
             BASE..=u8::MAX => (0o100600, self.leaves[(node - BASE) as usize].size),
             _ => (0o100400, self.file_bytes(node).len() as u64),
         };
@@ -843,7 +923,43 @@ impl<T: Channel> Source<T> {
         }
         raw
     }
+    #[cfg(native_rescue_dirs)]
+    fn directory_metadata(&mut self, handle: Handle) -> Result<[u8; 112], i64> {
+        let (raw, _, _) = self.client.import_metadata(handle).map_err(error)?;
+        let size=word(&raw,0);
+        let occupied=cfg!(native_rescue_backup) && (3..=if cfg!(native_rescue_select){6}else{3}).contains(&size) && word(&raw,1)==0o40700;
+        if (size != 2 && !occupied) || word(&raw, 1) & 0o170000 != 0o40000 || !matches!(word(&raw, 1) & 0o7777, 0o700 | 0o755)
+            || word(&raw, 2) == 0 || word(&raw, 3) != 1000 || word(&raw, 4) != 1000
+            || word(&raw, 5) & 1 != 0 || [7, 9, 11, 13].into_iter().any(|i| word(&raw, i) >= 1_000_000_000) { return Err(-5); }
+        Ok(raw)
+    }
+    #[cfg(native_rescue_dirs)]
+    pub fn chmod_directory(&mut self, dir: u8, path: &[u8], mode: u64) -> Result<(), i64> {
+        if rescue_leaf(path).is_none() || !matches!(mode, 0o700 | 0o755) { return Err(-13); }
+        let mut buf = [0; 64]; let name = self.scoped_name(dir, path, &mut buf)?;
+        let entry = self.lookup_home(name, 20).map_err(error)?;
+        let result = if entry.kind != Kind::Directory { Err(-20) } else {
+            self.directory_metadata(entry.handle).and_then(|raw| {
+                if word(&raw,0)!=2 { return Err(-39); }
+                self.client.import_mode(entry.handle, mode as u16).map(|_| ()).map_err(|f| error(f.error))
+            })
+        };
+        if self.client.cleanup().is_none() { self.client.close(entry.handle).map_err(error)?; }
+        result?;
+        for leaf in &mut self.leaves { if leaf.matches(name) { leaf.dir_mode = mode as u16; } }
+        Ok(())
+    }
     pub fn raw_metadata(&mut self, node: u8, _held: Option<Handle>) -> Result<[u8; 112], i64> {
+        #[cfg(native_rescue_dirs)]
+        if node >= BASE && self.is_directory(node) {
+            #[cfg(native_rescue_select)]
+            if let Some(handle)=_held { return self.directory_metadata(handle).and_then(|raw|(word(&raw,1)==0o40700).then_some(raw).ok_or(-13)); }
+            let leaf = self.leaves[(node - BASE) as usize];
+            let entry = self.lookup_home(leaf.bytes(), 18).map_err(error)?;
+            let result = if entry.kind != Kind::Directory { Err(-20) } else { self.directory_metadata(entry.handle) };
+            if self.client.cleanup().is_none() { self.client.close(entry.handle).map_err(error)?; }
+            return result;
+        }
         #[cfg(all(fs_development_make, not(fs_development_disk)))]
         if node >= BASE {
             let leaf = self.leaves[(node - BASE) as usize];
@@ -949,6 +1065,24 @@ impl<T: Channel> Source<T> {
             }
             Err(e) => return Err(e),
         };
+        #[cfg(native_rescue_dirs)]
+        if node >= BASE && self.is_directory(node) {
+            #[cfg(native_rescue_select)]
+            if flags & !64==129 && mode==0 && rescue_leaf(path).is_some() {
+                if self.info(node).opens!=0 { return Err(-16); }
+                let name=self.scoped_name(dir,path,&mut buf)?;
+                let entry=self.lookup_home(name,19).map_err(error)?;
+                let valid=if entry.kind!=Kind::Directory { Err(-20) } else {
+                    self.directory_metadata(entry.handle).and_then(|raw|(word(&raw,1)==0o40700).then_some(()).ok_or(-13))
+                };
+                if let Err(error)=valid {
+                    if self.client.cleanup().is_none(){self.client.close(entry.handle).map_err(super::error)?;}return Err(error);
+                }
+                self.info(node).opens+=1;
+                return Ok(Open{node,physical:Some(entry.handle),read:true,write:false,append:false});
+            }
+            return Err(-21);
+        }
         if flags & 128 != 0 && !self.is_directory(node) {
             return Err(-20);
         }
@@ -1109,8 +1243,22 @@ impl<T: Channel> Source<T> {
         Ok(end)
     }
     pub fn unlink(&mut self, dir: u8, path: &[u8], directory: bool) -> Result<(), i64> {
-        if directory {
-            return Err(-13);
+        #[cfg(not(native_rescue_dirs))]
+        if directory { return Err(-13); }
+        #[cfg(native_rescue_dirs)]
+        {
+            let node = self.resolve(dir, path)?;
+            if directory != self.is_directory(node) { return Err(if directory { -20 } else { -21 }); }
+            if directory {
+                #[cfg(native_rescue_backup)]
+                if word(&self.raw_metadata(node,None)?,0)!=2 { return Err(-39); }
+                if rescue_leaf(path).is_none() { return Err(-13); }
+                let mut buf = [0; 64]; let name = self.scoped_name(dir, path, &mut buf)?;
+                let home = self.client.home().map_err(error)?;
+                self.client.namespace(home, NamespaceMutation::RemoveDirectory(name)).map_err(|f| error(f.error))?;
+                self.leaves.iter_mut().filter(|l| l.matches(name)).for_each(|l| *l = Leaf::EMPTY);
+                return Ok(());
+            }
         }
         let mut buf = [0; 64];
         let name = self.scoped_name(dir, path, &mut buf)?;
@@ -1126,18 +1274,25 @@ impl<T: Channel> Source<T> {
         let mut b = [0; 64];
         let name = self.scoped_name(src, from, &mut a)?;
         let dest = self.scoped_name(dst, to, &mut b)?;
-        if project_parts(name).map(|p| p.0) != project_parts(dest).map(|p| p.0) {
+        #[cfg(native_rescue_backup)]
+        if (project_parts(name).is_some() || project_parts(dest).is_some())
+            && !(cfg!(native_rescue_move) && project_parts(name).is_some() && project_parts(dest).is_some()) { return Err(-13); }
+        if project_parts(name).map(|p| p.0) != project_parts(dest).map(|p| p.0) && !cfg!(native_rescue_move) {
             return Err(-13);
         }
         let node = self.resolve(src, from)?;
-        if node < BASE {
-            return Err(-13);
-        }
+        if node < BASE || cfg!(native_rescue_dirs) && self.is_directory(node) { return Err(-13); }
         if name == dest {
-            return Ok(());
+            return if cfg!(native_rescue_move) && project_parts(name).is_some() { Err(-13) } else { Ok(()) };
         }
         if self.info(node).opens != 0 {
             return Err(-16);
+        }
+        #[cfg(native_rescue_move)]
+        if project_parts(name).is_some() {
+            self.rename_nested(name, dest)?;
+            self.info(node).set(dest);
+            return Ok(());
         }
         self.in_parent(name, false, |client, parent, child| {
             let to = project_parts(dest).map_or(dest, |p| p.1);
@@ -1147,6 +1302,49 @@ impl<T: Channel> Source<T> {
         }).map_err(error)?;
         self.info(node).set(dest);
         Ok(())
+    }
+    #[cfg(native_rescue_move)]
+    fn rename_nested(&mut self, name: &[u8], dest: &[u8]) -> Result<(), i64> {
+        let (from_parent, from) = project_parts(name).ok_or(-13)?;
+        let (to_parent, to) = project_parts(dest).ok_or(-13)?;
+        if name == dest || !rescue_backup_name(name) || !rescue_backup_name(dest) { return Err(-13); }
+        let home = self.client.home().map_err(error)?;
+        let source = self.client.lookup(home, from_parent, 31).map_err(error)?;
+        let result = (|| {
+            if source.kind != Kind::Directory { return Err(-20); }
+            if word(&self.directory_metadata(source.handle)?, 1) != 0o40700 { return Err(-13); }
+            let destination = if from_parent == to_parent { source } else {
+                self.client.lookup(home, to_parent, 31).map_err(error)?
+            };
+            let result = (|| {
+                if destination.kind != Kind::Directory { return Err(-20); }
+                let metadata = self.directory_metadata(destination.handle)?;
+                if word(&metadata, 1) != 0o40700 { return Err(-13); }
+                if word(&metadata, 0) >= 6 { return Err(-28); }
+                let child = self.client.lookup(source.handle, from, 18).map_err(error)?;
+                let result = (|| {
+                    if child.kind != Kind::File { return Err(-13); }
+                    match self.client.lookup(destination.handle, to, 18) {
+                        Ok(occupied) => {
+                            self.client.close(occupied.handle).map_err(error)?;
+                            return Err(-17);
+                        }
+                        Err(Error::Remote(-2)) => (),
+                        Err(failure) => return Err(error(failure)),
+                    }
+                    self.client.import_rename(source.handle, from, destination.handle, to, child.handle)
+                        .map(|_| ()).map_err(|failure| error(failure.error))
+                })();
+                if self.client.cleanup().is_none() { self.client.close(child.handle).map_err(error)?; }
+                result
+            })();
+            if from_parent != to_parent && self.client.cleanup().is_none() {
+                self.client.close(destination.handle).map_err(error)?;
+            }
+            result
+        })();
+        if self.client.cleanup().is_none() { self.client.close(source.handle).map_err(error)?; }
+        result
     }
     #[cfg(fs_development_make)]
     pub fn clear_image(&mut self) {
@@ -1285,7 +1483,7 @@ mod development_directory_tests {
     fn project_names_and_directory_types_are_profile_scoped() {
         let mut out = [0; 64];
         let dirs = b"\x01\0\0\0\0\0\0\0\x03\0\x04\0src";
-        assert_eq!(home_name(PM, b"src/file").is_ok(), cfg!(fs_development_cc));
+        assert_eq!(home_name(PM, b"src/file").is_ok(), cfg!(any(fs_development_cc,native_rescue_backup)));
         assert_eq!(directory_entries(dirs, 2, &mut out, true).is_ok(), cfg!(fs_development_cc));
         if cfg!(fs_development_cc) {
             assert_eq!(out[18], 4);
@@ -1296,6 +1494,7 @@ mod development_directory_tests {
         }
     }
 
+    #[cfg(not(native_rescue_dirs))]
     #[test]
     fn personal_config_is_one_exact_visible_home_path() {
         let selected = cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal)));
@@ -1342,7 +1541,7 @@ mod development_directory_tests {
 mod development_metadata_tests {
     extern crate std;
     use super::*;
-    use filesystem_service::Message;
+    use filesystem_service::{Message, MAGIC};
     use std::{cell::RefCell, collections::VecDeque, rc::Rc, vec, vec::Vec};
 
     #[cfg(fs_development_cc)]
@@ -3381,5 +3580,317 @@ mod desktop_controls {
             assert_eq!(contents(node), *value);
         }
         assert!(contents(RC).windows(b"desktop()".len()).any(|p| p == b"desktop()"));
+    }
+}
+
+#[cfg(all(test, native_rescue_dirs))]
+mod rescue_directory_tests {
+    extern crate std;
+    use super::*;
+    use std::{boxed::Box, cell::RefCell, collections::VecDeque, rc::Rc};
+    #[cfg(native_rescue_select)]
+    use std::vec::Vec;
+    use filesystem_service::{Message, MAGIC};
+    struct Disk {
+        #[cfg(native_rescue_select)]
+        listing: Vec<Vec<u8>>,
+        #[cfg(native_rescue_select)]
+        entry_kind: u8,
+        exists: bool, size: u64, lookup_parent: u64, mode: u64, uid: u64, kind: u64, next: u64, body: u64, queue: VecDeque<Message>, modes: usize, mutations: usize, closes: usize }
+    struct Wire(Rc<RefCell<Disk>>);
+    fn reply() -> Message { let mut r = [0;64]; r[..8].copy_from_slice(MAGIC); put(&mut r,2,1); r }
+    fn completed() -> Message { let mut r=reply(); put(&mut r,4,1); put(&mut r,6,2); r }
+    impl Channel for Wire {
+        fn send(&mut self, request: &Message) -> Result<(), i64> {
+            let mut d=self.0.borrow_mut();
+            if d.body != 0 {
+                let child=&request[..4]==b"file";
+                if child { assert!(cfg!(native_rescue_backup));assert!(d.lookup_parent>=3);assert!(request[4..].iter().all(|b|*b==0)); }
+                else { assert_eq!(&request[..3],b"dir"); assert!(request[3..].iter().all(|b| *b==0)); }
+                let op=d.body; d.body=0;
+                if op==1 {
+                    let mut r=reply(); if d.exists { put(&mut r,3,d.next); put(&mut r,4,if child {2}else{d.kind}); put(&mut r,5,if child {4}else{d.size}); d.next+=1; }
+                    else { put(&mut r,1,(-2i64) as u64); }
+                    d.queue.push_back(r);
+                } else {
+                    assert!(op==10 || op==11); d.exists=op==10; if op==10 {d.mode=0o700;}
+                    d.mutations+=1; d.queue.push_back(completed());
+                }
+                return Ok(());
+            }
+            match word(request,1) {
+                1 => { assert!(matches!(word(request,4),18|19|20) || cfg!(native_rescue_backup) && word(request,4)==31);d.lookup_parent=word(request,3); d.body=1; }
+                3 => { d.closes+=1; d.queue.push_back(reply()); }
+                10 | 11 => { assert_eq!(word(request,3),2); d.body=word(request,1); }
+                12 => {
+                    let mut r=reply(); put(&mut r,5,112);put(&mut r,6,100);put(&mut r,7,1);d.queue.push_back(r);
+                    let mut raw=[0;112];for (i,v) in [d.size,if d.kind==1 {0o40000|d.mode}else{0o100000|d.mode},2,d.uid,1000,0].into_iter().enumerate(){put(&mut raw,i,v);}
+                    for at in [0,64] {let mut chunk=[0;64];let n=(112-at).min(64);chunk[..n].copy_from_slice(&raw[at..at+n]);d.queue.push_back(chunk);}
+                }
+                #[cfg(native_rescue_select)]
+                15 => {
+                    let mut listing=Vec::from((d.listing.len() as u64).to_le_bytes());
+                    for name in &d.listing {
+                        listing.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                        listing.extend_from_slice(&[d.entry_kind,0]); listing.extend_from_slice(name);
+                    }
+                    let mut r=reply();put(&mut r,5,listing.len() as u64);d.queue.push_back(r);
+                    for part in listing.chunks(64) {let mut frame=[0;64];frame[..part.len()].copy_from_slice(part);d.queue.push_back(frame);}
+                }
+                16 => { assert!(matches!(word(request,4),0o700|0o755)); d.mode=word(request,4);d.modes+=1;d.queue.push_back(completed()); }
+                op => panic!("unexpected directory opcode {op}"),
+            }
+            Ok(())
+        }
+        fn receive(&mut self, out:&mut Message)->Result<(),i64>{*out=self.0.borrow_mut().queue.pop_front().ok_or(-5i64)?;Ok(())}
+        fn close(&mut self)->[i64;2]{[0;2]}
+    }
+    fn fixture(mode:u64)->(Box<Files<Wire>>,Rc<RefCell<Disk>>){
+        let mut d=Disk{
+            #[cfg(native_rescue_select)]
+            listing:Vec::new(),
+            #[cfg(native_rescue_select)]
+            entry_kind:8,
+            exists:true,size:2,lookup_parent:2,mode,uid:1000,kind:1,next:3,body:0,queue:VecDeque::new(),modes:0,mutations:0,closes:0};
+        for token in [1,2]{let mut r=reply();put(&mut r,3,token);put(&mut r,4,1);put(&mut r,5,2);d.queue.push_back(r);}
+        let state=Rc::new(RefCell::new(d));let mut reference=Box::new([0;1024]);reference[..8].copy_from_slice(b"AERSET01");
+        let payload=rescue_set_payload(Box::leak(reference),8).unwrap();let mut slot=Box::new(MaybeUninit::<Files<Wire>>::uninit());
+        Files::connect_in_place(&mut slot,Wire(state.clone()),1,payload).unwrap();
+        // SAFETY: the two genuine Client greetings initialized all fields.
+        let mut files=unsafe{slot.assume_init()};files.cold(&mut[0;4096],rescue_set_caches()).unwrap();(files,state)
+    }
+    #[test]
+    fn directory_modes_are_actual_owned_metadata_and_mutate_only_the_directory(){
+        let(mut f,d)=fixture(0o755);let s=&mut f.descriptions.source;
+        let node=s.resolve(PM,b"/home/dir").unwrap();assert!(s.is_directory(node));
+        assert_eq!(word(&s.raw_metadata(node,None).unwrap(),1),0o40755);
+        assert!(matches!(s.open(PM,b"/home/dir",1,0),Err(-21)));
+        s.chmod_directory(PM,b"/home/dir",0o700).unwrap();assert_eq!(d.borrow().mode,0o700);
+        assert_eq!(word(&s.raw_metadata(node,None).unwrap(),1),0o40700);
+        s.chmod_directory(PM,b"/home/dir",0o755).unwrap();assert_eq!(d.borrow().modes,2);
+        assert!(s.chmod_directory(PM,b"/home/dir",0o777).is_err());
+        assert!(s.chmod_directory(PM,b"/home/other/sub",0o700).is_err());
+        assert!(s.unlink(PM,b"/home/dir",false).is_err());
+        s.unlink(PM,b"/home/dir",true).unwrap();assert!(!d.borrow().exists);
+        s.mkdir(PM,b"/home/dir").unwrap();assert_eq!(d.borrow().mode,0o700);assert!(d.borrow().exists);
+        assert_eq!(d.borrow().mutations,2);assert!(d.borrow().queue.is_empty());
+        let mut cached=Leaf::EMPTY;cached.dir_mode=0o700;cached.set(b"regular");assert_eq!(cached.dir_mode,0);
+    }
+    #[cfg(native_rescue_backup)]
+    #[test]
+    fn backup_parent_is_held_private_and_closed_after_child_lookup(){
+        let(mut f,d)=fixture(0o700);d.borrow_mut().size=3;
+        let node=f.descriptions.source.resolve(PM,b"/home/dir/file").unwrap();assert!(!f.descriptions.source.is_directory(node));
+        assert_eq!(d.borrow().closes,2);assert_eq!(d.borrow().mutations,0);assert!(d.borrow().queue.is_empty());
+        for mode in [0o700,0o755]{let(mut f,d)=fixture(mode);d.borrow_mut().size=3;
+            if mode==0o700 {
+                let node=f.descriptions.source.resolve(PM,b"/home/dir").unwrap();assert_eq!(word(&f.descriptions.source.raw_metadata(node,None).unwrap(),0),3);
+                assert_eq!(f.descriptions.source.chmod_directory(PM,b"/home/dir",0o755),Err(-39));
+                assert_eq!(f.descriptions.source.unlink(PM,b"/home/dir",true),Err(-39));assert_eq!(d.borrow().modes,0);assert_eq!(d.borrow().mutations,0);
+            }else{assert!(f.descriptions.source.resolve(PM,b"/home/dir/file").is_err());assert_eq!(d.borrow().closes,1);}
+        }
+        for unowned in [false,true]{let(mut f,d)=fixture(0o700);if unowned{d.borrow_mut().uid=2000;}else{d.borrow_mut().kind=2;}
+            assert!(f.descriptions.source.resolve(PM,b"/home/dir/file").is_err());assert_eq!(d.borrow().closes,1);assert_eq!(d.borrow().mutations,0);
+        }
+    }
+
+    #[cfg(native_rescue_select)]
+    #[test]
+    fn selected_directory_is_held_private_and_validated_before_short_reads() {
+        let (mut f, d) = fixture(0o700);
+        { let mut disk = d.borrow_mut(); disk.size = 4; disk.listing = [b"alpha".to_vec(), b"beta".to_vec()].to_vec(); }
+        let s = &mut f.descriptions.source;
+        let opened = s.open(PM, b"/home/dir", 193, 0).unwrap();
+        assert!(s.is_directory(opened.node));
+        assert!(matches!(s.open(PM, b"/home/dir", 193, 0), Err(-16)));
+        let mut out = [0; 24];
+        assert_eq!(s.getdents_held(opened.node, opened.physical.unwrap(), 0, &mut out), Ok((24, 1)));
+        assert_eq!(&out[19..21], b".\0");
+        let mut rest = [0; 128];
+        let (n, next) = s.getdents_held(opened.node, opened.physical.unwrap(), 1, &mut rest).unwrap();
+        assert_eq!(next, 4);
+        assert!(rest[..n].windows(5).any(|w| w == b"alpha"));
+        assert!(rest[..n].windows(4).any(|w| w == b"beta"));
+        assert_eq!(s.getdents_held(opened.node, opened.physical.unwrap(), next, &mut rest), Ok((0, next)));
+        d.borrow_mut().listing[0] = b".hidden".to_vec();
+        out.fill(0xa5);
+        assert!(s.getdents_held(opened.node, opened.physical.unwrap(), 0, &mut out).is_err());
+        assert_eq!(out, [0xa5; 24]);
+        Store::close(s, opened).unwrap(); assert_eq!(s.info(opened.node).opens, 0);
+        let (mut f, _) = fixture(0o755);
+        assert!(matches!(f.descriptions.source.open(PM, b"/home/dir", 193, 0), Err(-13)));
+    }
+    #[cfg(native_rescue_select)]
+    #[test]
+    fn full_parent_refuses_fifth_create_without_namespace_mutation() {
+        let (mut f, d) = fixture(0o700); d.borrow_mut().size = 6;
+        assert_eq!(f.descriptions.source.mutate_home(b"dir/file", true), Err(-28));
+        assert_eq!(d.borrow().mutations, 0); assert_eq!(d.borrow().closes, 1);
+        assert!(d.borrow().queue.is_empty());
+    }
+
+    #[test]
+    fn directory_changes_refuse_files_and_unowned_objects_with_known_close(){
+        for file in [false,true]{let(mut f,d)=fixture(0o700);if file{d.borrow_mut().kind=2;}else{d.borrow_mut().uid=2000;}
+            assert!(f.descriptions.source.chmod_directory(PM,b"/home/dir",0o755).is_err());
+            assert_eq!(d.borrow().modes,0);assert_eq!(d.borrow().mutations,0);assert_eq!(d.borrow().closes,1);
+        }
+    }
+}
+
+#[cfg(all(test, native_rescue_move))]
+mod rescue_move_source_tests {
+    extern crate std;
+    use super::*;
+    use filesystem_service::{Message, MAGIC};
+    use std::{boxed::Box, cell::RefCell, collections::{BTreeMap, VecDeque}, rc::Rc, vec::Vec};
+
+    struct Disk {
+        files: BTreeMap<Vec<u8>, u64>,
+        directories: BTreeMap<Vec<u8>, u64>,
+        handles: BTreeMap<u64, Vec<u8>>,
+        queue: VecDeque<Message>,
+        pending: Option<Message>,
+        next: u64,
+        renames: usize,
+        rename_error: i64,
+    }
+    struct Wire(Rc<RefCell<Disk>>);
+    fn reply() -> Message {
+        let mut raw = [0; 64]; raw[..8].copy_from_slice(MAGIC); put(&mut raw, 2, 1); raw
+    }
+    fn child(parent: &[u8], name: &[u8]) -> Vec<u8> {
+        let mut path = parent.to_vec();
+        if !path.is_empty() { path.push(b'/'); }
+        path.extend_from_slice(name); path
+    }
+    impl Channel for Wire {
+        fn send(&mut self, raw: &Message) -> Result<(), i64> {
+            let mut disk = self.0.borrow_mut();
+            if let Some(header) = disk.pending.take() {
+                let mut response = reply();
+                let source = disk.handles[&word(&header, 3)].clone();
+                match word(&header, 1) {
+                    1 => {
+                        let name = &raw[..word(&header, 5) as usize];
+                        let path = child(&source, name);
+                        let kind = if disk.directories.contains_key(&path) { 1 } else { 2 };
+                        let size = if kind == 1 {
+                            2 + disk.files.keys().filter(|p| p.starts_with(&[path.as_slice(), b"/"].concat())).count() as u64
+                        } else { disk.files.get(&path).copied().unwrap_or(0) };
+                        if !disk.directories.contains_key(&path) && !disk.files.contains_key(&path) {
+                            put(&mut response, 1, (-2i64) as u64);
+                        } else {
+                            let token = disk.next; disk.next += 1;
+                            disk.handles.insert(token, path);
+                            put(&mut response, 3, token); put(&mut response, 4, kind); put(&mut response, 5, size);
+                        }
+                    }
+                    17 => {
+                        let n = word(&header, 5) as u32 as usize;
+                        let m = (word(&header, 5) >> 32) as usize;
+                        let token = u64::from_le_bytes(raw[..8].try_into().unwrap());
+                        let from = child(&source, &raw[8..8+n]);
+                        let to = child(&disk.handles[&word(&header, 4)], &raw[8+n..8+n+m]);
+                        assert_eq!(disk.handles[&token], from);
+                        assert!(!disk.files.contains_key(&to));
+                        disk.renames += 1;
+                        if disk.rename_error == 0 {
+                            let size = disk.files.remove(&from).unwrap(); disk.files.insert(to.clone(), size);
+                            disk.handles.insert(token, to);
+                            put(&mut response, 4, 1); put(&mut response, 6, 2);
+                        } else { put(&mut response, 1, disk.rename_error as u64); }
+                    }
+                    op => panic!("unexpected move body {op}"),
+                }
+                disk.queue.push_back(response); return Ok(());
+            }
+            match word(raw, 1) {
+                1 => {
+                    assert!(matches!(word(raw, 4), 18 | 31)); disk.pending = Some(*raw);
+                }
+                3 => {
+                    assert!(disk.handles.remove(&word(raw, 3)).is_some()); disk.queue.push_back(reply());
+                }
+                12 => {
+                    let path = disk.handles[&word(raw, 3)].clone();
+                    let mode = disk.directories[&path];
+                    let size = 2 + disk.files.keys().filter(|p| p.starts_with(&[path.as_slice(), b"/"].concat())).count() as u64;
+                    let mut data = [0; 112];
+                    for (i, value) in [size, 0o40000 | mode, 2, 1000, 1000, 0].into_iter().enumerate() { put(&mut data, i, value); }
+                    let mut response = reply(); put(&mut response, 5, 112); put(&mut response, 6, 100); put(&mut response, 7, 1);
+                    disk.queue.push_back(response);
+                    for part in data.chunks(64) { let mut frame = [0; 64]; frame[..part.len()].copy_from_slice(part); disk.queue.push_back(frame); }
+                }
+                17 => disk.pending = Some(*raw),
+                op => panic!("move attempted an ungranted or fallback operation {op}"),
+            }
+            Ok(())
+        }
+        fn receive(&mut self, raw: &mut Message) -> Result<(), i64> {
+            *raw = self.0.borrow_mut().queue.pop_front().ok_or(-5i64)?; Ok(())
+        }
+        fn close(&mut self) -> [i64; 2] { [0; 2] }
+    }
+    fn fixture() -> (Box<Files<Wire>>, Rc<RefCell<Disk>>) {
+        let mut disk = Disk {
+            files: BTreeMap::from([(b"a/one".to_vec(), 17)]),
+            directories: BTreeMap::from([(b"a".to_vec(), 0o700), (b"b".to_vec(), 0o700)]),
+            handles: BTreeMap::from([(1, Vec::new()), (2, Vec::new())]),
+            queue: VecDeque::new(), pending: None, next: 3, renames: 0, rename_error: 0,
+        };
+        for token in [1, 2] {
+            let mut raw = reply(); put(&mut raw, 3, token); put(&mut raw, 4, 1); put(&mut raw, 5, 2); disk.queue.push_back(raw);
+        }
+        let state = Rc::new(RefCell::new(disk));
+        let mut reference = Box::new([0; 1024]); reference[..8].copy_from_slice(b"AERSET01");
+        let payload = rescue_set_payload(Box::leak(reference), 8).unwrap();
+        let mut slot = Box::new(MaybeUninit::<Files<Wire>>::uninit());
+        Files::connect_in_place(&mut slot, Wire(state.clone()), 1, payload).unwrap();
+        // SAFETY: successful genuine Client greetings initialized all fields.
+        let mut files = unsafe { slot.assume_init() };
+        files.cold(&mut [0; 4096], rescue_set_caches()).unwrap(); (files, state)
+    }
+    #[test]
+    fn held_rename_moves_once_within_and_across_parents_including_equal_basename() {
+        for to in [b"/home/a/two".as_slice(), b"/home/b/two", b"/home/b/one"] {
+            let (mut files, disk) = fixture();
+            files.descriptions.source.rename(PM, b"/home/a/one", PM, to).unwrap();
+            let disk = disk.borrow();
+            assert_eq!(disk.files.get(&to[6..]), Some(&17)); assert!(!disk.files.contains_key(b"a/one".as_slice()));
+            assert_eq!(disk.renames, 1); assert_eq!(disk.handles.len(), 2); assert!(disk.queue.is_empty());
+        }
+    }
+    #[test]
+    fn occupied_full_missing_mixed_and_nonprivate_moves_have_no_mutation_or_lease_leak() {
+        for refusal in 0..6 {
+            let (mut files, disk) = fixture();
+            {
+                let mut disk = disk.borrow_mut();
+                match refusal {
+                    0 => { disk.files.insert(b"b/one".to_vec(), 99); }
+                    1 => { for name in [b"b/two", b"b/tri", b"b/fou", b"b/fiv"] { disk.files.insert(name.to_vec(), 99); } }
+                    2 => { disk.files.clear(); }
+                    3 => { disk.directories.insert(b"b".to_vec(), 0o755); }
+                    4 => { disk.directories.remove(b"b".as_slice()); }
+                    _ => (),
+                }
+            }
+            let before = disk.borrow().files.clone();
+            let to = if refusal == 5 { b"/home/flat".as_slice() } else { b"/home/b/one".as_slice() };
+            let result = files.descriptions.source.rename(PM, b"/home/a/one", PM, to);
+            assert_eq!(result, Err(match refusal { 0 => -17, 1 => -28, 2 | 4 => -2, _ => -13 }));
+            let disk = disk.borrow(); assert_eq!(disk.files, before); assert_eq!(disk.renames, 0);
+            assert_eq!(disk.handles.len(), 2); assert!(disk.queue.is_empty());
+        }
+    }
+    #[test]
+    fn reported_rename_failure_retires_without_fallback_or_speculative_close() {
+        let (mut files, disk) = fixture(); disk.borrow_mut().rename_error = -13;
+        let before = disk.borrow().files.clone();
+        assert_eq!(files.descriptions.source.rename(PM, b"/home/a/one", PM, b"/home/b/one"), Err(-13));
+        assert!(files.descriptions.source.client.cleanup().is_some());
+        let disk = disk.borrow(); assert_eq!(disk.files, before); assert_eq!(disk.renames, 1);
+        assert_eq!(disk.handles.len(), 5); assert!(disk.queue.is_empty());
     }
 }

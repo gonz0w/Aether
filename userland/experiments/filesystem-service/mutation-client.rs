@@ -269,9 +269,10 @@ impl<T: Channel> Client<T> {
         let (_, binding) = self
             .binding(file)
             .map_err(|error| self.mutation_failure(error, MutationOutcome::NotSent))?;
-        if binding.entry.kind != Kind::File
-            || binding.rights & 4 == 0
-            || !matches!(permissions, 0o644 | 0o755)
+        let allowed = binding.entry.kind == Kind::File && matches!(permissions, 0o644 | 0o755);
+        #[cfg(native_rescue_dirs)]
+        let allowed = allowed || binding.entry.kind == Kind::Directory && matches!(permissions, 0o700 | 0o755);
+        if !allowed || binding.rights & 4 == 0
         {
             return Err(self.mutation_failure(Error::Invalid, MutationOutcome::NotSent));
         }

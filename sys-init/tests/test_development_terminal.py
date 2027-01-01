@@ -92,6 +92,90 @@ class DevelopmentTerminal(unittest.TestCase):
         self.assertNotIn(0, select.call_args.args[0])
         self.assertIn(12, select.call_args.args[1])
 
+    def test_rescue_controls_require_exact_unframed_script_and_wait_output(self):
+        inputs = serial.RESCUE_LIFECYCLE
+        prompt = serial.RESCUE_PROMPT
+        for marker, framed, script in [(serial.PROMPT, False, inputs), (prompt, True, inputs),
+                                       (prompt, False, inputs[:-1]), (prompt, False, (b'\x04',))]:
+            with self.assertRaises(ValueError):
+                serial.capture([], file_limit=1, inputs=script, framed=framed, ready_marker=marker)
+        transfer = self.transfer(manual=False, framed=False)
+        chunks = iter([prompt, prompt, inputs[1] + b'\nWA', b'IT\r\n', prompt, prompt,
+                       b'\nNATIVE init halted ticks=30 idle=2 reclaimed=2\nAETHER NATIVE BLOCK PASS\n'])
+        sent = []
+        def pump(*_, **__):
+            if transfer.pending:
+                if transfer.pending == b'\x03':
+                    self.assertTrue(transfer.uart.endswith(b'\r\nWAIT\r\n'))
+                sent.append(transfer.pending)
+                transfer.pending = b''
+            transfer.uart.extend(next(chunks))
+        transfer.pump = pump
+        now = serial.time.monotonic()
+        with patch.object(serial, 'exited', return_value=False):
+            self.assertEqual(serial.run_session(transfer, now, now + 30, False, False, inputs, [],
+                                                ready_marker=prompt), 'halt')
+        self.assertEqual(sent, list(inputs))
+
+    def test_set_records_wait_for_each_exec(self):
+        self.check_set_records(serial.RESCUE_SET, 16)
+        self.check_set_records(serial.RESCUE_COMPLETE, 32)
+
+    def check_set_records(self, inputs, reclaims):
+        prompt = serial.RESCUE_PROMPT
+        for script, framed in [(inputs, True), (inputs[1:], False)]:
+            with self.assertRaises(ValueError):
+                serial.capture([], file_limit=1, inputs=script, framed=framed, ready_marker=prompt)
+        t = self.transfer(manual=False, framed=False)
+        chunks = [prompt]
+        for item in inputs[1:]:
+            if item.endswith(b'\x04'):
+                chunks.extend([b'AETHER RESCUE EX', b'EC v=1\n'])
+            else:
+                chunks.append(prompt)
+        chunks.append(b'\nNATIVE init halted ticks=30 idle=2 reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % reclaims)
+        sent = []
+        def pump(*_, **__):
+            if t.pending:
+                marker = serial.TR_EXEC if t.pending.endswith(b'\x04') else prompt
+                self.assertTrue(t.uart.endswith(marker))
+                sent.append(t.pending)
+                t.pending = b''
+            t.uart.extend(chunks.pop(0))
+        t.pump = pump
+        now = serial.time.monotonic()
+        with patch.object(serial, 'exited', return_value=False):
+            self.assertEqual(serial.run_session(t, now, now + 30, False, False, inputs, [],
+                                                ready_marker=prompt), 'halt')
+        self.assertEqual(sent, list(inputs))
+
+    def test_tr_input_waits_for_exec_and_eof_waits_for_echo(self):
+        inputs = serial.RESCUE_TR
+        prompt = serial.RESCUE_PROMPT
+        for script, framed in [(inputs, True), (inputs[1:], False), ((b'\x04',), False)]:
+            with self.assertRaises(ValueError):
+                serial.capture([], file_limit=1, inputs=script, framed=framed, ready_marker=prompt)
+        t = self.transfer(manual=False, framed=False)
+        chunks = iter([prompt, prompt, b'AETHER RESCUE EX', b'EC v=1\n',
+                       b'A b\tC\r\n 7 z\r', b'\n', b'AbC7zNATIVE terminal slot=2\n' + prompt,
+                       b'\nNATIVE init halted ticks=30 idle=2 reclaimed=2\nAETHER NATIVE BLOCK PASS\n'])
+        sent = []
+        def pump(*_, **__):
+            if t.pending:
+                if t.pending == inputs[2]:
+                    self.assertTrue(t.uart.endswith(b'AETHER RESCUE EXEC v=1\n'))
+                if t.pending == b'\x04':
+                    self.assertTrue(t.uart.endswith(b'A b\tC\r\n 7 z\r\n'))
+                sent.append(t.pending)
+                t.pending = b''
+            t.uart.extend(next(chunks))
+        t.pump = pump
+        now = serial.time.monotonic()
+        with patch.object(serial, 'exited', return_value=False):
+            self.assertEqual(serial.run_session(t, now, now + 30, False, False, inputs, [],
+                                                ready_marker=prompt), 'halt')
+        self.assertEqual(sent, list(inputs))
+
     def test_staged_input_waits_for_the_foreground_marker(self):
         transfer = self.transfer(manual=False)
         chunks = iter([

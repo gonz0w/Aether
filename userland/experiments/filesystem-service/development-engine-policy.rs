@@ -4,6 +4,16 @@ use super::*;
 #[cfg(all(fs_development_cc, any(not(fs_development_make), fs_development_disk)))]
 compile_error!("development cc requires embedded development Make");
 
+#[cfg(all(native_rescue_backup, not(native_rescue_dirs)))]
+compile_error!("rescue backup requires controlled rescue directories");
+
+#[cfg(all(native_rescue_select, not(native_rescue_backup)))]
+compile_error!("rescue selection requires the rescue backup profile");
+const RESCUE_CHILDREN: u64 = if cfg!(native_rescue_select) { 4 } else { 1 };
+
+#[cfg(all(native_rescue_move, not(native_rescue_select)))]
+compile_error!("rescue move requires bounded rescue selection");
+
 pub const IMPORT_PHASE: usize = 4;
 pub const HASH_SEED_MUTATIONS: usize = if cfg!(fs_development_cc) { 192 } else if cfg!(fs_development_make) { 96 } else { 80 };
 pub const QUERY_FILES: [(usize, &[u8]); 19] = [(0, b""); 19];
@@ -82,8 +92,7 @@ impl Guard {
             .ok_or(Error::Denied)
     }
     fn project(&self, node: Node) -> bool {
-        cfg!(fs_development_cc) && !self.personal_directory(node)
-            && self.leases.iter().flatten().any(|lease|
+        (cfg!(fs_development_cc) && !self.personal_directory(node) || cfg!(native_rescue_backup)) && self.leases.iter().flatten().any(|lease|
             lease.node.identity() == node.identity() && lease.node.kind == Kind::Directory
                 && Self::same(self.home, lease.parent))
     }
@@ -99,7 +108,10 @@ impl Guard {
     fn flat(&self, parent: Node, name: &[u8]) -> bool {
         valid_name(name)
             && (Self::same(self.home, parent)
-                || self.project(parent) && project_name(name)
+                || self.project(parent) && (if cfg!(native_rescue_backup) {
+                    self.lease(parent).is_ok_and(|lease| rescue_directory_name(lease.name())
+                        && rescue_directory_name(name) && lease.name().len() + 1 + name.len() <= 16)
+                } else { project_name(name) })
                 || self.personal_directory(parent) && name == b"config"
                 || Self::same(self.package, parent)
                     && (candidate_limit(name).is_some()
@@ -127,6 +139,8 @@ impl Guard {
                 && project_name(name) && node.kind == Kind::Directory)
             && !(cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal)))
                 && Self::same(self.home, parent) && name == b"fvwm" && node.kind == Kind::Directory)
+            && !(rescue_directory_name(name) && Self::same(self.home, parent)
+                && node.kind == Kind::Directory)
         {
             return Err(Error::Denied);
         }
@@ -172,6 +186,12 @@ fn project_name(name: &[u8]) -> bool {
         && name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'.' | b'-'))
         && !name.windows(2).any(|part| part == b"..")
 }
+fn rescue_directory_name(name: &[u8]) -> bool {
+    cfg!(native_rescue_dirs) && (1..=16).contains(&name.len())
+        && (name[0].is_ascii_alphanumeric() || name[0] == b'_')
+        && name.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        && !name.windows(2).any(|pair| pair == b"..")
+}
 fn valid_name(name: &[u8]) -> bool {
     !name.is_empty()
         && name.len() <= 255
@@ -195,7 +215,11 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         self.query_directories[0] = Some(open.node);
         Ok(())
     }
-    pub(super) fn hash_lookup(&self, parent: Node, name: &[u8]) -> Result<(), Error> {
+    pub(super) fn hash_lookup(&mut self, parent: Node, name: &[u8]) -> Result<(), Error> {
+        #[cfg(native_rescue_backup)]
+        if self.import_guard.project(parent) {
+            self.rescue_backup_parent(parent)?;
+        }
         self.import_guard
             .flat(parent, name)
             .then_some(())
@@ -213,6 +237,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || m.uid != 1000
             || m.gid != 1000
             || m.links != 1 && node.kind == Kind::File
+            || cfg!(native_rescue_dirs) && node.kind == Kind::Directory
+                && Guard::same(self.import_guard.home, parent)
+                && (m.node.size != node.size || !matches!(m.node.mode, 0o040700 | 0o040755)
+                    || (node.size != 2 && !(cfg!(native_rescue_backup) && (3..=2 + RESCUE_CHILDREN).contains(&node.size) && m.node.mode == 0o040700)))
             || node.kind == Kind::Directory && Guard::same(self.import_guard.home, parent)
                 && (cfg!(fs_development_cc)
                     || cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal))) && name == b"fvwm")
@@ -238,10 +266,20 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         }
     }
     pub(super) fn hash_namespace(
-        &self,
+        &mut self,
         parent: Node,
         operation: &Mutation<'_>,
     ) -> Result<(), Error> {
+        #[cfg(native_rescue_backup)]
+        if self.import_guard.project(parent) {
+            let actual = self.rescue_backup_parent(parent)?;
+            match operation {
+                Mutation::Create(name) | Mutation::Remove(name)
+                    if self.import_guard.flat(parent, name)
+                        && (!matches!(operation, Mutation::Create(_)) || actual.size < 2 + RESCUE_CHILDREN) => (),
+                _ => return Err(Error::Denied),
+            }
+        }
         if matches!(operation, Mutation::Create(_) | Mutation::MakeDirectory(_))
             && self.import_guard.leases.iter().all(Option::is_some)
         {
@@ -254,6 +292,7 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                         && project_name(name)
                     || cfg!(all(fs_visible_roles, any(not(fs_development_cc), native_desktop_personal)))
                         && Guard::same(self.import_guard.home, parent) && *name == b"fvwm"
+                    || rescue_directory_name(name) && Guard::same(self.import_guard.home, parent)
             }
             Mutation::Create(name) | Mutation::Remove(name) => {
                 valid_name(name)
@@ -267,7 +306,12 @@ impl<B: Backend, C: Clock> Owner<B, C> {
                                     && local_record(name, b"purge-")))
             }
             // The extended rename operation binds the held child and updates provenance.
-            Mutation::Rename(_, _) | Mutation::RemoveDirectory(_) => false,
+            Mutation::RemoveDirectory(name) => rescue_directory_name(name)
+                && Guard::same(self.import_guard.home, parent)
+                && self.import_guard.leases.iter().flatten().any(|lease|
+                    lease.parent.identity() == parent.identity() && lease.name() == *name
+                    && lease.node.kind == Kind::Directory),
+            Mutation::Rename(_, _) => false,
         };
         if !allowed
             || !self
@@ -370,6 +414,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         bytes: &[u8],
     ) -> Result<(), Error> {
         let lease = self.import_guard.lease(file)?;
+        #[cfg(native_rescue_backup)]
+        if self.import_guard.project(lease.parent) {
+            self.rescue_backup_parent(lease.parent)?;
+        }
         let maximum = if self.import_guard.personal_directory(lease.parent) {
             4095
         } else if self.import_guard.home_directory(lease.parent) {
@@ -391,7 +439,15 @@ impl<B: Backend, C: Clock> Owner<B, C> {
     pub(super) fn import_finish(&self) -> Result<(), Error> {
         Ok(())
     }
-    pub(super) fn import_directory(&self, node: Node) -> Result<(), Error> {
+    pub(super) fn import_directory(&mut self, node: Node) -> Result<(), Error> {
+        #[cfg(native_rescue_select)]
+        if self.import_guard.project(node) {
+            self.rescue_backup_parent(node)?;
+            return Ok(());
+        }
+        if cfg!(native_rescue_backup) && self.import_guard.project(node) {
+            return Err(Error::Denied);
+        }
         (self.import_guard.home_directory(node) || Guard::same(self.import_guard.package, node))
             .then_some(())
             .ok_or(Error::Denied)
@@ -461,6 +517,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let index = self.open(peer, session, handle)?;
         let file = self.handles[index].ok_or(Error::Stale)?;
         let lease = self.import_guard.lease(file.node)?;
+        #[cfg(native_rescue_backup)]
+        if self.import_guard.project(lease.parent) {
+            self.rescue_backup_parent(lease.parent)?;
+        }
         if file.node.kind != Kind::File
             || !file.rights.contains(Rights::WRITE)
             || !self.import_guard.home_directory(lease.parent)
@@ -537,14 +597,181 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         Ok(completion)
     }
 
+    #[cfg(native_rescue_backup)]
+    fn rescue_backup_parent(&mut self, node: Node) -> Result<Node, Error> {
+        let lease = self.import_guard.lease(node)?;
+        if node.kind != Kind::Directory || !Guard::same(self.import_guard.home, lease.parent)
+            || !rescue_directory_name(lease.name())
+            || !self.identity.is_some_and(|id| id.credentials() == (1000, 1000))
+        {
+            return Err(Error::Denied);
+        }
+        let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+        let actual = backend.lookup(lease.parent, lease.name())?;
+        let meta = backend.metadata(actual)?;
+        if actual.identity() != node.identity() || actual.kind != Kind::Directory
+            || !(2..=2 + RESCUE_CHILDREN).contains(&actual.size) || meta.node.size != actual.size
+            || (meta.node.object, meta.node.generation) != node.identity()
+            || meta.parent != lease.parent.object || meta.uid != 1000 || meta.gid != 1000
+            || meta.node.mode != 0o040700
+        {
+            return Err(Error::Denied);
+        }
+        Ok(actual)
+    }
+    #[cfg(native_rescue_select)]
+    pub(super) fn rescue_select_snapshot(&mut self, directory: Node, raw: &[u8]) -> Result<(), Error> {
+        if !self.import_guard.project(directory) {
+            return Ok(());
+        }
+        let actual = self.rescue_backup_parent(directory)?;
+        // The generic directory validator has checked framing, duplicates and EOF.
+        let count = u32::from_le_bytes(raw[..4].try_into().unwrap()) as usize;
+        if count > 4 || actual.size != 2 + count as u64 {
+            return Err(Error::InvalidMetadata);
+        }
+        let mut at = 8;
+        for _ in 0..count {
+            let length = u16::from_le_bytes(raw[at..at + 2].try_into().unwrap()) as usize;
+            if raw[at + 2] != 8 { return Err(Error::InvalidMetadata); }
+            let name = &raw[at + 4..at + 4 + length];
+            if !self.import_guard.flat(actual, name) { return Err(Error::InvalidMetadata); }
+            let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+            let child = backend.lookup(actual, name)?;
+            let metadata = backend.metadata(child)?;
+            if child.kind != Kind::File || child.size > HOME_BYTES as u64
+                || metadata.node.mode != 0o100600 || metadata.node.size != child.size
+            {
+                return Err(Error::InvalidMetadata);
+            }
+            self.hash_lookup_observed(actual, name, child)?;
+            at += 4 + length;
+        }
+        Ok(())
+    }
+    #[cfg(native_rescue_dirs)]
+    pub(super) fn rescue_directory_current(&mut self, node: Node) -> Result<(), Error> {
+        let lease = self.import_guard.lease(node)?;
+        if node.kind != Kind::Directory || !Guard::same(self.import_guard.home, lease.parent)
+            || !rescue_directory_name(lease.name())
+            || !self.identity.is_some_and(|id| id.credentials() == (1000, 1000))
+        {
+            return Err(Error::Denied);
+        }
+        let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+        let actual = backend.lookup(lease.parent, lease.name())?;
+        let meta = backend.metadata(actual)?;
+        if actual.identity() != node.identity() || actual.kind != Kind::Directory
+            || actual.size != 2 || meta.node.size != 2
+            || (meta.node.object, meta.node.generation) != node.identity()
+            || meta.parent != lease.parent.object || meta.uid != 1000 || meta.gid != 1000
+            || !matches!(meta.node.mode, 0o040700 | 0o040755)
+        {
+            return Err(Error::Denied);
+        }
+        Ok(())
+    }
     pub fn import_mode(
         &mut self,
-        _peer: u64,
-        _session: Session,
-        _handle: Handle,
-        _mode: u64,
+        peer: u64,
+        session: Session,
+        handle: Handle,
+        mode: u64,
     ) -> Result<Completion, Error> {
-        Err(Error::Denied)
+        #[cfg(native_rescue_dirs)]
+        {
+            let index = self.open(peer, session, handle)?;
+            let opened = self.handles[index].ok_or(Error::Stale)?;
+            if !opened.rights.contains(Rights::new(20)?) || !matches!(mode, 0o700 | 0o755) {
+                return Err(Error::Denied);
+            }
+            self.rescue_directory_current(opened.node)?;
+            let before = self.metadata(peer, session, handle)?;
+            if before.node.mode & 0o777 == mode {
+                return Ok(Completion { error: 0, txg: 0, bytes_staged: 0, state: 0 });
+            }
+            let completion = self.effect(ImportMutation::Mode { node: opened.node, permissions: mode })?;
+            let observed = self.metadata(peer, session, handle);
+            if !observed.is_ok_and(|meta| meta.node.mode == 0o040000 | mode)
+                || self.rescue_directory_current(opened.node).is_err()
+            {
+                self.retire();
+                return Err(Error::WriteFailed(Completion { error: 5, ..completion }));
+            }
+            Ok(completion)
+        }
+        #[cfg(not(native_rescue_dirs))]
+        {
+            let _ = (peer, session, handle, mode);
+            Err(Error::Denied)
+        }
+    }
+    #[cfg(native_rescue_move)]
+    fn rescue_move(&mut self, source: Open, destination: Open, file: Open,
+                   from: &[u8], to: &[u8]) -> Result<Completion, Error> {
+        let lease = self.import_guard.lease(file.node)?;
+        let required = Rights::new(9)?;
+        if !source.rights.contains(required) || !destination.rights.contains(required)
+            || !self.import_guard.project(source.node) || !self.import_guard.project(destination.node)
+            || source.node.identity() == destination.node.identity() && from == to
+            || !self.import_guard.flat(source.node, from) || !self.import_guard.flat(destination.node, to)
+            || file.node.kind != Kind::File || lease.parent.identity() != source.node.identity()
+            || lease.name() != from
+        { return Err(Error::Denied); }
+        let before_source = self.rescue_backup_parent(source.node)?;
+        let before_destination = self.rescue_backup_parent(destination.node)?;
+        if before_source.size < 3 || before_destination.size >= 6 { return Err(Error::Denied); }
+        let backend = self.backend.as_mut().ok_or(Error::Closed)?;
+        let actual = backend.lookup(source.node, from)?;
+        let metadata = backend.metadata(actual)?;
+        if actual.identity() != file.node.identity() || actual.kind != Kind::File
+            || actual.size != file.node.size || metadata.node.size != actual.size
+            || (metadata.node.object, metadata.node.generation) != actual.identity()
+            || metadata.parent != source.node.object || metadata.uid != 1000
+            || metadata.gid != 1000 || metadata.links != 1 || metadata.node.mode != 0o100600
+        { return Err(Error::Stale); }
+        match self.backend.as_mut().ok_or(Error::Closed)?.lookup(destination.node, to) {
+            Err(Error::Backend(2)) => (),
+            Ok(_) => return Err(Error::Backend(17)),
+            Err(error) => return Err(error),
+        }
+        let completion = self.effect(ImportMutation::Rename {
+            source: source.node, destination: destination.node, child: file.node, from, to,
+        })?;
+        for record in self.import_guard.leases.iter_mut().flatten() {
+            if record.node.identity() == file.node.identity() {
+                record.parent = destination.node;
+                record.name.fill(0);
+                record.name[..to.len()].copy_from_slice(to);
+                record.length = to.len() as u8;
+            }
+        }
+        let checked = (|| {
+            let shifted = u64::from(source.node.identity() != destination.node.identity());
+            let from_parent = self.rescue_backup_parent(source.node)?;
+            let to_parent = self.rescue_backup_parent(destination.node)?;
+            if from_parent.size != before_source.size - shifted
+                || to_parent.size != before_destination.size + shifted
+            { return Err(Error::InvalidMetadata); }
+            self.current(self.import_guard.lease(file.node)?)?;
+            match self.backend.as_mut().ok_or(Error::Closed)?.lookup(from_parent, from) {
+                Err(Error::Backend(2)) => (),
+                _ => return Err(Error::InvalidMetadata),
+            }
+            for refreshed in [from_parent, to_parent] {
+                for open in self.handles.iter_mut().flatten() {
+                    if open.node.identity() == refreshed.identity() { open.node = refreshed; }
+                }
+                let held = self.import_guard.lease(refreshed)?;
+                self.import_guard.observe(held.parent, held.name(), refreshed)?;
+            }
+            Ok(())
+        })();
+        if checked.is_err() {
+            self.retire();
+            return Err(Error::WriteFailed(Completion { error: 5, ..completion }));
+        }
+        Ok(completion)
     }
     pub fn import_rename(
         &mut self,
@@ -559,6 +786,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
         let destination =
             self.handles[self.open(peer, session, directories.1)?].ok_or(Error::Stale)?;
         let file = self.handles[self.open(peer, session, child)?].ok_or(Error::Stale)?;
+        #[cfg(native_rescue_move)]
+        if self.import_guard.project(source.node) || self.import_guard.project(destination.node) {
+            return self.rescue_move(source, destination, file, from, to);
+        }
         let lease = self.import_guard.lease(file.node)?;
         let required = Rights::new(9)?;
         let withdraw = Guard::same(self.import_guard.package, source.node)
@@ -582,7 +813,8 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             || lease.name() != from
             || file.node.kind != Kind::File
             || !(self.import_guard.home_directory(source.node) || publish || withdraw)
-            || self.import_guard.project(source.node) && (!project_name(from) || !project_name(to))
+            || self.import_guard.project(source.node) && (cfg!(native_rescue_backup)
+                || !project_name(from) || !project_name(to))
         {
             return Err(Error::Denied);
         }
@@ -689,6 +921,22 @@ mod development_tests {
         project_renamed: bool,
         project_exists: bool,
         personal_file: bool,
+        #[cfg(native_rescue_move)]
+        moving: Option<(u64, &'static [u8])>,
+        #[cfg(native_rescue_move)]
+        destination_count: u64,
+        #[cfg(native_rescue_move)]
+        bad_move_mode: bool,
+        #[cfg(native_rescue_backup)]
+        backup_child_exists: bool,
+        #[cfg(native_rescue_select)]
+        selected_children: u8,
+        #[cfg(native_rescue_select)]
+        bad_listing_type: bool,
+        #[cfg(native_rescue_dirs)]
+        directory_mode: u64,
+        #[cfg(native_rescue_dirs)]
+        directory_uid: u64,
         size: u64,
         local_state: u8,
         local_size: u64,
@@ -726,11 +974,40 @@ mod development_tests {
             if id <= 3 || id == 11 { Kind::Directory } else { Kind::File },
         )
     }
+    #[cfg(native_rescue_backup)]
+    impl Storage {
+        fn backup_children(&self) -> u64 {
+            let count = u64::from(self.backup_child_exists);
+            #[cfg(native_rescue_select)]
+            return count + u64::from(self.selected_children.count_ones());
+            #[cfg(not(native_rescue_select))]
+            count
+        }
+    }
     impl Backend for Storage {
         fn root(&mut self) -> Result<Node, Error> {
             Ok(node(1, 2))
         }
         fn lookup(&mut self, parent: Node, name: &[u8]) -> Result<Node, Error> {
+            #[cfg(native_rescue_move)]
+            if let Some((where_at, child)) = self.moving {
+                if parent.object == 3 && matches!(name, b"src" | b"dst") {
+                    let id = if name == b"src" { 11 } else { 19 };
+                    let count = u64::from(where_at == id) + if id == 19 { self.destination_count } else { 0 };
+                    return Ok(Node::new(id, 1, 2 + count, Kind::Directory));
+                }
+                if matches!(parent.object, 11 | 19) {
+                    if parent.object == 19 && name == b"occupied" && self.destination_count > 0 { return Ok(node(20, 0)); }
+                    return if parent.object == where_at && name == child { Ok(node(12, self.size)) } else { Err(Error::Backend(2)) };
+                }
+            }
+            #[cfg(native_rescue_select)]
+            if parent.object == 11 {
+                if let Some(i) = [b"one".as_slice(), b"two", b"three", b"four"].iter().position(|v| *v == name) {
+                    return if self.selected_children & (1 << i) != 0 { Ok(node(15 + i as u64, 0)) }
+                        else { Err(Error::Backend(2)) };
+                }
+            }
             match (parent.object, name) {
                 (1, b"pkg") => Ok(node(2, 2)),
                 (1, b"home") => Ok(node(3, 1)),
@@ -751,10 +1028,16 @@ mod development_tests {
                     Ok(node(self.local_object, self.local_size))
                 }
                 (2, b"stage-freq") if self.local_stage => Ok(node(14, 89)),
-                (3, b"src") if self.project_exists => Ok(node(11, 1)),
+                (3, b"src") if self.project_exists => Ok(node(11, {
+                    #[cfg(native_rescue_backup)] { 2 + self.backup_children() }
+                    #[cfg(not(native_rescue_backup))] { if cfg!(native_rescue_dirs) { 2 } else { 1 } }
+                })),
+                (11, b"unit.c") if !self.project_renamed && {
+                    #[cfg(native_rescue_backup)] { self.backup_child_exists }
+                    #[cfg(not(native_rescue_backup))] { true }
+                } => Ok(node(12, self.size)),
                 (3, b"fvwm") if self.project_exists => Ok(node(11, 1)),
                 (11, b"config") if self.personal_file => Ok(node(12, self.size)),
-                (11, b"unit.c") if !self.project_renamed => Ok(node(12, self.size)),
                 (11, b"saved.c") if self.project_renamed => Ok(node(12, self.size)),
                 (3, b"note") if !self.renamed => Ok(node(5, self.size)),
                 (3, b"saved") if self.renamed => Ok(node(5, self.size)),
@@ -762,6 +1045,14 @@ mod development_tests {
             }
         }
         fn directory(&mut self, node: Node) -> Result<Node, Error> {
+            #[cfg(native_rescue_move)]
+            if self.moving.is_some() && matches!(node.object, 11 | 19) {
+                return self.lookup(super::development_tests::node(3, 2), if node.object == 11 { b"src" } else { b"dst" });
+            }
+            #[cfg(native_rescue_backup)]
+            if node.object == 11 {
+                return Ok(super::development_tests::node(11, 2 + self.backup_children()));
+            }
             Ok(node)
         }
         fn metadata(&mut self, n: Node) -> Result<Metadata, Error> {
@@ -770,7 +1061,15 @@ mod development_tests {
                     object: n.object,
                     generation: n.generation,
                     size: n.size,
-                    mode: if n.kind == Kind::Directory {
+                    mode: if {
+                        #[cfg(native_rescue_move)] { n.object == 12 && self.bad_move_mode }
+                        #[cfg(not(native_rescue_move))] { false }
+                    } { 0o100644 }
+                    else if cfg!(native_rescue_move) && n.object == 19 { 0o040700 }
+                    else if cfg!(native_rescue_dirs) && n.object == 11 {
+                        #[cfg(native_rescue_dirs)] { self.directory_mode }
+                        #[cfg(not(native_rescue_dirs))] { 0o040700 }
+                    } else if n.kind == Kind::Directory {
                         0o040700
                     } else {
                         0o100600
@@ -779,7 +1078,16 @@ mod development_tests {
                 parent: match n.object {
                     4 | 6 | 7 | 8 | 9 | 10 | 13 | 14 => 2,
                     5 | 11 => 3,
-                    12 => 11,
+                    12 => {
+                        #[cfg(native_rescue_move)] { self.moving.map_or(11, |v| v.0) }
+                        #[cfg(not(native_rescue_move))] { 11 }
+                    },
+                    #[cfg(native_rescue_move)]
+                    19 => 3,
+                    #[cfg(native_rescue_move)]
+                    20 => 19,
+                    #[cfg(native_rescue_select)]
+                    15..=18 => 11,
                     _ => 1,
                 },
                 links: if n.object == self.local_object {
@@ -787,12 +1095,20 @@ mod development_tests {
                 } else {
                     1
                 },
-                uid: 1000,
+                uid: {
+                    #[cfg(native_rescue_dirs)] { if n.object == 11 { self.directory_uid } else { 1000 } }
+                    #[cfg(not(native_rescue_dirs))] { 1000 }
+                },
                 gid: 1000,
                 ..Metadata::default()
             })
         }
         fn read(&mut self, n: Node, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+            #[cfg(native_rescue_backup)]
+            if n.object == 12 && offset == 0 && out.len() >= 4 {
+                out[..4].copy_from_slice(b"safe");
+                return Ok(4);
+            }
             assert!(n.object == 12 && self.personal_file);
             let count = out.len().min(n.size.saturating_sub(offset) as usize);
             out[..count].fill(b'x');
@@ -837,14 +1153,43 @@ mod development_tests {
                     state: 2,
                 });
             }
-            if parent.object == 11 {
+            if parent.object == 11 && matches!(operation, Namespace::Create { name: b"config", .. }) {
                 assert!(matches!(operation, Namespace::Create { name: b"config", uid: 1000, gid: 1000 }));
                 self.effects += 1;
                 self.personal_file = true;
                 self.size = 0;
                 return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
             }
+            #[cfg(native_rescue_select)]
+            if parent.object == 11 {
+                let (name, create) = match operation {
+                    Namespace::Create { name, .. } => (name, true),
+                    Namespace::Remove { name, .. } => (name, false),
+                    _ => unreachable!(),
+                };
+                if let Some(i) = [b"one".as_slice(), b"two", b"three", b"four"].iter().position(|v| *v == name) {
+                    if create { self.selected_children |= 1 << i; } else { self.selected_children &= !(1 << i); }
+                    self.effects += 1;
+                    return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
+                }
+            }
+            #[cfg(native_rescue_backup)]
+            if parent.object == 11 {
+                self.backup_child_exists = match operation {
+                    Namespace::Create { name: b"unit.c", uid: 1000, gid: 1000 } => true,
+                    Namespace::Remove { name: b"unit.c", file } if file.object == 12 => false,
+                    _ => unreachable!(),
+                };
+                self.effects += 1;
+                return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
+            }
             assert_eq!(parent.object, 3);
+            #[cfg(native_rescue_dirs)]
+            if matches!(operation, Namespace::RemoveDirectory { name: b"src", directory } if directory.object == 11) {
+                self.effects += 1;
+                self.project_exists = false;
+                return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
+            }
             assert!(matches!(operation, Namespace::MakeDirectory { name: b"src" | b"fvwm", uid: 1000, gid: 1000 }));
             self.effects += 1;
             self.project_exists = true;
@@ -852,10 +1197,28 @@ mod development_tests {
         }
         fn directory_entries(&mut self, directory: Node, out: &mut [u8; MAX_READ]) -> Result<usize, Error> {
             assert_eq!(directory.object, 11);
+            #[cfg(native_rescue_select)]
+            {
+                out.fill(0);
+                let mut at = 8;
+                let names = [b"one".as_slice(), b"two", b"three", b"four"];
+                for (i, name) in names.into_iter().enumerate() {
+                    if self.selected_children & (1 << i) == 0 { continue; }
+                    out[at] = name.len() as u8;
+                    out[at + 2] = if self.bad_listing_type { 4 } else { 8 };
+                    out[at + 4..at + 4 + name.len()].copy_from_slice(name);
+                    at += 4 + name.len();
+                    out[0] += 1;
+                }
+                return Ok(at);
+            }
+            #[cfg(not(native_rescue_select))]
+            {
             out[..8].copy_from_slice(&[1, 0, 0, 0, 0, 0, 0, 0]);
             out[8..12].copy_from_slice(&[6, 0, 8, 0]);
             out[12..18].copy_from_slice(b"unit.c");
             Ok(18)
+            }
         }
         fn import_mutation(
             &mut self,
@@ -878,6 +1241,12 @@ mod development_tests {
                 return Err(Lost);
             }
             match operation {
+                #[cfg(native_rescue_dirs)]
+                ImportMutation::Mode { node, permissions } => {
+                    assert_eq!(node.object, 11);
+                    assert!(matches!(permissions, 0o700 | 0o755));
+                    self.directory_mode = 0o040000 | permissions;
+                }
                 #[cfg(not(fs_installed_root))]
                 ImportMutation::TruncateHome { node } => {
                     assert!(matches!(node.object, 5 | 12));
@@ -885,7 +1254,14 @@ mod development_tests {
                         self.size = 0;
                     }
                 }
-                ImportMutation::Rename { child, .. } => {
+                ImportMutation::Rename { child, destination, to, .. } => {
+                    #[cfg(not(native_rescue_move))]
+                    let _ = (destination, to);
+                    #[cfg(native_rescue_move)]
+                    if self.moving.is_some() && child.object == 12 {
+                        self.moving = Some((destination.object, match to { b"unit.c" => b"unit.c", b"saved.c" => b"saved.c", _ => unreachable!() }));
+                        return Ok(Completion { error: 0, txg: 1, bytes_staged: 0, state: 2 });
+                    }
                     if child.object == 13 {
                         self.local_state = 1;
                     } else if child.object == 4 {
@@ -902,6 +1278,7 @@ mod development_tests {
                         self.renamed = true;
                     }
                 }
+                #[cfg(not(native_rescue_dirs))]
                 _ => unreachable!(),
             }
             if let Some(record) = &self.publication {
@@ -938,6 +1315,22 @@ mod development_tests {
                 project_renamed: false,
                 project_exists: true,
                 personal_file: false,
+                #[cfg(native_rescue_move)]
+                moving: None,
+                #[cfg(native_rescue_move)]
+                destination_count: 0,
+                #[cfg(native_rescue_move)]
+                bad_move_mode: false,
+                #[cfg(native_rescue_backup)]
+                backup_child_exists: false,
+                #[cfg(native_rescue_select)]
+                selected_children: 0,
+                #[cfg(native_rescue_select)]
+                bad_listing_type: false,
+                #[cfg(native_rescue_dirs)]
+                directory_mode: 0o040700,
+                #[cfg(native_rescue_dirs)]
+                directory_uid: 1000,
                 size: 0,
                 local_state: 0,
                 local_size: 89,
@@ -1000,6 +1393,7 @@ mod development_tests {
         assert_eq!(owner.write(1, admin.session, file.handle, 0, b"x"), Err(Error::WriteLimit));
         assert!(owner.poisoned && owner.backend.is_none());
     }
+    #[cfg(not(native_rescue_dirs))]
     #[test]
     fn personal_directory_requires_the_visible_profile_and_an_exact_home_lease() {
         let (mut owner, admin, _pkg, home) = setup();
@@ -1078,6 +1472,7 @@ mod development_tests {
         owner.close(1, admin.session, file.handle).unwrap();
         owner.close(1, admin.session, directory.handle).unwrap();
     }
+    #[cfg(not(native_rescue_dirs))]
     #[test]
     fn development_project_directories_require_the_compiler_and_one_observed_level() {
         let (mut owner, admin, pkg, home) = setup();
@@ -1119,6 +1514,223 @@ mod development_tests {
         assert_eq!(owner.import_guard.lease(node(12, 9)).unwrap().name(), b"saved.c");
         assert_eq!(owner.backend.as_ref().unwrap().effects, 3);
     }
+    #[cfg(native_rescue_dirs)]
+    #[test]
+    fn rescue_dirs_create_change_modes_reopen_and_remove() {
+        let (mut owner, admin, pkg, home) = setup();
+        owner.backend.as_mut().unwrap().project_exists = false;
+        owner.namespace(1, admin.session, home.handle, Mutation::MakeDirectory(b"src")).unwrap();
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(20).unwrap()).unwrap();
+        assert_eq!(owner.metadata(1, admin.session, dir.handle).unwrap().node.mode, 0o040700);
+        owner.import_mode(1, admin.session, dir.handle, 0o755).unwrap();
+        assert_eq!(owner.metadata(1, admin.session, dir.handle).unwrap().node.mode, 0o040755);
+        assert_eq!(owner.import_mode(1, admin.session, dir.handle, 0o755).unwrap(),
+                   Completion { error: 0, txg: 0, bytes_staged: 0, state: 0 });
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 2);
+        assert_eq!(owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")), Err(Error::Denied));
+        for bad in [0, 0o600, 0o644, 0o777, 0o1700, 0o4755] {
+            assert_eq!(owner.import_mode(1, admin.session, dir.handle, bad), Err(Error::Denied));
+        }
+        assert_eq!(owner.import_mode(1, admin.session, home.handle, 0o755), Err(Error::Denied));
+        assert_eq!(owner.import_mode(1, admin.session, pkg.handle, 0o755), Err(Error::Denied));
+        let file = owner.lookup(1, admin.session, home.handle, b"note", Rights::new(20).unwrap()).unwrap();
+        assert_eq!(owner.import_mode(1, admin.session, file.handle, 0o755), Err(Error::Denied));
+        owner.close(1, admin.session, file.handle).unwrap();
+        owner.close(1, admin.session, dir.handle).unwrap();
+        let reopened = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(20).unwrap()).unwrap();
+        assert_eq!(owner.metadata(1, admin.session, reopened.handle).unwrap().node.mode, 0o040755);
+        owner.import_mode(1, admin.session, reopened.handle, 0o700).unwrap();
+        assert_eq!(owner.metadata(1, admin.session, reopened.handle).unwrap().node.mode, 0o040700);
+        owner.close(1, admin.session, reopened.handle).unwrap();
+        owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")).unwrap();
+        assert_eq!(owner.lookup(1, admin.session, home.handle, b"src", Rights::new(18).unwrap()), Err(Error::Backend(2)));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
+    }
+    #[cfg(native_rescue_dirs)]
+    #[test]
+    fn rescue_dirs_fresh_session_observes_persisted_mode_and_refuses_other_modes() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().directory_mode = 0o040755;
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(20).unwrap()).unwrap();
+        assert_eq!(owner.metadata(1, admin.session, dir.handle).unwrap().node.mode, 0o040755);
+        owner.import_mode(1, admin.session, dir.handle, 0o700).unwrap();
+        owner.close(1, admin.session, dir.handle).unwrap();
+        owner.backend.as_mut().unwrap().directory_mode = 0o040777;
+        assert_eq!(owner.lookup(1, admin.session, home.handle, b"src", Rights::new(18).unwrap()), Err(Error::InvalidMetadata));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 1);
+    }
+    #[cfg(native_rescue_dirs)]
+    #[test]
+    fn rescue_dirs_refuse_bad_names_scope_rights_and_changed_owner_before_effect() {
+        let (mut owner, admin, pkg, home) = setup();
+        let parent = owner.handles[owner.open(1, admin.session, home.handle).unwrap()].unwrap().node;
+        let package = owner.handles[owner.open(1, admin.session, pkg.handle).unwrap()].unwrap().node;
+        for bad in [b"".as_slice(), b".", b"..", b".hidden", b"-f", b"a..b", b"a/b", b"a b", &[b'a'; 17], &[255]] {
+            assert_eq!(owner.hash_namespace(parent, &Mutation::MakeDirectory(bad)), Err(Error::Denied));
+            assert_eq!(owner.hash_namespace(parent, &Mutation::RemoveDirectory(bad)), Err(Error::Denied));
+        }
+        assert_eq!(owner.hash_namespace(package, &Mutation::MakeDirectory(b"src")), Err(Error::Denied));
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(18).unwrap()).unwrap();
+        assert_eq!(owner.import_mode(1, admin.session, dir.handle, 0o755), Err(Error::Denied));
+        owner.close(1, admin.session, dir.handle).unwrap();
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(20).unwrap()).unwrap();
+        owner.backend.as_mut().unwrap().directory_uid = 1001;
+        assert_eq!(owner.import_mode(1, admin.session, dir.handle, 0o755), Err(Error::Denied));
+        owner.close(1, admin.session, dir.handle).unwrap();
+        assert_eq!(owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
+    #[cfg(native_rescue_backup)]
+    #[test]
+    fn rescue_backup_held_parent_create_read_write_remove_and_reclaim() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL).unwrap();
+        owner.namespace(1, admin.session, dir.handle, Mutation::Create(b"unit.c")).unwrap();
+        let file = owner.lookup(1, admin.session, dir.handle, b"unit.c", Rights::new(22).unwrap()).unwrap();
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"safe").unwrap().bytes, 4);
+        let mut output = [0; MAX_READ];
+        assert_eq!(owner.read(1, admin.session, file.handle, 0, 4, &mut output), Ok(4));
+        assert_eq!(&output[..4], b"safe");
+        assert_eq!(owner.import_mode(1, admin.session, dir.handle, 0o755), Err(Error::Denied));
+        assert_eq!(owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")), Err(Error::Denied));
+        owner.close(1, admin.session, file.handle).unwrap();
+        owner.namespace(1, admin.session, dir.handle, Mutation::Remove(b"unit.c")).unwrap();
+        assert_eq!(owner.lookup(1, admin.session, dir.handle, b"unit.c", Rights::new(18).unwrap()), Err(Error::Backend(2)));
+        assert!(!owner.import_guard.leases.iter().flatten().any(|lease| lease.node.object == 12));
+        owner.close(1, admin.session, dir.handle).unwrap();
+        owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")).unwrap();
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 4);
+    }
+    #[cfg(native_rescue_backup)]
+    #[test]
+    fn rescue_backup_cold_child_lookup_rejects_parent_modes_depth_and_name_overflow() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().backup_child_exists = true;
+        owner.backend.as_mut().unwrap().size = 4;
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL).unwrap();
+        let parent = owner.handles[owner.open(1, admin.session, dir.handle).unwrap()].unwrap().node;
+        let file = owner.lookup(1, admin.session, dir.handle, b"unit.c", Rights::new(18).unwrap()).unwrap();
+        assert_eq!(file.size, 4);
+        for bad in [b"a/b".as_slice(), b"..", b".hidden", &[b'a'; 13]] {
+            assert_eq!(owner.hash_lookup(parent, bad), Err(Error::Denied));
+            assert_eq!(owner.hash_namespace(parent, &Mutation::Create(bad)), Err(Error::Denied));
+        }
+        assert_eq!(owner.hash_namespace(parent, &Mutation::MakeDirectory(b"deep")), Err(Error::Denied));
+        if !cfg!(native_rescue_select) {
+            assert_eq!(owner.hash_namespace(parent, &Mutation::Create(b"other")), Err(Error::Denied));
+        }
+        owner.backend.as_mut().unwrap().directory_mode = 0o040755;
+        assert_eq!(owner.lookup(1, admin.session, dir.handle, b"unit.c", Rights::new(18).unwrap()), Err(Error::Denied));
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"safe"), Err(Error::Denied));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
+    #[cfg(native_rescue_select)]
+    #[test]
+    fn rescue_select_four_files_enumeration_capacity_and_selective_removal() {
+        let (mut owner, admin, _pkg, home) = setup();
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL).unwrap();
+        let mut listing = [0; MAX_READ];
+        for (i, name) in [b"one".as_slice(), b"two", b"three", b"four"].into_iter().enumerate() {
+            owner.namespace(1, admin.session, dir.handle, Mutation::Create(name)).unwrap();
+            owner.directory_entries(1, admin.session, dir.handle, &mut listing).unwrap();
+            assert_eq!(listing[0], (i + 1) as u8);
+        }
+        assert_eq!(owner.namespace(1, admin.session, dir.handle, Mutation::Create(b"fifth")), Err(Error::Denied));
+        assert_eq!(owner.import_mode(1, admin.session, dir.handle, 0o755), Err(Error::Denied));
+        assert_eq!(owner.namespace(1, admin.session, home.handle, Mutation::RemoveDirectory(b"src")), Err(Error::Denied));
+        owner.namespace(1, admin.session, dir.handle, Mutation::Remove(b"two")).unwrap();
+        owner.directory_entries(1, admin.session, dir.handle, &mut listing).unwrap();
+        assert_eq!(listing[0], 3);
+        for name in [b"one".as_slice(), b"three", b"four"] {
+            let entry = owner.lookup(1, admin.session, dir.handle, name, Rights::new(18).unwrap()).unwrap();
+            owner.close(1, admin.session, entry.handle).unwrap();
+        }
+        assert_eq!(owner.lookup(1, admin.session, dir.handle, b"two", Rights::new(18).unwrap()), Err(Error::Backend(2)));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 5);
+    }
+    #[cfg(native_rescue_select)]
+    #[test]
+    fn rescue_select_listing_rejects_nonregular_entries_before_publication() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().selected_children = 3;
+        owner.backend.as_mut().unwrap().bad_listing_type = true;
+        let dir = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(19).unwrap()).unwrap();
+        let mut listing = [255; MAX_READ];
+        assert_eq!(owner.directory_entries(1, admin.session, dir.handle, &mut listing), Err(Error::InvalidMetadata));
+        assert!(listing.iter().all(|b| *b == 0));
+    }
+    #[cfg(native_rescue_select)]
+    #[test]
+    fn rescue_select_cold_listing_revalidates_private_parent_and_read_rights() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().selected_children = 3;
+        let read = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(19).unwrap()).unwrap();
+        let restricted = owner.lookup(1, admin.session, home.handle, b"src", Rights::new(17).unwrap()).unwrap();
+        let mut listing = [255; MAX_READ];
+        assert_eq!(owner.directory_entries(1, admin.session, restricted.handle, &mut listing), Err(Error::Denied));
+        assert!(listing.iter().all(|b| *b == 0));
+        owner.directory_entries(1, admin.session, read.handle, &mut listing).unwrap();
+        assert_eq!(listing[0], 2);
+        owner.backend.as_mut().unwrap().directory_mode = 0o040755;
+        listing.fill(255);
+        assert_eq!(owner.directory_entries(1, admin.session, read.handle, &mut listing), Err(Error::Denied));
+        assert!(listing.iter().all(|b| *b == 0));
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
+    #[cfg(native_rescue_move)]
+    #[test]
+    fn rescue_move_refreshes_both_parents_and_lease_with_equal_basename() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().moving = Some((11, b"unit.c"));
+        let src = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL).unwrap();
+        let dst = owner.lookup(1, admin.session, home.handle, b"dst", Rights::ALL).unwrap();
+        let file = owner.lookup(1, admin.session, src.handle, b"unit.c", Rights::new(22).unwrap()).unwrap();
+        owner.import_rename(1, admin.session, (src.handle, src.handle), file.handle, b"unit.c", b"saved.c").unwrap();
+        owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"saved.c", b"saved.c").unwrap();
+        assert_eq!(owner.metadata(1, admin.session, src.handle).unwrap().node.size, 2);
+        assert_eq!(owner.metadata(1, admin.session, dst.handle).unwrap().node.size, 3);
+        let lease = owner.import_guard.lease(node(12, 0)).unwrap();
+        assert_eq!(lease.parent.identity(), (19, 1));
+        assert_eq!(lease.name(), b"saved.c");
+        assert_eq!(owner.lookup(1, admin.session, src.handle, b"saved.c", Rights::new(18).unwrap()), Err(Error::Backend(2)));
+        assert_eq!(owner.write(1, admin.session, file.handle, 0, b"safe").unwrap().bytes, 4);
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 3);
+    }
+    #[cfg(native_rescue_move)]
+    #[test]
+    fn rescue_move_refuses_occupied_full_stale_and_mixed_without_effect() {
+        let (mut owner, admin, _pkg, home) = setup();
+        owner.backend.as_mut().unwrap().moving = Some((11, b"unit.c"));
+        let src = owner.lookup(1, admin.session, home.handle, b"src", Rights::ALL).unwrap();
+        let dst = owner.lookup(1, admin.session, home.handle, b"dst", Rights::ALL).unwrap();
+        let file = owner.lookup(1, admin.session, src.handle, b"unit.c", Rights::new(18).unwrap()).unwrap();
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, src.handle), file.handle, b"unit.c", b"unit.c"), Err(Error::Denied));
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, home.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Denied));
+        owner.backend.as_mut().unwrap().destination_count = 1;
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"unit.c", b"occupied"), Err(Error::Backend(17)));
+        owner.backend.as_mut().unwrap().destination_count = 4;
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Denied));
+        {
+            let (mut full, attach, _pkg, home) = setup();
+            full.backend.as_mut().unwrap().moving = Some((19, b"unit.c"));
+            full.backend.as_mut().unwrap().destination_count = 3;
+            let directory = full.lookup(1, attach.session, home.handle, b"dst", Rights::ALL).unwrap();
+            let child = full.lookup(1, attach.session, directory.handle, b"unit.c", Rights::new(18).unwrap()).unwrap();
+            assert_eq!(full.import_rename(1, attach.session, (directory.handle, directory.handle), child.handle, b"unit.c", b"saved.c"), Err(Error::Denied));
+            assert_eq!(full.backend.as_ref().unwrap().effects, 0);
+        }
+        owner.backend.as_mut().unwrap().destination_count = 0;
+        owner.backend.as_mut().unwrap().size = 1;
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Stale));
+        owner.backend.as_mut().unwrap().size = 0;
+        owner.backend.as_mut().unwrap().bad_move_mode = true;
+        assert_eq!(owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"unit.c", b"saved.c"), Err(Error::Stale));
+        owner.backend.as_mut().unwrap().bad_move_mode = false;
+        owner.backend.as_mut().unwrap().destination_count = 0;
+        owner.backend.as_mut().unwrap().moving = Some((11, b"saved.c"));
+        assert!(owner.import_rename(1, admin.session, (src.handle, dst.handle), file.handle, b"unit.c", b"saved.c").is_err());
+        assert_eq!(owner.backend.as_ref().unwrap().effects, 0);
+    }
     #[cfg(fs_development_cc)]
     #[test]
     fn development_project_observation_stops_before_the_forty_first_object() {
@@ -1136,7 +1748,7 @@ mod development_tests {
     #[cfg(not(fs_development_make))]
     #[test]
     fn development_default_denies_make_names_and_retains_eighty_attempts() {
-        let (owner, _, _, _) = setup();
+        let (mut owner, _, _, _) = setup();
         assert_eq!(MUTATION_LIMIT, 80);
         for name in [b"make".as_slice(), b"make-candidate"] {
             assert_eq!(owner.hash_lookup(node(2, 0), name), Err(Error::Denied));

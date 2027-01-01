@@ -239,6 +239,10 @@ impl<B: Backend, C: Clock> Owner<B, C> {
             if removing {
                 self.local_removal_current(parent.node, source, file)?;
             }
+            #[cfg(all(fs_development, native_rescue_dirs))]
+            if matches!(operation, Mutation::RemoveDirectory(_)) {
+                self.rescue_directory_current(file)?;
+            }
             if removing
                 && self
                     .handles

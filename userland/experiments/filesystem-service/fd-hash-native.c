@@ -8,6 +8,9 @@
 #include <limits.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#if defined(AEFD_RESCUE_PATHS) && defined(AEFD_RESCUE_SET)
+#include <sys/sysmacros.h>
+#endif
 #include <unistd.h>
 #ifdef AEFD_PACKAGE_QUERY
 #include "fd-query-native.h"
@@ -233,6 +236,12 @@ static int metadata(const char *path, int fd, struct stat *out, int directory, i
         return result(status, saved);
     }
     if (local) {
+#if defined(AEFD_RESCUE_INSPECT) && defined(AEFD_ZSH_HELPER_ENTRY)
+        /* GNU cmp compares st_rdev for character devices. Keep the
+         * terminal distinct from /dev/null, including descriptor aliases. */
+        if (S_ISCHR(value.st_mode))
+            value.st_rdev = value.st_dev;
+#endif
         value.st_uid = value.st_gid = 1000;
         value.st_nlink = 1;
     } else {
@@ -300,6 +309,47 @@ static int metadata(const char *path, int fd, struct stat *out, int directory, i
         *out = value;
     return result(status, saved);
 }
+#if defined(AEFD_RESCUE_SET) && defined(AEFD_ZSH_HELPER_ENTRY)
+/* GNU ls uses statx even for an ordinary pathname. Ask the same Owner as
+ * fstatat; claim only the fields carried by that metadata contract. */
+int statx(int fd, const char *path, int flags, unsigned mask, struct statx *out)
+{
+    (void)mask;
+    if (!out || !path)
+        return result(-EFAULT, errno);
+    if (fd != AT_FDCWD || (flags & ~(AT_NO_AUTOMOUNT | AT_SYMLINK_NOFOLLOW)))
+        return result(-EOPNOTSUPP, errno);
+    struct stat value;
+    if (fstatat(fd, path, &value, flags & AT_SYMLINK_NOFOLLOW))
+        return -1;
+#if defined(AEFD_RESCUE_PATHS)
+    struct statx extended = {0};
+    extended.stx_mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID |
+                        STATX_GID | STATX_ATIME | STATX_MTIME | STATX_CTIME |
+                        STATX_INO | STATX_SIZE;
+    extended.stx_mode = value.st_mode;
+    extended.stx_nlink = value.st_nlink;
+    extended.stx_uid = value.st_uid;
+    extended.stx_gid = value.st_gid;
+    extended.stx_ino = value.st_ino;
+    extended.stx_size = value.st_size;
+    extended.stx_atime.tv_sec = value.st_atim.tv_sec;
+    extended.stx_atime.tv_nsec = value.st_atim.tv_nsec;
+    extended.stx_mtime.tv_sec = value.st_mtim.tv_sec;
+    extended.stx_mtime.tv_nsec = value.st_mtim.tv_nsec;
+    extended.stx_ctime.tv_sec = value.st_ctim.tv_sec;
+    extended.stx_ctime.tv_nsec = value.st_ctim.tv_nsec;
+    extended.stx_dev_major = major(value.st_dev);
+    extended.stx_dev_minor = minor(value.st_dev);
+    extended.stx_rdev_major = major(value.st_rdev);
+    extended.stx_rdev_minor = minor(value.st_rdev);
+    *out = extended;
+    return 0;
+#else
+    return result(-EOPNOTSUPP, errno);
+#endif
+}
+#endif
 int stat(const char *path, struct stat *out)
 {
     return path ? metadata(path, -1, out, AT_FDCWD, 0) : result(-EFAULT, errno);

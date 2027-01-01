@@ -78,7 +78,14 @@ void aefd_native_leave(struct aefd_native *native)
 int64_t aefd_session_binding(struct aefd_session *session, int fd,
                              struct aefd_binding *binding)
 {
-    assert(session == &boot.context.session && fd == 7);
+    assert(session == &boot.context.session);
+#ifdef AEFD_RESCUE_INSPECT
+    if (fd == STDOUT_FILENO || fd == 6) {
+        binding->kind = fd == STDOUT_FILENO ? AEFD_BIND_TERMINAL : AEFD_BIND_NULL;
+        return 0;
+    }
+#endif
+    assert(fd == 7);
     *binding = (struct aefd_binding){AEFD_BIND_FILE, 4, 0, 0}; return 0;
 }
 #include "query-metadata-functions.inc"
@@ -139,6 +146,15 @@ static void publication(int path, int accepted, int retired)
 }
 int main(void)
 {
+#ifdef AEFD_RESCUE_INSPECT
+    struct stat tty, sink, by_path;
+    assert(!metadata(NULL, STDOUT_FILENO, &tty, AT_FDCWD, 0));
+    assert(!metadata(NULL, 6, &sink, AT_FDCWD, 0));
+    assert(!metadata("/dev/null", -1, &by_path, AT_FDCWD, 0));
+    assert(S_ISCHR(tty.st_mode) && S_ISCHR(sink.st_mode) && S_ISCHR(by_path.st_mode));
+    assert(tty.st_rdev != by_path.st_rdev && sink.st_rdev == by_path.st_rdev);
+    assert(entries == 3 && leaves == 3 && !sent_bytes);
+#endif
 #ifdef AEFD_PACKAGE_IMPORT
     const unsigned maximum = 108;
 #elif defined(AEFD_PACKAGE_QUERY)

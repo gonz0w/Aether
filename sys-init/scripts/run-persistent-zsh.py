@@ -172,7 +172,7 @@ def observe(raw, transport, role, manual):
 
 
 def command(qemu, image, code, variables, disk):
-    return [
+    argv = [
         str(qemu), '-machine', 'pc-q35-11.1', '-accel', 'tcg', '-cpu', 'qemu64',
         '-smp', '1', '-m', '256M', '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
         '-drive', f'if=pflash,format=raw,file={variables}', '-cdrom', str(image),
@@ -181,9 +181,11 @@ def command(qemu, image, code, variables, disk):
         '-object', 'rng-random,id=random,filename=/dev/urandom',
         '-device', 'virtio-rng-pci,rng=random,disable-modern=on,max-bytes=1048576,period=1000',
         '-rtc', 'base=2026-10-06T12:34:00,clock=vm',
-        '-drive', f'if=none,id=work,format=raw,cache=writeback,file={disk}',
-        '-device', 'virtio-blk-pci,drive=work,disable-modern=on',
     ]
+    if disk is not None:
+        argv += ['-drive', f'if=none,id=work,format=raw,cache=writeback,file={disk}',
+                 '-device', 'virtio-blk-pci,drive=work,disable-modern=on']
+    return argv
 
 
 def run(args):

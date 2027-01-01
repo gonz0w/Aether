@@ -3,6 +3,7 @@
 
 from contextlib import contextmanager
 import os
+import importlib
 import errno
 import re
 import resource
@@ -20,6 +21,81 @@ TOTAL_SECONDS = 360
 STOP_SECONDS = 9
 PROMPT = b'AETHER-ZSH> '
 INTERRUPT_CHECK = b'print SHOULD_NOT_RUN\x03'
+RESCUE_PROMPT = b'AETHER-RESCUE> '
+POWER_INPUTS = (b'echo ARMED\r', b'echo pending >>/home/live; echo DONE\r')
+POWER_TRACE_ARGS = ('-trace', 'enable=virtio_blk_handle_write')
+POWER_TRACE = re.compile(rb'virtio_blk_handle_write vdev (?:0[xX])?[0-9a-fA-F]+ '
+                         rb'req (?:0[xX])?[0-9a-fA-F]+ sector (0|[1-9][0-9]*) '
+                         rb'nsectors ([1-9][0-9]*)\r?\n')
+POWER_ECHO = POWER_INPUTS[-1][:-1] + b'\r\n'
+POWER_DECORATION = b'%' + b' ' * 78 + b'\r \r'
+RESCUE_TR = (
+    b'echo "$0|$ZSH_VERSION|$-|$HOME|$ENV|$TERM|$ZDOTDIR"\r',
+    b"/bin/tr -d '[:space:]'; echo \"TR $?\"\r",
+    b'A b\tC\r 7 z\r',
+    b'\x04',
+    b'exit 0\r',
+)
+# Shell text, admission pages, exit status and canonical records before Ctrl-D.
+SET_CASES = (
+    (b'chmod 600 /missing', 59, 1, b''),
+    (b'cmp /missing /absent', 64, 2, b''),
+    (b'cp /missing /absent', 70, 1, b''),
+    (b'find /missing -print', 129, 1, b''),
+    (b'ls /missing', 85, 2, b''),
+    (b'mv /missing /absent', 71, 1, b''),
+    (b'rm /missing', 60, 1, b''),
+    (b'stty -a', 60, 1, b''),
+    (b"tr -d '[:space:]'", 55, 0, RESCUE_TR[2]),
+    (b'sed s/old/new/g', 91, 0, b'old old\r'),
+    (b'sha256sum', 58, 0, b'abc\r'),
+    (b'tail -n 2', 63, 0, b'a\rb\rc\r'),
+    (b'grep -F Aether', 112, 0, b'No\rAether yes\r'),
+    (b'sort --parallel=1 -S 64K', 82, 0, b'z\ra\rz\r'),
+    (b"awk '{print $1}'", 108, 0, b'Alpha beta\r'),
+)
+
+
+def set_inputs():
+    yield RESCUE_TR[0]
+    for command, _, _, records in SET_CASES:
+        yield b'/bin/' + command + b'; echo "' + command.split()[0] + b' $?"\r'
+        if records:
+            yield records + b'\x04'
+    yield b'exit 0\r'
+
+
+RESCUE_SET = tuple(set_inputs())
+TOYBOX_STEPS = (
+    (b'/bin/true; echo "TRUE $?"\r', b'TRUE 0', 0),
+    (b'/bin/false; echo "FALSE $?"\r', b'FALSE 1', 1),
+    (b"/bin/printf 'TOOL:%s:%d\\n' ok 7; echo \"PRINTF $?\"\r", b'TOOL:ok:7\nPRINTF 0', 0),
+    (b'/bin/echo TOOLS ok; echo "ECHO $?"\r', b'TOOLS ok\nECHO 0', 0),
+    (b'/bin/[ yes = yes ]; echo "BRACKET $?"\r', b'BRACKET 0', 0),
+    (b'/bin/pwd; echo "PWD $?"\r', b'/\nPWD 0', 0),
+    (b'/bin/basename /a/b; echo "BASE $?"\r', b'b\nBASE 0', 0),
+    (b'/bin/dirname /a/b; echo "DIR $?"\r', b'/a\nDIR 0', 0),
+    (b'/bin/test -e /missing; echo "TEST $?"\r', b'TEST 1', 1),
+    (b'/bin/cat /missing; echo "CAT $?"\r', b'cat: /missing: Permission denied\nCAT 1', 1),
+    (b'/bin/head /missing; echo "HEAD $?"\r', b'head: /missing: Permission denied\nHEAD 1', 1),
+    (b'/bin/wc /missing; echo "WC $?"\r', b'wc: /missing: Permission denied\nWC 1', 1),
+    (b'/bin/mkdir /missing; echo "MKDIR $?"\r', b"mkdir: '/missing': Permission denied\nMKDIR 1", 1),
+    (b'/bin/rmdir /missing; echo "RMDIR $?"\r', b'rmdir: /missing: Permission denied\nRMDIR 1', 1),
+    (b'/bin/ln /missing /new; echo "LN $?"\r',
+     b"ln: cannot create hard link from '/missing' to '/new': Function not implemented\nLN 1", 1),
+    (b'/bin/mktemp -q /tmp/rXXXXXX; echo "MKTEMP $?"\r', b'MKTEMP 1', 1),
+)
+RESCUE_COMPLETE = RESCUE_SET[:-1] + tuple(row[0] for row in TOYBOX_STEPS) + RESCUE_SET[-1:]
+TR_EXEC = b'AETHER RESCUE EXEC v=1\n'
+TR_ECHO = b'A b\tC\r\n 7 z\r\n'
+RESCUE_LIFECYCLE = (
+    b'echo "START $0 $- $$ ${saved-fresh}"; saved=kept\r',
+    b'echo WAIT; read answer; echo BAD\r',
+    b'\x03',
+    b'echo "AFTER $? $$ $saved"\r',
+    b'\x04',
+)
+RESCUE_PAUSE = (RESCUE_LIFECYCLE[1], b'\x03', b'echo $?\r')
 STARTUP_FAILURE = b'AETHER PANIC: native supervisor terminated'
 HALT = re.compile(rb'(?:\A|\n)NATIVE init halted ticks=[0-9]+ idle=[0-9]+ '
                   rb'reclaimed=[0-9]+\nAETHER NATIVE BLOCK PASS\n')
@@ -136,6 +212,7 @@ class Transfer:
         self.record = record
         self.manual = manual
         self.framed = framed
+        self.power_cut = False
         self.input_ended = False
         self.sources = {child.stdout.fileno(): 'stdout', child.stderr.fileno(): 'stderr'}
         self.data = {name: bytearray() for name in LIMITS}
@@ -207,6 +284,8 @@ class Transfer:
         buffer.extend(block[:room])
         if len(block) > room:
             self.overflow.add(name)
+        if self.power_cut:
+            self.observe_power(name)
         if elapsed is not None:
             timing = self.record['uart_host_timing']
             timing['stdout_truncated'] = name in self.overflow
@@ -222,6 +301,48 @@ class Transfer:
                     timing['events'].append([self.timing_line_start, end + 1, int(elapsed * 1_000_000)])
                 at = self.timing_line_start = end + 1
             timing['last_complete_line_offset'] = self.timing_line_start
+
+    def observe_power(self, name):
+        if self.overflow:
+            raise ValueError('serial capture limit exceeded')
+        record = self.record
+        if record.get('power_kill_sent') or 'power_command_uart_offset' not in record:
+            return
+        start = record['power_command_uart_offset']
+        echoed = bytes(self.uart[start:])
+        if name == 'stdout':
+            if not POWER_ECHO.startswith(echoed) and not echoed.startswith(POWER_ECHO):
+                raise ValueError('unexpected power-cut command echo')
+            if len(echoed) >= len(POWER_ECHO):
+                if echoed != POWER_ECHO:
+                    raise ValueError('power-cut command completed before trace')
+                if 'power_trace_at_echo' not in record:
+                    record['power_echo_uart_end'] = len(self.uart)
+                    record['power_trace_at_echo'] = len(self.data['stderr'])
+        if name != 'stderr' or 'power_trace_at_echo' not in record or self.pending:
+            return
+        raw = self.data['stderr']
+        offset = record['power_trace_at_echo']
+        # A partial line that began before the echo cannot become fresh later.
+        if offset and raw[offset - 1:offset] != b'\n':
+            end = raw.find(b'\n', offset)
+            if end < 0:
+                return
+            offset = end + 1
+        match = re.search(rb'(?m)^' + POWER_TRACE.pattern, raw[offset:])
+        if match is None:
+            return
+        power_trace_lines(bytes(raw[:offset + match.end()]))
+        if (not record.get('power_group_owned') or record.get('pid') != self.child.pid
+                or record.get('pgid') != self.child.pid or record.get('sid') != self.child.pid
+                or exited(self.child)):
+            raise RuntimeError('power-cut group ownership or liveness unconfirmed')
+        if bytes(self.uart[start:]) != POWER_ECHO:
+            raise ValueError('power-cut command completed before trace')
+        os.killpg(self.child.pid, signal.SIGKILL)
+        record.update(power_kill_sent=True, stop_signal_sent=True, power_signal=int(signal.SIGKILL),
+                      power_trace_match=[offset + match.start(), offset + match.end()],
+                      power_trace_uart_offset=len(self.uart))
 
     def hangup(self):
         if self.manual:
@@ -258,7 +379,8 @@ class Transfer:
 
 def run_session(transfer, started, deadline, manual, failure, inputs, pending_signal,
                 ready_marker=PROMPT, session_seconds=SESSION_SECONDS, terminal_check=None,
-                prompt_times=None):
+                prompt_times=None, *, power_cut=False, power_recovery=None):
+    recovery = importlib.import_module('run-development') if power_recovery is not None else None
     record = transfer.record
     prompt_by = started + FIRST_PROMPT_SECONDS
     active_until = min(deadline, started + session_seconds) - STOP_SECONDS
@@ -279,6 +401,8 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
         if 'first_prompt_offset' not in record and now >= prompt_by:
             raise TimeoutError('first prompt or startup failure deadline')
 
+        if power_cut and record.get('power_kill_sent'):
+            return 'power-cut'
         raw = transfer.uart
         lines = raw.split(b'\n')[:-1]
         panics = [line for line in lines if line.startswith(b'AETHER PANIC:')]
@@ -295,8 +419,20 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
 
         markers = PIPELINE_MARKERS if terminal_check == 'pipeline' else TERMINAL_MARKERS
         marker = markers[stage] if terminal_check in ('terminal', 'pipeline') and stage < len(inputs) else ready_marker
+        if ready_marker == RESCUE_PROMPT and stage < len(inputs) and inputs[stage] == b'\x03':
+            marker = b'\r\nWAIT\r\n'
+        if inputs == RESCUE_TR and stage in (2, 3):
+            marker = TR_EXEC if stage == 2 else TR_ECHO
+            if RESCUE_PROMPT in raw[prompt_cursor:] or b'NATIVE terminal slot=2' in raw[prompt_cursor:]:
+                raise RuntimeError('tr stopped before data and EOF')
+        if inputs in (RESCUE_SET, RESCUE_COMPLETE) and stage < len(inputs) and inputs[stage].endswith(b'\x04'):
+            marker = TR_EXEC
+            if RESCUE_PROMPT in raw[prompt_cursor:] or b'NATIVE terminal slot=2' in raw[prompt_cursor:]:
+                raise RuntimeError('rescue command stopped before data and EOF')
         prompt = raw.find(marker, prompt_cursor)
         if prompt >= 0:
+            if recovery is not None and stage:
+                recovery.check_power_response(bytes(raw), record['input_stages'], power_recovery, prompt)
             if failure:
                 raise RuntimeError('unexpected prompt during storage startup failure')
             if 'first_prompt_offset' not in record:
@@ -308,6 +444,14 @@ def run_session(transfer, started, deadline, manual, failure, inputs, pending_si
                     prompt_times.append(now - started)
                 record['input_stages'].append({'prompt_offset': prompt, 'uart_offset': len(raw),
                                                'input_bytes': len(inputs[stage]), 'accepted_bytes': 0})
+                if power_cut:
+                    record['input_stages'][-1]['stderr_offset'] = len(transfer.data['stderr'])
+                    if stage == len(POWER_INPUTS) - 1:
+                        armed = raw[record['input_stages'][0]['uart_offset']:prompt]
+                        if armed not in (b'echo ARMED\r\nARMED\r\n', b'echo ARMED\r\nARMED\r\n' + POWER_DECORATION):
+                            raise ValueError('power-cut arming response differs')
+                        record['power_command_uart_offset'] = len(raw)
+                        record['power_trace_at_command'] = len(transfer.data['stderr'])
                 data = inputs[stage]
                 transfer.pending = (TTY_HANGUP if terminal_check == 'hangup' else
                                     frame_input(data) if transfer.framed else data)
@@ -326,10 +470,12 @@ def stop(child, transfer, record, owned, deadline):
         child.stdin.close()
     if transfer is not None:
         transfer.pending = b''
-    for signum in (signal.SIGTERM, signal.SIGKILL):
+        # Drain late evidence without triggering a cut after the session ends.
+        transfer.power_cut = False
+    for signum in ((None,) if record.get('power_kill_sent') else (signal.SIGTERM, signal.SIGKILL)):
         if (transfer is None or not transfer.sources) and exited(child):
             break
-        if owned:
+        if owned and signum is not None:
             try:
                 os.killpg(child.pid, signum)
                 record['stop_signal_sent'] = True
@@ -362,8 +508,23 @@ def stop(child, transfer, record, owned, deadline):
 
 def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_marker=PROMPT,
             stdout_limit=LIMITS['stdout'], import_timing=False, pass_fds=(), compiler_manual=False, framed=False, terminal_check=None,
-            recovery_install=False, prompt_times=None, record_stop=False):
+            recovery_install=False, prompt_times=None, record_stop=False, power_cut=False, power_recovery=None):
     """Run one reviewed command. Return observed UART and host transport facts."""
+    if power_recovery is not None:
+        recovery = importlib.import_module('run-development')
+        if (power_recovery not in recovery.POWER_RECOVERY_MODES or manual or failure or framed
+                or import_timing or pass_fds or compiler_manual or terminal_check is not None
+                or recovery_install or power_cut or ready_marker != RESCUE_PROMPT
+                or stdout_limit != LIMITS['stdout']
+                or inputs != recovery.step_inputs(recovery.name_steps(power_recovery, list(recovery.POWER_NAMES)))):
+            raise ValueError('power recovery requires its fixed checked serial workload')
+    if type(power_cut) is not bool:
+        raise ValueError('invalid power-cut selection')
+    if power_cut and (manual or failure or framed or import_timing or pass_fds or compiler_manual
+            or terminal_check is not None or recovery_install or inputs != POWER_INPUTS
+            or ready_marker != RESCUE_PROMPT or stdout_limit != LIMITS['stdout']
+            or not power_command(argv)):
+        raise ValueError('power cut requires the fixed rescue write and trace command')
     if type(framed) is not bool or terminal_check not in (None, 'terminal', 'hangup', 'pipeline'):
         raise ValueError('invalid framed terminal selection')
     if terminal_check is not None and (not framed or manual or failure):
@@ -381,7 +542,18 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         raise ValueError('select one serial input mode')
     if type(compiler_manual) is not bool or compiler_manual and not manual:
         raise ValueError('extended compiler session requires manual input')
-    if terminal_check is None and any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
+    if terminal_check is None and b'\x03' in inputs and inputs != RESCUE_LIFECYCLE:
+        at = inputs.index(b'\x03')
+        if (framed or ready_marker != RESCUE_PROMPT or pass_fds or at == 0
+                or inputs[at-1:at+2] != RESCUE_PAUSE or inputs.count(b'\x03') != 1
+                or any(type(line) is not bytes or not 1 <= len(line) <= 64 or not line.endswith(b'\r')
+                       or any(c < 32 or c > 126 for c in line[:-1])
+                       for line in inputs if line != b'\x03')):
+            raise ValueError('invalid rescue pause')
+    elif inputs in (RESCUE_LIFECYCLE, RESCUE_TR, RESCUE_SET, RESCUE_COMPLETE):
+        if framed or ready_marker != RESCUE_PROMPT or pass_fds:
+            raise ValueError('rescue controls require the dedicated unframed console')
+    elif terminal_check is None and any(type(item) is not bytes or not 1 <= len(item) <= 71 or (not item.endswith(b'\r')
            and item != INTERRUPT_CHECK)
            for item in inputs):
         raise ValueError('invalid fixed serial input')
@@ -405,6 +577,11 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                   stdout_eof=False, stderr_eof=False, stop_signal_sent=False, input_bytes=0,
                   input_stages=[], qemu_process_file_limit=file_limit, stdout_limit_bytes=stdout_limit)
     record.update(session_seconds=session_seconds, total_seconds=total_seconds)
+    if power_recovery is not None:
+        record['power_recovery_mode'] = power_recovery
+    if power_cut:
+        record.update(power_cut=True, power_command=list(argv), power_inputs_hex=[line.hex() for line in POWER_INPUTS],
+                      power_ready_hex=RESCUE_PROMPT.hex())
     try:
         with interrupts() as pending_signal, terminal(manual) as host_terminal:
             try:
@@ -421,11 +598,14 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
                 owned = pgid == sid == child.pid and child.pid != os.getpgrp()
                 if not owned:
                     raise RuntimeError('emulator did not enter its own group and session')
+                if power_cut:
+                    record['power_group_owned'] = owned
+                    transfer.power_cut = True
                 if child.stdin is not None:
                     os.set_blocking(child.stdin.fileno(), False)
                 record['terminal'] = run_session(transfer, started, deadline, manual, failure, inputs,
                                                  pending_signal, ready_marker, session_seconds, terminal_check,
-                                                 prompt_times)
+                                                 prompt_times, power_cut=power_cut, power_recovery=power_recovery)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                 record['error'] = str(error)
             finally:
@@ -451,6 +631,8 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
         record['capture_overflow'] = sorted(transfer.overflow)
         record['stderr_hex'] = bytes(transfer.data['stderr'][-4096:]).hex()
         record['stderr_bytes'] = len(transfer.data['stderr'])
+        if power_cut:
+            record['power_trace_hex'] = bytes(transfer.data['stderr']).hex()
         if manual:
             record['display_complete'] = transfer.displayed == len(raw)
     record['elapsed_seconds'] = time.monotonic() - started
@@ -464,4 +646,95 @@ def capture(argv, *, file_limit, manual=False, failure=False, inputs=(), ready_m
             and not any(key in record for key in ('error', 'stop_error', 'terminal_error'))
             and record['elapsed_seconds'] < total_seconds):
         record['status'] = 'complete'
+    if power_cut and record['status'] == 'complete':
+        try:
+            check_power_cut(raw, record)
+        except ValueError as error:
+            record.update(status='failed', error=str(error))
     return raw, record
+
+
+def power_command(argv):
+    return (isinstance(argv, (list, tuple)) and all(isinstance(arg, str) for arg in argv)
+            and tuple(argv[-2:]) == POWER_TRACE_ARGS
+            and sum(arg.startswith('-trace') for arg in argv) == 1)
+
+
+def power_trace_lines(raw):
+    matches = list(POWER_TRACE.finditer(raw))
+    if (not matches or b''.join(match.group() for match in matches) != raw
+            or any(int(match[i]) > (1 << 64) - 1 for match in matches for i in (1, 2))):
+        raise ValueError('unexpected QEMU trace bytes')
+    return matches
+
+
+def check_power_cut(raw, transport):
+    """Replay one exact, unacknowledged rescue-write cut from retained bytes."""
+    def require(condition, message):
+        if not condition:
+            raise ValueError(message)
+    require(isinstance(raw, bytes) and len(raw) <= LIMITS['stdout'], 'invalid power-cut UART')
+    require(isinstance(transport, dict), 'invalid power-cut transport')
+    require(transport.get('power_cut') is True and power_command(transport.get('power_command'))
+            and transport.get('power_inputs_hex') == [line.hex() for line in POWER_INPUTS]
+            and transport.get('power_ready_hex') == RESCUE_PROMPT.hex(), 'power-cut command differs')
+    require(transport.get('status') == 'complete' and transport.get('terminal') == 'power-cut'
+            and all(transport.get(key) is True for key in ('host_stop_confirmed', 'group_absent',
+                'capture_complete', 'stdout_eof', 'stderr_eof', 'stop_signal_sent', 'power_group_owned', 'power_kill_sent'))
+            and transport.get('returncode') == -int(signal.SIGKILL)
+            and transport.get('power_signal') == int(signal.SIGKILL)
+            and not any(key in transport for key in ('error', 'stop_error', 'terminal_error', 'host_terminal'))
+            and not transport.get('hangup_sent') and not transport.get('capture_overflow'),
+            'power-cut teardown or capture unconfirmed')
+    pid = transport.get('pid')
+    require(type(pid) is int and pid > 1 and pid == transport.get('pgid') == transport.get('sid'),
+            'power-cut group ownership differs')
+    elapsed = transport.get('elapsed_seconds')
+    require(transport.get('session_seconds') == SESSION_SECONDS and transport.get('total_seconds') == TOTAL_SECONDS
+            and type(elapsed) in (int, float) and 0 <= elapsed < TOTAL_SECONDS
+            and transport.get('stdout_limit_bytes') == LIMITS['stdout'], 'power-cut limits differ')
+    stages = transport.get('input_stages')
+    require(isinstance(stages, list) and len(stages) == len(POWER_INPUTS)
+            and transport.get('input_bytes') == sum(map(len, POWER_INPUTS))
+            and raw.count(RESCUE_PROMPT) == 2, 'power-cut input stages differ')
+    for stage, command in zip(stages, POWER_INPUTS):
+        require(isinstance(stage, dict), 'invalid power-cut input stage')
+        require(all(type(stage.get(key)) is int for key in ('prompt_offset', 'uart_offset', 'stderr_offset'))
+                and stage['prompt_offset'] >= 0
+                and stage['uart_offset'] == stage['prompt_offset'] + len(RESCUE_PROMPT)
+                and raw[stage['prompt_offset']:stage['uart_offset']] == RESCUE_PROMPT
+                and stage.get('input_bytes') == stage.get('accepted_bytes') == len(command),
+                'power-cut command was not accepted at its prompt')
+    first, final = stages
+    prompt_seconds = transport.get('first_prompt_seconds')
+    require(transport.get('first_prompt_offset') == first['prompt_offset']
+            and type(prompt_seconds) in (int, float) and 0 <= prompt_seconds < FIRST_PROMPT_SECONDS
+            and first['uart_offset'] < final['prompt_offset'], 'power-cut prompt order differs')
+    armed = raw[first['uart_offset']:final['prompt_offset']]
+    require(armed in (b'echo ARMED\r\nARMED\r\n', b'echo ARMED\r\nARMED\r\n' + POWER_DECORATION),
+            'power-cut arming response differs')
+    require(raw[final['uart_offset']:] == POWER_ECHO
+            and transport.get('power_command_uart_offset') == final['uart_offset']
+            and transport.get('power_echo_uart_end') == transport.get('power_trace_uart_offset') == len(raw)
+            and not any(marker in raw for marker in (b'AETHER PANIC:', b'NATIVE fault ', b'FS UNCERTAIN',
+                b'NATIVE init halted', b'AETHER NATIVE BLOCK PASS', b'AETHER DEVELOPMENT OWNER')),
+            'power-cut write completed or UART differs')
+    require(isinstance(transport.get('power_trace_hex'), str)
+            and len(transport['power_trace_hex']) <= 2 * LIMITS['stderr'], 'power trace exceeds limit')
+    try:
+        trace = bytes.fromhex(transport['power_trace_hex'])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError('invalid retained power trace') from error
+    require(trace.hex() == transport['power_trace_hex'] and len(trace) <= LIMITS['stderr']
+            and transport.get('stderr_bytes') == len(trace)
+            and transport.get('stderr_hex') == trace[-4096:].hex(), 'power trace capture differs')
+    command_at, echo_at = transport.get('power_trace_at_command'), transport.get('power_trace_at_echo')
+    require(type(command_at) is int and type(echo_at) is int and 0 <= command_at <= echo_at <= len(trace)
+            and final['stderr_offset'] == command_at and 0 <= first['stderr_offset'] <= command_at,
+            'power trace boundaries differ')
+    matches = power_trace_lines(trace)
+    fresh = next((match for match in matches if match.start() >= echo_at), None)
+    require(fresh is not None and transport.get('power_trace_match') == [fresh.start(), fresh.end()],
+            'no fresh virtual block write after the final echo')
+    return dict(power_cut=True, write_trace=fresh.group().decode('ascii'),
+                command_uart_offset=final['uart_offset'], export='unverified', clean_halt=False)

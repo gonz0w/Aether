@@ -210,6 +210,32 @@ class DevelopmentBundleTests(unittest.TestCase):
                     bundle.visible_pair_fit(fit, work)
         self.assertEqual(*results)
 
+    def test_rescue_cache_rejects_dispatch_drift_and_binary_substitution(self):
+        tools, binary, wc = 'a' * 64, executable() + b'rescue', executable() + b'wc'
+        fit = self.pair_fit(binary, tools)
+        row = fit['candidates']['grep-cut']
+        recipe = ROOT.parent / 'userland/experiments/package-hash-fit'
+        digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        fit['source']['patches'] = []
+        fit['miniconfig_sha256'] = digest(recipe / 'miniconfig-rescue-tools')
+        row['entry_sha256'] = digest(recipe.parent / 'filesystem-service/fd-zsh-helper-entry.c')
+        row['allowlist_sha256'] = digest(recipe / 'rescue-names.h')
+        row['rescue_tools'] = fit['rescue_tools'] = bundle.RESCUE_NAMES
+        table = '\n'.join(f'APPLET({n})' for n in ['toybox', ':', *bundle.RESCUE_NAMES])
+        row['effective_table'] = fit['selection']['effective_table'] = table
+
+        def pack(image):
+            return bundle.pack_rescue_tools(executable(), wc, tools, self.wc_fit(wc, tools), image, fit)
+
+        with patch.object(bundle, 'RESCUE_ELF', hashlib.sha256(binary).hexdigest()):
+            self.assertEqual(bundle.development_rows(pack(binary), False)[2][1], len(binary))
+            with self.assertRaises(ValueError):
+                pack(binary + b'x')
+            for bad in (table + '\nAPPLET(sh)', table.split('\nAPPLET(wc)')[0]):
+                row['effective_table'] = bad
+                with self.assertRaises(ValueError):
+                    pack(binary)
+
     def test_pair_frame_has_one_elf_and_four_logical_files(self):
         tools = 'a' * 64
         binary = executable() + b'pair'

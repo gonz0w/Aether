@@ -4,6 +4,8 @@
 import argparse
 import hashlib
 import json
+import rescue_set as suite
+import rescue_tr as tr_module
 from pathlib import Path
 import struct
 import subprocess
@@ -234,6 +236,15 @@ def build(args, *, installed=None):
     configured = getattr(args, 'serial_boot', False)
     terminal = getattr(args, 'with_terminal', False)
     desktop = getattr(args, 'with_desktop', False)
+    rescue_tools = getattr(args, 'rescue_tools', False)
+    tr = getattr(args, 'rescue_tr', None)
+    rescue_set = getattr(args, 'rescue_set', False)
+    paths = suite.selection(args)
+    storage = getattr(args, 'rescue_storage', False)
+    diskless = (rescue_set and not storage) or tr is not None or rescue_tools or getattr(args, 'rescue_diskless', False)
+    rescue = diskless or getattr(args, 'rescue', False)
+    if rescue and (args.role != 'development' or installed is not None or terminal or configured or restart or loss):
+        raise ValueError('rescue requires the base development Owner')
     candidate = getattr(args, 'candidate_wc', False)
     if desktop and (not desktop_profile(args) or not terminal):
         raise ValueError('desktop requires the base or interactive compiler terminal Owner')
@@ -250,7 +261,7 @@ def build(args, *, installed=None):
         raise ValueError('engine loss requires the base development test image')
     identity = getattr(args, 'installed_identity', False)
     if identity and (args.role != 'development' or installed is not None or loss or restart
-                     or configured or terminal or desktop or candidate):
+                     or configured or terminal or desktop or candidate or rescue):
         raise ValueError('installed identity requires the base development Owner')
     inputs = load_inputs(args)
     removal = removal_input(args)
@@ -283,6 +294,10 @@ def build(args, *, installed=None):
             config = work / 'first-boot.bin'
             config.write_bytes(settings)
             environment['AETHER_FIRST_BOOT_FILE'] = str(config)
+        elif rescue_set:
+            reference = suite.reference(paths)
+        elif tr is not None:
+            reference = tr_module.read(tr)
         elif args.role in DEVELOPMENT:
             binary = args.probe.read_bytes()
             if not binary.startswith(b'\x7fELF') or len(binary) > 49152:
@@ -311,7 +326,8 @@ def build(args, *, installed=None):
                     raise ValueError('missing or mismatched development grep/cut fit')
                 if getattr(args, 'visible_roles', False):
                     pair_fit = development_bundle.visible_pair_fit(pair_fit, args.pair_fit)
-                reference = development_bundle.pack_development(
+                pack = development_bundle.pack_rescue_tools if rescue_tools else development_bundle.pack_development
+                reference = pack(
                     binary, wc.read_bytes(), digest(args.tools_lock.read_bytes()), fit,
                     pair.read_bytes(), pair_fit)
             if args.role in ('development-make', 'development-cc'):
@@ -378,6 +394,32 @@ def build(args, *, installed=None):
             cfg = [*cfg, 'native_serial_boot']
         if restart and name == 'native_app_runtime':
             cfg = [*cfg, 'native_engine_restart']
+        if (rescue_set or tr is not None) and name in ('native_app_runtime', 'filesystem_readonly', None):
+            cfg = [*cfg, 'native_rescue_tools', 'native_rescue_set' if rescue_set else 'native_rescue_tr']
+            if getattr(args, 'rescue_storage', False):
+                cfg.append('native_rescue_storage')
+                if args.rescue_paths:
+                    cfg.append('native_rescue_paths')
+                    if args.rescue_names:
+                        cfg.append('native_rescue_names')
+                    if args.rescue_inspect:
+                        cfg.append('native_rescue_inspect')
+                    if args.rescue_transform:
+                        cfg.append('native_rescue_transform')
+        if getattr(args, 'rescue_dirs', False) and name in ('filesystem_client', 'filesystem_readonly', 'native_app_runtime', None):
+            cfg = [*cfg, 'native_rescue_dirs']
+            if getattr(args, 'rescue_backup', False):
+                cfg.append('native_rescue_backup')
+                if getattr(args, 'rescue_select', False):
+                    cfg.append('native_rescue_select')
+                if getattr(args, 'rescue_move', False):
+                    cfg.append('native_rescue_move')
+        if rescue and name == 'native_app_runtime':
+            cfg = [*cfg, 'native_rescue']
+            if diskless:
+                cfg.append('native_rescue_diskless')
+                if args.rescue_tools:
+                    cfg.append('native_rescue_tools')
         if loss and name == 'native_app_runtime':
             cfg = [*cfg, 'native_engine_loss']
         if removal is not None and name == 'native_app_runtime':
@@ -462,7 +504,7 @@ pub static LAYOUT: [u64; 2] =
         result.pop('snapshot_bytes')
         result.pop('snapshot_address')
         result.update(reference_sha256=digest(reference), reference_bytes=len(reference),
-                      cache_addresses=([0xb00000] if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc') else
+                      cache_addresses=([] if rescue_set else [0xb00000] if args.role in ('development-make', 'development-disk', 'development-choices', 'development-cc') else
                                        [0x9c0000] if args.role in ('import-run', *DEVELOPMENT) else
                                        [0x910000, 0x954000, 0x9a0000]
                                        if args.role in (*query.ROLES[2:], *package_import.ROLES[3:7]) else []))
@@ -483,6 +525,8 @@ pub static LAYOUT: [u64; 2] =
         result.update(role=args.role + '-desktop')
     if restart:
         result.update(role='development-engine-restart')
+    if rescue:
+        result.update(role=paths if paths in suite.NAMED_MODES else suite.PATH_MODE if paths else suite.STORAGE_MODE if storage else suite.MODE if rescue_set else tr_module.MODE if tr is not None else 'development-rescue-tools' if rescue_tools else 'development-rescue-diskless' if diskless else 'development-rescue')
     if loss:
         result.update(role='development-engine-loss')
     if installed is not None:
@@ -572,8 +616,13 @@ def check_hash_runtime(args):
             raise ValueError('hash host check aggregate deadline')
         return run_tool(argv, environment, work / (label + '.log'), timeout=min(180, remaining), cwd=work)
     if args.role in DEVELOPMENT:
+        pin = args.probe
+        if args.rescue_set or args.rescue_tr is not None:
+            pin = work / 'development.sha256'
+            reference = suite.reference(suite.selection(args)) if args.rescue_set else tr_module.read(args.rescue_tr)
+            pin.write_bytes(hashlib.sha256(reference).digest())
         environment.update(AETHER_ZSH_TERMINFO=str(args.terminfo.resolve(strict=True)),
-                           AETHER_DEVELOPMENT_PIN=str(args.probe.resolve(strict=True)))
+                           AETHER_DEVELOPMENT_PIN=str(pin.resolve(strict=True)))
         freeze_choices(args, work, environment)
     if args.installed_settings:
         environment['AETHER_FIRST_BOOT_FILE'] = str(args.installed_settings.resolve(strict=True))
@@ -583,6 +632,30 @@ def check_hash_runtime(args):
                            installed_identity=args.installed_identity))
     for name, source, edition, cfg, dependencies in rows:
         cfg = desktop_role_flags(args, name, cfg)
+        if (args.rescue_set or args.rescue_tr is not None) and name in ('filesystem_readonly', 'native_app_runtime'):
+            cfg = [*cfg, 'native_rescue_tools', 'native_rescue_set' if args.rescue_set else 'native_rescue_tr']
+            if getattr(args, 'rescue_storage', False):
+                cfg.append('native_rescue_storage')
+                if args.rescue_paths:
+                    cfg.append('native_rescue_paths')
+                    if args.rescue_names:
+                        cfg.append('native_rescue_names')
+                    if args.rescue_inspect:
+                        cfg.append('native_rescue_inspect')
+                    if args.rescue_transform:
+                        cfg.append('native_rescue_transform')
+            if name == 'native_app_runtime':
+                cfg.append('native_rescue')
+                if args.rescue_diskless:
+                    cfg.append('native_rescue_diskless')
+        if getattr(args, 'rescue_dirs', False) and name in ('filesystem_client', 'filesystem_readonly', 'native_app_runtime', None):
+            cfg = [*cfg, 'native_rescue_dirs']
+            if getattr(args, 'rescue_backup', False):
+                cfg.append('native_rescue_backup')
+                if getattr(args, 'rescue_select', False):
+                    cfg.append('native_rescue_select')
+                if getattr(args, 'rescue_move', False):
+                    cfg.append('native_rescue_move')
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -622,6 +695,26 @@ def check_hash_runtime(args):
         row = next(row for row in rows if row[0] == name)
         _, source, edition, cfg, dependencies = row
         cfg = desktop_role_flags(args, name, cfg)
+        if (args.rescue_set or args.rescue_tr is not None) and name in ('filesystem_readonly', 'native_app_runtime'):
+            cfg = [*cfg, 'native_rescue_tools', 'native_rescue_set' if args.rescue_set else 'native_rescue_tr']
+            if getattr(args, 'rescue_storage', False):
+                cfg.append('native_rescue_storage')
+                if args.rescue_paths:
+                    cfg.append('native_rescue_paths')
+                    if args.rescue_names:
+                        cfg.append('native_rescue_names')
+                    if args.rescue_inspect:
+                        cfg.append('native_rescue_inspect')
+                    if args.rescue_transform:
+                        cfg.append('native_rescue_transform')
+        if getattr(args, 'rescue_dirs', False) and name in ('filesystem_client', 'filesystem_readonly', 'native_app_runtime', None):
+            cfg = [*cfg, 'native_rescue_dirs']
+            if getattr(args, 'rescue_backup', False):
+                cfg.append('native_rescue_backup')
+                if getattr(args, 'rescue_select', False):
+                    cfg.append('native_rescue_select')
+                if getattr(args, 'rescue_move', False):
+                    cfg.append('native_rescue_move')
         if getattr(args, 'with_terminal', False) and name in ('native_app_runtime', 'filesystem_readonly'):
             cfg = [*cfg, 'native_development_terminal' if name == 'native_app_runtime' else 'fs_development_terminal']
             if name == 'filesystem_readonly' and getattr(args, 'candidate_wc', False):
@@ -636,7 +729,11 @@ def check_hash_runtime(args):
         # Compile the normal library above, then exercise the opt-in client
         # replacement path with controlled kernel replies in the test binary.
         if name == 'native_app_runtime' and 'native_base_development' in cfg and 'native_development_terminal' not in cfg:
-            cfg = [*cfg, 'native_engine_restart']
+            cfg = [*cfg, 'native_rescue' if args.rescue else 'native_engine_restart']
+            if args.rescue_diskless:
+                cfg.append('native_rescue_diskless')
+                if args.rescue_tools:
+                    cfg.append('native_rescue_tools')
         argv = [str(args.rustc), '--edition=' + edition, '-Dwarnings', '-Dunsafe_op_in_unsafe_fn',
                 '-Ldependency=' + str(work), '--test']
         for option in cfg + (['owner_control_host_trap'] if name == 'owner_control' else []):
@@ -784,6 +881,20 @@ def main():
     trial.add_argument('--with-terminal', action='store_true', help='enable the framed development terminal')
     trial.add_argument('--engine-restart', action='store_true',
                        help='test only, restart the filesystem after Zsh exits')
+    trial.add_argument('--rescue-move', action='store_true')
+    trial.add_argument('--rescue-select', action='store_true')
+    trial.add_argument('--rescue-backup', action='store_true')
+    trial.add_argument('--rescue-dirs', action='store_true')
+    trial.add_argument('--rescue-transform', action='store_true')
+    trial.add_argument('--rescue-inspect', action='store_true')
+    trial.add_argument('--rescue-names', action='store_true')
+    trial.add_argument('--rescue-paths', action='store_true')
+    trial.add_argument('--rescue-storage', action='store_true', help='bind rescue set with storage')
+    trial.add_argument('--rescue-set', action='store_true', help='bind the kernel-held command set')
+    trial.add_argument('--rescue-tr', type=Path, help='select the standalone pinned GNU tr ELF')
+    trial.add_argument('--rescue-tools', action='store_true', help='select the diskless tools Owner')
+    trial.add_argument('--rescue-diskless', action='store_true', help='boot rescue without a data disk')
+    trial.add_argument('--rescue', action='store_true', help='select the rescue sh entry')
     trial.add_argument('--engine-loss', action='store_true',
                         help='test only, stop the ready filesystem before shell admission')
     parser.add_argument('--wc-fit', type=Path)
@@ -803,6 +914,19 @@ def main():
         parser.add_argument('--' + name, required=name in ('work', 'rustc'), type=Path)
     try:
         args = parser.parse_args()
+        args.rescue_diskless |= args.rescue_set or args.rescue_tools or args.rescue_tr is not None
+        args.rescue_select |= args.rescue_move
+        args.rescue_backup |= args.rescue_select
+        args.rescue_dirs |= args.rescue_backup
+        args.rescue_transform |= args.rescue_dirs
+        args.rescue_inspect |= args.rescue_transform
+        args.rescue_names |= args.rescue_inspect
+        args.rescue_paths |= args.rescue_names
+        args.rescue_storage |= args.rescue_paths
+        args.rescue_set |= args.rescue_storage
+        args.rescue |= args.rescue_diskless or args.rescue_storage
+        if (args.rescue_set or args.rescue_tr is not None) and (args.probe or args.wc_fit or args.pair_fit or args.make_fit or args.cc_fit):
+            parser.error('standalone rescue cannot include development utilities')
         if args.pinned_restart and not (args.visible_roles and args.with_terminal
                 and args.with_desktop and args.role == 'development'
                 and not args.interactive and not args.desktop_network):
@@ -811,7 +935,7 @@ def main():
             parser.error('--interactive requires --visible-roles --with-desktop --with-terminal')
         if args.installed_identity:
             expected = 'development-cc' if args.runtime_host_tests else 'development'
-            if (args.role != expected or args.host_tests or args.installed_settings or args.with_terminal
+            if (args.role != expected or args.rescue or args.host_tests or args.installed_settings or args.with_terminal
                     or args.engine_loss or args.engine_restart or args.serial_boot or args.with_desktop):
                 parser.error('--installed-identity requires the base development build or development-cc runtime host tests')
         if args.network_slate and not args.desktop_network:
@@ -832,6 +956,8 @@ def main():
         if args.with_terminal and (args.role not in ('development', 'development-cc') or args.serial_boot
                                    or args.host_tests or (args.installed_settings and not args.with_desktop) or args.puff_archive or args.zpipe_archive):
             parser.error('--with-terminal requires the base or compiler development Owner')
+        if args.rescue and (args.role != 'development' or args.serial_boot or args.host_tests or args.installed_settings):
+            parser.error('--rescue requires the base development Owner')
         if args.serial_boot and (args.role != 'development' or args.runtime_host_tests or args.host_tests or args.engine_loss):
             parser.error('--serial-boot requires a base development image build')
         if args.engine_restart and (args.role != 'development' or args.runtime_host_tests or args.host_tests):
@@ -872,7 +998,9 @@ def main():
                 check_package_files(args)
         else:
             required = ('linker', 'objcopy', 'objdump', 'dirname', 'sha256sum') if args.role.startswith('hash-') else ('linker', 'terminfo', 'probe', 'objcopy', 'objdump')
-            if args.role in DEVELOPMENT:
+            if args.rescue_set or args.rescue_tr is not None:
+                required = ('linker', 'terminfo', 'objcopy', 'objdump', 'zig', 'tools_lock')
+            elif args.role in DEVELOPMENT:
                 required = (*required, 'zig', 'tools_lock', 'wc_fit', 'cc_fit' if args.role == 'development-cc' else 'pair_fit')
             elif args.role in query.ROLES:
                 required = ('linker', 'objcopy', 'objdump', 'zig', 'query_inputs')

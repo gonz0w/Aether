@@ -243,7 +243,8 @@ impl Tree {
         let range = 1..PEERS;
         let index = range
             .filter(|i| {
-                self.peers[*i].phase == Phase::Empty
+                (!cfg!(native_rescue_tools) || *i == 1)
+                    && self.peers[*i].phase == Phase::Empty
                     && self.epochs[*i] < fd_startup::PROCESS_GENERATIONS
             })
             .min_by_key(|i| {

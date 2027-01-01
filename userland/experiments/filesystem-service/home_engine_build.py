@@ -194,7 +194,7 @@ def validate_visible_manifest(path, *, desktop_network=False):
     return data
 
 
-def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False, desktop_network=False, desktop_personal=False):
+def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_six=False, terminfo_seven=False, terminfo_nine=False, cold_reopen=False, cold_note=False, source_toolchain=None, package=None, package_elf=None, hash_leaf=None, hash_tools=None, mawk_inputs=None, query_role=None, query_inputs=None, import_role=None, import_inputs=None, import_pins=None, removal=None, development=False, development_make=False, installed=False, development_disk=False, development_cc=False, visible_manifest=None, interactive=False, desktop_network=False, desktop_personal=False, rescue_dirs=False, rescue_backup=False, rescue_select=False, rescue_move=False):
     """Return service/launch object Paths; caller owns work and cleanup.
 
     This follows the existing five-crate native metadata-service object recipe.
@@ -208,6 +208,23 @@ def build(work, proc, tools, deadline, record, *, drain_case='none', terminfo_si
     profile = validate_profile(selected, drain_case=drain_case, terminfo_six=terminfo_six,
                                terminfo_seven=terminfo_seven, terminfo_nine=terminfo_nine, cold_reopen=cold_reopen,
                                cold_note=cold_note, package=package, hash_leaf=hash_leaf, mawk=mawk, query_role=query_role, import_role=import_role, development=development, development_make=development_make, development_disk=development_disk, development_cc=development_cc)
+    if type(rescue_dirs) is not bool or rescue_dirs and (not development or development_make or installed
+            or visible_manifest is not None or interactive or desktop_network or desktop_personal):
+        raise ValueError('directory rescue requires base development')
+    if rescue_dirs:
+        profile = (*profile, 'native_rescue_dirs')
+    if type(rescue_backup) is not bool or rescue_backup and not rescue_dirs:
+        raise ValueError('rescue backup requires directory support')
+    if rescue_backup:
+        profile = (*profile, 'native_rescue_backup')
+    if type(rescue_select) is not bool or rescue_select and not rescue_backup:
+        raise ValueError('selective recovery requires backup support')
+    if rescue_select:
+        profile = (*profile, 'native_rescue_select')
+    if type(rescue_move) is not bool or rescue_move and not rescue_select:
+        raise ValueError('move recovery requires selective recovery support')
+    if rescue_move:
+        profile = (*profile, 'native_rescue_move')
     if removal is not None:
         if import_role != 'import' or len(removal) != 106 or development or installed:
             raise ValueError('removal requires a dedicated phase 4 engine')

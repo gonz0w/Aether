@@ -4,6 +4,8 @@
 import argparse
 import importlib
 import json
+import rescue_set as suite
+import rescue_tr as tr_module
 import os
 from pathlib import Path
 import subprocess
@@ -17,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 
 
 def assemble(work, tools, engine, shell, owner, role='development', choices=None, engine_loss=False, engine_restart=False,
-             services=None, terminal=False):
+             services=None, terminal=False, rescue=False, diskless=False, rescue_tools=False, rescue_tr=False, rescue_set=None, rescue_storage=False, rescue_paths=False):
     inputs = work / 'inputs'
     inputs.mkdir(mode=0o700)
     members = {}
@@ -30,9 +32,28 @@ def assemble(work, tools, engine, shell, owner, role='development', choices=None
     ):
         members[name] = image.read_member(path.parent, path.name)
         (inputs / name).write_bytes(members[name])
-    raw = image.pack_envelope(role, members['filesystem.elf'], members, None)
+    if rescue_storage and (rescue_set is None or diskless):
+        raise ValueError('storage rescue requires the command set and disk')
+    if rescue_set is not None:
+        if rescue_tr or rescue_tools:
+            raise ValueError('rescue profiles are exclusive')
+        data = suite.read(rescue_set, rescue_paths)
+        suite.validate(data, rescue_paths)
+        members['rescue.bin'] = data
+        (inputs / 'rescue.bin').write_bytes(data)
+    raw = image.pack_envelope(role, members['filesystem.elf'], members, None,
+                              rescue_tr=rescue_tr, rescue_set=rescue_set is not None)
     lock = dict(schema='aether-r1-source-zsh-v1', roles={role: dict(
         envelope=image.digest(raw), members={k: image.digest(v) for k, v in members.items()})})
+    if rescue_tr and rescue_tools:
+        raise ValueError('rescue profiles are exclusive')
+    if rescue or diskless or rescue_tools or rescue_tr or rescue_set is not None:
+        if role != 'development' or terminal or engine_loss or engine_restart or services is not None:
+            raise ValueError('rescue requires the base development image')
+        lock['roles'][role]['mode'] = (
+            rescue_paths if rescue_paths in suite.NAMED_MODES else suite.PATH_MODE if rescue_paths else suite.STORAGE_MODE if rescue_storage else suite.MODE if rescue_set is not None else tr_module.MODE if rescue_tr else
+            'development-rescue-tools' if rescue_tools else 'development-rescue-diskless' if diskless
+            else 'development-rescue')
     if services is not None:
         entry = lock['roles'][role]
         retries = serial_boot.validate(services, entry['members'])
@@ -93,6 +114,20 @@ def main():
                            help='bind the serial service plan to the base image')
     selection.add_argument('--engine-restart', action='store_true',
                            help='test two filesystem replacements after Zsh exits')
+    selection.add_argument('--rescue-move', type=Path, help='rename files between rescue directories')
+    selection.add_argument('--rescue-select', type=Path, help='enumerate backups and recover a selected file')
+    selection.add_argument('--rescue-backup', type=Path, help='single-level rescue file backup')
+    selection.add_argument('--rescue-dirs', type=Path, help='controlled home directory operations')
+    selection.add_argument('--rescue-transform', type=Path, help='transform selected home files with storage')
+    selection.add_argument('--rescue-inspect', type=Path, help='read selected home files with five inspection tools')
+    selection.add_argument('--rescue-names', type=Path, help='controlled home filenames with storage')
+    selection.add_argument('--rescue-paths', type=Path, help='fixed pathname rescue archive with storage')
+    selection.add_argument('--rescue-storage', type=Path, help='verified rescue archive with disposable storage')
+    selection.add_argument('--rescue-set', type=Path, help='verified GNU, mawk and Toybox rescue archive')
+    selection.add_argument('--rescue-tr', type=Path, help='select the standalone pinned GNU tr ELF')
+    selection.add_argument('--rescue-tools', action='store_true', help='launch diskless sh with restricted Toybox')
+    selection.add_argument('--rescue-diskless', action='store_true', help='boot rescue without a data disk')
+    selection.add_argument('--rescue', action='store_true', help='launch interactive sh on the serial console')
     selection.add_argument('--engine-loss', action='store_true',
                            help='test only, stop the ready filesystem before shell admission')
     selection.add_argument('--with-make', action='store_true', help='include GNU Make with direct recipe support')
@@ -107,7 +142,29 @@ def main():
     source_set.add_argument('--with-puff', action='store_true',
                             help='include pinned read-only puff sources; requires --with-cc')
     args = parser.parse_args()
-    if args.installed_identity and (args.with_terminal or args.services or args.engine_restart or args.engine_loss
+    args.rescue_diskless |= args.rescue_set is not None or args.rescue_tools or args.rescue_tr is not None
+    if args.rescue_move:
+        args.rescue_select = args.rescue_move
+    if args.rescue_select:
+        args.rescue_backup = args.rescue_select
+    if args.rescue_backup:
+        args.rescue_dirs = args.rescue_backup
+    if args.rescue_dirs:
+        args.rescue_transform = args.rescue_dirs
+    if args.rescue_transform:
+        args.rescue_inspect = args.rescue_transform
+    if args.rescue_inspect:
+        args.rescue_names = args.rescue_inspect
+    if args.rescue_names:
+        args.rescue_paths = args.rescue_names
+    profile = suite.selection(args)
+    named_flag = '--' + profile.removeprefix('development-') if profile in suite.NAMED_MODES else None
+    if args.rescue_paths:
+        args.rescue_storage = args.rescue_paths
+    if args.rescue_storage:
+        args.rescue_set = args.rescue_storage
+    args.rescue |= args.rescue_diskless or args.rescue_storage is not None
+    if args.installed_identity and (args.rescue or args.with_terminal or args.services or args.engine_restart or args.engine_loss
                                     or args.with_make or args.with_cc or args.with_package_disk or args.with_make_choices):
         parser.error('--installed-identity requires the base development image')
     review_args = (args.signatures, args.gpg, args.gpgv)
@@ -116,7 +173,7 @@ def main():
             parser.error('candidate requires --with-cc --with-terminal --signatures --gpg --gpgv')
     elif any(review_args):
         parser.error('signature options require --candidate-inputs')
-    if args.with_terminal and (args.services is not None or args.engine_restart or args.engine_loss
+    if args.with_terminal and (args.rescue or args.services is not None or args.engine_restart or args.engine_loss
                                or args.with_make or args.with_package_disk or args.with_make_choices is not None
                                or args.with_puff or args.with_zpipe):
         parser.error('--with-terminal requires the base image or --with-cc alone')
@@ -155,6 +212,11 @@ def main():
         else:
             development_bundle.puff_sources(archive)
             source_args = ('--puff-archive', archive)
+    if args.rescue_set is not None:
+        suite.validate(suite.read(args.rescue_set, profile), profile)
+    if args.rescue_tr is not None:
+        tr_module.read(args.rescue_tr)
+        args.rescue_tr = args.rescue_tr.resolve(strict=True)
     lock = args.tools_lock.resolve(strict=True)
     tools = {}
     for name, row in json.loads(lock.read_bytes())['tools'].items():
@@ -186,19 +248,27 @@ def main():
         sources / 'ncurses-6.6.tar.gz', '--tic', tools['tic'], *compiler)
     run(ROOT / 'userland/experiments/filesystem-service/r1-zsh-source.py',
         '--sdk', sdk, '--sources', sources, '--tools-lock', lock, '--out-dir', shell,
-        '--development-make' if embedded or args.with_package_disk or choices else '--development-only')
-    run(ROOT / 'userland/experiments/package-hash-fit/build.py',
-        '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
-        '--archive', wc_source, '--work', work / 'wc-fit', *(['--candidate-wc'] if candidate else []))
+        named_flag if named_flag else '--rescue-paths' if args.rescue_paths else '--rescue-set' if args.rescue_set else '--rescue-tr' if args.rescue_tr else '--rescue-tools' if args.rescue_tools else '--rescue' if args.rescue else '--development-make' if embedded or args.with_package_disk or choices else '--development-only')
+    ordinary = ()
+    if not args.rescue_set and args.rescue_tr is None:
+        ordinary = ('--probe', shell / 'development-bytecount.elf', '--wc-fit', work / 'wc-fit')
+        run(ROOT / 'userland/experiments/package-hash-fit/build.py',
+            '--profile', 'development-wc', '--sdk', sdk, '--tools-lock', lock,
+            '--archive', wc_source, '--work', work / 'wc-fit', *(['--candidate-wc'] if candidate else []))
     fit = ROOT / 'userland/experiments/package-hash-fit'
-    if args.with_cc:
+    if args.rescue_set:
+        tools_fit = (named_flag if named_flag else '--rescue-paths' if args.rescue_paths else '--rescue-storage' if args.rescue_storage else '--rescue-set',)
+    elif args.rescue_tr:
+        tools_fit = ('--rescue-tr', args.rescue_tr)
+    elif args.with_cc:
         run(HERE / 'build-development-cc.py', '--work', work / 'cc-fit',
             '--tools-lock', lock, '--sdk', sdk,
             '--archive', sources / 'tcc_0.9.27+git20200814.62c30a4a.orig.tar.bz2')
         tools_fit = ('--cc-fit', work / 'cc-fit')
     else:
         run(fit / 'build.py', '--profile', 'development-grep-cut',
-            '--line-read-patch', fit / 'line-read.patch', '--sdk', sdk, '--tools-lock', lock,
+            *(['--rescue-tools'] if args.rescue_tools else ['--line-read-patch', fit / 'line-read.patch']),
+            '--sdk', sdk, '--tools-lock', lock,
             '--archive', sources / 'toybox-0.8.14.tar.gz', '--work', work / 'pair-fit')
         tools_fit = ('--pair-fit', work / 'pair-fit')
     make_args = ('--engine-loss',) if args.engine_loss else ('--engine-restart',) if args.engine_restart else ()
@@ -217,20 +287,24 @@ def main():
     if choices:
         make_args = ('--make-choices', args.with_make_choices.resolve(strict=True),
                      '--make-choices-sha256', args.make_choices_sha256)
+    if args.rescue and not args.rescue_tr and not args.rescue_set:
+        make_args += ('--rescue-tools' if args.rescue_tools else '--rescue-diskless' if args.rescue_diskless else '--rescue',)
     if services is not None:
         make_args += ('--serial-boot',)
-    engine_role = 'development-disk' if choices else role
+    engine_role = profile if args.rescue_dirs else 'development-disk' if choices else role
     run(ROOT / 'scripts/r1_openzfs_engine.py', engine_role, '--work', engine,
         '--support', base / 'support', '--sdk', sdk / 'stage/usr', '--runtime', base / 'runtime',
         '--toolchain', lock, *(['--candidate-musl'] if candidate else []))
     if candidate:
         make_args += ('--candidate-wc',)
     run(HERE / 'build-r1-zsh-owner.py', role, '--work', owner, '--tools-lock', lock,
-        '--terminfo', assets / 'vt100', '--probe', shell / 'development-bytecount.elf',
-        '--wc-fit', work / 'wc-fit', *tools_fit,
+        '--terminfo', assets / 'vt100', *ordinary, *tools_fit,
         '--zig', tools['zig'], '--objdump', tools['objdump'], *make_args, *source_args, *compiler)
     assemble(work, tools, engine, shell, owner, role, choices=choices, engine_loss=args.engine_loss,
-             engine_restart=args.engine_restart, services=services, terminal=args.with_terminal)
+             engine_restart=args.engine_restart, services=services, terminal=args.with_terminal, rescue=args.rescue,
+             diskless=args.rescue_diskless, rescue_tools=args.rescue_tools, rescue_tr=args.rescue_tr is not None,
+             rescue_set=args.rescue_set, rescue_storage=args.rescue_storage is not None,
+             rescue_paths=profile)
     if candidate:
         if check_candidate(args, sdk) != evidence:
             raise ValueError('candidate inputs changed during assembly')

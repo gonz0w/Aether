@@ -143,6 +143,30 @@ def provider_flags(base, profile, helper=False):
         flags += ["-DAEFD_DEVELOPMENT"]
         if profile.get("development_desktop"):
             flags += ["-DAEFD_DEVELOPMENT_DESKTOP"]
+        if profile.get("rescue"):
+            flags += ["-DAEFD_RESCUE"]
+            if profile.get("rescue_tools"):
+                flags += ["-DAEFD_RESCUE_SHELL_TOOLS"]
+                if profile.get("rescue_set"):
+                    flags += ["-DAEFD_RESCUE_SET"]
+                    if profile.get("rescue_paths"):
+                        flags += ["-DAEFD_RESCUE_PATHS"]
+                    if profile.get("rescue_names"):
+                        flags += ["-DAEFD_RESCUE_NAMES"]
+                    if profile.get("rescue_inspect"):
+                        flags += ["-DAEFD_RESCUE_INSPECT"]
+                    if profile.get("rescue_transform"):
+                        flags += ["-DAEFD_RESCUE_TRANSFORM"]
+                    if profile.get("rescue_dirs"):
+                        flags += ["-DAEFD_RESCUE_DIRS"]
+                    if profile.get("rescue_backup"):
+                        flags += ["-DAEFD_RESCUE_BACKUP"]
+                    if profile.get("rescue_select"):
+                        flags += ["-DAEFD_RESCUE_SELECT"]
+                    if profile.get("rescue_move"):
+                        flags += ["-DAEFD_RESCUE_MOVE"]
+                if profile.get("rescue_tr"):
+                    flags += ["-DAEFD_RESCUE_TR"]
         if profile.get("development_make"):
             flags += ["-DAEFD_DEVELOPMENT_MAKE"]
     if helper:
@@ -446,7 +470,7 @@ def build_hash_providers(label, musl, work, sdk_lib, sdk_inc, *, tool):
     return _package_providers(label, musl, work, sdk_lib, sdk_inc, tool=tool, mawk=False)
 
 
-def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False, development=False, make_entry=False):
+def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query=False, package_import=False, development=False, make_entry=False, rescue_tools=False, rescue_tr=False, rescue_set=False, rescue_paths=False, rescue_names=False, rescue_inspect=False, rescue_transform=False, rescue_dirs=False, rescue_backup=False, rescue_select=False, rescue_move=False):
     """Real closed hash bindings, without an application or bytecount rebinding.
 
     The caller links its actual payload beside objects exactly once; wraps are
@@ -465,6 +489,28 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
     if mawk:
         base.append("-ffile-prefix-map=" + str(SDK) + "=/sdk/aether")
     common = provider_flags(base, profile, helper=tool)
+    if rescue_tools:
+        common.append("-DAEFD_RESCUE_TOOLS")
+    if rescue_tr:
+        common.append("-DAEFD_RESCUE_TR")
+    if rescue_set:
+        common.append("-DAEFD_RESCUE_SET")
+        if rescue_paths:
+            common.append("-DAEFD_RESCUE_PATHS")
+        if rescue_names:
+            common.append("-DAEFD_RESCUE_NAMES")
+        if rescue_inspect:
+            common.append("-DAEFD_RESCUE_INSPECT")
+        if rescue_transform:
+            common.append("-DAEFD_RESCUE_TRANSFORM")
+        if rescue_dirs:
+            common.append("-DAEFD_RESCUE_DIRS")
+        if rescue_backup:
+            common.append("-DAEFD_RESCUE_BACKUP")
+        if rescue_select:
+            common.append("-DAEFD_RESCUE_SELECT")
+        if rescue_move:
+            common.append("-DAEFD_RESCUE_MOVE")
     # Embedded tools must decode later process generations too, without
     # becoming compiler callers or receiving the Make recipe role.
     if development and (label == "development-cc" or
@@ -478,7 +524,8 @@ def _package_providers(label, musl, work, sdk_lib, sdk_inc, *, tool, mawk, query
             common.append("-DAEFD_DEVELOPMENT_CC")
     objects = []
     names = (*UNITS, "fd-zsh-external", *PROCESS_UNITS, "fd-hash-env", "fd-hash-native")
-    if tool:
+    # Rescue set entries are compiled separately with the exact command name.
+    if tool and not rescue_set:
         names += ("fd-zsh-helper-entry",)
     for name in names:
         output = provider / (name + ".o")
@@ -620,7 +667,7 @@ def extract(archive, destination):
             target.chmod(member.mode & 0o777)
 
 
-def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False, development_make=False, development_desktop=False):
+def _main(*, hash_leaf=False, mawk=False, query=False, package_import=False, development=False, development_make=False, development_desktop=False, rescue=False, rescue_tools=False, rescue_tr=False, rescue_set=False, rescue_paths=False, rescue_names=False, rescue_inspect=False, rescue_transform=False, rescue_dirs=False, rescue_backup=False, rescue_select=False, rescue_move=False):
     for path in (ROOT, BUILD, SDK, SOURCE_ARCHIVES, *TOOLS.values()):
         if not re.fullmatch(r"[A-Za-z0-9_./+@-]+", str(path)):
             raise SystemExit(f"unsupported configure/make path: {path}")
@@ -768,7 +815,7 @@ fi
     }
     if hash_leaf:
         profiles = {("development" if development else "import" if package_import else "query" if query else "mawk" if mawk else "hash"): dict(
-                                 mawk=mawk, query=query, package_import=package_import, development=development, development_make=development_make, development_desktop=development_desktop,
+                                 mawk=mawk, query=query, package_import=package_import, development=development, development_make=development_make, development_desktop=development_desktop, rescue=rescue, rescue_tools=rescue_tools, rescue_tr=rescue_tr, rescue_set=rescue_set, rescue_paths=rescue_paths, rescue_names=rescue_names, rescue_inspect=rescue_inspect, rescue_transform=rescue_transform, rescue_dirs=rescue_dirs, rescue_backup=rescue_backup, rescue_select=rescue_select, rescue_move=rescue_move,
                                  filesystem=True, external=True, home_redirection=False,
                                  login_startup=False, home_cwd=False, home_cwd_exec=False,
                                  operator_note=False, hash_leaf=True)}
@@ -872,6 +919,18 @@ def main():
     selected.add_argument("--query-only", action="store_true")
     selected.add_argument("--development-make", action="store_true",
                           help="select only the development shell with Make version support")
+    selected.add_argument("--rescue-move", action="store_true")
+    selected.add_argument("--rescue-select", action="store_true")
+    selected.add_argument("--rescue-backup", action="store_true")
+    selected.add_argument("--rescue-dirs", action="store_true")
+    selected.add_argument("--rescue-transform", action="store_true")
+    selected.add_argument("--rescue-inspect", action="store_true")
+    selected.add_argument("--rescue-names", action="store_true")
+    selected.add_argument("--rescue-paths", action="store_true")
+    selected.add_argument("--rescue-set", action="store_true", help="select the fixed immutable rescue command set")
+    selected.add_argument("--rescue-tr", action="store_true", help="select the immutable GNU tr rescue module")
+    selected.add_argument("--rescue-tools", action="store_true", help="select the diskless command allowlist")
+    selected.add_argument("--rescue", action="store_true", help="require the rescue sh launch record")
     selected.add_argument("--development-only", action="store_true",
                           help="link the interactive development shell and bytecount")
     selected.add_argument("--import-only", action="store_true",
@@ -883,7 +942,17 @@ def main():
                         and os.environ.get("AETHER_DEVELOPMENT_CC") == "1")
     if args.development_desktop and not (compiler_desktop if args.development_make else args.development_only):
         parser.error("desktop requires base development or the compiler Make profile")
-    args.development_only |= args.development_make
+    args.rescue_select |= args.rescue_move
+    args.rescue_backup |= args.rescue_select
+    args.rescue_dirs |= args.rescue_backup
+    args.rescue_transform |= args.rescue_dirs
+    args.rescue_inspect |= args.rescue_transform
+    args.rescue_names |= args.rescue_inspect
+    args.rescue_paths |= args.rescue_names
+    args.rescue_set |= args.rescue_paths
+    args.rescue_tools |= args.rescue_tr or args.rescue_set
+    args.rescue |= args.rescue_tools
+    args.development_only |= args.development_make or args.rescue
     if (args.bytecount_only or args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only) and args.out_dir is None:
         parser.error("selected package build requires --out-dir")
     SDK = args.sdk.resolve()
@@ -918,7 +987,7 @@ def main():
             _main(hash_leaf=args.hash_leaf_only or args.mawk_only or args.query_only or args.import_only or args.development_only,
                   mawk=args.mawk_only, query=args.query_only or args.import_only or args.development_only,
                   package_import=args.import_only or args.development_only, development=args.development_only,
-                  development_make=args.development_make, development_desktop=args.development_desktop)
+                  development_make=args.development_make, development_desktop=args.development_desktop, rescue=args.rescue, rescue_tools=args.rescue_tools, rescue_tr=args.rescue_tr, rescue_set=args.rescue_set, rescue_paths=args.rescue_paths, rescue_names=args.rescue_names, rescue_inspect=args.rescue_inspect, rescue_transform=args.rescue_transform, rescue_dirs=args.rescue_dirs, rescue_backup=args.rescue_backup, rescue_select=args.rescue_select, rescue_move=args.rescue_move)
         return
     with tempfile.TemporaryDirectory(prefix="aether-r1-zsh-source-") as temporary:
         BUILD = Path(temporary) / "build"

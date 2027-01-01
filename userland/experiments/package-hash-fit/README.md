@@ -406,3 +406,115 @@ Run query-file-controls.py from the filesystem-service directory through Python,
 supplying --tools-lock and a fresh --evidence directory. It exercises the actual
 FILE framing, local descriptor installation, writable file dispatch and
 F_GETFL/F_SETFL source paths with controlled host observations.
+
+## Restricted rescue tools
+
+For [#479](https://github.com/gonz0w/Aether/issues/479), select the fixed
+rescue applets in the existing development pair slot. After the ordinary
+SDK and tool setup, use a fresh private work directory.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/build.py \
+  --sdk "$SDK" --archive "$TOYBOX_ARCHIVE" --tools-lock "$TOOLS_LOCK" \
+  --work "$WORK" --profile development-grep-cut --rescue-tools
+python3 -B userland/experiments/package-hash-fit/check-rescue-tools.py
+```
+
+The source selection has 16 names. The generated table also contains the
+internal Toybox dispatcher and colon alias. The native helper entry
+accepts only the exact bare names in rescue-names.h. Paths, dispatcher
+invocation, colon, double bracket and unselected applets exit 126 before
+startup. Authenticated process startup, role checks and readiness retain
+the helper contract. The receipt marks rescue_tools explicitly, while the
+candidate remains grep-cut/grep-cut.stripped.elf for the existing image slot.
+The builder rejects an executable larger than 176 KiB and rejects Linux
+syscall instructions or unresolved symbols. The same slot cannot provide
+both rescue tools and the ordinary grep/cut pair at once.
+
+Compile rescue-entry-tests.c against the host C runtime to exercise the
+actual helper entry with controlled startup and exit leaves. These checks
+cover name admission and denied startup. Target linking and host controls
+do not establish native command semantics, persistent file access or
+package ownership. The enclosing diskless image must separately validate
+the immutable executable, child streams and retirement.
+
+## Fixed GNU tr rescue module
+
+For [#490](https://github.com/gonz0w/Aether/issues/490), link the reviewed
+GNU coreutils 9.12 tr objects against the real rescue providers. The
+private DIST cross-build reference must contain the pinned original
+archive, sizes.json, tr.o, libver.a and libcoreutils.a. Their hashes are
+fixed in build-rescue-tr.py. Those objects were built from the reviewed
+source with the Aether musl SDK. GNU source retains its own GPL terms.
+The resulting module uses the actual process entry, native streams,
+stdio and memory adapters. The sizing adapter is excluded.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/build-rescue-tr.py \
+  --reference "$COREUTILS_REFERENCE" --sdk "$SDK" \
+  --tools-lock "$TOOLS_LOCK" --work "$WORK"
+python3 -B userland/experiments/filesystem-service/r1-zsh-source.py \
+  --sdk "$SDK" --sources "$SOURCES" --tools-lock "$TOOLS_LOCK" \
+  --out-dir "$SHELL_WORK" --rescue-tr
+```
+
+Both outputs require fresh private directories under userland/build.
+Inspect receipt.json and the command logs before using tr.stripped.elf.
+The builder rejects changed reference objects, source archive, SDK or
+tools, unresolved symbols, Linux syscall instructions and an executable
+above 176 KiB. The actual application loader checks its layout and backing.
+Use the surrounding 600-second build limit and retain compact results
+through integration review.
+
+AEFD_RESCUE_TR selects a helper entry that accepts exactly bare tr, -d
+and [:space:] as its three arguments with an empty environment. Other
+arguments exit 126 before startup. rescue-tr-entry-tests.c exercises the
+actual entry with controlled process and exit leaves. The --rescue-tr
+shell selection also enables the existing Toybox shell routing, with the
+separate GNU tr path selected by AEFD_RESCUE_TR. Native module identity,
+argument authorization, stream behavior and retirement need their own
+integration checks. A successful target link establishes no guest result.
+
+## Immutable rescue set links
+
+For [#496](https://github.com/gonz0w/Aether/issues/496), build the fourteen
+additional command modules from the six reviewed DIST cross references.
+The fixed rescue-set-inputs.json records archive, object, library and
+cross-layout identities. Reuse the qualified standalone tr ELF unchanged.
+Original provider licenses remain attached to their source distributions.
+
+```sh
+python3 -B userland/experiments/package-hash-fit/build-rescue-set.py \
+  --references "$DIST_REFERENCES" --tr "$QUALIFIED_TR" --sdk "$SDK" \
+  --tools-lock "$TOOLS_LOCK" --work "$WORK"
+python3 -B userland/experiments/filesystem-service/r1-zsh-source.py \
+  --sdk "$SDK" --sources "$SOURCES" --tools-lock "$TOOLS_LOCK" \
+  --out-dir "$SHELL_WORK" --rescue-set
+```
+
+Use a fresh private userland/build directory and the existing stable SDK.
+Allow 2 GiB and 600 seconds for this link build. Each bounded command keeps
+its diagnostic log. Inspect receipt.json for all fifteen candidates and
+the individual name.stripped.elf outputs. Every new link uses the actual
+Aether process, stream, stdio and memory providers. The helper entry is
+compiled separately for each name and rejects arguments for other tools,
+extra arguments and any environment. It runs registered finalizers on a
+normal return. The shared rescue-set.h owns the fixed argument forms.
+rescue-set-entry-tests.c exercises each helper with controlled process
+leaves, including canonical invocations for every other selected name.
+
+The builder checks the actual application parser, layout and backing-page
+calculation, undefined symbols and absence of Linux syscall instructions.
+The largest current result, find, needs 129 backing pages including its
+stack. The selected application slot has 640 pages. Target linking and
+host controls do not establish guest command behavior or filesystem
+availability.
+
+For [#498](https://github.com/gonz0w/Aether/issues/498), the helper
+providers use the rescue set selection during compilation. The shell
+keeps its exclusive mode grant. A valid child terminal without that
+grant reports EACCES on a mode query. GNU ls uses statx, so the helper
+routes its path lookup through Aether fstatat and propagates the
+diskless refusal. It cannot return extended metadata on success.
+The diskless Owner accepts restoring the current directory to exactly
+`/` without changing state. Other directory changes remain denied.

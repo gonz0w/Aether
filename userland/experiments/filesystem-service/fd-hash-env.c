@@ -53,9 +53,24 @@ static int cc_arguments(const char *path, char *const argv[], int compiler)
     return aecc_run_parse(argv, &cmd);
 }
 #endif
+#if defined(AEFD_RESCUE_SHELL_TOOLS) && defined(AEFD_RESCUE_SET)
+#include "rescue-set.h"
+#elif defined(AEFD_RESCUE_SHELL_TOOLS) && !defined(AEFD_RESCUE_TR)
+#include "../package-hash-fit/rescue-names.h"
+#endif
 static int query_path(const char *path, char *const argv[])
 {
-#ifdef AEFD_DEVELOPMENT
+#if defined(AEFD_RESCUE_SHELL_TOOLS) && defined(AEFD_RESCUE_SET)
+    return aefd_rescue_set_arguments(path, argv);
+#elif defined(AEFD_RESCUE_SHELL_TOOLS) && defined(AEFD_RESCUE_TR)
+    return !strcmp(path, "/bin/tr") &&
+           (!strcmp(argv[0], path) || !strcmp(argv[0], "tr")) &&
+           argv[1] && !strcmp(argv[1], "-d") &&
+           argv[2] && !strcmp(argv[2], "[:space:]") && !argv[3];
+#elif defined(AEFD_RESCUE_SHELL_TOOLS)
+    return !strncmp(path, "/bin/", 5) && aefd_rescue_name(path + 5) &&
+           (!strcmp(argv[0], path) || !strcmp(argv[0], path + 5));
+#elif defined(AEFD_DEVELOPMENT)
 #ifdef AEFD_DEVELOPMENT_CC
     if (!strcmp(path, "/bin/cc"))
         return cc_arguments(path, argv, 1);
@@ -146,14 +161,22 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
     unsigned char next[AEFD_TOOL_ARG_BYTES] = {0};
     unsigned used = 0, argc = 0, envc = 0, seen = 0;
     while (argc < AEFD_TOOL_ARG_COUNT && argv[argc]) {
-        size_t length = strnlen(argv[argc], 160);
+        const char *value = argv[argc];
+#ifdef AEFD_RESCUE_SHELL_TOOLS
+        if (!argc) value = path + 5;
+#endif
+        size_t length = strnlen(value, 160);
         if (length == 160 || used + length + 1 > AEFD_TOOL_STRING_BYTES) return 0;
         put16(next, 16 + argc * 2, used);
-        memcpy(next + 128 + used, argv[argc], length);
+        memcpy(next + 128 + used, value, length);
         used += (unsigned)length + 1;
         ++argc;
     }
     if (argv[argc]) return 0;
+#ifdef AEFD_RESCUE_SHELL_TOOLS
+    /* No environment is inherited by a rescue tool. */
+    (void)seen;
+#else
     static const char *const names[] = {
         "PATH=", "LC_ALL=", "HOME=", "PWD=", "ROOT=", "TMPDIR=",
         "SHLVL=", "OLDPWD=", "_=", "LOGNAME="
@@ -237,6 +260,7 @@ int aefd_hash_arguments(unsigned char out[AEFD_TOOL_ARG_BYTES], const char *path
         ++envc;
     }
     if (envp[envc] || (seen & 63) != 63) return 0;
+#endif
     put16(next, 0, argc);
     put16(next, 2, envc);
     put16(next, 4, used);

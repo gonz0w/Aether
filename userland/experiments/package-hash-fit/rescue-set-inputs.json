@@ -1,0 +1,281 @@
+{
+  "layout_sha256": "257457ab19ed3c0d3baca5df4bc212adf09e5bafd35f5960966333b6c4a1755d",
+  "references": {
+    "coreutils-fit3": {
+      "archive": "a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210",
+      "sizes.json": "05c31a2ce231eca44f6afdc03dc9aeabed41b86f13356872404b27e9544edfe5",
+      "coreutils-9.12/src/chmod.o": "9f72c6d6175625048c31f24232ea9826dfc9f0a0756b829a7f9103e9782dd9a3",
+      "coreutils-9.12/src/libver.a": "3cf899283e396b09e4493045e59fa4bfdcb281a0540e8b14f662ac4d5b730157",
+      "coreutils-9.12/lib/libcoreutils.a": "bb90286a837701c64093f0967e197347b6b5bb570611ad392f5e9e3ea7c4e59a",
+      "coreutils-9.12/src/cp.o": "6ba94d0460bb976d2d33358f67c6c544f00522e3f22a7627e06604d72679be81",
+      "coreutils-9.12/src/copy.o": "e077475f1600e3d581d784be28b704522e328d6e3fe984f040b379c3258def91",
+      "coreutils-9.12/src/copy-file-data.o": "92cca255fb704adf241bebfa777148743adec736e90e4e7c5c1a19accf83f715",
+      "coreutils-9.12/src/cp-hash.o": "9e33a8a32d39a7fed80074bb62da6baf68358009647ae75548e08b40b0037331",
+      "coreutils-9.12/src/force-link.o": "90260cb26c0fae4db2aefae9ecf9074802211ed0750ce24856f4f22aae822115",
+      "coreutils-9.12/src/selinux.o": "16e6ea64a85ff60d5eca19af0b4159890f2a03d0d348b6b3692f36036b254c71",
+      "coreutils-9.12/src/ls.o": "ff6e0dbf31c8fcca91c14907a177d141c7a8661d8feb02ebda3a10ecd4a0d316",
+      "coreutils-9.12/src/ls-ls.o": "c2b685d9e5966810b6abece8b350027336a91babe7987e3e60770d22dfc440c2",
+      "coreutils-9.12/src/mv.o": "e7d923b5174dc213643baf9a4825e8c12681a2213458dc36f6674e94304e4963",
+      "coreutils-9.12/src/remove.o": "a635ab1c813bc83b6eee1f7f5e84e69ef7444d2feb8d1808da6ea6bb1cef8750",
+      "coreutils-9.12/src/rm.o": "7d0d1853d6e108a5b2b42fa26645c6892c89a8ed5b1a8ab5ad4bd5c353aede30",
+      "coreutils-9.12/src/sha256sum-cksum.o": "d24e9e6cfbb9f9aaedcad54ab1defe4fa179341b22863f40d585c72d00d27031",
+      "coreutils-9.12/src/sort.o": "e206a2b017a501621ce9730d9ae2de80edd1df37bd8acdcd4206827579da5bcc",
+      "coreutils-9.12/src/stty.o": "22a09401008a890d5b7e88f6f63fbb6aa9935c6baadf607273fe7aa33ec409ba",
+      "coreutils-9.12/src/tail.o": "ec74813335ab01f90d23d10034f332afcdf24ccc39a4294fe3e6af53000bc6b9",
+      "coreutils-9.12/src/iopoll.o": "b14a81bea0b2ef415e6cb345d2857bf5691137eb08aee3d8d3f5b8b4e66498ec"
+    },
+    "diffutils-fit2": {
+      "archive": "7c8b7f9fc8609141fdea9cece85249d308624391ff61dedaf528fcb337727dfd",
+      "sizes.json": "0dd9273f1b5e8943c6cd5f2da89d39056d526bed52fb0392c79ebddd73d33699",
+      "diffutils-3.12/src/cmp.o": "255a9dbabf35f41a803ac3187065ae4418980afbb9c3faee480bd059392c8332",
+      "diffutils-3.12/src/system.o": "827846d7afc6d9cac50521d9190d0c227f36c1d619eae49861051fa4c189e602",
+      "diffutils-3.12/src/libver.a": "1e7692fb80c9d4008ea9d951454a00238b0210e5ed2129720f64248b58df13fd",
+      "diffutils-3.12/lib/libdiffutils.a": "36eed4b98c7af1aeebcd585960da48685c047deff2cc56034ddf4b0a87ffcdc8"
+    },
+    "findutils-fit2": {
+      "archive": "bfd19cb06cc71f3352d567e90284d8cdac02ac89774bbeadf0b533b0c11432fd",
+      "sizes.json": "7aea0a7dc3d4ab84ccb8c00960d226c72b36aee28cde84e75c65dac51ae8191f",
+      "findutils-4.11.0/find/ftsfind.o": "e387517e52d009d3a3482d0091daba38c19406df0aa44c2d943400486e24e54e",
+      "findutils-4.11.0/find/libfindtools.a": "5900c0c0c4945c585fa968dd67ed59b26ca1e96055d9af05eca49f0aa73a9767",
+      "findutils-4.11.0/lib/libfind.a": "802399d2d9366344bfcc903687f2526bd150743afe572f479536212fb09965ef",
+      "findutils-4.11.0/gl/lib/libgnulib.a": "4e4d5db99036856801446bc302727c4586a81a6892bcfb8461935b0a572bda44"
+    },
+    "grep-fit1": {
+      "archive": "2649b27c0e90e632eadcd757be06c6e9a4f48d941de51e7c0f83ff76408a07b9",
+      "sizes.json": "77ba2ba7fd9d54817bc79212aee05a0659f44d3da922591e1c4175138628f0cb",
+      "grep-3.12/src/dfasearch.o": "ee8ab1899785e1db9f394912a1a990c454e8587178dd236d34679bf33d2e8244",
+      "grep-3.12/src/grep.o": "a69357e1a078e01929b361ca287979e32569c4bbf446dc34977a7be9a80a6c61",
+      "grep-3.12/src/kwsearch.o": "ddaef845a0a3d2cfc82288fe5268a8809a5ac8ad0af5edbf954a5fb1949d0e24",
+      "grep-3.12/src/kwset.o": "8f18193e1a9626dd971138448a2edd054d47d9593b8460499e260a495d1ccf94",
+      "grep-3.12/src/searchutils.o": "94f68b2949a663394c03f3df2b64e1ca5048a235b9c187dad15af63a9cc8eeb5",
+      "grep-3.12/lib/libgreputils.a": "16666e5db2959a7ddd34fbb4b45e46f0358c8ba0a20f736fc219b91b637a483a"
+    },
+    "sed-fit1": {
+      "archive": "b8e72182b2ec96a3574e2998c47b7aaa64cc20ce000d8e9ac313cc07cecf28c7",
+      "sizes.json": "e7b9ecea55169a61ec2fdef3832235685a3d5d2382be75763da25d860c73fad3",
+      "sed-4.10/sed/sed-compile.o": "75f440d4a98f17bd4bfbd4f905cba9b926d4f938483791129cbd9508521f6d90",
+      "sed-4.10/sed/sed-debug.o": "43b5a0a8c8e507e169315324a9445b7f376ddc7eac98ba215356c4b193817163",
+      "sed-4.10/sed/sed-execute.o": "34e34e422975221767183bd4918e7d2aae6864a493bf66c0c16a1f5121dc5efe",
+      "sed-4.10/sed/sed-mbcs.o": "3ca79a2f78fb6cc63970126a82c13e4374b997d993b45f047d8494ab4f75b476",
+      "sed-4.10/sed/sed-regexp.o": "8d92d02d1a37ca7159aeaffd950d26754ac8b2642b00010d7fb8fc7bd49ee92a",
+      "sed-4.10/sed/sed-sed.o": "738b83fe752e03906fb145f3aa8d1dc1613a56306a08e698ee134188815908bb",
+      "sed-4.10/sed/sed-utils.o": "3f10517d35b50aac7706413d05b8e3f9321b39a40e90378bb346170d4f4749bc",
+      "sed-4.10/sed/libver.a": "f1e2d1f3b342fc6d1f3dd6b5d24559f7c800507de29d624e6a4ca0b33517d86c",
+      "sed-4.10/lib/libsed.a": "2699cc5b98d2d84ad3095d75dd02a16f7dd83448cb81712ec7c7a5d0d8751231"
+    },
+    "mawk-fit3": {
+      "archive": "e2c08a77d0a84a01f9be454d1ca3872d4f103f9ada683d075198b0c6e965633d",
+      "sizes.json": "cc91cd41926aa88dcce8163ebcdc1feb2a2a580299aee29cd13a51d1720d882d",
+      "mawk-1.3.4-20260302/parse.o": "5ecc3216d939debc063feacfe01d3f24967b242e306fe7e7670f7788efc37a44",
+      "mawk-1.3.4-20260302/scan.o": "14f69de16bc9bd1ee940dcab38f0c6a137e3495a8f60bdbd5d05dcb7f34843df",
+      "mawk-1.3.4-20260302/memory.o": "a0180a234793bd45355ca96776df789fba6006e03aa1f21eacb98332bff24be8",
+      "mawk-1.3.4-20260302/main.o": "863a971bdd6267127db2a36da6b7428a0faaae9af1d4bcfccf0dce6a00f269a1",
+      "mawk-1.3.4-20260302/hash.o": "63f0ac2c2cbb9bc3e6037d9373dfd0769a2168fab1af673dc6a5042de983ca3a",
+      "mawk-1.3.4-20260302/execute.o": "59a897f5ec736da3c5cd958377754b12e3b89db12572a3154ebe5703dd3feb79",
+      "mawk-1.3.4-20260302/code.o": "c216f143e9731658c527ce982185ee298701112894279a146faf79555d3de048",
+      "mawk-1.3.4-20260302/da.o": "4af3cd97b99885fd3b2d67e91777584d3b7938235850758e09fe15f2e01bc66a",
+      "mawk-1.3.4-20260302/error.o": "8d5821395dc838da727fd292ba14a2e27aed30cb9c1863fa113b69c2b318c425",
+      "mawk-1.3.4-20260302/init.o": "180e74689cd98f648be6d056a42d89122da02f4a11be247a82869b22ae3ea9f6",
+      "mawk-1.3.4-20260302/bi_vars.o": "f8643aadafedbff58302a3f77a5dfcd378d7d36b46793b8f4860926e4538ab37",
+      "mawk-1.3.4-20260302/cast.o": "a47a81c7703e1165b2038e532c80788603577fc6a2dd26cdfacfbefba70c8050",
+      "mawk-1.3.4-20260302/print.o": "6121b313ff222028005351c9e00d27fc2b2b9c0be360c63d14321c3a9f4a2cb1",
+      "mawk-1.3.4-20260302/bi_funct.o": "b2130549936df66661e57afbef50a40587004bd99662a9f7fe59bceb33f695af",
+      "mawk-1.3.4-20260302/kw.o": "bf4b6a58e0fd58ba8f96dc165af684c49e0927393954ffbd5508a9cba4fb27e8",
+      "mawk-1.3.4-20260302/jmp.o": "20a87647814682833420aa9d2681178edf60a2d7663aa479184f46c446ae562e",
+      "mawk-1.3.4-20260302/array.o": "a4096c3fd32f8aa586500be0b08bcc0e1d2736ca64ddc5098b8b8b5c5e5c892e",
+      "mawk-1.3.4-20260302/field.o": "42847910cd2364c445cdde67f3fdeee0f263380b2bda74c772c76f0ddda010ba",
+      "mawk-1.3.4-20260302/split.o": "418f6586e6a01b8c06eff54e232ca2ca53787af825f9492399ca2babe5b007b9",
+      "mawk-1.3.4-20260302/re_cmpl.o": "cac81e908d3eda143d24e2597f2331083d517182da16075e14b4dc53d45bd341",
+      "mawk-1.3.4-20260302/regexp.o": "a5e33e96e6195f25008f3bec39e8a91e2ee18dd74e8a3dce4c1f7a5fb8f90dc0",
+      "mawk-1.3.4-20260302/zmalloc.o": "26ebfda66778c5395c663b2a153cbd56261e4deff147c832a1ee7a6e365e2069",
+      "mawk-1.3.4-20260302/fin.o": "fb640778d485a6f8c46e3e7bd329c2282ebc658f5146c6af4829e07d4baee61b",
+      "mawk-1.3.4-20260302/files.o": "ebdcd0e9cb1004ee326ef55bd24ef6111413f846945b28ffdea67ff50c8f3762",
+      "mawk-1.3.4-20260302/scancode.o": "de92897b73383c4ecfebeac35b78226e431875d509a71e59f59774908289b9d4",
+      "mawk-1.3.4-20260302/matherr.o": "05d96e89f02ffe0d5069351a5b376493dee540935ab431497b8e3c4d0dbc5677",
+      "mawk-1.3.4-20260302/fcall.o": "5fa32647c4cfccd9bddc4594d7a6a784e5ff195d2aa61048abf5479ca30fcd64",
+      "mawk-1.3.4-20260302/version.o": "47dec7068c5db613985075cc366b27019e72e3bb5fb0916c790cc88b13e40fc1"
+    }
+  },
+  "commands": {
+    "chmod": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/chmod.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "cp": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/cp.o",
+        "coreutils-9.12/src/copy.o",
+        "coreutils-9.12/src/copy-file-data.o",
+        "coreutils-9.12/src/cp-hash.o",
+        "coreutils-9.12/src/force-link.o",
+        "coreutils-9.12/src/selinux.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "ls": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/ls.o",
+        "coreutils-9.12/src/ls-ls.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "mv": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/mv.o",
+        "coreutils-9.12/src/remove.o",
+        "coreutils-9.12/src/copy.o",
+        "coreutils-9.12/src/copy-file-data.o",
+        "coreutils-9.12/src/cp-hash.o",
+        "coreutils-9.12/src/force-link.o",
+        "coreutils-9.12/src/selinux.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "rm": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/rm.o",
+        "coreutils-9.12/src/remove.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "sha256sum": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/sha256sum-cksum.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "sort": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/sort.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "-lpthread"
+      ]
+    },
+    "stty": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/stty.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "tail": {
+      "reference": "coreutils-fit3",
+      "objects": [
+        "coreutils-9.12/src/tail.o",
+        "coreutils-9.12/src/iopoll.o",
+        "coreutils-9.12/src/libver.a",
+        "coreutils-9.12/lib/libcoreutils.a",
+        "coreutils-9.12/lib/libcoreutils.a"
+      ]
+    },
+    "cmp": {
+      "reference": "diffutils-fit2",
+      "objects": [
+        "diffutils-3.12/src/cmp.o",
+        "diffutils-3.12/src/system.o",
+        "diffutils-3.12/src/libver.a",
+        "diffutils-3.12/lib/libdiffutils.a"
+      ]
+    },
+    "find": {
+      "reference": "findutils-fit2",
+      "objects": [
+        "findutils-4.11.0/find/ftsfind.o",
+        "findutils-4.11.0/find/libfindtools.a",
+        "findutils-4.11.0/lib/libfind.a",
+        "findutils-4.11.0/gl/lib/libgnulib.a",
+        "-lm",
+        "-lm"
+      ]
+    },
+    "grep": {
+      "reference": "grep-fit1",
+      "objects": [
+        "grep-3.12/src/dfasearch.o",
+        "grep-3.12/src/grep.o",
+        "grep-3.12/src/kwsearch.o",
+        "grep-3.12/src/kwset.o",
+        "grep-3.12/src/searchutils.o",
+        "grep-3.12/lib/libgreputils.a",
+        "grep-3.12/lib/libgreputils.a"
+      ]
+    },
+    "sed": {
+      "reference": "sed-fit1",
+      "objects": [
+        "sed-4.10/sed/sed-compile.o",
+        "sed-4.10/sed/sed-debug.o",
+        "sed-4.10/sed/sed-execute.o",
+        "sed-4.10/sed/sed-mbcs.o",
+        "sed-4.10/sed/sed-regexp.o",
+        "sed-4.10/sed/sed-sed.o",
+        "sed-4.10/sed/sed-utils.o",
+        "sed-4.10/sed/libver.a",
+        "sed-4.10/lib/libsed.a"
+      ]
+    },
+    "awk": {
+      "reference": "mawk-fit3",
+      "objects": [
+        "mawk-1.3.4-20260302/parse.o",
+        "mawk-1.3.4-20260302/scan.o",
+        "mawk-1.3.4-20260302/memory.o",
+        "mawk-1.3.4-20260302/main.o",
+        "mawk-1.3.4-20260302/hash.o",
+        "mawk-1.3.4-20260302/execute.o",
+        "mawk-1.3.4-20260302/code.o",
+        "mawk-1.3.4-20260302/da.o",
+        "mawk-1.3.4-20260302/error.o",
+        "mawk-1.3.4-20260302/init.o",
+        "mawk-1.3.4-20260302/bi_vars.o",
+        "mawk-1.3.4-20260302/cast.o",
+        "mawk-1.3.4-20260302/print.o",
+        "mawk-1.3.4-20260302/bi_funct.o",
+        "mawk-1.3.4-20260302/kw.o",
+        "mawk-1.3.4-20260302/jmp.o",
+        "mawk-1.3.4-20260302/array.o",
+        "mawk-1.3.4-20260302/field.o",
+        "mawk-1.3.4-20260302/split.o",
+        "mawk-1.3.4-20260302/re_cmpl.o",
+        "mawk-1.3.4-20260302/regexp.o",
+        "mawk-1.3.4-20260302/zmalloc.o",
+        "mawk-1.3.4-20260302/fin.o",
+        "mawk-1.3.4-20260302/files.o",
+        "mawk-1.3.4-20260302/scancode.o",
+        "mawk-1.3.4-20260302/matherr.o",
+        "mawk-1.3.4-20260302/fcall.o",
+        "mawk-1.3.4-20260302/version.o",
+        "-lm"
+      ]
+    }
+  },
+  "tr": {
+    "sha256": "0a05cca0b9bbdcafe4d1f70957b0046407381fee4792a2148ab7e9da545a07e1",
+    "bytes": 135832
+  }
+}

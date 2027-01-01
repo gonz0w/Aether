@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: BSD-2-Clause
-"""Boot a development ISO on a new or previously exported private disk."""
+"""Boot a development ISO with private storage or an explicit diskless rescue check."""
 import argparse
 from contextlib import ExitStack
 import fcntl
@@ -19,7 +19,11 @@ import tarfile
 import time
 
 import paired_counts
-from persistent_zsh_serial import capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP, PIPELINE_INPUTS
+import persistent_zsh_serial as serial
+from persistent_zsh_serial import (capture, HALT, INTERRUPT_CHECK, TERMINAL_INPUTS, TTY_HANGUP,
+                                   PIPELINE_INPUTS, RESCUE_PROMPT, RESCUE_LIFECYCLE, RESCUE_PAUSE,
+                                   RESCUE_TR, TR_EXEC, TR_ECHO, SET_CASES, RESCUE_SET,
+                                   TOYBOX_STEPS, RESCUE_COMPLETE)
 
 boot = importlib.import_module('run-persistent-zsh')
 require = boot.require
@@ -28,6 +32,534 @@ sys.path.insert(0, str(ROOT / 'pkg-mgr'))
 import development_bundle
 import recovery_workload
 PROMPT = b'AETHER-ZSH> '
+STORAGE_CHECK = 'rescue-storage'
+RESCUE_CHECKS = ('rescue', 'rescue-lifecycle', STORAGE_CHECK)
+DISKLESS_CHECK = 'rescue-diskless'
+TOOLS_CHECK = 'rescue-tools'
+APPLETS_CHECK = 'rescue-applets'
+TR_CHECK = 'rescue-tr'
+SET_CHECK = 'rescue-set'
+SET_ISO = '18696b54535aa64ff05e3891fb997348e969574c7aadb72e8b0533764ae68ddd'
+COMPLETE_CHECK = 'rescue-complete'
+COMPLETE_ISO = '67e335589d64e94ab251503d2d2b98ddb7377294d8f7fd634b7df03355ce633f'
+DISK_FREE_CHECKS = (DISKLESS_CHECK, TOOLS_CHECK, APPLETS_CHECK, TR_CHECK, SET_CHECK, COMPLETE_CHECK)
+RESCUE_STEPS = (
+    (b'echo "$0|$ZSH_VERSION|$-|$HOME|$ENV|$TERM|$ZDOTDIR"\r', b'sh|5.9.2|is||||'),
+    (b'echo "clean${HOME+x}${ENV+x}${TERM+x}${ZDOTDIR+x}$CDPATH"\r', b'clean'),
+    (b'status=ok; path=local; echo "$status|$path|$PATH"\r', b'ok|local|/nonexistent'),
+    (b'x="a b"; set -- $x; echo "$#|$1|$2|"no-match-*\r', b'2|a|b|no-match-*'),
+)
+RESCUE_INPUTS = tuple(command for command, _ in RESCUE_STEPS) + (b'exit 0\r',)
+# These reads stop at EOF (1). Brackets expose truncation and trailing bytes.
+FILE_ISO = '7969976f29ccab3412b6d24144a761319a8ad605758d76f1e2f7abcc7b3556c6'
+FILE_SEED = 'rescue-files'
+FILE_RESTORE = 'rescue-restore'
+FILE_VERIFY = 'rescue-verify'
+FILE_ID = (RESCUE_STEPS[0][0], RESCUE_STEPS[0][1] + b'\n')
+FILE_EXIT = (b'exit 0\r', b'')
+READ_ACTIVE = b'''IFS= read -r -d '' a < /home/active; echo "ACTIVE $? [$a]"\r'''
+READ_BACKUP = (b'''IFS= read -r -d '' b < /home/backup; echo "BACKUP $? [$b]"\r''',
+               b'BACKUP 1 [mode=safe]\n')
+GOOD = (READ_ACTIVE, b'ACTIVE 1 [mode=safe]\n')
+DAMAGED = (READ_ACTIVE, b'ACTIVE 1 [bad]\n')
+FILE_STEPS = {
+    FILE_SEED: (
+        FILE_ID,
+        (b'test -e /home/active; echo "ACTIVE EXISTS $?"\r', b'ACTIVE EXISTS 1\n'),
+        (b'test -e /home/backup; echo "BACKUP EXISTS $?"\r', b'BACKUP EXISTS 1\n'),
+        (b'printf mode=safe > /home/active; echo "CREATE $?"\r', b'CREATE 0\n'),
+        GOOD,
+        (b'printf %s "$a" > /home/backup; echo "SAVE $?"\r', b'SAVE 0\n'),
+        READ_BACKUP,
+        (b'[ "$b" = mode=safe ] && printf bad > /home/active; echo $?\r', b'0\n'),
+        DAMAGED, FILE_EXIT),
+    FILE_RESTORE: (
+        FILE_ID, DAMAGED, READ_BACKUP,
+        (b'[ "$b" = mode=safe ] && printf %s "$b" > /home/active; echo $?\r', b'0\n'),
+        GOOD, FILE_EXIT),
+    FILE_VERIFY: (FILE_ID, GOOD, READ_BACKUP, FILE_EXIT),
+}
+FILE_INPUTS = {mode: tuple(line for line, _ in steps) for mode, steps in FILE_STEPS.items()}
+
+
+DISKLESS_STEPS = (
+    RESCUE_STEPS[0],
+    (b"printf 'PRINTF:%s:%d\\n' ok 7\r", b'PRINTF:ok:7'),
+    (b'test 4 -eq 4; echo "TEST $?"\r', b'TEST 0'),
+    (b'[ yes = yes ]; echo "BRACKET $?"\r', b'BRACKET 0'),
+    (b'true; echo "TRUE $?"\r', b'TRUE 0'),
+    (b'false; echo "FALSE $?"\r', b'FALSE 1'),
+    (b'echo ECHO ok\r', b'ECHO ok'),
+    (b'pwd; echo "PWD $?"\r', b'/\nPWD 0'),
+    (b'test -e /home; echo "HOME $?"\r', b'HOME 1'),
+    (b'test -e /pkg; echo "PKG $?"\r', b'PKG 1'),
+)
+DISKLESS_INPUTS = tuple(command for command, _ in DISKLESS_STEPS) + (b'exit 0\r',)
+TOOLS_STEPS = (
+    (RESCUE_STEPS[0][0], RESCUE_STEPS[0][1], None),
+    *TOYBOX_STEPS[:4],
+    (b'/bin/toybox; echo "DENIED $?"\r', b'zsh: permission denied: /bin/toybox\nDENIED 126', 126),
+)
+TOOLS_INPUTS = tuple(command for command, _, _ in TOOLS_STEPS) + (b'exit 0\r',)
+APPLETS_STEPS = (
+    TOOLS_STEPS[0],
+    *TOYBOX_STEPS[4:],
+)
+APPLETS_INPUTS = tuple(command for command, _, _ in APPLETS_STEPS) + (b'exit 0\r',)
+TR_STEPS = (TOOLS_STEPS[0], (RESCUE_TR[1], b'TR 0', 0))
+SET_STEPS = (TOOLS_STEPS[0],) + tuple(
+    (line, command.split()[0] + b' %d' % status, status)
+    for line, (command, _, status, _) in zip(
+        (item for item in RESCUE_SET if item.startswith(b'/bin/')), SET_CASES))
+COMPLETE_STEPS = SET_STEPS + TOYBOX_STEPS
+DISK_FREE_INPUTS = {COMPLETE_CHECK: RESCUE_COMPLETE, SET_CHECK: RESCUE_SET, TR_CHECK: RESCUE_TR, DISKLESS_CHECK: DISKLESS_INPUTS, TOOLS_CHECK: TOOLS_INPUTS, APPLETS_CHECK: APPLETS_INPUTS}
+STORAGE_ISO = 'f6ade88162c5bbffae7f132ac08e35983a44929b5ba7565e538ff55d0f99fd69'
+STORAGE_GOOD = b'zulu\nAether new\n'
+
+
+def file_hash(data):
+    return hashlib.sha256(data).hexdigest().encode() + b'  -\n'
+
+
+# The argument vectors stay fixed. Only sh opens the named files.
+STORAGE_CASES = (
+    (b'echo TOOLS ok >/home/active', 68, b''),
+    (b'sha256sum </home/active', 58, file_hash(b'TOOLS ok\n')),
+    (b'sed s/old/new/g </home/seed >/home/active', 91, b''),
+    (b'grep -F Aether </home/active', 112, b'Aether new\n'),
+    (b"awk '{print $1}' </home/active", 108, b'zulu\nAether\n'),
+    (b'sort --parallel=1 -S 64K </home/active', 82, b'Aether new\nzulu\n'),
+    (b"tr -d '[:space:]' </home/active >/home/tiny", 55, b''),
+    (b'sha256sum </home/tiny', 58, file_hash(b'zuluAethernew')),
+    (b'tail -n 2 </home/active >/home/backup', 63, b''),
+    (b'sha256sum </home/backup', 58, file_hash(STORAGE_GOOD)),
+    (b"printf 'TOOL:%s:%d\\n' ok 7 >/home/active", 68, b''),
+    (b'sha256sum </home/active', 58, file_hash(b'TOOL:ok:7\n')),
+    (b'tail -n 2 </home/backup >/home/active', 63, b''),
+    (b'sha256sum </home/active', 58, file_hash(STORAGE_GOOD)),
+)
+STORAGE_STEPS = (TOOLS_STEPS[0],
+                 (b"printf 'zulu\\nAether old\\n' >/home/seed; echo $?\r", b'0', None)) + tuple(
+    (b'/bin/' + command + b'; echo "RC $?"\r', output + b'RC 0', 0)
+    for command, _, output in STORAGE_CASES)
+STORAGE_INPUTS = tuple(line for line, _, _ in STORAGE_STEPS) + (b'exit 0\r',)
+PATH_ISO = 'e5781110644954560f2b603a13e1d34ed468253a1ecac22bf7e8c5c6237c659d'
+PATH_ROLE = 'development-rescue-paths'
+PATH_SEED = 'rescue-paths'
+PATH_RESTORE = 'rescue-paths-restore'
+PATH_VERIFY = 'rescue-paths-verify'
+
+
+def path_tool(command, output=b''):
+    return (b'/bin/' + command + b'; echo "RC $?"\r', output + b'RC 0', 0)
+
+
+def path_exists(name, present):
+    return (b'test -e /home/' + name + b'; echo "EXISTS $?"\r',
+            b'EXISTS 0' if present else b'EXISTS 1', None)
+
+
+PATH_LIST = path_tool(b'ls /home/active', b'/home/active\n')
+PATH_READ = path_tool(b'cat /home/active', b'mode=safe\n')
+PATH_BACKUP = path_tool(b'sha256sum </home/backup', file_hash(b'mode=safe\n'))
+PATH_MOVED = path_tool(b'sha256sum </home/moved', file_hash(b'damaged\n'))
+PATH_STEPS = {
+    PATH_SEED: (TOOLS_STEPS[0], path_exists(b'active', False), path_exists(b'backup', False),
+                path_exists(b'moved', False),
+                (b'echo mode=safe >/home/backup; echo $?\r', b'0', None),
+                (b'echo damaged >/home/active; echo $?\r', b'0', None),
+                PATH_BACKUP, PATH_LIST, path_tool(b'cat /home/active', b'damaged\n'),
+                path_tool(b'mv /home/active /home/moved'), path_exists(b'active', False), PATH_MOVED),
+    PATH_RESTORE: (TOOLS_STEPS[0], path_exists(b'active', False), PATH_MOVED, PATH_BACKUP,
+                   path_tool(b'cp /home/backup /home/active'), PATH_READ, PATH_LIST,
+                   path_tool(b'rm /home/moved'), path_exists(b'moved', False)),
+    PATH_VERIFY: (TOOLS_STEPS[0], PATH_LIST, PATH_READ, PATH_BACKUP, path_exists(b'moved', False)),
+}
+PATH_INPUTS = {mode: tuple(line for line, _, _ in steps) + (b'exit 0\r',)
+               for mode, steps in PATH_STEPS.items()}
+PATH_PAGES = {b'cat': 68, b'cp': 70, b'ls': 86, b'mv': 71, b'rm': 60, b'sha256sum': 58}
+
+NAME_ISO = 'aac2225e74b091c85d60701573a2fb3ac4fd62c7249f9b1dd3a275e28df6885b'
+NAME_ROLE = 'development-rescue-names'
+NAME_SEED = 'rescue-names'
+NAME_RESTORE = 'rescue-names-restore'
+NAME_VERIFY = 'rescue-names-verify'
+NAME_MODES = (NAME_SEED, NAME_RESTORE, NAME_VERIFY)
+
+
+INSPECT_ISO = '578ff1c6a7d712b2b6a8a88861486670861f2c99b30ee1bfc75e8759c9037d83'
+INSPECT_ROLE = 'development-rescue-inspect'
+INSPECT_SEED = 'rescue-inspect'
+INSPECT_VERIFY = 'rescue-inspect-verify'
+INSPECT_MODES = (INSPECT_SEED, INSPECT_VERIFY)
+TRANSFORM_ISO = '6c92289ed00666e94c84ebacdd305ab8cbf8754d132ab34553c231541ca5c9e4'
+TRANSFORM_ROLE = 'development-rescue-transform'
+TRANSFORM_SEED = 'rescue-transform'
+TRANSFORM_RESTORE = 'rescue-transform-restore'
+TRANSFORM_VERIFY = 'rescue-transform-verify'
+TRANSFORM_MODES = (TRANSFORM_SEED, TRANSFORM_RESTORE, TRANSFORM_VERIFY)
+DIRS_ISO = 'cd1f5961d0f712b64615290b83441afd368bd006de1262e15d586865254e7246'
+DIRS_ROLE = 'development-rescue-dirs'
+DIRS_SEED = 'rescue-dirs'
+DIRS_REMOVE = 'rescue-dirs-remove'
+DIRS_VERIFY = 'rescue-dirs-verify'
+DIRS_MODES = (DIRS_SEED, DIRS_REMOVE, DIRS_VERIFY)
+BACKUP_ISO = 'd53b6e7e7ecb638a00a219a79cb8497e1dc9a1523ba18be118f9ed4e54b215d7'
+BACKUP_ROLE = 'development-rescue-backup'
+BACKUP_SEED = 'rescue-backup'
+BACKUP_RESTORE = 'rescue-backup-restore'
+BACKUP_VERIFY = 'rescue-backup-verify'
+BACKUP_MODES = (BACKUP_SEED, BACKUP_RESTORE, BACKUP_VERIFY)
+SELECT_ISO = '403887b98fe0acbfaf56af5eb638badabc8364bfb9b78a1d78b41c36b692e9c1'
+SELECT_ROLE = 'development-rescue-select'
+SELECT_SEED = 'rescue-select'
+SELECT_RESTORE = 'rescue-select-restore'
+SELECT_VERIFY = 'rescue-select-verify'
+SELECT_MODES = (SELECT_SEED, SELECT_RESTORE, SELECT_VERIFY)
+MOVE_ISO = '1c457a794b2f3625a12011a57ab653750b7437e36ecb4595f9b98f158eb596c5'
+MOVE_ROLE = 'development-rescue-move'
+MOVE_SEED = 'rescue-move'
+MOVE_RESTORE = 'rescue-move-restore'
+MOVE_VERIFY = 'rescue-move-verify'
+MOVE_MODES = (MOVE_SEED, MOVE_RESTORE, MOVE_VERIFY)
+DAMAGE_CHECK = 'rescue-damage'
+INTERRUPT_SEED = 'rescue-interrupt'
+INTERRUPT_ROLLBACK = 'rescue-interrupt-rollback'
+INTERRUPT_VERIFY = 'rescue-interrupt-verify'
+INTERRUPT_MODES = (INTERRUPT_SEED, INTERRUPT_ROLLBACK, INTERRUPT_VERIFY)
+POWER_SEED = 'rescue-power-seed'
+POWER_CUT = 'rescue-power-cut'
+POWER_RECOVER = 'rescue-power-recover'
+POWER_VERIFY = 'rescue-power-verify'
+POWER_RECOVERY_MODES = (POWER_RECOVER, POWER_VERIFY)
+# Recovery image built from the separate ACTIVE-only engine and sealed payloads.
+POWER_RECOVERY_ISO = '85424c70c56e75ce5a84a5a040a2844a8ad4dd825a7940f052bf5eb9018bb373'
+POWER_CUT_RECEIPT = 'dd9a26fdb40547031d3cdebac11aadd83cdca6be541f4fef8788e2fd4c253fa0'
+POWER_REMOUNT = '07959f143db8c8319cf1bdbf508822cd442cbf7e56a044a81ddb3e5ed35537b5'
+POWER_CUT_DISK = 'f00d33876cc1f7f2e1ad8c6f689ad6b605a8639e78e92a8d41d53592e12b7592'
+POWER_NAMES = ('safe', 'copy', 'live')
+SELECTED_MODES = (*POWER_RECOVERY_MODES, POWER_SEED, *INTERRUPT_MODES, *MOVE_MODES, *SELECT_MODES, *BACKUP_MODES, *NAME_MODES, *INSPECT_MODES, *TRANSFORM_MODES, *DIRS_MODES)
+INSPECT_PAGES = {**PATH_PAGES, b'grep': 112, b'sed': 92, b'tail': 63, b'sha256sum': 59, b'cmp': 64}
+
+
+TRANSFORM_PAGES = {**INSPECT_PAGES, b'head': 68, b'wc': 68, b'sort': 82, b'awk': 108, b'tr': 55}
+
+
+DIRS_PAGES = {b'mkdir': 68, b'rmdir': 68, b'ls': 86, b'find': 129, b'chmod': 59}
+
+
+BACKUP_PAGES = {**INSPECT_PAGES, **DIRS_PAGES, b'cmp': 65}
+
+
+def selected_profile(mode):
+    if mode in POWER_RECOVERY_MODES:
+        return POWER_RECOVERY_MODES, MOVE_ROLE, POWER_RECOVERY_ISO if mode == POWER_RECOVER else MOVE_ISO
+    if mode in (POWER_SEED, POWER_CUT):
+        return (POWER_SEED, POWER_CUT), MOVE_ROLE, MOVE_ISO
+    if mode in INTERRUPT_MODES:
+        return INTERRUPT_MODES, MOVE_ROLE, MOVE_ISO
+    if mode in MOVE_MODES:
+        return MOVE_MODES, MOVE_ROLE, MOVE_ISO
+    if mode in SELECT_MODES:
+        return SELECT_MODES, SELECT_ROLE, SELECT_ISO
+    if mode in BACKUP_MODES:
+        return BACKUP_MODES, BACKUP_ROLE, BACKUP_ISO
+    if mode in DIRS_MODES:
+        return DIRS_MODES, DIRS_ROLE, DIRS_ISO
+    if mode in TRANSFORM_MODES:
+        return TRANSFORM_MODES, TRANSFORM_ROLE, TRANSFORM_ISO
+    if mode in INSPECT_MODES:
+        return INSPECT_MODES, INSPECT_ROLE, INSPECT_ISO
+    return NAME_MODES, NAME_ROLE, NAME_ISO
+
+
+def name_steps(mode, names):
+    """Validate before constructing any serial input, including receipt replay."""
+    count = 1 if mode in DIRS_MODES else 3
+    require(isinstance(names, (list, tuple)) and len(names) == count
+            and all(isinstance(n, str) and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,15}', n)
+                    and '..' not in n for n in names) and len(set(names)) == count,
+            'expected one flat directory name' if count == 1 else 'expected three distinct flat rescue filenames')
+    paths = [b'/home/' + n.encode('ascii') for n in names]
+
+    def tool(command, output=b'', status=0):
+        return (b'/bin/' + command + b'; echo $?\r', output + b'%d' % status, status)
+
+    def denied(command):
+        return (b'/bin/' + command + b'; echo $?\r',
+                b'zsh: permission denied: /bin/' + command.split()[0] + b'\n126', 126)
+
+    def absent(path):
+        return path_exists(path[6:], False)
+
+    def checksum(path, content):
+        digest = hashlib.sha256(content).hexdigest().encode()
+        return tool(b'sha256sum ' + path, digest + b'  ' + path + b'\n')
+
+
+    if mode in POWER_RECOVERY_MODES:
+        require(tuple(names) == POWER_NAMES, 'wrong rescue power operands')
+        initial = (TOOLS_STEPS[0],
+                   tool(b'ls -1 /home/safe', b'copy\n'),
+                   checksum(b'/home/live', b'stable\n'),
+                   checksum(b'/home/safe/copy', b'stable\n'),
+                   tool(b'cmp /home/live /home/safe/copy'))
+        if mode == POWER_RECOVER:
+            return (*initial, (b'echo damaged >/home/live; echo $?\r', b'0', None),
+                    checksum(b'/home/live', b'damaged\n'),
+                    checksum(b'/home/safe/copy', b'stable\n'),
+                    tool(b'rm /home/live'), absent(b'/home/live'),
+                    tool(b'cp /home/safe/copy /home/live'),
+                    checksum(b'/home/live', b'stable\n'),
+                    tool(b'cmp /home/live /home/safe/copy'),
+                    tool(b'ls -1 /home/safe', b'copy\n'))
+        return (*initial, tool(b'cat /home/live', b'stable\n'),
+                tool(b'cat /home/safe/copy', b'stable\n'))
+
+    if mode == POWER_SEED:
+        require(tuple(names) == POWER_NAMES, 'wrong rescue power operands')
+        directory, child, target = paths
+        backup = directory + b'/' + child[6:]
+        return (TOOLS_STEPS[0], absent(directory), absent(target),
+                (b'echo stable >/home/live; echo $?\r', b'0', None),
+                tool(b'mkdir ' + directory), tool(b'cp ' + target + b' ' + backup),
+                tool(b'ls -1 ' + directory, b'copy\n'), checksum(target, b'stable\n'),
+                checksum(backup, b'stable\n'), tool(b'cmp ' + target + b' ' + backup))
+
+    if mode in MOVE_MODES or mode in INTERRUPT_MODES:
+        left, right, source = paths
+        live, staged = (folder + b'/' + source[6:] for folder in (left, right))
+        saved, retained = left + b'/old', right + b'/new'
+        require(source[6:] not in (b'old', b'new'), 'reserved move name')
+        require(max(map(len, (live, staged, saved, retained))) <= 22, 'move relative path exceeds 16 bytes')
+        original, update = b'mode=safe\n', b'mode=new\n'
+
+        def listing(folder, *files):
+            output = b''.join(path.split(b'/')[-1] + b'\n' for path in sorted(files))
+            return tool(b'ls -1 ' + folder, output)
+
+        def move(src, dst):
+            return tool(b'mv ' + src + b' ' + dst)
+
+        interrupted = (listing(left, saved), listing(right, staged),
+                       checksum(saved, original), checksum(staged, update))
+        recovered = (listing(left, live), listing(right, retained),
+                     checksum(live, original), checksum(retained, update),
+                     tool(b'cmp ' + source + b' ' + retained))
+        installed = (listing(left, saved, live), listing(right), checksum(saved, original),
+                     checksum(live, update), tool(b'cmp ' + source + b' ' + live))
+        if mode in (MOVE_SEED, INTERRUPT_SEED):
+            seed = (TOOLS_STEPS[0], absent(left), absent(right), absent(source),
+                    tool(b'mkdir ' + left), tool(b'mkdir ' + right),
+                    (b'echo mode=safe >' + source + b'; echo $?\r', b'0', None),
+                    tool(b'cp ' + source + b' ' + live),
+                    (b'echo mode=new >' + source + b'; echo $?\r', b'0', None),
+                    tool(b'cp ' + source + b' ' + staged))
+            if mode == INTERRUPT_SEED:
+                return (*seed, move(live, saved), move(staged, live),
+                        (RESCUE_PAUSE[0], b'WAIT\n\x03', None),
+                        (RESCUE_PAUSE[2], b'130', None), *installed)
+            return (*seed, tool(b'mv ' + staged + b' ' + live,
+                         b"mv: cannot overwrite '" + live + b"': File exists\n", 1),
+                    checksum(live, original), checksum(staged, update),
+                    move(live, saved), *interrupted,
+                    denied(b'mv ' + saved + b' ' + saved),
+                    denied(b'mv ' + source + b' ' + live),
+                    denied(b'mv ' + staged + b' ' + source),
+                    denied(b'mv ' + staged + b' /home/a/../x'),
+                    denied(b'mv ' + saved + b' /pkg/x'))
+        if mode == INTERRUPT_ROLLBACK:
+            return (TOOLS_STEPS[0], *installed,
+                    tool(b'mv ' + saved + b' ' + live,
+                         b"mv: cannot overwrite '" + live + b"': File exists\n", 1),
+                    tool(b'mv ' + staged + b' ' + retained,
+                         b"mv: cannot stat '" + staged + b"': No such file or directory\n", 1),
+                    *installed, move(live, retained), move(saved, live), *recovered)
+        if mode == MOVE_RESTORE:
+            return (TOOLS_STEPS[0], *interrupted, move(staged, live),
+                    tool(b'mv ' + staged + b' ' + retained,
+                         b"mv: cannot stat '" + staged + b"': No such file or directory\n", 1),
+                    *installed,
+                    move(live, retained), move(saved, live), *recovered)
+        return (TOOLS_STEPS[0], *recovered, tool(b'rm ' + retained), listing(right),
+                tool(b'rmdir ' + right), absent(right), checksum(live, original),
+                tool(b'rm ' + source), tool(b'cp ' + live + b' ' + source),
+                tool(b'cmp ' + source + b' ' + live), tool(b'rm ' + live),
+                listing(left), tool(b'rmdir ' + left), absent(left), checksum(source, original))
+
+    if mode in SELECT_MODES:
+        target, sibling, directory = paths
+        first, second = (directory + b'/' + path[6:] for path in (target, sibling))
+        require(max(len(first), len(second)) <= 22, 'backup relative path exceeds 16 bytes')
+        original, other = b'mode=safe\n', b'keep=other\n'
+
+        def listing(*files):
+            output = b''.join(name[6:] + b'\n' for name in sorted(files))
+            return tool(b'ls -1 ' + directory, output)
+
+        both = listing(target, sibling)
+        remaining = listing(sibling)
+        intact = checksum(target, original)
+        saved = checksum(first, original)
+        equal = tool(b'cmp ' + target + b' ' + first)
+        unchanged = (checksum(sibling, other), checksum(second, other),
+                     tool(b'cmp ' + sibling + b' ' + second))
+        if mode == SELECT_SEED:
+            return (TOOLS_STEPS[0], absent(target), absent(sibling), absent(directory),
+                    (b'echo mode=safe >' + target + b'; echo $?\r', b'0', None),
+                    (b'echo keep=other >' + sibling + b'; echo $?\r', b'0', None),
+                    tool(b'mkdir ' + directory), listing(),
+                    tool(b'cp ' + sibling + b' ' + second),
+                    tool(b'cp ' + target + b' ' + first), both, saved, equal, *unchanged,
+                    tool(b'rmdir ' + directory, b'rmdir: ' + directory + b': Directory not empty\n', 1),
+                    (b'echo damaged >' + target + b'; echo $?\r', b'0', None),
+                    checksum(target, b'damaged\n'), saved,
+                    denied(b'ls -1 /home/..'), denied(b'ls -1 ' + first),
+                    denied(b'ls -R ' + directory), denied(b'ls -1 /pkg'),
+                    denied(b'rm /home/a/b/c'))
+        if mode == SELECT_RESTORE:
+            return (TOOLS_STEPS[0], both, checksum(target, b'damaged\n'), saved, *unchanged,
+                    tool(b'rm ' + target), absent(target), tool(b'cp ' + first + b' ' + target),
+                    intact, equal, tool(b'rm ' + first), remaining, *unchanged)
+        return (TOOLS_STEPS[0], remaining, intact, tool(b'cat ' + target, original),
+                *unchanged, tool(b'rm ' + second), listing(), tool(b'rmdir ' + directory),
+                absent(directory), intact, checksum(sibling, other))
+
+    if mode in BACKUP_MODES:
+        active, directory, leaf = paths
+        backup = directory + b'/' + leaf[6:]
+        require(len(backup) <= 22, 'backup relative path exceeds 16 bytes')
+        original = b'mode=safe\n'
+        intact = checksum(active, original)
+        saved = checksum(backup, original)
+        equal = tool(b'cmp ' + active + b' ' + backup)
+        read = tool(b'cat ' + backup, original)
+        if mode == BACKUP_SEED:
+            return (TOOLS_STEPS[0], absent(active), absent(directory),
+                    (b'echo mode=safe >' + active + b'; echo $?\r', b'0', None),
+                    tool(b'mkdir ' + directory), tool(b'cp ' + active + b' ' + backup),
+                    read, equal, tool(b'rmdir ' + directory,
+                                      b'rmdir: ' + directory + b': Directory not empty\n', 1),
+                    saved, (b'echo damaged >' + active + b'; echo $?\r', b'0', None),
+                    checksum(active, b'damaged\n'), saved,
+                    denied(b'cat /home/../x'), denied(b'rm /home/a/b/c'),
+                    denied(b'cp /home/d/a /home/d/b'), denied(b'cmp /pkg/x ' + backup),
+                    denied(b'sha256sum /home/a/.bad'))
+        if mode == BACKUP_RESTORE:
+            return (TOOLS_STEPS[0], checksum(active, b'damaged\n'), saved, read,
+                    tool(b'rm ' + active), absent(active), tool(b'cp ' + backup + b' ' + active),
+                    intact, equal, tool(b'rm ' + backup), tool(b'rmdir ' + directory),
+                    absent(directory), intact)
+        return (TOOLS_STEPS[0], absent(directory), intact, tool(b'cat ' + active, original))
+
+    if mode in DIRS_MODES:
+        directory = paths[0]
+        create = tool(b'mkdir ' + directory)
+        remove = tool(b'rmdir ' + directory)
+        listed = tool(b'ls -d ' + directory, directory + b'\n')
+
+        def permissions(actual):
+            # Require both a positive match and silence for the other mode.
+            return tuple(tool(b'find ' + directory + b' -maxdepth 0 -type d -perm ' + bits,
+                              directory + b'\n' if bits == actual else b'')
+                         for bits in (b'0700', b'0755'))
+
+        private = permissions(b'0700')
+        shared = permissions(b'0755')
+        if mode == DIRS_SEED:
+            return (TOOLS_STEPS[0], absent(directory), create, listed, *private,
+                    tool(b'chmod 755 ' + directory), *shared,
+                    denied(b'mkdir /home/a/b'), denied(b'rmdir /home/..'),
+                    denied(b'ls -d /pkg'), denied(b'find ' + directory + b' -print'),
+                    denied(b'chmod 777 ' + directory))
+        if mode == DIRS_REMOVE:
+            return (TOOLS_STEPS[0], listed, *shared, tool(b'chmod 700 ' + directory),
+                    *private, remove, absent(directory))
+        return (TOOLS_STEPS[0], absent(directory), create, *private, remove, absent(directory))
+
+    active, backup, moved = paths
+    if mode in TRANSFORM_MODES:
+        output = moved
+        original = b'z 3\na 1\nb 2\n'
+
+        def transform(command, expected):
+            return (tool(command + active + b' >' + output),
+                    tool(b'cat ' + output, expected))
+
+        saved = checksum(backup, original)
+        intact = checksum(active, original)
+        compact = checksum(output, b'z3a1b2')
+        equal = tool(b'cmp ' + active + b' ' + backup)
+        if mode == TRANSFORM_SEED:
+            return (TOOLS_STEPS[0], absent(active), absent(backup), absent(output),
+                    (b"printf 'z 3\\na 1\\nb 2\\n' >" + active + b'; echo $?\r', b'0', None),
+                    tool(b'cp ' + active + b' ' + backup),
+                    *transform(b'head -n 2 ', b'z 3\na 1\n'),
+                    *transform(b'wc -l ', b'3 ' + active + b'\n'),
+                    *transform(b'sort --parallel=1 -S 64K ', b'a 1\nb 2\nz 3\n'),
+                    *transform(b"awk '{print $1}' ", b'z\na\nb\n'),
+                    tool(b"tr -d '[:space:]' <" + active + b' >' + output),
+                    compact, intact, equal,
+                    (b'echo damaged >' + active + b'; echo $?\r', b'0', None),
+                    denied(b'head -n 2 /home/../pkg'), denied(b'wc -l /home/a/b'),
+                    denied(b'sort --parallel=1 -S 64K /pkg/x'),
+                    denied(b'awk -f ' + active), denied(b"tr -d '[:space:]' " + active))
+        if mode == TRANSFORM_RESTORE:
+            return (TOOLS_STEPS[0], checksum(active, b'damaged\n'), saved, compact,
+                    tool(b'rm ' + active), absent(active),
+                    tool(b'cp ' + backup + b' ' + active), intact, equal)
+        return (TOOLS_STEPS[0], intact, saved, equal, compact,
+                tool(b'head -n 2 ' + active, b'z 3\na 1\n'),
+                tool(b'wc -l ' + active, b'3 ' + active + b'\n'))
+
+    if mode in INSPECT_MODES:
+        data = b'a\nAether old\nz\n'
+        digest = hashlib.sha256(data).hexdigest().encode()
+        checks = (
+            tool(b'grep -F Aether ' + active, b'Aether old\n'),
+            tool(b'grep -F Aether ' + moved, status=1),
+            tool(b'sed s/old/new/g ' + active, b'a\nAether new\nz\n'),
+            tool(b'tail -n 2 ' + active, b'Aether old\nz\n'),
+            tool(b'sha256sum ' + active, digest + b'  ' + active + b'\n'),
+            tool(b'cmp ' + active + b' ' + backup),
+            tool(b'cmp ' + active + b' ' + moved,
+                 active + b' ' + moved + b' differ: char 1, line 1\n', 1),
+        )
+        if mode == INSPECT_VERIFY:
+            return (TOOLS_STEPS[0], *checks)
+        return (TOOLS_STEPS[0], absent(active), absent(backup), absent(moved),
+                (b"printf 'a\\nAether old\\nz\\n' >" + active + b'; echo $?\r', b'0', None),
+                tool(b'cp ' + active + b' ' + backup),
+                (b'echo other >' + moved + b'; echo $?\r', b'0', None),
+                *checks, denied(b'grep -F Aether /home/../pkg'),
+                denied(b'sed -i ' + active), denied(b'tail -n 2 /home/a/b'),
+                denied(b'sha256sum /pkg/x'), denied(b'cmp ' + active + b' ' + active))
+
+    good = tool(b'cat ' + active, b'mode=safe\n')
+    saved = tool(b'cat ' + backup, b'mode=safe\n')
+    bad = tool(b'cat ' + moved, b'damaged\n')
+    listed = tool(b'ls ' + active, active + b'\n')
+    if mode == NAME_SEED:
+        return (TOOLS_STEPS[0], absent(active), absent(backup), absent(moved),
+                (b'echo mode=safe >' + backup + b'; echo $?\r', b'0', None),
+                (b'echo damaged >' + active + b'; echo $?\r', b'0', None),
+                saved, listed, tool(b'cat ' + active, b'damaged\n'),
+                tool(b'mv ' + active + b' ' + moved), absent(active), bad,
+                denied(b'cat /home/../pkg'), denied(b'ls /home/a/b'),
+                denied(b'cp ' + backup + b' /pkg/x'), denied(b'mv /home/x /home/x'),
+                denied(b'rm -f ' + backup))
+    if mode == NAME_RESTORE:
+        return (TOOLS_STEPS[0], absent(active), bad, saved, tool(b'ls ' + moved, moved + b'\n'),
+                tool(b'cp ' + backup + b' ' + active), good, listed,
+                tool(b'rm ' + moved), absent(moved), saved)
+    require(mode == NAME_VERIFY, 'unknown named rescue stage')
+    return (TOOLS_STEPS[0], listed, good, saved, absent(moved))
+
+
+def step_inputs(steps):
+    return tuple(data for line, _, _ in steps
+                 for data in (RESCUE_PAUSE[:2] if line == RESCUE_PAUSE[0] else (line,))) + (b'exit 0\r',)
+
 RESTART_INPUT = b'print FS-SESSION; exit 0\r'
 OWNER = re.compile(rb'AETHER DEVELOPMENT OWNER v=1 requests=(\d+) descendants=(\d+) '
                    rb'root_status=0 pipe_cleanup=0 mode_cleanup=0\n')
@@ -1250,26 +1782,16 @@ def check_make(text, mode, make_choice=None):
     require(text.count(b'\nGNU Make ') == 1 and re.search(pattern, text), 'wrong Make version or exit')
 
 
-def check_restart(raw, transport):
-    """Require the complete fixed session and three-generation lifecycle."""
-    raw = raw.replace(b'\r', b'')
-    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
-            and transport.get('stderr_eof') and transport.get('input_bytes') == len(RESTART_INPUT)
-            and raw.count(PROMPT) == 1 and b'AETHER PANIC:' not in raw
-            and b'NATIVE fault ' not in raw and b'AETHER HASH FAIL' not in raw
-            and b'AETHER FS STOP' not in raw and b'FS UNCERTAIN' not in raw,
-            'incomplete restart session or unexpected failure')
+def check_retirement(raw, expected, retired):
     admits = list(re.finditer(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) .*$', raw, re.M))
     terms = list(re.finditer(boot.TERMINAL, raw, re.M))
     cleanup = list(re.finditer(rb'^NATIVE CLEANUP [^\n]*$', raw, re.M))
-    expected = [(b'0', b'1'), (b'1', b'1'), (b'0', b'2'), (b'0', b'3')]
-    retired = [(b'1', b'1'), (b'0', b'1'), (b'0', b'2'), (b'0', b'3')]
     require([row.groups() for row in admits] == expected
             and len(admits) == raw.count(b'NATIVE MEMORY admitted ')
             and [row.groups() for row in terms] == [(*who, b'1', b'0') for who in retired]
             and len(terms) == raw.count(b'NATIVE terminal ')
             and len(cleanup) == raw.count(b'NATIVE CLEANUP') == 7 * len(retired),
-            'wrong restart admissions, terminal states or cleanup count')
+            'wrong guest admissions, terminal states or cleanup count')
     # A terminal result alone cannot settle a generation. Require all seven
     # kernel boundaries before the next restart, including the exact count
     # transition at final reclaim. Slot 10 is the supervisor on this image.
@@ -1283,8 +1805,451 @@ def check_restart(raw, transport):
             count = index + (phase == 7)
             require(row.group() == b'NATIVE CLEANUP v=1 slot=%s generation=%s phase=%d '
                     b'selected=%s pages=%d reclaimed=%d' % (slot, generation, phase, selected, pages, count),
-                    'wrong restart cleanup phase, identity or progress')
+                    'wrong guest cleanup phase, identity or progress')
         reclaims.append(steps[-1])
+    return admits, terms, reclaims
+
+
+def check_rescue_console(parts, transport):
+    stages = transport.get('input_stages', [])
+    require(len(stages) == len(RESCUE_LIFECYCLE) and all(
+        row['input_bytes'] == row['accepted_bytes'] == len(command)
+        for row, command in zip(stages, RESCUE_LIFECYCLE)), 'incomplete rescue control input')
+    require(len(parts) == 5 and not parts[-1].strip(), 'expected EOF at an empty prompt')
+    start, wait, after = (part.splitlines() for part in parts[1:4])
+    match = re.fullmatch(rb'START sh is ([1-9][0-9]*) fresh', start[-1]) if start else None
+    require(match and start == [RESCUE_LIFECYCLE[0][:-1], match[0]]
+            and wait == [RESCUE_LIFECYCLE[1][:-1], b'WAIT', b'\x03']
+            and after == [RESCUE_LIFECYCLE[3][:-1], b'AFTER 130 ' + match[1] + b' kept'],
+            'rescue interrupt did not preserve the original shell and state')
+    return dict(pid=int(match[1]), interrupt_status=130, eof=True, mode_restored=True)
+
+
+def file_continuity(session, mode, disk, qemu_digest, names=None):
+    """Only advance from the preceding successful, stopped rescue boot."""
+    paths = mode in PATH_STEPS
+    sequence = tuple(PATH_STEPS if paths else FILE_STEPS)
+    role, pin = (PATH_ROLE, PATH_ISO) if paths else ('development-rescue', FILE_ISO)
+    if mode in SELECTED_MODES or mode == POWER_CUT:
+        name_steps(POWER_SEED if mode == POWER_CUT else mode, names)
+        sequence, role, pin = selected_profile(mode)
+    number = sequence.index(mode)
+    require(number in (1, 2) and len(list(session.glob('boot-*'))) == number,
+            'wrong rescue boot sequence')
+    stage = session / f'boot-{number}'
+    previous = boot.read_json(stage / 'result.json')
+    prior = sequence[number - 1]
+    require(previous.get('mode') == prior and previous.get('status') == 'passed'
+            and previous.get('role') == role and previous.get('names') == names
+            and previous.get('iso') == pin
+            and previous.get('qemu') == qemu_digest and previous.get('disk') == boot.identity(disk)
+            and isinstance(previous.get('after'), str)
+            and re.fullmatch('[a-f0-9]{64}', previous['after']),
+            'missing or mismatched rescue export')
+    raw = boot.regular(stage / 'uart.bin').read_bytes()
+    require(check(raw, prior, previous['transport'], names=names) == previous.get('observed'),
+            'rescue export does not match capture')
+    return boot.written_native_media_snapshot(disk, previous['after'])
+
+
+def check_file_steps(raw, parts, mode, transport):
+    steps = FILE_STEPS[mode]
+    stages = transport.get('input_stages', [])
+    require(len(stages) == len(steps) == len(parts) - 1 == raw.count(RESCUE_PROMPT)
+            and not parts[0].strip() and not transport.get('hangup_sent')
+            and b'AETHER DISKLESS RESCUE' not in raw, 'wrong rescue file session')
+    cursor = 0
+    for stage, (line, expected), response in zip(stages, steps, parts[1:]):
+        start = raw.index(RESCUE_PROMPT, cursor)
+        cursor = start + len(RESCUE_PROMPT)
+        require(stage.get('prompt_offset') == start and stage.get('uart_offset') == cursor
+                and stage.get('input_bytes') == stage.get('accepted_bytes') == len(line),
+                'rescue file input missed its prompt')
+        require(response == line[:-1] + b'\n' + expected,
+                f'wrong rescue file response for {line!r}')
+
+
+def check_rescue(raw, transport, mode):
+    inputs = FILE_INPUTS.get(mode, RESCUE_LIFECYCLE if mode == 'rescue-lifecycle' else RESCUE_INPUTS)
+    # Zsh can clear a partial line with a padded percent before each prompt.
+    padding = b'%' + b' ' * 78 + b'\r \r'
+    text = raw.replace(padding + RESCUE_PROMPT, RESCUE_PROMPT).replace(b'\r', b'')
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and transport.get('input_bytes') == sum(map(len, inputs))
+            and not any(token in text for token in (PROMPT, b'AETHER PANIC:', b'NATIVE fault ',
+                                                    b'AETHER HASH FAIL', b'FS UNCERTAIN')),
+            'incomplete rescue session or unexpected failure')
+    # An empty canonical EOF does not echo a newline after the prompt.
+    if mode == 'rescue-lifecycle':
+        text = text.replace(RESCUE_PROMPT + b'NATIVE terminal ', RESCUE_PROMPT + b'\nNATIVE terminal ')
+    identities = [(b'0', b'1'), (b'1', b'1')]
+    admits, terms, reclaims = check_retirement(text, identities, identities[::-1])
+    owner = OWNER.search(text)
+    halt = HALT.search(text)
+    require(owner and int(owner[1]) > 0 and owner[2] == b'0' and halt and b'reclaimed=2\n' in halt[0]
+            and text.count(b'AETHER DEVELOPMENT OWNER') == text.count(b'NATIVE init halted')
+            == text.count(b'AETHER NATIVE BLOCK PASS') == 1
+            and admits[0].end() <= admits[1].start() < text.find(RESCUE_PROMPT) < terms[0].start()
+            and reclaims[0].end() <= terms[1].start() and reclaims[1].end() <= owner.start()
+            and owner.end() <= halt.start() + 1, 'wrong rescue lifecycle')
+    session = text[admits[1].end():terms[0].start()]
+    parts = session.split(RESCUE_PROMPT)
+    result = dict(shell='sh', interactive=True, descendants=0, reclaims=2, clean_halt=True)
+    if mode in FILE_STEPS:
+        check_file_steps(raw, parts, mode, transport)
+        result.update(active='bad' if mode == FILE_SEED else 'mode=safe', backup='mode=safe')
+        return result
+    if mode == 'rescue-lifecycle':
+        require(text.count(RESCUE_PROMPT) == 4, 'unexpected lifecycle prompt count')
+        result.update(check_rescue_console(parts, transport))
+        return result
+    require(text.count(RESCUE_PROMPT) == len(parts) - 1 == len(RESCUE_INPUTS),
+            'unexpected rescue prompt count')
+    for (_, expected), response in zip(RESCUE_STEPS, parts[1:]):
+        require(response.splitlines()[-1:] == [expected] and response.splitlines().count(expected) == 1,
+                f'wrong rescue response for {expected!r}')
+    return result
+
+
+def check_diskless_rescue(raw, transport):
+    """Require the disk-free sh workload and the sole admitted shell's retirement."""
+    padding = b'%' + b' ' * 78 + b'\r \r'
+    text = raw.replace(padding + RESCUE_PROMPT, RESCUE_PROMPT).replace(b'\r', b'')
+    stages = transport.get('input_stages', [])
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and not transport.get('hangup_sent')
+            and transport.get('input_bytes') == sum(map(len, DISKLESS_INPUTS))
+            and len(stages) == len(DISKLESS_INPUTS) and all(
+                row.get('input_bytes') == row.get('accepted_bytes') == len(command)
+                for row, command in zip(stages, DISKLESS_INPUTS)),
+            'incomplete diskless rescue input or transport')
+    require(not any(token in text for token in (PROMPT, b'AETHER PANIC:', b'NATIVE fault ',
+                    b'AETHER HASH FAIL', b'FS UNCERTAIN', b'AETHER FS RESTART', b'AETHER TTY ',
+                    b'AETHER RESCUE TOOLS', b'AETHER RESCUE EXEC')),
+            'unexpected diskless rescue failure or profile')
+    admits, terms, reclaims = check_retirement(text, [(b'1', b'1')], [(b'1', b'1')])
+    banner = list(re.finditer(rb'^AETHER DISKLESS RESCUE v=1\n', text, re.M))
+    owner = re.search(rb'^' + OWNER.pattern, text, re.M)
+    halt = HALT.search(text)
+    require(len(banner) == text.count(b'AETHER DISKLESS RESCUE') == 1
+            and owner and owner[2] == b'0' and halt and b'reclaimed=1\n' in halt[0]
+            and text.count(b'AETHER DEVELOPMENT OWNER') == text.count(b'NATIVE init halted')
+                == text.count(b'AETHER NATIVE BLOCK PASS') == 1
+            and banner[0].end() <= admits[0].start()
+            and admits[0].end() <= text.find(RESCUE_PROMPT) < terms[0].start()
+            and reclaims[0].end() <= owner.start() and owner.end() <= halt.start() + 1
+            and text.endswith(b'reclaimed=1\nAETHER NATIVE BLOCK PASS\n'),
+            'wrong diskless rescue lifecycle')
+    session = text[admits[0].end():terms[0].start()]
+    parts = session.split(RESCUE_PROMPT)
+    require(text.count(RESCUE_PROMPT) == len(parts) - 1 == len(DISKLESS_INPUTS),
+            'unexpected diskless rescue prompt count')
+    for (command, expected), response in zip(DISKLESS_STEPS, parts[1:]):
+        require(response == command[:-1] + b'\n' + expected + b'\n',
+                f'wrong diskless rescue response for {command!r}')
+    require(parts[-1] == b'exit 0\n', 'missing diskless rescue exit')
+    return dict(shell='sh', interactive=True, descendants=0, reclaims=1,
+                clean_halt=True, storage=False, builtins=7, cwd='/')
+
+
+def check_tr_stream(raw, stages):
+    """Bind the two echoed records and un-terminated output to separate writes."""
+    cursor = 0
+    for stage, marker in zip(stages, (RESCUE_PROMPT, RESCUE_PROMPT, TR_EXEC, TR_ECHO, RESCUE_PROMPT)):
+        start = raw.find(marker, cursor)
+        cursor = start + len(marker)
+        require(start >= 0 and stage.get('prompt_offset') == start
+                and stage.get('uart_offset') == cursor, 'tr input stage crossed its marker')
+    output = b'AbC7z'
+    stream = TR_EXEC + TR_ECHO + output
+    require(raw.count(TR_EXEC) == 1 and raw.count(stream + b'NATIVE terminal slot=2 ') == 1,
+            'tr input echo or buffered output at EOF differs')
+    # tr strips both record terminators. Restore the receipt boundary only
+    # after matching every byte, then reuse the common retirement checks.
+    return raw.replace(stream, TR_EXEC, 1)
+
+
+SET_OUTPUT = {
+    b'tr': b'AbC7z', b'sed': b'new new\r\n',
+    b'sha256sum': hashlib.sha256(b'abc\n').hexdigest().encode() + b'  -\r\n',
+    b'tail': b'b\r\nc\r\n', b'grep': b'Aether yes\r\n',
+    b'sort': b'a\r\nz\r\nz\r\n', b'awk': b'Alpha\r\n',
+}
+
+
+def check_set_output(raw, stages, inputs):
+    """Validate each complete child byte interval before parsing lifetime receipts."""
+    cursor = 0
+    for stage, item in zip(stages, inputs):
+        marker = TR_EXEC if item.endswith(b'\x04') else RESCUE_PROMPT
+        start = raw.find(marker, cursor)
+        cursor = start + len(marker)
+        require(start >= 0 and stage.get('prompt_offset') == start
+                and stage.get('uart_offset') == cursor, 'rescue set input crossed its marker')
+    prefix, *children = raw.split(TR_EXEC)
+    count = len(COMPLETE_STEPS if inputs == RESCUE_COMPLETE else SET_STEPS) - 1
+    require(len(children) == count, 'rescue set exec count differs')
+    verified = [prefix]
+    mismatches = []
+    for child, (command, _, _, records) in zip(children, SET_CASES):
+        name = command.split()[0]
+        body, terminal, rest = child.partition(b'NATIVE terminal slot=2 ')
+        require(terminal, 'missing child terminal receipt')
+        if records:
+            expected = records.replace(b'\r', b'\r\n') + SET_OUTPUT[name]
+            matches = body == expected
+        elif name == b'find':
+            # GNU findutils quotes diagnostics with locale quotation marks.
+            matches = body == "find: ‘/missing’: Permission denied\r\n".encode()
+        elif name == b'ls':
+            matches = body == b"ls: cannot access '/missing': Permission denied\r\n"
+        elif name == b'stty':
+            matches = body == b"stty: 'standard input': Permission denied\r\n"
+        else:
+            subject = rb"(?:cannot (?:access|stat|remove) )?(?:'/missing'|/missing)"
+            error = rb'(?:Permission denied|No such file or directory)'
+            matches = re.fullmatch(name + b': ' + subject + b': ' + error + rb'\r\n', body)
+        if not matches:
+            mismatches.append(name.decode())
+        verified.append(terminal + rest)
+    # Toybox output is checked against its prompt interval by the shared checker.
+    verified.extend(children[len(SET_CASES):])
+    return TR_EXEC.join(verified), mismatches
+
+
+def check_power_response(raw, stages, mode, next_prompt):
+    """Validate the completed fixed recovery command before sending another."""
+    require(mode in POWER_RECOVERY_MODES and isinstance(stages, list) and stages,
+            'power recovery response has no completed input')
+    steps = name_steps(mode, list(POWER_NAMES))
+    number = len(stages) - 1
+    require(number < len(steps), 'unexpected prompt after recovery exit')
+    line, expected, status = steps[number]
+    stage = stages[-1]
+    require(stage.get('accepted_bytes') == stage.get('input_bytes') == len(line)
+            and stage['uart_offset'] == stage['prompt_offset'] + len(RESCUE_PROMPT)
+            and raw[stage['prompt_offset']:stage['uart_offset']] == RESCUE_PROMPT
+            and next_prompt > stage['uart_offset'], 'power recovery input missed prompt')
+    response = raw[stage['uart_offset']:next_prompt].removesuffix(serial.POWER_DECORATION).replace(b'\r', b'')
+    if status is not None:
+        generation = sum(row[2] is not None for row in steps[:number + 1])
+        pages = BACKUP_PAGES[line[5:].split()[0]]
+        admission = (b'NATIVE MEMORY admitted slot=2 generation=%d used=%d remaining=%d\n'
+                     b'AETHER RESCUE EXEC v=1\n' % (generation, pages, 640 - pages))
+        terminal = b'NATIVE terminal slot=2 generation=%d kind=1 detail=%d\n' % (generation, status)
+        cleanup = b''.join(b'NATIVE CLEANUP v=1 slot=2 generation=%d phase=%d selected=%d pages=640 reclaimed=%d\n' %
+                           (generation, phase, 2 if phase == 1 else 10, generation - 1 + (phase == 7))
+                           for phase in range(1, 8))
+        output, separator, result = expected.rpartition(b'\n')
+        expected = admission + output + separator + terminal + cleanup + result
+    require(response == line[:-1] + b'\n' + expected + b'\n',
+            'power recovery response differs before next input')
+
+
+def check_rescue_tools(raw, transport, mode, names=None):
+    """Require each child to retire before its shell status and the next prompt."""
+    tr = mode == TR_CHECK
+    paths = mode in PATH_STEPS
+    named = mode in SELECTED_MODES
+    storage = named or paths or mode == STORAGE_CHECK
+    workload = name_steps(mode, names) if named else {**PATH_STEPS, STORAGE_CHECK: STORAGE_STEPS, COMPLETE_CHECK: COMPLETE_STEPS, SET_CHECK: SET_STEPS, TR_CHECK: TR_STEPS, APPLETS_CHECK: APPLETS_STEPS, TOOLS_CHECK: TOOLS_STEPS}[mode]
+    inputs = step_inputs(workload) if named else PATH_INPUTS[mode] if paths else STORAGE_INPUTS if storage else DISK_FREE_INPUTS[mode]
+    statuses = [status for _, _, status in workload if status is not None]
+    padding = b'%' + b' ' * 78 + b'\r \r'
+    stages = transport.get('input_stages', [])
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and not transport.get('hangup_sent')
+            and transport.get('input_bytes') == sum(map(len, inputs))
+            and len(stages) == len(inputs) and all(
+                row.get('input_bytes') == row.get('accepted_bytes') == len(command)
+                for row, command in zip(stages, inputs)), 'incomplete rescue tools input')
+    if storage:
+        cursor = 0
+        for stage, line in zip(stages, inputs):
+            marker = b'\r\nWAIT\r\n' if line == b'\x03' else RESCUE_PROMPT
+            start = raw.find(marker, cursor)
+            cursor = start + len(marker)
+            require(start >= 0 and stage.get('prompt_offset') == start
+                    and stage.get('uart_offset') == cursor, 'storage input missed prompt')
+    if tr:
+        raw = check_tr_stream(raw, stages)
+    if mode in (SET_CHECK, COMPLETE_CHECK):
+        raw, mismatches = check_set_output(raw, stages, inputs)
+    text = raw.replace(padding + RESCUE_PROMPT, RESCUE_PROMPT).replace(b'\r', b'')
+    require(not any(token in text for token in (PROMPT, b'AETHER PANIC:', b'NATIVE fault ',
+                    b'AETHER HASH FAIL', b'FS UNCERTAIN', b'AETHER FS RESTART', b'AETHER TTY ')),
+            'unexpected rescue tools failure or profile')
+    admits = list(re.finditer(rb'^NATIVE MEMORY admitted slot=(\d+) generation=(\d+) '
+                              rb'used=(\d+) remaining=(\d+)\n', text, re.M))
+    ends = list(re.finditer(rb'^NATIVE terminal slot=(\d+) generation=(\d+) kind=(\d+) detail=(\d+)\n', text, re.M))
+    cleanup = list(re.finditer(rb'^NATIVE CLEANUP [^\n]+\n', text, re.M))
+    execs = list(re.finditer(rb'^AETHER RESCUE EXEC v=1\n', text, re.M))
+    expected_admits = [(b'1', b'1')] + [(b'2', str(g).encode()) for g, status in enumerate(statuses, 1) if status != 126]
+    retired = [(b'2', str(g).encode(), status) for g, status in enumerate(statuses, 1)]
+    retired.append((b'1', b'1', 0))
+    if storage:
+        expected_admits.insert(0, (b'0', b'1'))
+        retired.append((b'0', b'1', 0))
+    require([m.group(1, 2) for m in admits] == expected_admits
+            and len(admits) == text.count(b'NATIVE MEMORY admitted ')
+            and [m.groups() for m in ends] == [(slot, gen, b'1', str(status).encode()) for slot, gen, status in retired]
+            and len(ends) == text.count(b'NATIVE terminal ')
+            and len(cleanup) == text.count(b'NATIVE CLEANUP') == 7 * len(retired)
+            and len(execs) == text.count(b'AETHER RESCUE EXEC') == len(expected_admits) - 1 - storage,
+            'rescue tools process identities or counts differ')
+    require(all(0 < int(m[3]) and int(m[3]) + int(m[4]) == (8192 if m[1] == b'0' else 640) for m in admits),
+            'rescue tools admission pages differ')
+    owner = re.search(rb'^' + OWNER.pattern, text, re.M)
+    halt = HALT.search(text)
+    profile = b'AETHER RESCUE TR' if tr else b'AETHER RESCUE TOOLS'
+    if mode in (SET_CHECK, COMPLETE_CHECK):
+        profile = b'AETHER RESCUE SET'
+    banner = b'AETHER DISKLESS RESCUE v=1\n' + profile + b' v=1\n'
+    if storage:
+        banner = b'AETHER STORAGE RESCUE v=1\nAETHER RESCUE SET v=1\n'
+    if paths or named:
+        banner += b'AETHER PATH RESCUE v=1\n'
+    if named:
+        banner += b'AETHER NAME RESCUE v=1\n'
+    moving = mode in (POWER_SEED, *POWER_RECOVERY_MODES) or mode in MOVE_MODES or mode in INTERRUPT_MODES
+    selecting = moving or mode in SELECT_MODES
+    backing_up = selecting or mode in BACKUP_MODES
+    directories = backing_up or mode in DIRS_MODES
+    transforming = directories or mode in TRANSFORM_MODES
+    inspecting = transforming or mode in INSPECT_MODES
+    if inspecting:
+        banner += b'AETHER INSPECT RESCUE v=1\n'
+    if transforming:
+        banner += b'AETHER TRANSFORM RESCUE v=1\n'
+    if directories:
+        banner += b'AETHER DIRS RESCUE v=1\n'
+    if backing_up:
+        banner += b'AETHER BACKUP RESCUE v=1\n'
+    if selecting:
+        banner += b'AETHER SELECT RESCUE v=1\n'
+    if moving:
+        banner += b'AETHER MOVE RESCUE v=1\n'
+    require(text.count(b'AETHER MOVE RESCUE') == int(moving)
+            and text.count(b'AETHER SELECT RESCUE') == int(selecting)
+            and text.count(b'AETHER BACKUP RESCUE') == int(backing_up)
+            and text.count(b'AETHER DIRS RESCUE') == int(directories)
+            and text.count(b'AETHER TRANSFORM RESCUE') == int(transforming)
+            and text.count(b'AETHER INSPECT RESCUE') == int(inspecting)
+            and text.count(b'AETHER NAME RESCUE') == int(named)
+            and text.count(b'AETHER PATH RESCUE') == int(paths or named)
+            and text.count(banner) == text.count(b'AETHER DISKLESS RESCUE') + text.count(b'AETHER STORAGE RESCUE')
+                == text.count(b'AETHER RESCUE TOOLS') + text.count(b'AETHER RESCUE TR') + text.count(b'AETHER RESCUE SET') == 1 and text.index(banner) < admits[int(storage)].start()
+            and (not storage or admits[0].end() <= text.index(banner))
+            and owner and int(owner[1]) > 0 and int(owner[2]) == len(statuses)
+            and text.count(b'AETHER DEVELOPMENT OWNER') == text.count(b'NATIVE init halted')
+                == text.count(b'AETHER NATIVE BLOCK PASS') == 1
+            and halt and owner.end() <= halt.start() + 1 and halt.end() == len(text)
+            and text.endswith(b'reclaimed=%d\nAETHER NATIVE BLOCK PASS\n' % len(retired)),
+            'rescue tools Owner or final halt differs')
+    for index, (end, (slot, gen, _)) in enumerate(zip(ends, retired)):
+        steps = cleanup[index * 7:(index + 1) * 7]
+        require(end.end() <= steps[0].start(), 'rescue tools cleanup before terminal')
+        for phase, row in enumerate(steps, 1):
+            require(row.group() == b'NATIVE CLEANUP v=1 slot=%s generation=%s phase=%d '
+                    b'selected=%s pages=%d reclaimed=%d\n' %
+                    (slot, gen, phase, slot if phase == 1 else b'10', 8192 if slot == b'0' else 640, index + (phase == 7)),
+                    'rescue tools cleanup phase or progress differs')
+        require(steps[-1].end() <= (ends[index + 1].start() if index + 1 < len(ends) else owner.start()),
+                'rescue tools retirement out of order')
+    # Each prompt interval owns one exact command, output and completed child.
+    # Verify receipts first; removing them can then expose only application output.
+    session_start = admits[int(storage)].end()
+    parts = text[session_start:ends[-2 if storage else -1].start()].split(RESCUE_PROMPT)
+    require(len(parts) - 1 == text.count(RESCUE_PROMPT) == len(workload) + 1
+            and not parts[0].strip() and parts[-1] == b'exit 0\n',
+            'rescue tools prompt count or exit differs')
+    offset = session_start + len(parts[0])
+    child = 0
+    for (command, expected, status), response in zip(workload, parts[1:]):
+        start = offset + len(RESCUE_PROMPT)
+        stop = start + len(response)
+        visible = re.sub(rb'(?m)^(?:NATIVE (?:MEMORY admitted |terminal |CLEANUP )[^\n]*|AETHER RESCUE EXEC v=1)\n', b'', response)
+        ending = b'' if command == RESCUE_PAUSE[0] else b'\n'
+        require(visible == command[:-1] + b'\n' + expected + ending,
+                f'wrong rescue tools response for {command!r}')
+        if status is not None:
+            end = ends[child]
+            reclaim = cleanup[child * 7 + 6]
+            label = expected.splitlines()[-1] + b'\n'
+            label_at = stop - len(label)
+            require(start + len(command) <= end.start() and reclaim.end() <= label_at,
+                    'rescue tools status preceded child retirement')
+            if status != 126:
+                admit, marker = admits[child + 1 + storage], execs[child]
+                require(start + len(command) <= admit.start() and admit.end() <= marker.start()
+                        and marker.end() <= end.start(), 'rescue tools exec outside child lifetime')
+                pages = (b'55', b'585') if tr else (b'68', b'572')
+                if storage:
+                    page_counts = BACKUP_PAGES if backing_up else DIRS_PAGES if directories else TRANSFORM_PAGES if transforming else INSPECT_PAGES if inspecting else PATH_PAGES
+                    used = page_counts[command[5:].split()[0]] if paths or named else STORAGE_CASES[child][1]
+                    pages = (b'%d' % used, b'%d' % (640 - used))
+                if mode in (SET_CHECK, COMPLETE_CHECK) and child < len(SET_CASES):
+                    used = SET_CASES[child][1]
+                    pages = (b'%d' % used, b'%d' % (640 - used))
+                require(admit.group(3, 4) == pages
+                        and expected + b'\n' == text[marker.end():end.start()] + label,
+                        'rescue tools image size or child output differs')
+            child += 1
+        offset = stop
+    result = dict(shell='sh', interactive=True, descendants=len(statuses), reclaims=len(retired),
+                  clean_halt=True, storage=storage, tools=len(execs))
+    if named:
+        result.update(names=list(names), denied=statuses.count(126))
+        if mode in POWER_RECOVERY_MODES:
+            result.update(phase='restored' if mode == POWER_RECOVER else 'verified', backup_verified=True)
+        elif mode == POWER_SEED:
+            result.update(phase='backed-up')
+        elif mode in INTERRUPT_MODES:
+            result.update(phase=('interrupted', 'rolled-back', 'recovered')[INTERRUPT_MODES.index(mode)])
+        elif moving:
+            result.update(phase=('saved', 'rolled-back', 'recovered')[MOVE_MODES.index(mode)])
+        elif selecting:
+            result.update(restored=mode != SELECT_SEED, sibling_verified=True,
+                          backups_remaining=2 - SELECT_MODES.index(mode))
+        elif backing_up:
+            result.update(restored=mode != BACKUP_SEED, backup_removed=mode != BACKUP_SEED)
+        elif directories:
+            result.update(directory_mode='0755' if mode == DIRS_SEED else 'absent')
+        elif transforming:
+            result.update(transformed=True, restored=mode != TRANSFORM_SEED)
+        elif inspecting:
+            result.update(inspected=True, cold=mode == INSPECT_VERIFY)
+        else:
+            result.update(restored=mode != NAME_SEED)
+    elif paths:
+        result.update(active='absent' if mode == PATH_SEED else 'mode=safe',
+                      moved='damaged' if mode == PATH_SEED else 'absent', backup='mode=safe')
+    elif storage:
+        result.update(restored_sha256=hashlib.sha256(STORAGE_GOOD).hexdigest(), utilities=sorted(
+            {cmd.split()[0].decode() for cmd, _, _ in STORAGE_CASES}))
+    if tr:
+        result.update(output='AbC7z', canonical_eof=True, child_status=0)
+    if mode in (SET_CHECK, COMPLETE_CHECK):
+        require(not mismatches, 'rescue output differs for ' + ', '.join(mismatches))
+        result['statuses'] = {cmd[5:].split(b';')[0].split()[0].decode(): status
+                              for cmd, _, status in workload if status is not None}
+    if mode == TOOLS_CHECK:
+        result['refused_status'] = 126
+    return result
+
+
+def check_restart(raw, transport):
+    """Require the complete fixed session and three-generation lifecycle."""
+    raw = raw.replace(b'\r', b'')
+    require(transport.get('terminal') == 'halt' and transport.get('stdout_eof')
+            and transport.get('stderr_eof') and transport.get('input_bytes') == len(RESTART_INPUT)
+            and raw.count(PROMPT) == 1 and b'AETHER PANIC:' not in raw
+            and b'NATIVE fault ' not in raw and b'AETHER HASH FAIL' not in raw
+            and b'AETHER FS STOP' not in raw and b'FS UNCERTAIN' not in raw,
+            'incomplete restart session or unexpected failure')
+    expected = [(b'0', b'1'), (b'1', b'1'), (b'0', b'2'), (b'0', b'3')]
+    retired = [(b'1', b'1'), (b'0', b'1'), (b'0', b'2'), (b'0', b'3')]
+    admits, terms, reclaims = check_retirement(raw, expected, retired)
     labels = [b'AETHER FS RESTART v=1', b'FS DENY used=0 cleanup=unknown started=0',
               b'FS START used=1 cleanup=ok generation=2',
               b'FS START used=2 cleanup=ok generation=3',
@@ -1777,16 +2742,22 @@ def bytecount_seconds(raw, inputs, stages, times):
     return durations
 
 
-def check(raw, mode, transport, make_choice=None, *, role='development', identities=None):
+def check(raw, mode, transport, make_choice=None, *, role='development', identities=None, names=None):
     require(transport['status'] == 'complete' and transport['host_stop_confirmed']
             and transport['group_absent'] and transport['capture_complete'],
             'serial capture or QEMU cleanup incomplete')
+    if mode in (*SELECTED_MODES, *PATH_STEPS, STORAGE_CHECK, TOOLS_CHECK, APPLETS_CHECK, TR_CHECK, SET_CHECK, COMPLETE_CHECK):
+        return check_rescue_tools(raw, transport, mode, names)
+    if mode == DISKLESS_CHECK:
+        return check_diskless_rescue(raw, transport)
     if mode in RUNNER_STAGES:
         return check_runner(raw, mode, transport)
     if mode in TRUNCATE_INPUTS:
         return check_truncate(raw, mode)
     if mode in ('terminal', 'hangup', 'pipeline'):
         return check_terminal(raw, mode, transport)
+    if mode in RESCUE_CHECKS or mode in FILE_STEPS or mode in PATH_STEPS or mode in SELECTED_MODES:
+        return check_rescue(raw, transport, mode)
     if mode == 'engine-restart':
         return check_restart(raw, transport)
     if mode == 'failure' and role == 'development-cc-terminal':
@@ -1866,6 +2837,52 @@ def selection(args, mode):
     choices_profile = getattr(args, 'with_make_choices', False)
     choice = getattr(args, 'make_choice', None)
     checkpoint = getattr(args, 'checkpoint', None)
+    names = getattr(args, 'names', None)
+    if mode == POWER_RECOVER:
+        require(checkpoint and len(checkpoint) == 2 and checkpoint[1] == POWER_CUT_RECEIPT
+                and not any((args.fixture, terminal_profile, disk_profile, args.with_make, compiler,
+                             choices_profile, package, choice, getattr(args, 'zlib_archive', None))),
+                'power recovery requires the exact stopped cut checkpoint')
+        name_steps(mode, names)
+        return MOVE_ROLE
+    if mode == POWER_CUT:
+        require(not any((args.fixture, checkpoint, terminal_profile, disk_profile, args.with_make, compiler,
+                         choices_profile, package, choice, getattr(args, 'zlib_archive', None))),
+                'power cut requires a stopped rescue seed only')
+        name_steps(POWER_SEED, names)
+        return MOVE_ROLE
+    if mode == DAMAGE_CHECK:
+        require(checkpoint and len(checkpoint) == 2 and re.fullmatch('[a-f0-9]{64}', checkpoint[1])
+                and not any((args.fixture, terminal_profile, disk_profile, args.with_make, compiler,
+                             choices_profile, package, choice, getattr(args, 'zlib_archive', None))),
+                'damage check needs a pinned rescue checkpoint')
+        name_steps(INTERRUPT_SEED, names)
+        return MOVE_ROLE
+    require((names is not None) == (mode in SELECTED_MODES), 'use --names only for named rescue checks')
+    if mode in SELECTED_MODES or mode in PATH_STEPS or mode == STORAGE_CHECK:
+        inputs = step_inputs(name_steps(mode, names)) if names else PATH_INPUTS.get(mode, STORAGE_INPUTS)
+        require(all((mode == INTERRUPT_SEED and line == b'\x03') or (line.endswith(b'\r') and len(line) <= 64) for line in inputs),
+                'storage rescue exceeds canonical TTY line')
+        require(bool(args.fixture) == (mode in (POWER_SEED, INTERRUPT_SEED, MOVE_SEED, SELECT_SEED, BACKUP_SEED, DIRS_SEED, TRANSFORM_SEED, INSPECT_SEED, NAME_SEED, PATH_SEED, STORAGE_CHECK))
+                and not any((terminal_profile, disk_profile, args.with_make, compiler,
+                choices_profile, package, choice, checkpoint, getattr(args, 'zlib_archive', None))),
+                'storage rescue requires a fresh fixture only for the first boot')
+        if mode in SELECTED_MODES:
+            return selected_profile(mode)[1]
+        return PATH_ROLE if mode in PATH_STEPS else 'development-rescue-storage'
+    if mode in FILE_STEPS:
+        require(not any((terminal_profile, disk_profile, args.with_make, compiler, choices_profile,
+                         package, choice, checkpoint, getattr(args, 'zlib_archive', None)))
+                and bool(args.fixture) == (mode == FILE_SEED),
+                'rescue files require a fresh fixture only for the seed')
+        return 'development-rescue'
+    if mode in DISK_FREE_CHECKS:
+        require(not any((terminal_profile, disk_profile, args.with_make, compiler, choices_profile,
+                         package, choice, checkpoint, args.fixture, getattr(args, 'zlib_archive', None))),
+                'diskless rescue requires no fixture, disk or other profile')
+        if mode == COMPLETE_CHECK:
+            return 'development-rescue-set'
+        return 'development-rescue-tools' if mode == APPLETS_CHECK else 'development-' + mode
     if mode in RECOVERY or checkpoint is not None:
         require(mode in RECOVERY and terminal_profile and compiler
                 and not any((disk_profile, args.with_make, choices_profile, package, choice,
@@ -1894,11 +2911,11 @@ def selection(args, mode):
                 and mode in ('terminal', 'hangup', 'pipeline', 'manual')
                 and args.fixture is not None, 'terminal checks require a fresh framed terminal image')
         return 'development-terminal'
-    if mode in ('engine-loss', 'engine-restart'):
+    if mode in ('engine-loss', 'engine-restart', *RESCUE_CHECKS):
         require(not any((disk_profile, args.with_make, compiler, choices_profile, package, choice,
                          getattr(args, 'zlib_archive', None))) and args.fixture is not None,
-                'engine test requires the base development test image and fresh fixture')
-        return 'development-' + mode
+                'scripted test requires the base development test image and fresh fixture')
+        return 'development-rescue' if mode in RESCUE_CHECKS else 'development-' + mode
     require(sum((disk_profile, args.with_make, compiler, choices_profile)) <= 1,
             'choose one development profile')
     require((getattr(args, 'zlib_archive', None) is not None) == (mode == 'writer-source'),
@@ -1964,7 +2981,7 @@ def label_loss_digest(stream, expected):
     return projected.hexdigest()
 
 
-def recovery_copy(handles, checkpoint, disk, report, damage):
+def recovery_copy(handles, checkpoint, disk, report, damage, *, rescue=None):
     """Fork a verified stopped seed. Only the exclusively new file is writable."""
     source = Path(checkpoint[0]).absolute()
     pin = checkpoint[1]
@@ -1974,17 +2991,24 @@ def recovery_copy(handles, checkpoint, disk, report, damage):
             'expected a private sibling seed session')
     lock = handles.enter_context(boot.regular(source / '.lock').open('rb'))
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    export = boot.checked(source / 'export.json', pin)
+    export = boot.checked(source / ('boot-1/result.json' if rescue is not None else 'export.json'), pin)
     previous = boot.read_json(export)
     original = source / disk.name
-    require(previous.get('mode') == 'recovery-seed'
-            and previous.get('observed', {}).get('reader_status') == 0
-            and previous.get('observed', {}).get('make') == 'absent'
-            and type(previous.get('guest_utc')) is int
-            and type(previous.get('after')) is str
-            and list(source.glob('boot-*')) == [source / 'boot-1'],
+    require(list(source.glob('boot-*')) == [source / 'boot-1'],
             'expected a single checked recovery seed')
-    combined_continuity(previous, report, original)
+    if rescue is not None:
+        require(damage and report.get('role') == MOVE_ROLE and report.get('iso_sha256') == MOVE_ISO
+                and previous.get('mode') == INTERRUPT_SEED,
+                'expected the reviewed interrupted rescue seed')
+        file_continuity(source, INTERRUPT_ROLLBACK, original, rescue[0], rescue[1])
+    else:
+        require(previous.get('mode') == 'recovery-seed'
+                and previous.get('observed', {}).get('reader_status') == 0
+                and previous.get('observed', {}).get('make') == 'absent'
+                and type(previous.get('guest_utc')) is int
+                and type(previous.get('after')) is str,
+                'expected a single checked recovery seed')
+        combined_continuity(previous, report, original)
     expected = previous['after']
     with original.open('rb') as src, disk.open('xb') as dest:
         if damage:
@@ -2003,6 +3027,185 @@ def recovery_copy(handles, checkpoint, disk, report, damage):
             and boot.digest(original) == previous['after'] and boot.digest(export) == pin,
             'recovery seed or new disk changed')
     return previous, boot.written_native_media_snapshot(disk, expected)
+
+
+def power_cut_identity(original, held, cut):
+    """Bind the locked original across the one reviewed #527 host remount."""
+    current = boot.identity(original)
+    info = os.fstat(held.fileno())
+    require(current == [info.st_dev, info.st_ino] and info.st_nlink == 1
+            and info.st_uid == os.getuid(), 'power-cut file changed during locking')
+    if cut.get('disk') != current:
+        # The pinned receipt names the pre-reboot device. Do not generalize
+        # this transition or apply it to a live disk or the recovery copy.
+        old = cut.get('disk')
+        require(isinstance(old, list) and len(old) == 2 and type(old[0]) is int
+                and old[1] == current[1] and info.st_mtime_ns == info.st_ctime_ns,
+                'unreviewed power-cut file identity transition')
+        transition = f'{old[0]}:{current[0]}:{current[1]}:{info.st_mtime_ns}'.encode('ascii')
+        require(hashlib.sha256(transition).hexdigest() == POWER_REMOUNT
+                and f'if=none,id=work,format=raw,cache=writeback,file={original}' in cut['command'],
+                'unreviewed power-cut file identity transition')
+    return current
+
+
+def power_cut_checkpoint(handles, checkpoint, destination, qemu_digest, names):
+    """Hold and replay the sole reviewed interrupted source without booting it."""
+    source = Path(checkpoint[0]).absolute()
+    require(checkpoint[1] == POWER_CUT_RECEIPT and source.parent == destination.parent.parent
+            and source != destination.parent and source == source.resolve(strict=True)
+            and source.is_dir() and source.stat().st_uid == os.getuid()
+            and source.stat().st_mode & 0o077 == 0, 'expected a private sibling power-cut checkpoint')
+    lock = handles.enter_context(boot.regular(source / '.lock').open('rb'))
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    require(sorted(p.name for p in source.glob('boot-*')) == ['boot-1', 'boot-2']
+            and not (source / 'export.json').exists(), 'power-cut source has another attempt or export')
+    receipt = boot.checked(source / 'boot-2/result.json', checkpoint[1])
+    cut = boot.read_json(receipt)
+    seed_path = boot.checked(source / 'boot-1/result.json', cut['seed'])
+    seed = boot.read_json(seed_path)
+    original = boot.regular(source / destination.name)
+    held = handles.enter_context(original.open('rb'))
+    fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    identity = power_cut_identity(original, held, cut)
+    require(cut.get('mode') == POWER_CUT and cut.get('status') == 'interrupted'
+            and seed.get('mode') == POWER_SEED and seed.get('status') == 'passed'
+            and cut.get('role') == seed.get('role') == MOVE_ROLE
+            and cut.get('iso') == seed.get('iso') == MOVE_ISO
+            and cut.get('qemu') == seed.get('qemu') == qemu_digest
+            and cut.get('names') == seed.get('names') == names == list(POWER_NAMES)
+            and cut.get('disk') == seed.get('disk')
+            and cut.get('before') == seed.get('after') and cut.get('after') == POWER_CUT_DISK,
+            'power-cut source identity or history differs')
+    require(check(boot.regular(source / 'boot-1/uart.bin').read_bytes(), POWER_SEED,
+                  seed['transport'], names=names) == seed.get('observed'), 'power seed replay differs')
+    require(serial.check_power_cut(boot.regular(source / 'boot-2/uart.bin').read_bytes(),
+                                  cut['transport']) == cut.get('observed'), 'power cut replay differs')
+    boot.written_native_media_snapshot(original, POWER_CUT_DISK)
+    origin = dict(source=str(source), receipt_sha256=checkpoint[1], disk=identity,
+                  recorded_disk=cut['disk'], sha256=POWER_CUT_DISK)
+    return cut, origin
+
+
+def verify_power_origin(origin):
+    source = Path(origin['source'])
+    require(boot.identity(source / 'native-namespace.raw') == origin['disk']
+            and boot.digest(source / 'native-namespace.raw') == origin['sha256'] == POWER_CUT_DISK
+            and boot.digest(source / 'boot-2/result.json') == origin['receipt_sha256'] == POWER_CUT_RECEIPT,
+            'preserved power-cut original changed')
+
+
+def power_recovery_copy(handles, checkpoint, disk, qemu_digest, names):
+    previous, origin = power_cut_checkpoint(handles, checkpoint, disk, qemu_digest, names)
+    original = Path(origin['source']) / disk.name
+    with original.open('rb') as src, disk.open('xb') as dest:
+        shutil.copyfileobj(src, dest, 1024 * 1024)
+        dest.flush()
+        os.fsync(dest.fileno())
+        created = os.fstat(dest.fileno())
+    require(boot.identity(disk) == [created.st_dev, created.st_ino] != origin['disk'],
+            'power recovery requires an exclusive new copy')
+    verify_power_origin(origin)
+    return previous, boot.written_native_media_snapshot(disk, POWER_CUT_DISK), origin
+
+
+def power_verify_continuity(handles, session, disk, qemu_digest, names):
+    require(sorted(p.name for p in session.glob('boot-*')) == ['boot-1'],
+            'power verification requires exactly one completed recovery')
+    previous = boot.read_json(session / 'boot-1/result.json')
+    origin = previous.get('power_checkpoint', {})
+    _, held_origin = power_cut_checkpoint(handles, (origin.get('source', ''), origin.get('receipt_sha256')),
+                                         disk, qemu_digest, names)
+    require(origin == held_origin and previous.get('mode') == POWER_RECOVER
+            and previous.get('status') == 'passed' and previous.get('role') == MOVE_ROLE
+            and previous.get('iso') == POWER_RECOVERY_ISO and previous.get('qemu') == qemu_digest
+            and previous.get('names') == names and previous.get('disk') == boot.identity(disk)
+            and previous['disk'] != origin['disk'] and previous.get('before') == POWER_CUT_DISK
+            and isinstance(previous.get('after'), str)
+            and re.fullmatch('[a-f0-9]{64}', previous['after'])
+            and previous['after'] != POWER_CUT_DISK,
+            'missing or mismatched completed power recovery')
+    raw = boot.regular(session / 'boot-1/uart.bin').read_bytes()
+    require(check(raw, POWER_RECOVER, previous['transport'], names=names) == previous.get('observed'),
+            'power recovery replay differs')
+    return boot.written_native_media_snapshot(disk, previous['after']), origin
+
+
+def run_power_cut(stage, disk, result):
+    """Record stopped crash bytes separately. Never issue an export."""
+    result.update(status='failed', role=MOVE_ROLE)
+    try:
+        raw, transport = serial.capture(result['command'], file_limit=boot.FIXTURE_BYTES + 8192,
+                                        inputs=serial.POWER_INPUTS, ready_marker=RESCUE_PROMPT,
+                                        power_cut=True)
+        (stage / 'uart.bin').write_bytes(raw)
+        result['transport'] = transport
+        require(transport.get('status') == 'complete', 'power cut not confirmed')
+        result['observed'] = serial.check_power_cut(raw, transport)
+        require(boot.identity(disk) == result['disk'], 'power-cut disk replaced')
+        result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+        require(result['after'] != result['before'], 'power-cut disk unchanged')
+        result['status'] = 'interrupted'
+        return result
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
+
+
+def run_rescue_damage(handles, args, session, report, iso, code, template, qemu):
+    """Refuse startup on one new label-loss copy; never publish an export."""
+    disk = session / 'native-namespace.raw'
+    previous, before = recovery_copy(handles, args.checkpoint, disk, report, True,
+                                     rescue=(boot.digest(qemu), args.names))
+    identity = boot.identity(disk)
+    stage = session / 'boot-1'
+    stage.mkdir(mode=0o700)
+    variables = stage / 'vars.fd'
+    shutil.copyfile(template, variables)
+    argv = boot.command(qemu, iso, code, variables, disk)
+    result = dict(mode=DAMAGE_CHECK, role=MOVE_ROLE, iso=report['iso_sha256'],
+                  disk=identity, before=before['sha256'], qemu=boot.digest(qemu), command=argv,
+                  names=args.names, checkpoint=dict(result_sha256=args.checkpoint[1],
+                      disk=previous['disk'], sha256=previous['after']))
+    boot.write_json(stage / 'attempt.json', result)
+    result.update(status='failed', observed=dict(engine_reclaimed=None, shell_admitted=None,
+                  export='unverified', clean_halt=False))
+    try:
+        raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192,
+                                 failure=True, ready_marker=RESCUE_PROMPT, inputs=())
+        (stage / 'uart.bin').write_bytes(raw)
+        result['transport'] = transport
+        require(transport.get('capture_complete') and not transport.get('hangup_sent')
+                and transport.get('input_bytes') == 0 and not transport.get('input_stages'),
+                'damage check sent input or capture is incomplete')
+        observed = boot.observe(raw, transport, 'development-failure', False)
+        check_combined_failure(raw, transport)
+        require(raw.index(b'AETHER HASH FAIL') < raw.index(b'FS RECLAIMED'),
+                'engine cleanup confirmation preceded the readiness failure')
+        require(not any(marker in raw for marker in
+                    (RESCUE_PROMPT, b'AETHER DEVELOPMENT OWNER', b'FS UNCERTAIN', b'NATIVE fault ')),
+                'unexpected shell or fault during damaged storage startup')
+        require(boot.identity(disk) == identity, 'damaged copy replaced')
+        result['after'] = boot.digest(disk)
+        result['disk_changed'] = result['after'] != result['before']
+        require(not result['disk_changed'], 'damaged storage startup changed media')
+        seed = Path(args.checkpoint[0]).absolute()
+        original = seed / disk.name
+        require(boot.identity(original) == previous['disk'] and boot.digest(original) == previous['after']
+                and boot.digest(boot.regular(seed / 'boot-1/result.json')) == args.checkpoint[1],
+                'rescue checkpoint changed during damaged storage check')
+        result.update(status='passed', observed=observed)
+        return result
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
+        stopped = result.get('transport', {})
+        if stopped.get('host_stop_confirmed') and stopped.get('group_absent'):
+            variables.unlink()
 
 
 def combined_continuity(previous, report, disk):
@@ -2187,14 +3390,18 @@ def record_terminal(stage, raw, mode, result, disk, identity):
     transport = result['transport']
     result['status'] = 'failed'
     try:
+        if mode in POWER_RECOVERY_MODES:
+            verify_power_origin(result['power_checkpoint'])
         if mode == 'manual' and transport.get('hangup_sent'):
             require(transport['status'] == 'complete' and transport['host_stop_confirmed']
                     and transport['group_absent'] and transport['capture_complete'], 'serial capture incomplete')
             result['observed'] = check_terminal(raw, 'hangup', transport, scripted=False)
         else:
-            result['observed'] = check(raw, mode, transport)
+            result['observed'] = check(raw, mode, transport, names=result.get('names'))
         require(boot.identity(disk) == identity, 'disk replaced')
         result['after'] = boot.written_native_media_snapshot(disk)['sha256']
+        if mode in (POWER_SEED, POWER_RECOVER, STORAGE_CHECK, PATH_SEED, PATH_RESTORE, NAME_SEED, NAME_RESTORE, INSPECT_SEED, TRANSFORM_SEED, TRANSFORM_RESTORE, BACKUP_SEED, BACKUP_RESTORE, *INTERRUPT_MODES, *MOVE_MODES, *SELECT_MODES, *DIRS_MODES):
+            require(result['after'] != result['before'], 'rescue disk unchanged')
         result['status'] = 'passed'
     except (OSError, ValueError, KeyError, RuntimeError) as error:
         result['error'] = str(error)
@@ -2227,6 +3434,29 @@ def verified_selection(args, mode):
     require(mode not in TRUNCATE_INPUTS or configured is None,
             'truncate checks require an unconfigured base development image')
     role = selection(args, mode)
+    if mode == POWER_RECOVER:
+        require(report.get('power_recovery') is True, 'power recovery image marker missing')
+    else:
+        require(not report.get('power_recovery') and report.get('iso_sha256') != POWER_RECOVERY_ISO,
+                'power recovery image is restricted to the single recovery mode')
+    if mode in (DAMAGE_CHECK, POWER_CUT):
+        require(configured is None and role == report.get('role') == MOVE_ROLE
+                and report.get('iso_sha256') == MOVE_ISO, 'expected the reviewed rescue-move ISO')
+    if mode in SELECTED_MODES:
+        require(configured is None and report.get('iso_sha256') == selected_profile(mode)[2],
+                'expected the reviewed named rescue ISO')
+    if mode in PATH_STEPS:
+        require(configured is None and report.get('iso_sha256') == PATH_ISO,
+                'expected the reviewed pathname rescue ISO')
+    if mode == STORAGE_CHECK:
+        require(configured is None and report.get('iso_sha256') == STORAGE_ISO,
+                'expected the reviewed storage command ISO')
+    if mode in FILE_STEPS:
+        require(configured is None and report.get('iso_sha256') == FILE_ISO,
+                'expected the reviewed storage rescue ISO')
+    if mode in (SET_CHECK, COMPLETE_CHECK):
+        require(configured is None and report.get('iso_sha256') == (COMPLETE_ISO if mode == COMPLETE_CHECK else SET_ISO),
+                'expected the reviewed rescue set ISO')
     if mode in RECOVERY:
         require(configured is None and report['iso_sha256'] == RECOVERY_ISO,
                 'expected the frozen combined recovery image')
@@ -2266,11 +3496,13 @@ def run(args):
     try:
         result = run_selected(args, image, report, configured, role)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
-        if configured is not None or role in ('development-terminal', 'development-cc-terminal'):
+        if configured is not None or mode == DAMAGE_CHECK or role in ('development-terminal', 'development-cc-terminal'):
             print('[WARN] Session incomplete. Cleanup and export are unconfirmed. Preserve the session.',
                   file=sys.stderr)
         raise
-    if configured is not None or (role == 'development-cc-terminal' and mode in ('failure', 'recovery-damage')):
+    if mode == DAMAGE_CHECK:
+        print('Damaged storage startup refused. Engine cleanup confirmed. Copy unchanged. No export.', file=sys.stderr)
+    elif configured is not None or (role == 'development-cc-terminal' and mode in ('failure', 'recovery-damage')):
         configured_summary(mode, result)
     elif mode == 'recovery-cut':
         print('Import interrupted. Cleanup confirmed. Keep this copy isolated.', file=sys.stderr)
@@ -2278,11 +3510,42 @@ def run(args):
         print('Terminal session ended. Cleanup and export confirmed.', file=sys.stderr)
 
 
+def run_diskless_rescue(session, report, iso, code, template, qemu, mode=DISKLESS_CHECK):
+    """Use the reviewed transport without creating or inspecting storage media."""
+    stage = session / 'boot-1'
+    stage.mkdir(mode=0o700)
+    variables = stage / 'vars.fd'
+    shutil.copyfile(template, variables)
+    argv = boot.command(qemu, iso, code, variables, None)
+    inputs = DISK_FREE_INPUTS[mode]
+    result = dict(mode=mode, role=report['role'],
+                  iso=report['iso_sha256'], qemu=boot.digest(qemu), command=argv)
+    boot.write_json(stage / 'attempt.json', result)
+    result['status'] = 'failed'
+    try:
+        raw, transport = capture(argv, file_limit=boot.FIXTURE_BYTES + 8192,
+                                 ready_marker=RESCUE_PROMPT, inputs=inputs)
+        (stage / 'uart.bin').write_bytes(raw)
+        result['transport'] = transport
+        result['observed'] = check(raw, mode, transport)
+        result['status'] = 'passed'
+        return result
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        boot.write_json(stage / 'result.json', result)
+        stopped = result.get('transport', {})
+        if stopped.get('host_stop_confirmed') and stopped.get('group_absent'):
+            variables.unlink()
+
+
 def run_selected(args, image, report, configured, role):
     session = args.session.absolute()
     mode = args.check or 'manual'
-    inputs = {**CC_INPUTS, **RECIPE_INPUTS, **TRUNCATE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
+    inputs = {**PATH_INPUTS, **FILE_INPUTS, **CC_INPUTS, **RECIPE_INPUTS, **TRUNCATE_INPUTS, 'first': FIRST, 'install': INSTALL, 'cold': COLD,
               'make-install': MAKE_INSTALL, 'make-cold': MAKE_COLD,
+              STORAGE_CHECK: STORAGE_INPUTS, 'rescue': RESCUE_INPUTS, 'rescue-lifecycle': RESCUE_LIFECYCLE,
               'engine-restart': (RESTART_INPUT,), 'terminal': TERMINAL_INPUTS, 'hangup': (TTY_HANGUP,), 'pipeline': PIPELINE_INPUTS}.get(mode, ())
     pins = getattr(args, 'installed_identity', None)
     paired = getattr(args, 'paired_counts', False)
@@ -2301,6 +3564,8 @@ def run_selected(args, image, report, configured, role):
     if mode in RECOVERY and mode != 'recovery-damage':
         inputs = recovery_workload.inputs(mode, quoted_source, READ_CLOCK)
         require(sum(map(len, inputs)) < 1900, 'recovery script exceeds input limit')
+    if mode in SELECTED_MODES:
+        inputs = step_inputs(name_steps(mode, args.names))
     if mode == 'link-package':
         inputs = inputs[:1] + package_inputs() + inputs[1:]
     if (mode in XXD_PARTS or mode in COMM_PARTS or mode in STATS_PARTS
@@ -2316,7 +3581,9 @@ def run_selected(args, image, report, configured, role):
             transfer = example_inputs(mode)
         inputs = inputs[:1] + transfer + inputs[1:]
         require(sum(map(len, inputs)) < 1900, 'source transfer exceeds the reviewed serial input bound')
-    if args.fixture or mode == 'failure' or mode in RECOVERY_COPIES:
+    if mode in DISK_FREE_CHECKS or mode in (DAMAGE_CHECK, POWER_RECOVER):
+        require(session.parent == session.parent.resolve(strict=True), 'use a private session parent')
+    if args.fixture or mode == 'failure' or mode in RECOVERY_COPIES or mode in DISK_FREE_CHECKS or mode in (DAMAGE_CHECK, POWER_RECOVER):
         session.mkdir(mode=0o700)
     require(session == session.resolve(strict=True), 'use a private session directory')
     require(session.is_dir() and session.stat().st_uid == os.getuid()
@@ -2348,6 +3615,10 @@ def run_selected(args, image, report, configured, role):
         version = subprocess.check_output([qemu, '--version'], timeout=5)
         require(version.split()[3] == boot.read_json(ROOT / 'boot/dependencies.json')['qemu'].encode(),
                 'unexpected QEMU version')
+        if mode in DISK_FREE_CHECKS:
+            return run_diskless_rescue(session, report, iso, code, template, qemu, mode)
+        if mode == DAMAGE_CHECK:
+            return run_rescue_damage(handles, args, session, report, iso, code, template, qemu)
         disk = session / 'native-namespace.raw'
         state = session / 'export.json'
         package = getattr(args, 'package_disk', None)
@@ -2355,8 +3626,15 @@ def run_selected(args, image, report, configured, role):
         if package is not None:
             package = boot.regular(package)
             package_before = hold_package(handles, package, disk, iso, choice_pin=choice_pin)
-        if args.fixture:
+        power_origin = None
+        if mode == POWER_RECOVER:
+            previous, before, power_origin = power_recovery_copy(handles, args.checkpoint, disk, boot.digest(qemu), args.names)
+        elif mode == POWER_VERIFY:
+            before, power_origin = power_verify_continuity(handles, session, disk, boot.digest(qemu), args.names)
+        elif args.fixture:
             before = boot.prepare_native_fixture(session, archive=boot.regular(args.fixture))
+        elif mode in FILE_STEPS or mode in PATH_STEPS or mode in SELECTED_MODES or mode == POWER_CUT:
+            before = file_continuity(session, mode, disk, boot.digest(qemu), getattr(args, 'names', None))
         elif mode in RECOVERY_COPIES:
             previous, before = recovery_copy(handles, args.checkpoint, disk, report,
                                              mode == 'recovery-damage')
@@ -2449,18 +3727,32 @@ def run_selected(args, image, report, configured, role):
             result['installed_identity'] = pins
         if paired:
             result['paired_counts'] = True
+
+        if mode == POWER_CUT:
+            argv.extend(serial.POWER_TRACE_ARGS)
+            result.update(names=args.names, seed=boot.digest(session / 'boot-1/result.json'))
+            boot.write_json(stage / 'attempt.json', result)
+            run_power_cut(stage, disk, result)
+            variables.unlink()
+            return result
+        if mode in SELECTED_MODES:
+            result['names'] = args.names
+        if mode in POWER_RECOVERY_MODES:
+            result['power_checkpoint'] = power_origin
         boot.write_json(stage / 'attempt.json', result)
         if state.exists():
             state.rename(stage / 'prior.json')
         prompt_times = [] if role == 'development' and mode in ('first', 'install', 'cold') else None
         start = int(time.time())
+        power_options = {'power_recovery': mode} if mode in POWER_RECOVERY_MODES else {}
         raw, transport = capture(argv, prompt_times=prompt_times, record_stop=paired,
                                  file_limit=boot.FIXTURE_BYTES + 8192,
                                  manual=mode == 'manual',
                                  compiler_manual=mode == 'manual' and role == 'development-cc',
                                  recovery_install=mode == 'recovery-install',
-                                 failure=mode in ('failure', 'engine-loss', 'recovery-damage'), ready_marker=PROMPT,
-                                 inputs=inputs, framed=role in ('development-terminal', 'development-cc-terminal'),
+                                 failure=mode in ('failure', 'engine-loss', 'recovery-damage'),
+                                 ready_marker=RESCUE_PROMPT if mode in RESCUE_CHECKS or mode in FILE_STEPS or mode in PATH_STEPS or mode in SELECTED_MODES else PROMPT,
+                                 inputs=inputs, **power_options, framed=role in ('development-terminal', 'development-cc-terminal'),
                                  terminal_check=mode if mode in ('terminal', 'hangup', 'pipeline') else None)
         if mode != 'manual':
             (stage / 'uart.bin').write_bytes(raw)
@@ -2495,6 +3787,11 @@ def run_selected(args, image, report, configured, role):
                 boot.write_json(stage / 'result.json', result)
             if mode != 'recovery-cut':
                 boot.write_json(state, result)
+            variables.unlink()
+            return result
+        if mode in RESCUE_CHECKS or mode in FILE_STEPS or mode in PATH_STEPS or mode in SELECTED_MODES:
+            result['role'] = role
+            record_terminal(stage, raw, mode, result, disk, identity)
             variables.unlink()
             return result
         if mode not in ('failure', 'engine-loss', 'engine-restart'):
@@ -2538,7 +3835,12 @@ if __name__ == '__main__':
     parser.add_argument('image', type=Path)
     parser.add_argument('session', type=Path)
     parser.add_argument('--checkpoint', nargs=2, metavar=('SEED', 'SHA256'),
-                        help='private sibling seed and independently retained export digest')
+                        help='private sibling seed and retained export digest (rescue-damage pins boot-1/result.json)')
+    operands = parser.add_mutually_exclusive_group()
+    operands.add_argument('--directory', dest='names', nargs=1, metavar='LEAF',
+                          help='one direct /home directory name for rescue-dirs checks')
+    operands.add_argument('--names', nargs=3, metavar=('ACTIVE', 'BACKUP', 'MOVED'),
+                        help='three distinct names, rescue-move and rescue-damage take two directories and filename, rescue-select takes target, sibling, directory and rescue-backup takes source, directory, child')
     parser.add_argument('--fixture', type=Path, help='initialize a fresh disposable disk')
     parser.add_argument('--qemu', type=Path, required=True)
     parser.add_argument('--paired-counts', action='store_true',
@@ -2554,14 +3856,14 @@ if __name__ == '__main__':
     parser.add_argument('--make-choice', choices=MAKE_CHOICES, help='explicit Make selection for import')
     parser.add_argument('--package-disk', type=Path, help='reviewed read-only Make image for import only')
     parser.add_argument('--zlib-archive', type=Path, help='pinned source archive for writer-source only')
-    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', *TRUNCATE_INPUTS, 'make-install',
+    parser.add_argument('--check', choices=('first', 'install', 'cold', 'failure', 'engine-loss', 'engine-restart', *RESCUE_CHECKS, DAMAGE_CHECK, POWER_CUT, *SELECTED_MODES, *PATH_STEPS, *FILE_STEPS, *DISK_FREE_CHECKS, 'terminal', 'hangup', 'pipeline', *TRUNCATE_INPUTS, 'make-install',
                                             'make-cold', *RECIPE_INPUTS, *CC_INPUTS, *RECOVERY))
     options = parser.parse_args()
     if options.check in ('make-install', 'make-cold') and not (options.with_make or options.with_package_disk or options.with_make_choices):
         parser.error('Make checks require a Make development profile')
     combined_terminal = options.with_terminal and options.with_cc and options.check in ('terminal', 'hangup', 'pipeline')
-    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', 'recovery-seed', 'capacity-seed', *CC_SEEDS)) != bool(options.fixture):
-        parser.error('first, engine-loss, engine-restart, terminal, hangup, pipeline and seed checks require --fixture')
+    if options.check and not combined_terminal and (options.check in ('first', 'engine-loss', 'engine-restart', *RESCUE_CHECKS, POWER_SEED, INTERRUPT_SEED, MOVE_SEED, SELECT_SEED, BACKUP_SEED, DIRS_SEED, TRANSFORM_SEED, INSPECT_SEED, NAME_SEED, PATH_SEED, FILE_SEED, 'terminal', 'hangup', 'pipeline', 'truncate', 'recipe-seed', 'recovery-seed', 'capacity-seed', *CC_SEEDS)) != bool(options.fixture):
+        parser.error('first, engine-loss, engine-restart, rescue checks, terminal, hangup, pipeline and seed checks require --fixture')
     try:
         run(options)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:

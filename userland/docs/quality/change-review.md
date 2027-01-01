@@ -1,5 +1,16 @@
 # Change review outline
 
+[Rescue shell and recovery](../../../sys-init/docs/DEVELOPMENT-IMAGE.md#rescue-console-smoke)
+use an explicit development profile. Review the Owner argument record,
+restricted command vectors and kernel archive selection together. Check
+that diskless commands cannot acquire storage, that the storage profile
+confines changes to its granted namespace, and that the recovery engine
+can open only the reviewed interrupted pool on an exclusive copy.
+Cold verification uses the ordinary exported-pool checks. Preserve the
+original disk, keep receipts private and stop on any failed check.
+The adapters use BSD-2-Clause. Upstream tools retain their own terms.
+Building a development image does not authorize redistribution.
+
 [#417](https://github.com/gonz0w/Aether/issues/417) selects a diskless
 manager linked to the pinned command and XCB objects. Verify static call
 paths and geometry before packaging. Keep the SDK, allocator bound,

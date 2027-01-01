@@ -117,6 +117,138 @@ class DevelopmentSessions(unittest.TestCase):
             development.run(args)
         self.assertEqual(stderr.getvalue(), '')
 
+    def test_early_rescue_halt_keeps_failed_transport_without_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            host = dict(HOST, status='failed', error='early halt')
+            with self.assertRaises(ValueError):
+                development.record_terminal(stage, b'', 'rescue', {'transport': host}, None, None)
+            result = json.loads((stage / 'result.json').read_bytes())
+            self.assertEqual(result['status'], 'failed')
+            self.assertEqual(result['transport'], host)
+            self.assertNotIn('after', result)
+
+    def test_rescue_files_exact_reads_and_cold_chain(self):
+        d = development
+        args = SimpleNamespace(with_make=False, fixture=Path('fixture'))
+        with tempfile.TemporaryDirectory() as temp:
+            session = Path(temp).resolve()
+            disk = session / 'native-namespace.raw'
+            disk.write_bytes(b'fixture')
+            for index, mode in enumerate(d.FILE_STEPS, 1):
+                self.assertEqual(d.selection(args, mode), 'development-rescue')
+                with patch.object(args, 'fixture', None if args.fixture else disk), self.assertRaises(ValueError):
+                    d.selection(args, mode)
+                if index > 1:
+                    with patch.object(d.boot, 'written_native_media_snapshot', return_value={}) as snapshot:
+                        d.file_continuity(session, mode, disk, 'qemu')
+                        snapshot.assert_called_once_with(disk, 'a' * 64)
+                        for key, value in [('qemu', 'other'), ('disk', [1, 2]), ('status', 'failed'),
+                                           ('iso', 'bad'), ('after', None), ('mode', mode), ('observed', {})]:
+                            with self.subTest(key=key), self.assertRaises(ValueError):
+                                receipt.write_text(json.dumps(previous | {key: value}))
+                                d.file_continuity(session, mode, disk, 'qemu')
+                        receipt.write_text(json.dumps(previous))
+                        (stage / 'uart.bin').write_bytes(b'bad')
+                        with self.assertRaises(ValueError):
+                            d.file_continuity(session, mode, disk, 'qemu')
+                args.fixture = None
+                base = restart_uart()
+                raw = base[:base.index(d.PROMPT)]
+                stages = []
+                for line, expected in d.FILE_STEPS[mode]:
+                    self.assertLessEqual(len(line), 64)
+                    stages.append(dict(prompt_offset=len(raw), uart_offset=len(raw) + len(d.RESCUE_PROMPT),
+                                       input_bytes=len(line), accepted_bytes=len(line)))
+                    raw += d.RESCUE_PROMPT + line[:-1] + b'\n' + expected
+                raw += (base[base.index(b'NATIVE terminal'):base.index(b'AETHER FS RESTART')]
+                        + base[base.index(b'NATIVE terminal slot=0'):base.index(b'FS DENY')]
+                        + base[base.index(b'AETHER DEVELOPMENT OWNER'):].replace(b'reclaimed=4', b'reclaimed=2'))
+                host = dict(HOST, capture_complete=True, terminal='halt', input_stages=stages,
+                            input_bytes=sum(row['accepted_bytes'] for row in stages))
+                observed = d.check(raw, mode, host)
+                self.assertEqual(observed['backup'], 'mode=safe')
+                self.assertEqual(observed['active'], 'bad' if index == 1 else 'mode=safe')
+                for old, new in [(b'[mode=safe]', b'[mode=safeX]'), (b'BACKUP 1', b'BACKUP 0'),
+                                 (b'phase=7', b'phase=5'), (b'exit 0', b'exit 1')]:
+                    self.assertIn(old, raw)
+                    with self.assertRaises(ValueError):
+                        d.check(raw.replace(old, new, 1), mode, host)
+                with self.assertRaises(ValueError):
+                    d.check(raw, mode, dict(host, group_absent=False))
+                stage = session / f'boot-{index}'
+                stage.mkdir()
+                (stage / 'uart.bin').write_bytes(raw)
+                receipt = stage / 'result.json'
+                previous = dict(mode=mode, status='passed', iso=d.FILE_ISO, role='development-rescue',
+                                qemu='qemu', disk=d.boot.identity(disk), after='a' * 64,
+                                observed=observed, transport=host)
+                receipt.write_text(json.dumps(previous))
+
+    def test_rescue_commands_fit_canonical_tty(self):
+        for line in development.RESCUE_INPUTS:
+            self.assertTrue(line.endswith(b'\r'))
+            self.assertLessEqual(len(line), 64)
+
+    def test_rescue_requires_fresh_media_and_checked_sh_before_cleanup(self):
+        args = SimpleNamespace(with_make=False, fixture=Path('fixture'))
+        self.assertEqual(development.selection(args, 'rescue'), 'development-rescue')
+        for changed in (dict(fixture=None), dict(with_make=True), dict(with_terminal=True),
+                        dict(with_cc=True), dict(with_package_disk=True)):
+            with self.assertRaises(ValueError):
+                development.selection(SimpleNamespace(**(vars(args) | changed)), 'rescue')
+        raw = restart_uart()
+        script = b''.join(development.RESCUE_PROMPT + command[:-1] + b'\n' + response + b'\n'
+                          for command, response in development.RESCUE_STEPS)
+        script += development.RESCUE_PROMPT + b'exit 0\n'
+        raw = (raw[:raw.index(development.PROMPT)] + script
+               + raw[raw.index(b'NATIVE terminal'):raw.index(b'AETHER FS RESTART')]
+               + raw[raw.index(b'NATIVE terminal slot=0'):raw.index(b'FS DENY')]
+               + raw[raw.index(b'AETHER DEVELOPMENT OWNER'):].replace(b'reclaimed=4', b'reclaimed=2'))
+        host = dict(HOST, capture_complete=True, terminal='halt',
+                    input_bytes=sum(map(len, development.RESCUE_INPUTS)))
+        self.assertEqual(development.check(raw, 'rescue', host)['shell'], 'sh')
+        padded = raw.replace(development.RESCUE_PROMPT, b'%' + b' ' * 78 + b'\r \r' + development.RESCUE_PROMPT)
+        self.assertEqual(development.check(padded, 'rescue', host)['shell'], 'sh')
+        for original, wrong in [(b'sh|', b'zsh|'), (b'is|', b'ims|'), (b'clean\n', b'dirty\n'),
+                                (b'/nonexistent', b'/pkg'), (b'2|a|b', b'1|a b|'),
+                                (b'phase=7', b'phase=6'), (b'root_status=0', b'root_status=1'),
+                                (development.RESCUE_PROMPT, development.PROMPT)]:
+            with self.subTest(original=original), self.assertRaises(ValueError):
+                development.check(raw.replace(original, wrong), 'rescue', host)
+        with self.assertRaises(ValueError):
+            development.check(raw, 'rescue', dict(host, group_absent=False))
+
+    def test_rescue_lifecycle_requires_interrupt_state_eof_and_restore(self):
+        mode = 'rescue-lifecycle'
+        args = SimpleNamespace(with_make=False, fixture=Path('fixture'))
+        self.assertEqual(development.selection(args, mode), 'development-rescue')
+        with self.assertRaises(ValueError):
+            development.selection(SimpleNamespace(with_make=False, fixture=None), mode)
+        inputs = serial.RESCUE_LIFECYCLE
+        self.assertEqual(inputs[2::2], (b'\x03', b'\x04'))
+        self.assertTrue(all(len(line) <= 64 for line in inputs))
+        prompt = development.RESCUE_PROMPT
+        script = (prompt + inputs[0] + b'\nSTART sh is 9 fresh\n'
+                  + prompt + inputs[1] + b'\nWAIT\n\x03\n'
+                  + prompt + inputs[3] + b'\nAFTER 130 9 kept\n' + prompt)
+        source = restart_uart()
+        raw = (source[:source.index(development.PROMPT)] + script
+               + source[source.index(b'NATIVE terminal'):source.index(b'AETHER FS RESTART')]
+               + source[source.index(b'NATIVE terminal slot=0'):source.index(b'FS DENY')]
+               + source[source.index(b'AETHER DEVELOPMENT OWNER'):].replace(b'reclaimed=4', b'reclaimed=2'))
+        host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=sum(map(len, inputs)),
+                    input_stages=[dict(input_bytes=len(x), accepted_bytes=len(x)) for x in inputs])
+        self.assertTrue(development.check(raw, mode, host)['mode_restored'])
+        for before, after in [(b'130', b'0'), (b'9 kept', b'8 kept'), (b'fresh', b'kept'),
+                              (b'WAIT\n', b'WAIT\nBAD\n'), (b'mode_cleanup=0', b'mode_cleanup=1'),
+                              (b'phase=7', b'phase=6'), (b'\x03', b''), (b'kept\n', b'kept\nexit 0\n')]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                development.check(raw.replace(before, after), mode, host)
+        host['input_stages'][-1]['accepted_bytes'] = 0
+        with self.assertRaises(ValueError):
+            development.check(raw, mode, host)
+
     def test_restart_requires_the_complete_session_and_retirement_sequence(self):
         raw = restart_uart()
         host = dict(HOST, capture_complete=True, terminal='halt', input_bytes=len(development.RESTART_INPUT))
