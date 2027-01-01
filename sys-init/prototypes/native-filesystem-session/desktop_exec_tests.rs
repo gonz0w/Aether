@@ -811,3 +811,31 @@ fn command_client_query_preserves_the_full_argument() {
             .unwrap();
     }
 }
+
+#[cfg(native_desktop_stock)]
+#[test]
+fn stock_exec_requires_the_exact_panel_command() {
+    let mut raw = [0; 304];
+    raw[..11].copy_from_slice(b"FvwmDesktop");
+    raw[32] = 4;
+    for (i, value) in b"4300".iter().enumerate() {
+        raw[48 + i * 32] = *value;
+    }
+    assert_eq!(super::request(&raw), Ok((4, 3, &b"0"[..], &b"0"[..])));
+    let mut arguments = [0; ARGUMENT_BYTES];
+    module_arguments(4, 3, &mut arguments).unwrap();
+    assert!(
+        arguments[128..].starts_with(b"/usr/local/libexec/fvwm3/1.1.6/FvwmDesktop\x004\x003\0")
+    );
+    raw[31] = 1;
+    assert_eq!(super::request(&raw), Err(-13));
+    for name in [
+        b"FvwmMFL".as_slice(),
+        b"fvwm-desktop-worker",
+        b"FvwmDesktopX",
+    ] {
+        raw[..32].fill(0);
+        raw[..name.len()].copy_from_slice(name);
+        assert_eq!(super::request(&raw), Err(-13));
+    }
+}

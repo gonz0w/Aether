@@ -136,7 +136,9 @@ impl Control for Mock {
             0 => ("/usr/local/bin/fvwm3", 200, 1),
             3 => ("/usr/libexec/aether/Xvfb", 400, 3),
             4 => (
-                if cfg!(native_desktop_visible) {
+                if cfg!(native_desktop_stock) {
+                    "/usr/local/libexec/fvwm3/1.1.6/fvwm-desktop-worker"
+                } else if cfg!(native_desktop_visible) {
                     "/usr/local/bin/FvwmCommand"
                 } else {
                     "/usr/libexec/aether/go-command-client"
@@ -254,6 +256,9 @@ fn drain_is_profile_bound_and_never_renews() {
 #[test]
 fn compact_request_is_exact_and_preserves_full_hex() {
     let mut extra = [0; 304];
+    #[cfg(native_desktop_stock)]
+    extra[..11].copy_from_slice(b"FvwmDesktop");
+    #[cfg(not(native_desktop_stock))]
     extra[..7].copy_from_slice(b"FvwmMFL");
     extra[32] = 4;
     for (i, s) in [b"6".as_slice(), b"3", b"ffffffffffffffff", b"8"]
@@ -766,6 +771,8 @@ fn joint_socket_checks(runtime: &mut Runtime<Mock>, kernel: &Mock, workspace: &m
 fn installed_services_wait_for_x_and_bind_fresh_channels() {
     installed_session(0);
     installed_session(74);
+    #[cfg(native_desktop_stock)]
+    installed_session(255);
 }
 
 #[cfg(native_desktop_services)]
@@ -820,6 +827,46 @@ fn installed_session(status: u8) {
     assert!(runtime.socket.listening(2));
     assert!(runtime.records[1].identity.is_none());
     assert!(runtime.records[3].identity.is_none());
+    #[cfg(native_desktop_stock)]
+    if status == 255 {
+        let mut header = [0; 64];
+        header[..8].copy_from_slice(fd_dispatch::MAGIC);
+        kernel.0.borrow_mut().parent.extend(header);
+        assert!(runtime.poll(0, &mut scratch).is_err());
+        assert_eq!(kernel.0.borrow().parent.len(), 48);
+        assert!(runtime.records[3].identity.is_none());
+        return;
+    }
+    #[cfg(native_desktop_stock)]
+    {
+        // The simulated panel cannot trigger a worker before listening.
+        runtime.socket.exec();
+        let calls = kernel.0.borrow().calls.len();
+        assert!(
+            runtime
+                .launch_service(DesktopService::GoClient, &mut scratch)
+                .is_err()
+        );
+        assert_eq!(kernel.0.borrow().calls.len(), calls);
+        let mut handle = 16;
+        for (op, n) in [(1, 0), (2, 6), (3, 1)] {
+            let fd = handle;
+            let mut raw = [0; 32];
+            for (i, v) in [0x534bu32, op, fd, n].into_iter().enumerate() {
+                raw[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            if op == 2 {
+                raw[16..22].copy_from_slice(b"/tmp/w");
+            }
+            let status = word(&runtime.socket.request(1, &raw), 0);
+            if op == 1 {
+                assert!(status as i32 > 0);
+                handle = status;
+            } else {
+                assert_eq!(status, 0);
+            }
+        }
+    }
     runtime
         .launch_service(DesktopService::GoClient, &mut scratch)
         .unwrap();

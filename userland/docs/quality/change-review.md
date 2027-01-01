@@ -1768,3 +1768,12 @@ checks. Omitting any one of the three clears failed its targeted control.
 These are isolated host results with a synthetic backend. Full-size requests
 still require the same clearing. Native execution, desktop behavior and
 storage qualification remain unverified.
+
+## Stock panel launch adapter
+
+[Issue #411](https://github.com/gonz0w/Aether/issues/411) selects one
+alternative module at compile time in the development exec adapter.
+Verify exact path and compact name, rejection of the other profile,
+unchanged argument checks and fail-stop behavior. The [client guide](../../experiments/filesystem-service/fd-desktop.md#stock-launch-selection)
+records the flags. The issue retains the separate review and test results.
+This does not select a new installed manager or grant filesystem access.

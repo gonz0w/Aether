@@ -264,11 +264,18 @@ impl Socket {
                     role == X_SERVER,
                     role == MANAGER || (cfg!(native_desktop_visible) && role > GO_CLIENT),
                 ),
+                #[cfg(native_desktop_stock)]
+                b"/tmp/w" => (role == MODULE && self.committed, role == GO_CLIENT),
+                #[cfg(native_desktop_stock)]
+                _ => return Err(-13),
+                #[cfg(not(native_desktop_stock))]
                 b"/tmp/f" => (
                     role == MODULE && self.committed,
                     role == GO_CLIENT || role == MANAGER,
                 ),
+                #[cfg(not(native_desktop_stock))]
                 _ if role >= X_SERVER => return Err(-13),
+                #[cfg(not(native_desktop_stock))]
                 _ => (true, true),
             };
             if !match op {
@@ -278,7 +285,7 @@ impl Socket {
             } {
                 return Err(-13);
             }
-            matches!(path, b"/tmp/X0" | b"/tmp/f")
+            cfg!(native_desktop_stock) || matches!(path, b"/tmp/X0" | b"/tmp/f")
         } else {
             false
         };
@@ -565,6 +572,55 @@ mod tests {
             code(call(s, r, 1, fd as u32, b"", 0)) as u32
         }
     }
+    #[cfg(native_desktop_stock)]
+    #[test]
+    fn stock_listener_is_private_until_retirement() {
+        let mut s = Socket::default();
+        s.inherit();
+        let manager = socket(&mut s, MANAGER);
+        assert_eq!(code(call(&mut s, MANAGER, 2, manager, b"/tmp/w", 6)), -13);
+        assert!(!s.listening(MODULE));
+        s.exec();
+        let listener = socket(&mut s, MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 2, listener, b"/tmp/f", 6)), -13);
+        assert_eq!(code(call(&mut s, MODULE, 2, listener, b"/tmp/w", 6)), 0);
+        assert!(!s.listening(MODULE));
+        assert_eq!(code(call(&mut s, MODULE, 3, listener, b"", 1)), 0);
+        assert!(s.listening(MODULE));
+        assert_eq!(code(call(&mut s, MANAGER, 4, manager, b"/tmp/w", 6)), -13);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 1, 16, b"", 0)), -13);
+        s.admit(GO_CLIENT, 15).unwrap();
+        assert!(!s.current(GO_CLIENT, 14));
+        let worker = socket(&mut s, GO_CLIENT);
+        for path in [b"/tmp/X0".as_slice(), b"/tmp/f", b"/tmp/u"] {
+            assert_eq!(
+                code(call(&mut s, GO_CLIENT, 4, worker, path, path.len())),
+                -13
+            );
+        }
+        assert_eq!(code(call(&mut s, GO_CLIENT, 4, worker, b"/tmp/w", 6)), 0);
+        let panel = code(call(&mut s, MODULE, 5, listener, b"", 17)) as u32;
+        for (sender, tx, receiver, rx, n) in [
+            (MODULE, panel, GO_CLIENT, worker, 52),
+            (GO_CLIENT, worker, MODULE, panel, 89),
+        ] {
+            for part in [42; 89][..n].chunks(16) {
+                assert_eq!(
+                    code(call(&mut s, sender, 6, tx, part, part.len())),
+                    part.len() as i32
+                );
+                let reply = call(&mut s, receiver, 7, rx, b"", 16);
+                assert_eq!(code(reply), part.len() as i32);
+                assert_eq!(&reply[16..16 + part.len()], part);
+            }
+        }
+        s.retire(GO_CLIENT);
+        assert!(!s.current(GO_CLIENT, 15));
+        assert_eq!(code(call(&mut s, MODULE, 7, panel, b"", 16)), 0);
+        s.retire(MODULE);
+        assert!(!s.listening(MODULE));
+    }
+
     #[test]
     #[cfg(native_desktop_visible)]
     fn restart_requires_closed_ends_and_never_reuses_socket_handles() {

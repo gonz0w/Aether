@@ -59,6 +59,9 @@ def main():
              connections / 'desktop-rebind-tests.c', '-o', work / 'rebind'])
         run([work / 'rebind'])
         cases = [
+            ('stock-arguments', ['-DAEFD_DESKTOP_STOCK'], ['desktop', 'desktop-tests']),
+            ('stock-exec', ['-DAEFD_DESKTOP', '-DAEFD_DESKTOP_HOST_TEST', '-DAEFD_DESKTOP_STOCK'],
+             ['desktop', 'exec-native', 'desktop-exec-tests']),
             ('arguments', [], ['desktop', 'desktop-tests']),
             ('exec', ['-DAEFD_DESKTOP', '-DAEFD_DESKTOP_HOST_TEST'],
              ['desktop', 'exec-native', 'desktop-exec-tests']),

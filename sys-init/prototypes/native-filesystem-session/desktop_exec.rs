@@ -17,11 +17,30 @@ pub const EXEC_OP: u64 = 0x23007;
 pub const MANAGER_CACHE: u64 = 0xc001;
 pub const MODULE_CACHE: u64 = 0xc002;
 pub const ARGUMENT_BYTES: usize = 512;
+#[cfg(all(
+    native_desktop_stock,
+    any(
+        native_desktop_visible,
+        native_desktop_network,
+        not(all(
+            native_desktop_installed,
+            native_desktop_joint_probe,
+            native_desktop_services
+        ))
+    )
+))]
+compile_error!("stock pair requires the isolated four-image Owner");
+#[cfg(native_desktop_stock)]
+pub const MODULE_PATH: &[u8] = b"/usr/local/libexec/fvwm3/1.1.6/FvwmDesktop";
+#[cfg(not(native_desktop_stock))]
 pub const MODULE_PATH: &[u8] = b"/usr/local/libexec/fvwm3/1.1.6/FvwmMFL";
 const ENV: &[&[u8]] = &[
     b"DISPLAY=:0",
     b"FVWM_USERDIR=/tmp/f",
+    #[cfg(not(native_desktop_stock))]
     b"FVWMMFL_SOCKET_PATH=/tmp/f",
+    #[cfg(native_desktop_stock)]
+    b"FVWM_DESKTOP_SOCKET=/tmp/w",
     #[cfg(all(native_desktop_joint_probe, not(native_desktop_services)))]
     b"AETHER_IPC_CHECK=1",
 ];
@@ -209,6 +228,10 @@ pub fn manager_arguments(raw: &mut [u8; ARGUMENT_BYTES]) {
             b":0",
             b"-c",
             b"ModulePath /usr/local/libexec/fvwm3/1.1.6",
+            #[cfg(native_desktop_stock)]
+            b"-c",
+            #[cfg(native_desktop_stock)]
+            b"AddToFunc StartFunction I Module FvwmDesktop",
             // The packaged services manager starts FvwmMFL in SetRCDefaults.
             // Only the older launch fixture needs a StartFunction command.
             #[cfg(not(native_desktop_services))]
@@ -597,7 +620,12 @@ pub fn execute(
 
 /// Compact AE exec arguments are untrusted and have no executable authority.
 pub fn request(extra: &[u8; 304]) -> Result<(u8, u8, &[u8], &[u8]), i64> {
-    if &extra[..8] != b"FvwmMFL\0" || extra[8..32].iter().any(|b| *b != 0) {
+    let name: &[u8] = if cfg!(native_desktop_stock) {
+        b"FvwmDesktop"
+    } else {
+        b"FvwmMFL"
+    };
+    if &extra[..name.len()] != name || extra[name.len()..32].iter().any(|b| *b != 0) {
         return Err(-13);
     }
     let args: &[u8; 272] = extra[32..].try_into().unwrap();

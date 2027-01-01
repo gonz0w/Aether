@@ -264,7 +264,12 @@ fn dispatch_inner<T: Channel, I: Io, S>(
         if expected.0.slot >= 3 && word(&header, 0) != 0x534b {
             return Err(-13);
         }
+        // Stock launch grants executable staging to the supervisor alone.
+        // Reject application FILE traffic before reading a body or touching AF07.
         if &header[..8] == fd_dispatch::MAGIC {
+            if cfg!(native_desktop_stock) {
+                return Err(-13);
+            }
             receive(peer, &mut header[16..], budget)?;
             #[cfg(fs_file_write_wire)]
             {

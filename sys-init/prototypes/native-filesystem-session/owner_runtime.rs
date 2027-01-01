@@ -494,6 +494,15 @@ impl<K: Control> Runtime<K> {
                 (desktop_socket::X_SERVER, Role::XServer)
             }
             Some(DesktopService::GoClient) => {
+                #[cfg(native_desktop_stock)]
+                {
+                    require(self.socket.committed && self.socket.listening(1))?;
+                    desktop_exec::pack(
+                        &[b"/usr/local/libexec/fvwm3/1.1.6/fvwm-desktop-worker"],
+                        &mut args,
+                    );
+                }
+                #[cfg(not(native_desktop_stock))]
                 desktop_exec::pack(&[b"/usr/libexec/aether/go-command-client"], &mut args);
                 (desktop_socket::GO_CLIENT, Role::GoClient)
             }

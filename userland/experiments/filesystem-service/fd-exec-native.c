@@ -31,7 +31,7 @@ static int execute(const char *path, char *const argv[], char *const envp[], int
     /* The owner supplies a closed desktop environment. Compact only after
      * validating the actual manager invocation, before any transport effect. */
     (void)envp;
-    path = "FvwmMFL";
+    path = AEFD_DESKTOP_NAME;
     argv = compact;
     envp = empty;
 #endif

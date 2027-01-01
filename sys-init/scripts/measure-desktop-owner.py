@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Cross-link the ABI31 desktop Owner and check its existing memory limits."""
 import argparse
+import stock_profile
 import hashlib
 import shutil
 import json
@@ -41,7 +42,9 @@ def main():
     parser.add_argument('--package-pins', nargs=2)
     parser.add_argument('--pinned-restart', action='store_true',
                         help='one pinned manager replacement, separate offline diagnostic only')
+    stock_profile.option(parser)
     args = parser.parse_args()
+    stock_profile.select(parser, args)
     visible = args.visible_root is not None
     personal_network = network_slate(args.package_pins, args.desktop_network)
     personal_offline = offline_slate(args.package_pins, args.desktop_network)
@@ -90,6 +93,8 @@ def main():
         selected += ('native_desktop_services',)
     if visible:
         selected += ('native_desktop_visible',)
+    if args.stock_pair:
+        selected += ('native_desktop_stock',)
     if args.desktop_network:
         selected += ('native_desktop_network',)
     if args.pinned_restart:
@@ -154,14 +159,15 @@ def main():
             env['AETHER_VISIBLE_ARGV'] = str(source)
             roles = images.items()
         if installed:
-            manifest = bytearray((b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AESTK001' if args.stock_pair else b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
                 data = path if visible else path.resolve(strict=True).read_bytes()
                 if not 0 < len(data) <= 5 * 1024 * 1024 or data[:4] != b'\x7fELF':
                     raise SystemExit('installed executable exceeds ELF budget')
                 digest = hashlib.sha256(data).digest()
-                identities[role] = {'bytes': len(data), 'sha256': digest.hex()}
-                manifest.extend(role.encode().ljust(8, b'\0') + len(data).to_bytes(8, 'little') + digest + bytes(8))
+                identities[stock_profile.tag(role) if args.stock_pair else role] = {'bytes': len(data), 'sha256': digest.hex()}
+                tag = stock_profile.tag(role) if args.stock_pair else role
+                manifest.extend(tag.encode().ljust(8, b'\0') + len(data).to_bytes(8, 'little') + digest + bytes(8))
             pin = work / 'desktop.manifest'
             pin.write_bytes(manifest)
             env['AETHER_DESKTOP_MANIFEST'] = str(pin)
@@ -210,6 +216,8 @@ def main():
         if installed:
             result['installed'] = identities
             result['entry'] = args.desktop_entry or 'session'
+        if args.stock_pair:
+            result['entry'] = 'stock-pair'
         result['scope'] = 'Desktop Owner with native controls, cross-linked only.'
         print(json.dumps({k: result[k] for k in (
             'raw_sha256', 'code_bytes', 'code_budget', 'runtime_bytes', 'stack',

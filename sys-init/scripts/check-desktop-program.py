@@ -3,6 +3,7 @@
 """Test verified Owner staging with the actual AF07 client and SHA-256 object."""
 from pathlib import Path
 import argparse
+import stock_profile
 import hashlib
 import os
 import runpy
@@ -64,7 +65,9 @@ def main():
     parser.add_argument('--desktop-network', action='store_true')
     parser.add_argument('--pinned-restart', action='store_true',
                         help='one pinned manager replacement, separate offline diagnostic only')
+    stock_profile.option(parser)
     args = parser.parse_args()
+    stock_profile.select(parser, args)
     personal_network = network_slate(args.package_pins, args.desktop_network)
     personal_offline = offline_slate(args.package_pins, args.desktop_network)
     if args.desktop_network and not args.visible_root:
@@ -122,10 +125,11 @@ def main():
                 roles.append((role, image))
             services = True
         if installed:
-            manifest = bytearray((b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
+            manifest = bytearray((b'AESTK001' if args.stock_pair else b'AEDSK005' if args.desktop_network else b'AEDSK003' if visible else b'AEDSK002' if services else b'AEDSK001') + bytes(8))
             for role, path in roles:
                 data = path.resolve(strict=True).read_bytes()
-                manifest.extend(role.encode().ljust(8,b'\0') + len(data).to_bytes(8,'little') + hashlib.sha256(data).digest() + bytes(8))
+                tag = stock_profile.tag(role) if args.stock_pair else role
+                manifest.extend(tag.encode().ljust(8,b'\0') + len(data).to_bytes(8,'little') + hashlib.sha256(data).digest() + bytes(8))
                 env['AETHER_TEST_' + role.upper()] = str(path.resolve(strict=True))
             pin.write_bytes(manifest)
             env['AETHER_DESKTOP_MANIFEST'] = str(pin)
@@ -134,6 +138,8 @@ def main():
             flags += ['--cfg', name]
         if services:
             flags += ['--cfg', 'native_desktop_services', '--cfg', 'native_desktop_joint_probe']
+        if args.stock_pair:
+            flags += ['--cfg', 'native_desktop_stock']
         if visible:
             flags += ['--cfg', 'native_desktop_visible']
             # The old Slate manager has identical argv but no config client.
@@ -178,6 +184,14 @@ def main():
         run(['rustc', *flags, *deps, '--cfg', 'owner_control_host_trap', '--test',
              '--crate-name=owner_control', OWNER / 'owner_control.rs', '-o', controls])
         run([controls])
+        if args.stock_pair:
+            for name in ('desktop_exec', 'desktop_socket'):
+                binary = work / (name + '-stock')
+                run(['rustc', *flags, *deps, '--test', OWNER / (name + '.rs'), '-o', binary])
+                filters = ['stock_']
+                if name == 'desktop_exec':
+                    filters.extend(['selected_module_image_', 'confirmed_exec_', 'bad_directions_'])
+                run([binary, *filters])
         variants = [None]
         if installed and not services:
             variants.extend(['native_desktop_manager_probe', 'native_desktop_module_probe'])
@@ -218,7 +232,8 @@ def main():
             runtime = work / 'launcher'
             run(['rustc', *flags, *deps, '--test', '--crate-name=owner_runtime',
                  OWNER / 'owner_runtime.rs', '-Clink-arg=' + str(digest), '-o', runtime])
-            run([runtime, 'installed_services_wait_for_x_and_bind_fresh_channels'])
+            run([runtime, 'installed_services_wait_for_x_and_bind_fresh_channels',
+                 'compact_request_is_exact_and_preserves_full_hex'])
 
 
 if __name__ == '__main__':
