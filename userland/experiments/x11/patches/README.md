@@ -13,11 +13,17 @@ with their SHA-256 hashes. A failed patch stops the build.
 | Build | X.Org server 21.1.26 | Xtrans 1.6.0 |
 | --- | --- | --- |
 | Vanilla link check | None | None |
-| Diskless runtime | runtime, diskless | None |
-| Diskless devices | Add devices | None |
+| Diskless runtime | runtime, diskless, listeners | None |
+| Diskless devices | runtime, diskless, devices | None |
 | Diskless modules, with or without display | Also add core-keys | None |
 | Installed, no display | runtime, installed | xtrans |
 | Installed with display | runtime, installed, devices, core-keys | xtrans |
+
+The plain diskless [drawing checkpoint](https://github.com/gonz0w/Aether/issues/246)
+uses just the two listener guards from devices.patch. They skip disconnect
+scratch allocation when no device has the corresponding touch or gesture
+class. Keep listeners.patch identical to those hunks and omit the VFB input
+hook. Device builds already include both guards.
 
 Use the [build commands](../README.md#full-xvfb-static-link-experiment).
 The installed display build uses both complete manifests below. Existing
