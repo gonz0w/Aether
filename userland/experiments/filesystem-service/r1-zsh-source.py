@@ -882,7 +882,7 @@ def main():
         TOOLS[name] = path
     LLVM = TOOLS["clang"].parent
     LLD = TOOLS["lld"]
-    if digest(PATCH) != "66cbc7f30b7bd9469e1b7297c8423e78d3e2af7ca81e6a9bfc1bd65e4cbd9ce7":
+    if digest(PATCH) != "8ccba037f7943b515f7244474fd06e8835b29a52e674b3d5d642cd9d2a917c8d":
         raise SystemExit("pinned patch utility has changed")
     if not SDK.is_dir():
         raise SystemExit(f"SDK directory missing: {SDK}")
