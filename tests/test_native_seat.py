@@ -214,6 +214,48 @@ pub fn main() !void {
     try expectInput(frame, -5, 2);
     std.debug.print("HOST SEAT input PASS\n", .{});
 
+    // Supply the supervisor handoff, but never reset backing or tables between epochs.
+    for ([_]usize{ 3, 8 }) |exiting| {
+        reset(1);
+        bindSeat(&states[3], 3);
+        bindSeat(&states[8], 8);
+        const old = states[8].execution.frame.r13;
+        const mappings = seat_scanout_tables;
+        const devices = seat_device_table;
+        for (&seat_pixels) |*page| @memset(page, 0xa5);
+        input_status = 0x81;
+        input_value = 0x1e;
+        try expectInput(.{ .rdi = old }, -5, 2);
+        retireSeat(exiting);
+        try std.testing.expect(seatClean());
+        try expectInput(.{ .rdi = old }, -13, 0);
+
+        visible_epoch = 2;
+        seat_lifetime = .{};
+        recovery = .{};
+        for ([_]usize{ exiting, 11 - exiting }) |slot| {
+            states[slot].generation = visible_epoch;
+            states[slot].frozen = false;
+            bindSeat(&states[slot], slot);
+        }
+        try std.testing.expect(initializes == 1 and notes == 1);
+        try std.testing.expectEqualDeep(mappings, seat_scanout_tables);
+        try std.testing.expectEqualDeep(devices, seat_device_table);
+        var header: [4096]u8 = @splat(0);
+        std.mem.writeInt(u32, header[4..8], 2, .little);
+        try std.testing.expectEqualSlices(u8, &header, &seat_pixels[0]);
+        for (seat_pixels[1..]) |page| try std.testing.expect(std.mem.allEqual(u8, &page, 0));
+        input_status = 1;
+        input_value = 0x30;
+        try expectInput(.{ .rdi = old }, -13, 0);
+        const fresh = states[8].execution.frame.r13;
+        try expectInput(.{ .rdi = fresh }, 0x130, 2);
+        retireSeat(11 - exiting);
+        try std.testing.expect(seatClean() and reloads == 2);
+        try expectInput(.{ .rdi = fresh }, -13, 0);
+    }
+    std.debug.print("HOST SEAT replacement PASS\n", .{});
+
     // The cleanup oracle refuses residual mappings in either view or table.
     reset(1);
     seat_lifetime.revoke();
@@ -303,7 +345,8 @@ class NativeSeat(unittest.TestCase):
         result = self.capture([binary], 15)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(result.stderr, ''.join(
-            'HOST SEAT ' + case + ' PASS\n' for case in ('binding', 'retirement', 'input', 'cleanup')))
+            'HOST SEAT ' + case + ' PASS\n'
+            for case in ('binding', 'retirement', 'input', 'replacement', 'cleanup')))
 
     def capture(self, command, seconds):
         remaining = self.deadline - time.monotonic()
