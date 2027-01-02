@@ -13,10 +13,100 @@ permissions:
   contents: read
 
 concurrency:
-  group: source-checks-${{ github.workflow }}-${{ github.ref }}
+  group: source-checks-${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  integration:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      verified: ${{ steps.match.outputs.verified }}
+    steps:
+      - id: match
+        name: Verify signed integration and tested preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          python3 -I - <<'AUDIT'
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+
+          repo = os.environ['GITHUB_REPOSITORY']
+          sha = os.environ['GITHUB_SHA']
+          base = os.environ['BEFORE']
+          workflow = 'ci.yml'
+
+
+          def get(path):
+              return json.loads(subprocess.check_output(
+                  ['gh', 'api', f'repos/{repo}/{path}'], timeout=12))
+
+
+          def matches():
+              commit = get(f'commits/{sha}')
+              if (commit['commit']['verification']['verified'] is not True or
+                      [p['sha'] for p in commit['parents']] != [base]):
+                  return False
+              tree = commit['commit']['tree']['sha']
+              pr, = [p for p in get(f'commits/{sha}/pulls') if p['merged_at']
+                     and p['base']['ref'] == 'main' and p['merge_commit_sha'] == sha]
+              head = pr['head']['sha']
+              if get(f'commits/{head}')['commit']['tree']['sha'] != tree:
+                  return False
+
+              runs = get(f'actions/workflows/{workflow}/runs?event=pull_request&head_sha={head}')
+              run, = runs['workflow_runs']
+              if (runs['total_count'] != 1 or run['event'] != 'pull_request' or
+                      run['head_sha'] != head or run['conclusion'] != 'success' or
+                      run['path'] != f'.github/workflows/{workflow}'):
+                  return False
+              data = get(f"actions/runs/{run['id']}/jobs?per_page=100")
+              if data['total_count'] != len(data['jobs']):
+                  return False
+              previews = set()
+              for name in ['Source integrity', 'Kernel models']:
+                  job, = [j for j in data['jobs'] if j['name'] == name]
+                  if job['conclusion'] != 'success':
+                      return False
+                  pattern = f"PR {pr['number']} preview " + r'([0-9a-f]{40})'
+                  match, = [m for step in job['steps'] if step['conclusion'] == 'success'
+                            and (m := re.fullmatch(pattern, step['name']))]
+                  previews.add(match[1])
+              preview, = previews
+              tested = get(f'git/commits/{preview}')
+              if tested['tree']['sha'] != tree or [p['sha'] for p in tested['parents']] != [base, head]:
+                  return False
+              print('Verified', sha, 'PR', pr['number'], 'run', run['id'], 'preview', preview)
+              return True
+
+
+          # Push delivery can precede GitHub's signature and PR association records.
+          verified = False
+          for delay in (0, 5, 15):
+              if delay:
+                  time.sleep(delay)
+              try:
+                  if matches():
+                      verified = True
+                      break
+              except (KeyError, TypeError, ValueError, subprocess.SubprocessError):
+                  pass
+          if not verified:
+              print('Incomplete or different integration evidence. Running full checks.')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              print('verified=' + str(verified).lower(), file=output)
+          AUDIT
+
   contracts:
     name: Source integrity
     runs-on: ubuntu-24.04
@@ -26,6 +116,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+      - name: PR ${{ github.event.number }} preview ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14.7'
@@ -48,6 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 --version
+          python3 -B tools/temper/run_retained.py test_ci_integration -- python3 -B tests/test_ci_integration.py
           python3 - <<'PYTHON'
           import ast
           import hashlib
@@ -101,6 +195,10 @@ jobs:
           git diff --exit-code
 
   kernel-models:
+    needs: integration
+    if: >-
+      always() && !cancelled() && (github.event_name != 'push' ||
+      needs.integration.result != 'success' || needs.integration.outputs.verified != 'true')
     name: Kernel models
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -109,6 +207,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 1
+      - name: PR ${{ github.event.number }} preview ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Acquire signed, checksum-pinned Zig host tool
         env:
           ZIG_SHA256: 70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00
