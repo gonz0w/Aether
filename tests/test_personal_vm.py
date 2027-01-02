@@ -269,8 +269,7 @@ class PersonalVM(unittest.TestCase):
             app.create(self.args)
         self.assertFalse(self.args.directory.exists())
 
-    def test_create_consumes_writer_and_preserves_receipt(self):
-        target = self.root / 'new'
+    def create_with_writer(self, target, writer):
         seed, cold = self.home / 'seed', self.home / 'cold'
         for base in (seed, cold):
             (base / 'install/bin').mkdir(parents=True)
@@ -278,6 +277,52 @@ class PersonalVM(unittest.TestCase):
                 (base / name).write_bytes(name.encode())
         def fixture(home, archive):
             (home / app.DISK).write_bytes(b'blank')
+        args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
+        with patch.object(app, 'validate', return_value=('pin', self.record['boot'])), \
+             patch.object(app.pool, 'prepare_native_fixture', fixture), \
+             patch.object(app.vm, 'boot', writer), \
+             patch.object(app.pool, 'media', side_effect=['a' * 64, 'b' * 64]):
+            app.create(args)
+
+    def test_interrupted_install_preserves_claim_and_refuses_reuse(self):
+        target = self.root / 'new'
+        disk = target / app.DISK
+        claim = target / 'running.json'
+        original = self.state.read_bytes()
+        pending = None
+
+        def interrupted(directory, expected, **kwargs):
+            nonlocal pending
+            pending = claim.read_bytes()
+            self.assertEqual(json.loads(pending)['generation'], -1)
+            disk.write_bytes(b'partial installation')
+            (directory / 'serial.log').write_bytes(b'last writer output')
+            raise InterruptedError('seed stopped')
+
+        with self.assertRaisesRegex(InterruptedError, 'seed stopped'):
+            self.create_with_writer(target, interrupted)
+        self.assertEqual(claim.read_bytes(), pending)
+        self.assertEqual(json.loads(pending)['identity'], app.identity(disk))
+        args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
+        with patch.object(app.subprocess, 'check_output') as version, \
+             patch.object(app, 'spawn') as spawn, patch.object(app.vm, 'boot') as boot:
+            with self.assertRaisesRegex(ValueError, 'incomplete session'):
+                app.reopen(args)
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                app.create(args)
+            version.assert_not_called()
+            spawn.assert_not_called()
+            boot.assert_not_called()
+        self.assertEqual(claim.read_bytes(), pending)
+        self.assertEqual(disk.read_bytes(), b'partial installation')
+        self.assertEqual((target / 'seed/serial.log').read_bytes(), b'last writer output')
+        for name in ('install.json', 'next.json', 'state.json'):
+            self.assertFalse((target / name).exists())
+        self.assertEqual(self.state.read_bytes(), original)
+        self.assertEqual(app.vm.digest(self.disk), self.record['disk'])
+
+    def test_create_consumes_writer_and_preserves_receipt(self):
+        target = self.root / 'new'
         def writer(directory, expected, **kwargs):
             self.assertEqual(expected, 'pin')
             self.assertTrue((target / 'running.json').exists())
@@ -286,12 +331,7 @@ class PersonalVM(unittest.TestCase):
                 (directory / (name + '.json')).write_bytes(b'{"outcome":"pass"}')
             (directory / 'serial.log').write_bytes(b'X' * 2000)
             (target / app.DISK).write_bytes(b'seeded')
-        args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
-        with patch.object(app, 'validate', return_value=('pin', self.record['boot'])), \
-             patch.object(app.pool, 'prepare_native_fixture', fixture), \
-             patch.object(app.vm, 'boot', writer), \
-             patch.object(app.pool, 'media', side_effect=['a' * 64, 'b' * 64]):
-            app.create(args)
+        self.create_with_writer(target, writer)
         self.assertFalse((target / 'seed').exists())
         self.assertEqual((target / app.DISK).stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads((target / 'state.json').read_bytes())['generation'], 0)
