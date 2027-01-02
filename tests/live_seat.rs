@@ -342,3 +342,59 @@ fn overflow_disconnect_and_generation_replacement_do_not_replay_input() {
     assert_eq!(c.events(), (-1, vec![]));
     replacement.guards();
 }
+
+#[test]
+fn input_failure_then_reuse_drops_partial_events_and_repaints_the_same_screen() {
+    let mut c = Connection::new(1);
+    c.image.fill(0x123456);
+    assert_eq!(c.publish(), 1);
+    let mut old = Seat::attach(1, &c.request, &c.response).unwrap();
+    // Shift and button 1 down, two bytes of a movement packet, Ctrl pending.
+    c.serve(&mut old, &[0x12a, 0x209, 0x200, 0x200, 0x208, 0x203, 0x11d])
+        .unwrap();
+    assert_eq!(c.events(), (1, vec![(1, 50, 1), (3, 1, 1)]));
+    assert_eq!(c.request[7].load(Acquire), 6);
+    assert_eq!(c.guarded[1 + 60 * 800 + 80], 0x123456);
+    assert_eq!(c.serve(&mut old, &[-5]), Err(35));
+    c.guards();
+
+    // Model the kernel clearing shared pages. Keep the peer allocation and
+    // the entire old framebuffer, including a conspicuous stale border pixel.
+    for word in c.request.iter().chain(&c.response).chain(&c.pixels) {
+        word.store(0, Relaxed);
+    }
+    c.guarded[1] = 0x123456;
+    c.request[1].store(2, Release);
+    // SAFETY: the old peer is no longer in use. The same exclusive peer and
+    // eight-word request mapping remain live for this synchronous reset.
+    assert_eq!(
+        unsafe { live_seat_start(&mut c.peer, c.request.as_ptr()) },
+        0
+    );
+    let mut next = Seat::attach(2, &c.request, &c.response).unwrap();
+    c.image.fill(0xabcdef);
+    assert_eq!(c.publish(), 1);
+    c.serve(&mut next, &[]).unwrap();
+    assert_eq!(c.events(), (1, vec![]));
+    for (at, &value) in c.guarded[1..=scanout::SCREEN].iter().enumerate() {
+        let inside = (80..720).contains(&(at % 800)) && (60..540).contains(&(at / 800));
+        assert_eq!(value, if inside { 0xabcdef } else { 0x211e19 });
+    }
+    // A stray packet tail cannot complete the old motion. A bare ] must
+    // reach X, and the same Shift and button presses must register again.
+    c.serve(
+        &mut next,
+        &[0x200, 0x11b, 0x19b, 0x12a, 0x209, 0x200, 0x200],
+    )
+    .unwrap();
+    assert!(!next.escape.take_request());
+    assert_eq!(
+        c.events(),
+        (1, vec![(1, 35, 1), (1, 35, 0), (1, 50, 1), (3, 1, 1)])
+    );
+    c.serve(&mut next, &[0x11d, 0x11b]).unwrap();
+    assert!(next.escape.take_request());
+    assert!(!next.escape.take_request());
+    assert_eq!(c.events(), (1, vec![]));
+    c.guards();
+}

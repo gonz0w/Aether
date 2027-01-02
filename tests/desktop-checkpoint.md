@@ -213,7 +213,15 @@ buffer pointers. Its fault injection is confined to the request mapping. The
 [host seat checks](live_seat.rs) connect that C producer to the Rust seat service
 with arrays representing the mappings. They cover frame contents and repaint,
 geometry and stride rejection, input decoding, overflow and replacement without
-replaying old input. The [mapping diagnostic](live_mapping.zig) supplies a
+replaying old input. The input failure case leaves Shift and a button down,
+a partial mouse packet in the decoder and Ctrl pending in the trusted
+filter. It models cleared shared pages and reuses the producer storage
+and framebuffer. The replacement must repaint the full screen, deliver a
+bare closing bracket to X, accept fresh presses and issue exactly one
+recovery request for a new Ctrl+] chord. Run the display checks alone with
+`python3 -B -m unittest discover -s tests -p test_live_faults.py -k test_display -v`.
+
+The [mapping diagnostic](live_mapping.zig) supplies a
 read-only predicate for checking retirement and tests mapping denial and modeled
 teardown. Host arrays and modeled cleanup cannot observe an actual kernel grant
 revocation or page-table flush.

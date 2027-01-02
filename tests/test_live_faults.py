@@ -57,7 +57,7 @@ class LiveFaults(unittest.TestCase):
         self.invoke(*RUST, '-Dwarnings', '--test', '--cfg', 'native_interactive', '-C', 'link-arg=' + str(obj),
                     driver, '-o', binary)
         out = self.invoke(binary, '--test-threads=1', 'live_seat::')
-        self.assertIn('test result: ok. 5 passed; 0 failed; 0 ignored;', out)
+        self.assertIn('test result: ok. 6 passed; 0 failed; 0 ignored;', out)
 
     def test_mapping(self):
         (self.work / 'kernel').symlink_to(ROOT / 'kernel', target_is_directory=True)
