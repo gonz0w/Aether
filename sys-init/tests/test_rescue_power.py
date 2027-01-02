@@ -13,7 +13,67 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 d = importlib.import_module('run-development')
 
 
+# Optional historical replay only. No media preparation or launch.
+CAPTURES = (
+    ('session/boot-1', 'baa6f07d8122fd420efe3742bb766947c59631173ad2de3740272553f27d09ad'),
+    ('session/boot-2', '037481d71aa267816d04495dcf65e4a4d4424e652607b9382686205573e39207'),
+    ('recovery/boot-1', '7ee43ebe1bd7a9ac7e751d43441e6bf06c31065697b0b7c8031def24f0f0843b'),
+    ('recovery/boot-2', '56cca37e73cc007c0f16dbe64599d2b5abbabc7a0ef40a877b0f1f9e0b987967'),
+)
+RESTORE = 'c239a3aee623776bba40036092a1a0baf70bd0fe29d297ad5c406c02825ff890'
+COLD = 'bac19ed6137647bddd401ebb872abc6cbdba7cb58199a9352f0bf35a70724057'
+
+
+def check_copy_history(origin, restored, cold):
+    d.require(restored['power_checkpoint'] == cold['power_checkpoint'] == origin
+              and restored['disk'] == cold['disk'] != origin['disk']
+              and restored['before'] == origin['sha256']
+              and restored['after'] == cold['before']
+              and len({origin['sha256'], restored['after'], cold['after']}) == 3,
+              'recovery copy history differs')
+
+
+def replay_interruption(root):
+    """Verify the retained #527 disk and captures without recreating the retired copy."""
+    from contextlib import ExitStack
+    recovery = root / 'recovery'
+    restored = d.boot.read_json(d.boot.checked(recovery / 'boot-1/result.json', RESTORE))
+    cold = d.boot.read_json(d.boot.checked(recovery / 'boot-2/result.json', COLD))
+    names = list(d.POWER_NAMES)
+    with ExitStack() as handles:
+        # This helper locks and checks the original. It never opens the destination.
+        cut, origin = d.power_cut_checkpoint(handles, (root / 'session', d.POWER_CUT_RECEIPT),
+                                             recovery / 'native-namespace.raw', restored['qemu'], names)
+        check_copy_history(origin, restored, cold)
+        for stage, pin in CAPTURES:
+            d.boot.checked(root / stage / 'uart.bin', pin)
+        for stage, record, mode, iso in (
+                ('boot-1', restored, d.POWER_RECOVER, d.POWER_RECOVERY_ISO),
+                ('boot-2', cold, d.POWER_VERIFY, d.MOVE_ISO)):
+            d.require(record['mode'] == mode and record['iso'] == iso
+                      and record['role'] == d.MOVE_ROLE and record['status'] == 'passed'
+                      and record['names'] == names and record['qemu'] == cut['qemu'],
+                      'recovery profile differs')
+            raw = d.boot.regular(recovery / stage / 'uart.bin').read_bytes()
+            d.require(d.check(raw, mode, record['transport'], names=names) == record['observed'],
+                      'recovery capture differs')
+        d.verify_power_origin(origin)
+    return cut['after'], restored['after'], cold['after']
+
+
 class RescuePower(unittest.TestCase):
+    def test_recovery_evidence_requires_a_distinct_continuous_copy(self):
+        origin = dict(disk=[1, 2], sha256='cut')
+        restored = dict(power_checkpoint=origin, disk=[1, 3], before='cut', after='restored')
+        cold = dict(power_checkpoint=origin, disk=[1, 3], before='restored', after='cold')
+        check_copy_history(origin, restored, cold)
+        for change in (dict(disk=[1, 4]), dict(before='other'), dict(after='cut'),
+                       dict(power_checkpoint={})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_copy_history(origin, restored, cold | change)
+        with self.assertRaises(ValueError):
+            check_copy_history(origin, restored | dict(disk=origin['disk']), cold | dict(disk=origin['disk']))
+
     def test_fixed_sequence(self):
         args = SimpleNamespace(with_make=False, names=['safe', 'copy', 'live'], fixture='fixture')
         self.assertEqual(d.selection(args, d.POWER_SEED), d.MOVE_ROLE)

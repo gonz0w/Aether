@@ -54,3 +54,56 @@ Full-storage behavior, sudden power loss, broader reliability and
 [remaining release gates](https://github.com/gonz0w/Aether/issues/29)
 remain open. Apply the [evidence freshness rules](../../docs/DEVELOPMENT.md#extended-testing-and-release-gates)
 before relying on an earlier observation.
+
+## What the separate OpenZFS rescue trial established
+
+The [#396 combined-image trial](https://github.com/gonz0w/Aether/issues/396#issuecomment-7848916652)
+withheld the shell after label loss and recovered from a known clean seed.
+The [#527 rescue trial](https://github.com/gonz0w/Aether/issues/527) instead
+started from the bytes left by an interrupted write. It used the
+`development-rescue-move` shell, a separate recovery engine and a private
+disk. Neither procedure authorizes opening an interrupted personal VM.
+
+| Stage | ISO SHA-256 prefix | Stopped disk SHA-256 prefix | Native observation |
+| --- | --- | --- | --- |
+| Seed | `1c457a79` | `8283b8d5` | Created the file and verified its backup. |
+| Cut | `1c457a79` | `f00d3387` | QEMU stopped during an unacknowledged append after a virtual block write was observed. No confirmed export. |
+| Recover on a distinct copy | `85424c70` | `c1678cd3` | Both files held `stable` and a newline. The session damaged and restored the live file from the backup, then exported cleanly. |
+| Cold check on that copy | `1c457a79` | `1e452e7d` | Ordinary exported-pool admission succeeded. The session verified both files and the backup directory and exported again. |
+
+The retained interrupted disk matched both guards and its complete digest.
+Read-only inspection of all four label configurations found ACTIVE state,
+transaction group 810, pool GUID `4253333510760776491` and top-level
+device GUID `7901585125367293011`. The special engine accepts only the
+[reviewed recovery case](DEVELOPMENT-IMAGE.md#recover-a-verified-copy-of-the-interrupted-pool).
+The ordinary engine still requires EXPORTED.
+
+### Replay the retained evidence without a guest
+
+From the repository root, set `ROOT527` to the original private, absolute
+issue directory containing `session` and `recovery`. The original must be
+stopped and exclusively available. The check requires the recorded path,
+file identity, locked original disk, receipts and four serial captures.
+It never imports the pool, creates a disk or launches QEMU. If any input
+is unavailable, leave replay blocked. Do not recreate or repin the evidence.
+
+```sh
+PYTHONPATH=sys-init/tests python3 -B -c \
+  'import sys, test_rescue_power as t; print(t.replay_interruption(t.Path(sys.argv[1])))' "$ROOT527"
+(cd sys-init/tests && python3 -B -m unittest test_rescue_power test_rescue_power_serial)
+python3 -B -m unittest discover -s tests -p test_rescue_recovery_engine.py
+```
+
+The [replay](../tests/test_rescue_power.py) checks the recorded interruption,
+recovery and cold disk chain and prints those three full digests in order.
+Only the interrupted disk remains available for direct readback. The
+recovery copy was retired after review. Its results come from the pinned
+receipts and serial captures. This replay does not qualify a rebuilt image,
+physical power loss, arbitrary pool repair or preservation of a pending edit.
+
+For [#29](https://github.com/gonz0w/Aether/issues/29) and
+[#244](https://github.com/gonz0w/Aether/issues/244), keep the
+[personal VM preservation rules](../../docs/PERSONAL-VM.md#recovery-and-limits).
+The installed desktop still needs its own reviewed recovery route, checks
+of unrelated home and package data, and a cold return to the graphical
+and serial sessions on the selected build.
