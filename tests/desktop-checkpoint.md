@@ -305,3 +305,43 @@ client measured 96 of 128 pages including its stack. The server measured
 reports summed 10,032 bytes of Rust frames and 440 bytes of probe C frames.
 These estimates cover the added preflight code. Native stack use and event
 delivery still require observation.
+
+## Replay the later diskless trials
+
+The [#244 evidence review](https://github.com/gonz0w/Aether/issues/244#issuecomment-8294886800)
+covers two later attempts. The original #641 verification command above
+remains specific to its own build. These replacement receipts describe
+builds before execution. The separate attempt records supply the observations.
+
+From the repository root, use the following four retained directories.
+Keep their contents unchanged. The replay needs no emulator or SDK.
+
+| Variable | Required contents |
+| --- | --- |
+| `PAIR` | Replacement receipt `7f1dd0c9`, `files.iso` and `drawing.iso` |
+| `FIRST` | Attempt 03 result.json and both files/native-serial.log and drawing/native-serial.log |
+| `REPLACEMENT` | [#679](https://github.com/gonz0w/Aether/pull/679) receipt `a74017b2` and corrected drawing.iso |
+| `SECOND` | Attempt 04 result.json and drawing/native-serial.log |
+
+```sh
+PYTHONPATH=tests python3 -B -c \
+  'from test_native_candidate import replay_diskless, Path; import sys; print(replay_diskless(*map(Path, sys.argv[1:])))' \
+  "$PAIR" "$FIRST" "$REPLACEMENT" "$SECOND"
+python3 -B -m unittest discover -s tests -p test_native_candidate.py -k history -k replay -k swapped -v
+```
+
+The [host replay](test_native_candidate.py) pins the two result records and
+uses their full digests for the receipts and captures. It checks the image
+hashes, the relationship between the two drawing receipts and the ordered
+serial outcomes. It prints the ISO digests in this order.
+
+| ISO prefix | Expected outcome |
+| --- | --- |
+| `532bcef0` | ABI 9 volatile file checks passed twice with six total reclaims. |
+| `5fd754e2` | The original ABI 17 server exited 1. Supervisor 2411, zero reclaims and a rejected native profile must remain visible. |
+| `3c5cf9e5` | Corrected drawing completed with client 0, server termination 143, supervisor 100 and two reclaims. |
+
+A successful replay confirms the recorded failure as well as the two
+successes. It does not rebuild the server, launch a guest, renew an attempt
+or qualify persistent files, installed admission, real input or recovery.
+If any required files are missing, leave the replay unavailable.
