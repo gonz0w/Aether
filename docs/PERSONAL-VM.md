@@ -488,6 +488,12 @@ and after saving its updated state. The next opener must acquire the lock
 and refuse startup. These checks use temporary files and simulated media.
 They do not exercise QEMU, OpenZFS recovery or host power loss.
 
+Run `python3 -B tests/test_personal_vm.py -k real_pipes` to check shutdown
+with a child process standing in for QEMU. After clean serial output,
+a missing or doubled halt byte or a failed emulator stop must leave the
+original claim and changed disk in place. Reopening must fail before
+emulator startup. Only the successful control advances the generation.
+
 The persistence check uses a fresh target, one seed and two bounded operator boots
 (1500/360/360 seconds). Verify local VNC framebuffer access, serial and
 graphical commands, both prompts, same-disk handoff and clean stop on
