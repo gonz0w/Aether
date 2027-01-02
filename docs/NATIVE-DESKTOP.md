@@ -2095,9 +2095,14 @@ application discovery or persistent settings access.
 3. After replacement the panel binds and listens on /tmp/w using the
    session socket protocol. The Owner launches the worker once in slot 4
    with a fresh channel pair and an empty descriptor table. The worker
-   must connect to /tmp/w. Only the worker can connect. Both use 32-byte
-   socket frames and at most 16 data bytes per transfer. The earlier host
-   pipe fixture has different worker startup records.
+   must connect to /tmp/w. Only the worker can connect. After accepting
+   the worker, the panel must close the listener before connecting to
+   /tmp/X0. The committed panel may connect to that X server on its own
+   stream. The manager retains its separate X stream, and the worker
+   cannot connect to X11. This profile has seven socket endpoints and
+   two names. Socket requests use 32-byte frames and transfer at most
+   16 data bytes at a time. The earlier host pipe fixture has different
+   worker startup records.
 4. The existing service probe ends on successful worker exit and drains
    the session. This is a one-shot launch profile. It does not keep a
    graphical desktop alive.
