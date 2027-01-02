@@ -40,7 +40,8 @@ class LiveFaults(unittest.TestCase):
         self.invoke(*RUST, '--cfg', 'native_desktop_visible', '-Dwarnings',
                     'tests/live_adapter.rs', '-o', controller)
         self.assertEqual(self.invoke(controller, peer),
-                         'PASS four adapters, two interrupted waits, two reconnects, zero endpoints\n')
+                         'PASS four adapters, two interrupted waits, two reconnects, zero endpoints\n'
+                         'PASS server loss, accepted and pending hangups, command continuity, fresh X stream\n')
 
     def test_display(self):
         src = ROOT / 'user/display'

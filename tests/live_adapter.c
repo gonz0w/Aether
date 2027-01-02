@@ -85,10 +85,12 @@ int live_adapter_step(int command, int phase)
         CHECK(aether_desktop_socket_write(17, "tail", 4) == 4);
         CHECK(aether_desktop_socket_close(17) == 0);
         break;
+    case 'H': /* Server exited without replying or closing its endpoints. */
     case 'E':
         p.events = POLLIN | POLLOUT;
         CHECK(__wrap_poll(&p, 1, 0) == 1 && p.revents == (POLLIN | POLLHUP));
-        CHECK(receive(16, "tail", 4));
+        if (phase == 'E')
+            CHECK(receive(16, "tail", 4));
         CHECK(aether_desktop_socket_read(16, &byte, 1) == 0);
         CHECK(aether_desktop_socket_write(16, "!", 1) == -1 && errno == EPIPE);
         CHECK(!aether_desktop_socket_close(16));
