@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: BSD-2-Clause
 """Personal VM contract checks. These tests do not boot QEMU."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -269,12 +270,14 @@ class PersonalVM(unittest.TestCase):
             app.create(self.args)
         self.assertFalse(self.args.directory.exists())
 
-    def create_with_writer(self, target, writer):
-        seed, cold = self.home / 'seed', self.home / 'cold'
-        for base in (seed, cold):
+    def prepare_kit(self, kit):
+        for base in (kit / 'seed', kit / 'cold'):
             (base / 'install/bin').mkdir(parents=True)
             for name in (*app.vm.ARTIFACTS, 'candidate.json'):
                 (base / name).write_bytes(name.encode())
+
+    def create_with_writer(self, target, writer):
+        self.prepare_kit(self.home)
         def fixture(home, archive):
             (home / app.DISK).write_bytes(b'blank')
         args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
@@ -283,6 +286,23 @@ class PersonalVM(unittest.TestCase):
              patch.object(app.vm, 'boot', writer), \
              patch.object(app.pool, 'media', side_effect=['a' * 64, 'b' * 64]):
             app.create(args)
+
+    def assert_install_blocked(self, target, kit):
+        def snapshot():
+            return {p.relative_to(target): p.read_bytes() for p in target.rglob('*') if p.is_file()}
+
+        before = snapshot()
+        args = SimpleNamespace(directory=target, kit=kit, sha256='1' * 64)
+        with patch.object(app.subprocess, 'check_output') as version, \
+             patch.object(app, 'spawn') as spawn, patch.object(app.vm, 'boot') as boot:
+            with self.assertRaisesRegex(ValueError, 'incomplete session'):
+                app.reopen(args)
+            with self.assertRaisesRegex(ValueError, 'already exists'):
+                app.create(args)
+            version.assert_not_called()
+            spawn.assert_not_called()
+            boot.assert_not_called()
+        self.assertEqual(snapshot(), before)
 
     def test_interrupted_install_preserves_claim_and_refuses_reuse(self):
         target = self.root / 'new'
@@ -303,16 +323,7 @@ class PersonalVM(unittest.TestCase):
             self.create_with_writer(target, interrupted)
         self.assertEqual(claim.read_bytes(), pending)
         self.assertEqual(json.loads(pending)['identity'], app.identity(disk))
-        args = SimpleNamespace(directory=target, kit=self.home, sha256='1' * 64)
-        with patch.object(app.subprocess, 'check_output') as version, \
-             patch.object(app, 'spawn') as spawn, patch.object(app.vm, 'boot') as boot:
-            with self.assertRaisesRegex(ValueError, 'incomplete session'):
-                app.reopen(args)
-            with self.assertRaisesRegex(ValueError, 'already exists'):
-                app.create(args)
-            version.assert_not_called()
-            spawn.assert_not_called()
-            boot.assert_not_called()
+        self.assert_install_blocked(target, self.home)
         self.assertEqual(claim.read_bytes(), pending)
         self.assertEqual(disk.read_bytes(), b'partial installation')
         self.assertEqual((target / 'seed/serial.log').read_bytes(), b'last writer output')
@@ -320,6 +331,78 @@ class PersonalVM(unittest.TestCase):
             self.assertFalse((target / name).exists())
         self.assertEqual(self.state.read_bytes(), original)
         self.assertEqual(app.vm.digest(self.disk), self.record['disk'])
+
+    def test_install_process_exit_blocks_reuse_at_each_publication_boundary(self):
+        # Run the real create and publish paths without unwinding their lock.
+        script = """
+import os, stat, sys
+from pathlib import Path
+from types import SimpleNamespace
+import personal_vm as a
+
+kit, home = map(Path, sys.argv[1:3])
+stage = sys.argv[3]
+disk = home / a.DISK
+sync, fsync = a.sync, os.fsync
+
+def writer(directory, expected, **kwargs):
+    (directory / 'serial.log').write_bytes(b'writer output')
+    disk.write_bytes(b'partial')
+    if stage == 'partial':
+        os._exit(71)
+    for name in ('attempt', 'command', 'result'):
+        (directory / (name + '.json')).write_bytes(b'{}')
+    disk.write_bytes(b'seeded')
+
+def file_sync(path):
+    sync(path)
+    if stage == 'receipt' and path == home / 'install.json':
+        os._exit(72)
+
+def directory_sync(fd):
+    fsync(fd)
+    if stage == 'state' and stat.S_ISDIR(os.fstat(fd).st_mode) and (home / 'state.json').exists():
+        os._exit(73)
+
+a.validate = lambda *args: ('pin', {p: a.vm.digest(kit / 'cold' / p) for p in a.BOOT})
+a.pool.prepare_native_fixture = lambda home, archive: disk.write_bytes(b'blank')
+a.pool.media = lambda *args, **kwargs: a.vm.digest(disk)
+a.vm.boot = writer
+a.sync, os.fsync = file_sync, directory_sync
+a.create(SimpleNamespace(directory=home, kit=kit, sha256='1' * 64))
+"""
+        kit = self.root / 'kit'
+        self.prepare_kit(kit)
+        original = self.state.read_bytes()
+        for stage, code in [('partial', 71), ('receipt', 72), ('state', 73)]:
+            with self.subTest(stage=stage):
+                target = self.root / stage
+                child = subprocess.run([sys.executable, '-B', '-c', script, kit, target, stage],
+                                       cwd=app.vm.ROOT / 'scripts', capture_output=True, timeout=10)
+                self.assertEqual(child.returncode, code, child.stderr)
+                self.assertNotIn(b'Clean stop', child.stderr)
+                disk = target / app.DISK
+                self.assertEqual(disk.read_bytes(), b'partial' if stage == 'partial' else b'seeded')
+                claim = json.loads((target / 'running.json').read_bytes())
+                self.assertEqual(claim, dict(version=1, generation=-1, kit='1' * 64,
+                                             boot=self.record['boot'], identity=app.identity(disk),
+                                             disk=hashlib.sha256(b'blank').hexdigest()))
+                self.assertFalse((target / 'next.json').exists())
+                self.assertEqual((target / 'install.json').exists(), stage != 'partial')
+                self.assertEqual((target / 'state.json').exists(), stage == 'state')
+                if stage == 'state':
+                    state = json.loads((target / 'state.json').read_bytes())
+                    self.assertEqual(state, dict(claim, generation=0, disk=app.vm.digest(disk)))
+                    self.assertFalse((target / 'seed').exists())
+                else:
+                    self.assertEqual((target / 'seed/serial.log').read_bytes(), b'writer output')
+                if stage != 'partial':
+                    receipt = json.loads((target / 'install.json').read_bytes())
+                    self.assertEqual(receipt['initial'], claim['disk'])
+                    self.assertEqual(receipt['tail'], 'writer output')
+                self.assert_install_blocked(target, kit)
+                self.assertEqual(self.state.read_bytes(), original)
+                self.assertEqual(app.vm.digest(self.disk), self.record['disk'])
 
     def test_create_consumes_writer_and_preserves_receipt(self):
         target = self.root / 'new'
