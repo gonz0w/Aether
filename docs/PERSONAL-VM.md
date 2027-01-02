@@ -476,12 +476,16 @@ independent fixed pin. Only the personal kernel enables the private QEMU
 debug port at 0x505. It writes byte 0x53 after all existing halt checks.
 No task gets an I/O grant.
 
-Run `python3 -B tests/test_personal_vm.py` for host controls. Two tests
-stop a launcher process without cleanup just after it syncs the directory.
-One stops after the launcher claims the disk and the other after it saves
-the new state, before removing the claim. In both cases the next opener
-must acquire the lock and refuse startup while preserving the records
-and disk. These tests use temporary files and simulated media checks.
+Run `python3 -B tests/test_personal_vm.py` for host controls. To check
+abrupt launcher exits alone, run `python3 -B tests/test_personal_vm.py -k process_exit`.
+Each child exits without cleanup. The installation cases stop during a
+simulated partial write, after syncing the installation receipt, and after
+syncing the first state directory entry while the claim still exists.
+Even a complete first state file cannot override that claim. Both opening
+and creating over the interrupted installation must fail without changing
+the retained files. Two other cases stop after claiming an existing disk
+and after saving its updated state. The next opener must acquire the lock
+and refuse startup. These checks use temporary files and simulated media.
 They do not exercise QEMU, OpenZFS recovery or host power loss.
 
 The persistence check uses a fresh target, one seed and two bounded operator boots
