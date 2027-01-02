@@ -153,7 +153,18 @@ secrets, paid runners, deployments or automatic releases for this onboarding.
 The CI jobs are **Source integrity** (Agent Temper digests, selected
 Python syntax/JSON and conventional PR titles) and **Kernel models** (five
 self-contained pure Zig roots plus the complete three-method AF09 actual-body
-suite). Both jobs retain a five-minute whole-job timeout. The AF09 command is:
+suite). Both jobs retain a five-minute whole-job timeout.
+
+Run both jobs on pull requests and manual dispatches. On main, always run
+Source integrity. A separate read-only job verifies the signed squash, previous
+main revision, merged PR and results of both PR jobs. It checks the preview
+parents against the base and head, and requires identical head, preview and
+integrated trees. It can wait five and then fifteen seconds for delayed records.
+Reuse Kernel models only on an exact match. Otherwise run the model suite again.
+Check the audit and actual job results before recording integration. A skipped
+job alone supplies no passing evidence.
+
+Run the AF09 suite with the following command.
 
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s tests -p test_native_af09_drain.py -v
