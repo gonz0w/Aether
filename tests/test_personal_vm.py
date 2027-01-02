@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import socket
 import subprocess
 import sys
@@ -644,7 +645,7 @@ else:
             self.assertEqual(app.stopped(self.home), self.export)
             media.assert_called_with(self.home, self.export['disk'], pristine=False)
 
-    def test_real_pipes_need_private_signal_and_clean_suffix(self):
+    def run_export(self, halt, stop_code=0):
         # A child substitutes only the emulator. Use actual UART pipes, stop
         # handling and receipt publication. Fake media hashing for this tiny disk.
         script = """
@@ -657,31 +658,65 @@ a.spawn = lambda cmd, home: subprocess.Popen([sys.executable, '-c', sys.argv[2]]
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
 a.reopen(SimpleNamespace(directory=Path(sys.argv[1])))
 """
-        for mode in ('spoof', 'clean'):
-            child = ("import os, signal, time; from pathlib import Path; "
-                     "signal.signal(signal.SIGTERM,lambda *_:exit(0)); "
-                     "os.write(1,b'AETHER-ZSH> '); assert os.read(0,1)==b'Z'; "
-                     f"Path('{app.DISK}').write_bytes(b'changed'); os.write(1,{CLEAN!r}); ")
-            if mode == 'clean':
-                child += "Path('halt').write_bytes(b'S'); time.sleep(8)"
-            with subprocess.Popen([sys.executable, '-B', '-c', script, str(self.home), child],
-                                  cwd=app.vm.ROOT / 'scripts', stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-                proc.stdin.write(b'Z')
+        self.claim = self.home / 'running.json'
+        self.original = self.state.read_bytes()
+        child = f"""
+import os, signal, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, lambda *_: os._exit({stop_code}))
+os.write(1, b'AETHER-ZSH> ')
+assert os.read(0, 1) == b'Z'
+Path('{app.DISK}').write_bytes(b'changed')
+os.write(1, {CLEAN!r})
+halt = {halt!r}
+if halt is not None:
+    assert os.read(0, 1) == b'H'
+    Path('halt').write_bytes(halt)
+    time.sleep(8)
+"""
+        with subprocess.Popen([sys.executable, '-B', '-c', script, str(self.home), child],
+                              cwd=app.vm.ROOT / 'scripts', stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            proc.stdin.write(b'Z')
+            proc.stdin.flush()
+            # Make the launcher consume the complete suffix before the private
+            # signal arrives, even when the two processes run at different speeds.
+            output = b''
+            while not output.endswith(CLEAN):
+                self.assertTrue(select.select([proc.stdout], [], [], 6)[0])
+                chunk = os.read(proc.stdout.fileno(), 8192)
+                self.assertTrue(chunk)
+                output += chunk
+            if halt is not None:
+                proc.stdin.write(b'H')
                 proc.stdin.flush()
-                code = proc.wait(timeout=6)
-                self.assertTrue(proc.stdout.read().endswith(CLEAN), proc.stderr.read())
-            if mode == 'spoof':
-                self.assertNotEqual(code, 0)
-                self.assertFalse(self.state.exists())
-                # Reset this synthetic fixture only.
-                (self.home / 'running.json').rename(self.state)
-                (self.home / 'vars.fd').unlink()
-                self.disk.write_bytes(app.DISK.encode())
-            else:
-                self.assertEqual(code, 0)
-                self.assertEqual(json.loads(self.state.read_bytes())['generation'], 1)
-                self.assertFalse((self.home / 'running.json').exists())
+            return proc.wait(timeout=6), proc.stderr.read()
+
+    def assert_failed_export(self, code, error, reason):
+        self.assertNotEqual(code, 0)
+        self.assertRegex(error, reason)
+        self.assertFalse(self.state.exists())
+        self.assertFalse((self.home / 'next.json').exists())
+        self.assert_reopen_blocked(hashlib.sha256(b'changed').hexdigest())
+
+    def test_real_pipes_serial_alone_cannot_export(self):
+        code, error = self.run_export(None)
+        self.assert_failed_export(code, error, b'QEMU exited before confirmed export|serial connection closed')
+
+    def test_real_pipes_malformed_halt_blocks_export(self):
+        code, error = self.run_export(b'SS')
+        self.assert_failed_export(code, error, b'invalid kernel halt signal')
+
+    def test_real_pipes_failed_stop_blocks_export(self):
+        code, error = self.run_export(b'S', stop_code=7)
+        self.assert_failed_export(code, error, b'QEMU did not stop normally')
+
+    def test_real_pipes_clean_export(self):
+        code, error = self.run_export(b'S')
+        self.assertEqual(code, 0, error)
+        state = json.loads(self.state.read_bytes())
+        self.assertEqual(state, dict(self.record, generation=1, disk=app.vm.digest(self.disk)))
+        self.assertFalse(self.claim.exists())
 
 
 if __name__ == '__main__':
