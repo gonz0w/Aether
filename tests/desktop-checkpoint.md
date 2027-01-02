@@ -182,14 +182,25 @@ Zig toolchain installed. The dispatcher also compiles as a freestanding library.
 python3 -B -m unittest discover -s tests -p test_live_faults.py -v
 ```
 
-The [adapter phases](live_adapter.c) run in four host processes with separate
+The [adapter phases](live_adapter.c) run in host processes with separate
 C adapter descriptor tables. The [host controller](live_adapter.rs) assigns
 fixture roles and routes synchronous wire requests to the visible socket. The
 phases exercise both endpoint paths, queue pressure, short writes, a monotonic
 wait and a signal-interrupted wait, peer closure and reconnection. A successful
-restart requires all endpoints to have closed. The processes and role records
-are host fixtures. They do not establish installed process admission or native
-wait behavior.
+restart requires all endpoints to have closed.
+
+The server-loss case fills two X11 queues, one accepted and one still
+waiting for accept. The server adapter exits without sending close requests.
+After waiting for that exit, the controller retires the server role. The
+existing command stream must still exchange data. Both X clients must see
+hangup, EOF and a broken pipe. Restart stays blocked until the last client
+closes. A new generation then exchanges only fresh bytes on the same path.
+Run just this adapter suite with
+`python3 -B -m unittest discover -s tests -p test_live_faults.py -k test_adapters -v`.
+
+The processes and role records are host fixtures. They do not establish
+installed process admission, native waits, automatic detection of X.Org
+loss, display revocation or serial recovery.
 
 The [dispatcher diagnostic](live_streams.rs) separately calls the visible
 owner's dispatcher with fixture process records. It exercises role and
