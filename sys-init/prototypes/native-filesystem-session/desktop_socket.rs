@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: BSD-2-Clause
 //! Bounded local streams. The Owner supplies authenticated process identities.
 #[cfg(not(native_desktop_visible))]
-const ENDS: usize = 6;
+// X listener plus manager, panel and worker connections. The panel
+// closes its worker listener before connecting to the display.
+const ENDS: usize = if cfg!(native_desktop_stock) { 7 } else { 6 };
 #[cfg(native_desktop_visible)]
 const ENDS: usize = 10;
+// The stock namespace admits exactly /tmp/X0 and /tmp/w.
+const NODES: usize = if cfg!(native_desktop_stock) { 2 } else { ENDS };
 // Indices are supplied by the Owner after checking its live process record.
 const MANAGER: usize = 0;
 const MODULE: usize = 1;
@@ -61,7 +65,7 @@ pub struct Socket {
     services: [u64; ROLES - X_SERVER],
     sequence: u32,
     ends: [Endpoint; ENDS],
-    nodes: [Node; ENDS],
+    nodes: [Node; NODES],
     inherited: bool,
     #[cfg(native_desktop_restart)]
     renewed: bool,
@@ -262,7 +266,9 @@ impl Socket {
             let (server, client) = match path {
                 b"/tmp/X0" => (
                     role == X_SERVER,
-                    role == MANAGER || (cfg!(native_desktop_visible) && role > GO_CLIENT),
+                    role == MANAGER
+                        || (cfg!(native_desktop_visible) && role > GO_CLIENT)
+                        || (cfg!(native_desktop_stock) && role == MODULE && self.committed && op == 4),
                 ),
                 #[cfg(native_desktop_stock)]
                 b"/tmp/w" => (role == MODULE && self.committed, role == GO_CLIENT),
@@ -574,6 +580,51 @@ mod tests {
     }
     #[cfg(native_desktop_stock)]
     #[test]
+    fn stock_panel_x11_requires_commit_and_isolates_both_peers() {
+        let mut s = Socket::default();
+        s.admit(X_SERVER, 11).unwrap();
+        let x = socket(&mut s, X_SERVER);
+        assert_eq!(code(call(&mut s, X_SERVER, 2, x, b"/tmp/X0", 7)), 0);
+        assert_eq!(code(call(&mut s, X_SERVER, 3, x, b"", 1)), 0);
+        let wm = socket(&mut s, MANAGER);
+        assert_eq!(code(call(&mut s, MANAGER, 4, wm, b"/tmp/X0", 7)), 0);
+        let wm_peer = code(call(&mut s, X_SERVER, 5, x, b"", 17)) as u32;
+        s.inherit();
+        assert_eq!(code(call(&mut s, MODULE, 6, wm, b"x", 1)), -9);
+        let panel = socket(&mut s, MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 4, panel, b"/tmp/X0", 7)), -13);
+        s.exec();
+        for op in [2, 14, 15, 16] {
+            assert_eq!(code(call(&mut s, MODULE, op, 0, b"/tmp/X0", 7)), -13);
+        }
+        let listener = socket(&mut s, MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 2, listener, b"/tmp/w", 6)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 3, listener, b"", 1)), 0);
+        s.admit(GO_CLIENT, 15).unwrap();
+        let worker = socket(&mut s, GO_CLIENT);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 4, worker, b"/tmp/X0", 7)), -13);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 4, worker, b"/tmp/w", 6)), 0);
+        let service = code(call(&mut s, MODULE, 5, listener, b"", 18)) as u32;
+        assert_eq!(code(call(&mut s, MODULE, 8, listener, b"", 0)), 0);
+        assert_eq!(code(call(&mut s, MODULE, 4, panel, b"/tmp/X0", 7)), 0);
+        let peer = code(call(&mut s, X_SERVER, 5, x, b"", 18)) as u32;
+        assert_eq!(code(call(&mut s, GO_CLIENT, 6, panel, b"x", 1)), -9);
+        assert_eq!(code(call(&mut s, MODULE, 6, panel, b"draw", 4)), 4);
+        assert_eq!(code(call(&mut s, X_SERVER, 7, wm_peer, b"", 4)), -11);
+        assert_eq!(&call(&mut s, X_SERVER, 7, peer, b"", 4)[16..20], b"draw");
+        assert_eq!(code(call(&mut s, X_SERVER, 6, peer, b"key", 3)), 3);
+        assert_eq!(code(call(&mut s, MODULE, 7, service, b"", 3)), -11);
+        assert_eq!(&call(&mut s, MODULE, 7, panel, b"", 3)[16..19], b"key");
+        assert_eq!(code(call(&mut s, MODULE, 6, service, b"ok", 2)), 2);
+        assert_eq!(&call(&mut s, GO_CLIENT, 7, worker, b"", 2)[16..18], b"ok");
+        s.retire(MODULE);
+        assert_eq!(code(call(&mut s, MODULE, 4, panel, b"/tmp/X0", 7)), -13);
+        assert_eq!(code(call(&mut s, X_SERVER, 7, peer, b"", 1)), 0);
+        assert_eq!(code(call(&mut s, GO_CLIENT, 7, worker, b"", 1)), 0);
+        assert_eq!(code(call(&mut s, MANAGER, 6, wm, b"x", 1)), 1);
+    }
+    #[cfg(native_desktop_stock)]
+    #[test]
     fn stock_listener_is_private_until_retirement() {
         let mut s = Socket::default();
         s.inherit();
@@ -693,7 +744,7 @@ mod tests {
         assert_eq!(s.renew_manager_module(), Err(-16));
     }
     #[test]
-    #[cfg(not(native_desktop_visible))]
+    #[cfg(not(any(native_desktop_visible, native_desktop_stock)))]
     fn ordinary_owner_keeps_six_endpoints_and_four_roles() {
         let mut s = Socket::default();
         assert_eq!(ENDS, 6);
