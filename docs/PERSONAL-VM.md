@@ -492,7 +492,11 @@ Run `python3 -B tests/test_personal_vm.py -k real_pipes` to check shutdown
 with a child process standing in for QEMU. After clean serial output,
 a missing or doubled halt byte or a failed emulator stop must leave the
 original claim and changed disk in place. Reopening must fail before
-emulator startup. Only the successful control advances the generation.
+emulator startup. Two cases send SIGHUP and SIGTERM separately to the
+launcher on a private pseudo-terminal after serial completion and before
+halt confirmation. Both must restore the original terminal settings and
+preserve the incomplete session. Only the successful control advances
+the generation.
 
 The persistence check uses a fresh target, one seed and two bounded operator boots
 (1500/360/360 seconds). Verify local VNC framebuffer access, serial and

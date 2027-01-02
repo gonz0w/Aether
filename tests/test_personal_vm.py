@@ -5,10 +5,12 @@ import json
 import os
 from pathlib import Path
 import select
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import termios
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -645,18 +647,18 @@ else:
             self.assertEqual(app.stopped(self.home), self.export)
             media.assert_called_with(self.home, self.export['disk'], pristine=False)
 
-    def run_export(self, halt, stop_code=0):
+    def run_export(self, halt, stop_code=0, interrupt=None):
         # A child substitutes only the emulator. Use actual UART pipes, stop
         # handling and receipt publication. Fake media hashing for this tiny disk.
         script = """
-from pathlib import Path
 import personal_vm as a, subprocess, sys
-from types import SimpleNamespace
+child = sys.argv[2]
 a.pool.media = lambda home, expected, pristine: a.vm.digest(home / a.DISK)
 a.subprocess.check_output = lambda *args, **kwargs: ('QEMU emulator version '+a.vm.LOCK['qemu']).encode()
-a.spawn = lambda cmd, home: subprocess.Popen([sys.executable, '-c', sys.argv[2]], cwd=home,
+a.spawn = lambda cmd, home: subprocess.Popen([sys.executable, '-c', child], cwd=home,
     stdin=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True)
-a.reopen(SimpleNamespace(directory=Path(sys.argv[1])))
+sys.argv = ['personal_vm.py', 'open', sys.argv[1]]
+a.main()
 """
         self.claim = self.home / 'running.json'
         self.original = self.state.read_bytes()
@@ -665,6 +667,7 @@ import os, signal, time
 from pathlib import Path
 signal.signal(signal.SIGTERM, lambda *_: os._exit({stop_code}))
 os.write(1, b'AETHER-ZSH> ')
+signal.alarm(10)
 assert os.read(0, 1) == b'Z'
 Path('{app.DISK}').write_bytes(b'changed')
 os.write(1, {CLEAN!r})
@@ -674,11 +677,23 @@ if halt is not None:
     Path('halt').write_bytes(halt)
     time.sleep(8)
 """
+        stdin = subprocess.PIPE
+        if interrupt is not None:
+            master, stdin = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, stdin)
+            saved = termios.tcgetattr(stdin)
         with subprocess.Popen([sys.executable, '-B', '-c', script, str(self.home), child],
-                              cwd=app.vm.ROOT / 'scripts', stdin=subprocess.PIPE,
+                              cwd=app.vm.ROOT / 'scripts', stdin=stdin,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-            proc.stdin.write(b'Z')
-            proc.stdin.flush()
+            if interrupt is None:
+                proc.stdin.write(b'Z')
+                proc.stdin.flush()
+            else:
+                # The prompt is forwarded only after the launcher enters raw mode.
+                self.assertTrue(select.select([proc.stdout], [], [], 6)[0])
+                self.assertFalse(termios.tcgetattr(stdin)[3] & (termios.ICANON | termios.ECHO))
+                os.write(master, b'Z')
             # Make the launcher consume the complete suffix before the private
             # signal arrives, even when the two processes run at different speeds.
             output = b''
@@ -687,13 +702,19 @@ if halt is not None:
                 chunk = os.read(proc.stdout.fileno(), 8192)
                 self.assertTrue(chunk)
                 output += chunk
+            if interrupt is not None:
+                proc.send_signal(interrupt)
+                code = proc.wait(timeout=6)
+                self.assertEqual(termios.tcgetattr(stdin), saved)
+                return code, proc.stderr.read()
             if halt is not None:
                 proc.stdin.write(b'H')
                 proc.stdin.flush()
             return proc.wait(timeout=6), proc.stderr.read()
 
     def assert_failed_export(self, code, error, reason):
-        self.assertNotEqual(code, 0)
+        self.assertEqual(code, 1, error)
+        self.assertIn(b"Keep incomplete media for recovery", error)
         self.assertRegex(error, reason)
         self.assertFalse(self.state.exists())
         self.assertFalse((self.home / 'next.json').exists())
@@ -710,6 +731,14 @@ if halt is not None:
     def test_real_pipes_failed_stop_blocks_export(self):
         code, error = self.run_export(b'S', stop_code=7)
         self.assert_failed_export(code, error, b'QEMU did not stop normally')
+
+    def test_real_pipes_hangup_restores_terminal(self):
+        code, error = self.run_export(b'S', interrupt=signal.SIGHUP)
+        self.assert_failed_export(code, error, b'KeyboardInterrupt')
+
+    def test_real_pipes_termination_restores_terminal(self):
+        code, error = self.run_export(b'S', interrupt=signal.SIGTERM)
+        self.assert_failed_export(code, error, b'KeyboardInterrupt')
 
     def test_real_pipes_clean_export(self):
         code, error = self.run_export(b'S')
