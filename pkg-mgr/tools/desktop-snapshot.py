@@ -12,11 +12,11 @@ MAX_BYTES = 16 * 1024 * 1024
 MAX_FILES = 256
 
 
-# Desktop #52 corrected Xvfb development records. Never infer this profile from
+# Desktop #52 panel readback development records. Never infer this profile from
 # filenames or accept caller-selected replacements for either pin.
 STOCK_PINS = (
     '8c2d1587f10aa282c044c5fd5a8d7befdced99c291a19534851d5f1e4d57beb8',
-    '1cba5f5fc23054fd0f4d5bb1786990b3ae8af2c9b52c283481e4ef83d3280cdb',
+    '79add265435de024b4233f6571645d8580ee312420158f7ca9a3beb42f0196b1',
 )
 STOCK_PATHS = {
     'manager': 'usr/local/bin/fvwm3',
