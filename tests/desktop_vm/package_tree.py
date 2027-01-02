@@ -14,8 +14,8 @@ CHUNK = 320 * 1024
 SNAPSHOT = ROOT / 'pkg-mgr/tools/desktop-snapshot.py'
 _snapshot = runpy.run_path(str(SNAPSHOT))
 PACKAGE = _snapshot['pkg']
-# Complete corrected stock reconstruction including canonical advisory state and notices.
-STOCK_IDENTITY = 'c044d8d0b6dc0dab7fbad3b7fca84a2bfae4fb9b9a47ddc4a4669628684c9afe'
+# Complete panel readback reconstruction including canonical advisory state and notices.
+STOCK_IDENTITY = 'd8bd1f8ea03c24b1bda7edc4e47a4aab1c74b7f08187c1d5e3ad115c1368c063'
 PROGRAMS = PACKAGE['PROGRAMS']
 
 

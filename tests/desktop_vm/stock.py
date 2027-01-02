@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: BSD-2-Clause
-"""Closed input selection for the separate, one-shot #696 socket probe."""
+"""Closed input selection for the separate, bounded panel readback probe."""
 import hashlib
 import re
 
@@ -8,8 +8,8 @@ from . import persistent
 ROLES = ('package-seed', 'stock-services')
 # Bind the full AENFS020 envelopes, including the filesystem and supervisor.
 PINS = {
-    'package-seed': '6ff151e77c2b293789dfb60d83800e7dd81c5ef3fdfeb35da383ff420fc82b07',
-    'stock-services': '6ba06b5b7914e7a9762e40fc4dbcc6b725f573a047bcffc30a3bb87d55bf2b42',
+    'package-seed': '015147c6f12db5172e51fa90e70f589b9b43b4880117e3d4e66cbd05e921dd75',
+    'stock-services': '4112c38c220fbf0154e26dd6cb7f82c0eda95a4a196e6f5e662f5f7307ff4c6c',
 }
 
 
