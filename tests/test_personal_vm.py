@@ -459,6 +459,26 @@ a.create(SimpleNamespace(directory=home, kit=kit, sha256='1' * 64))
         with self.assertRaisesRegex(ValueError, 'identity'):
             app.stopped(self.home)
 
+    def test_ambiguous_state_refused_before_media_or_claim(self):
+        raw = self.state.read_bytes()
+        for bad in (
+            b'{"generation":9,' + raw[1:],
+            raw.replace(b'"boot":{', b'"boot":{"code.fd":"other",'),
+            app.vm.packed(dict(self.record, version=True)),
+            app.vm.packed(dict(self.record, version=1.0)),
+            app.vm.packed(dict(self.record, identity=[float(self.record['identity'][0]),
+                                                      self.record['identity'][1]])),
+        ):
+            with self.subTest(state=bad), patch.object(app.pool, 'media') as media, \
+                    patch.object(app.subprocess, 'check_output') as version:
+                self.state.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, 'invalid VM state'):
+                    app.reopen(self.args)
+                media.assert_not_called()
+                version.assert_not_called()
+                self.assertEqual(self.state.read_bytes(), bad)
+                self.assertFalse((self.home / 'running.json').exists())
+
     def test_changed_boot_material(self):
         (self.home / app.BOOT[0]).write_bytes(b'new')
         with self.assertRaisesRegex(ValueError, 'boot media'):
