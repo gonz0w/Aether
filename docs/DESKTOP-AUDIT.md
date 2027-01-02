@@ -141,7 +141,13 @@ python3 -B -m unittest discover -s tests -p test_native_seat.py
 ```
 
 The seat test exercises kernel seat paths with substituted hardware and host
-state. The Go test exercises the inherited-file protocol client on the host.
+state. After a simulated input error the fixture explicitly retires either
+peer and supplies the next session. It reuses the same pages and tables,
+checks that only the new epoch remains in the cleared pixels, and verifies
+that an old token cannot read input intended for the replacement. This
+does not exercise fault detection by the supervisor or real PS/2 draining.
+
+The Go test exercises the inherited-file protocol client on the host.
 That protocol uses one volatile 64-byte record with bounded transfers. It does
 not provide persistent storage or a general filesystem interface. These checks
 do not establish native Go file I/O, live display and input isolation, or a new
