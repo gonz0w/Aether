@@ -424,6 +424,11 @@ The capacity check does not boot Zsh or exercise hardware page invalidation.
 
 ## Recovery and limits
 
+The launcher refuses a `state.json` with duplicate fields, including
+duplicates inside the boot record. The version, generation, device number
+and inode must be JSON integers. A refusal leaves the record in place.
+Keep it with the disk for recovery.
+
 If saving a clean export fails, you may see `running.json` alongside
 `next.json` or even a new `state.json`. The launcher refuses to reopen
 either combination. Preserve both records with the disk. A new state

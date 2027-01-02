@@ -122,6 +122,12 @@ def create(args):
         publish(home, fd, state)
 
 
+def state_object(pairs):
+    fields = dict(pairs)
+    check(len(fields) == len(pairs), 'invalid VM state')
+    return fields
+
+
 def stopped(home):
     for name in ('running.json', 'next.json', 'display.sock', 'halt', 'vars.fd'):
         check(not os.path.lexists(home / name),
@@ -129,8 +135,11 @@ def stopped(home):
     path = home / 'state.json'
     identity(path)
     check(path.stat().st_size <= 4096, 'oversized VM state')
-    state = json.loads(path.read_bytes())
-    check(state['version'] == 1 and type(state['generation']) is int and state['generation'] >= 0
+    state = json.loads(path.read_bytes(), object_pairs_hook=state_object)
+    check(type(state['version']) is int and state['version'] == 1
+          and type(state['generation']) is int and state['generation'] >= 0
+          and isinstance(state['identity'], list) and len(state['identity']) == 2
+          and all(type(value) is int for value in state['identity'])
           and re.fullmatch('[0-9a-f]{64}', state['kit']), 'invalid VM state')
     check(re.fullmatch('[0-9a-f]{64}', state['disk']), 'missing disk digest')
     check(identity(home / DISK) == state['identity'], 'different disk identity')
